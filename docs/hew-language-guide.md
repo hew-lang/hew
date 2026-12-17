@@ -2912,9 +2912,10 @@ proportional to the number it owns.
 
 `#[every(duration)]` marks a zero-argument `receive fn` as periodic. The timer
 starts when the actor is spawned and repeats until the actor stops. Intervals
-may be any positive whole number of nanoseconds. Each firing
-is dispatched through the actor mailbox as its own message, so ordinary receive
-handlers can run between ticks.
+may be any positive whole number of nanoseconds. Each handler can have one tick
+waiting in the mailbox while another runs. If a tick is already waiting, the
+runtime drops further ticks for that handler. Later ticks stay on the original
+schedule, at whole multiples of the interval after spawn.
 
 ```hew
 actor Pulse {
@@ -2946,8 +2947,8 @@ runs concurrently with another receive handler on the same actor. It is just a
 separate mailbox dispatch armed by the runtime timer.
 
 Periodic handlers keep ticking after `main` returns for as long as other work
-holds the program open, but a tick between firings is not work: an actor with
-only `#[every]` handlers does not keep a program alive. When a shutdown request
+holds the program open. Once that work finishes, a running tick can finish
+and queued ticks cannot keep the program alive. When a shutdown request
 closes admission, every pending periodic entry is cancelled, including an
 entry that is already due but has not yet been claimed. A callback already
 claimed runs to completion.

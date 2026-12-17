@@ -57,3 +57,18 @@ pub fn empty() -> bool {
 pub fn global_wheel() -> *mut HewTimerWheel {
     panic!("unmodeled process timer wheel")
 }
+
+// The model receiver consumes each submitted tick immediately.
+unsafe fn submit_tick(ctx: &Arc<entry::PeriodicCtx>) {
+    unsafe {
+        crate::actor::actor_send_result_internal_reply(
+            ctx.actor,
+            ctx.msg_type,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            crate::actor_caller::HewCallerStamp::timer(),
+        );
+    }
+    ctx.queued.store(false, std::sync::atomic::Ordering::SeqCst);
+}

@@ -1,0 +1,26 @@
+// The first tick runs from 10 to 60ms. The 20ms tick waits ahead of the
+// call at 55ms. The 30, 40 and 50ms ticks must not join it.
+actor Slow {
+    var count: i64 = 0;
+    #[every(10ms)]
+    receive fn tick() {
+        count += 1;
+        sleep(50ms);
+    }
+
+    receive fn total() -> i64 {
+        count
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("stopped");
+    }
+}
+
+fn main() {
+    let slow = spawn Slow;
+    sleep(55ms);
+    let count = slow.total().expect("count");
+    println(f"served after {count} ticks");
+}

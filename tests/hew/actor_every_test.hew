@@ -50,3 +50,34 @@ fn two_instances_tick_independently() {
     wait_for_ticks(b, 1);
     wait_for_ticks(a, a_before + 1);
 }
+
+actor Evicting {
+    mailbox 1 overflow drop_old;
+    var ticks: i64 = 0;
+
+    receive fn hold() {
+        sleep(15ms);
+        let _ = mailbox(self).replace();
+    }
+
+    receive fn replace() {}
+
+    #[every(10ms)]
+    receive fn tick() {
+        ticks += 1;
+    }
+
+    receive fn total() -> i64 {
+        ticks
+    }
+}
+
+#[test]
+fn evicting_a_tick_releases_the_next_slot() {
+    let receiver = spawn Evicting;
+    // A send at virtual time 15ms evicts the tick queued at 10ms. The
+    // registration must be free to deliver the next tick at 20ms.
+    receiver.hold().expect("hold");
+    sleep(6ms);
+    assert(receiver.total().expect("total") == 1);
+}

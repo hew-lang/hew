@@ -750,7 +750,22 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 // SAFETY: this worker owns the live envelope. Borrow only the
                 // timer, since the node itself is embedded in the envelope.
                 let timer = unsafe { (*msg_ref.envelope).timer.take() };
-                if timer.is_some_and(|timer| !timer.start()) {
+                let periodic = matches!(
+                    timer.as_deref(),
+                    Some(crate::timer_actor::TimerDelivery::Periodic(_))
+                );
+                if let Some(native) = &a.native {
+                    native.turn.periodic.store(periodic, Ordering::Release);
+                }
+                let start = match timer.map(|token| *token) {
+                    Some(crate::timer_actor::TimerDelivery::OneShot(timer)) => timer.start(),
+                    Some(crate::timer_actor::TimerDelivery::Periodic(tick)) => {
+                        drop(tick);
+                        crate::program_end::periodic_work_remains()
+                    }
+                    None => true,
+                };
+                if !start {
                     // SAFETY: no handler has borrowed this request.
                     unsafe { hew_msg_node_free(msg) };
                     msgs_processed += 1;

@@ -29,6 +29,8 @@ pub(super) struct PeriodicCtx {
     /// completion of admission. `cancel_all_timers_for_actor` spin-waits
     /// on this (Dekker protocol) so the actor outlives any in-flight send.
     pub(super) in_flight: AtomicBool,
+    /// Set from publication until dispatch claims or discards the envelope.
+    pub(super) queued: AtomicBool,
     /// Handle of the single pending one-shot in the wheel, or `None` while the
     /// callback is executing (the entry has been consumed and not yet
     /// re-armed). The wheel holds one `Arc::into_raw` strong reference for as
@@ -94,24 +96,12 @@ unsafe extern "C" fn periodic_timer_cb(data: *mut c_void) {
         return;
     }
 
-    // Fire one message for this due cadence slot. Re-arming preserves the
-    // absolute phase while dropping any other slots missed during a cursor
-    // stall, so the ticker cannot spin through overdue intervals.
-    //
-    // Send a zero-payload message to the actor's dispatch function.
-    if crate::platform::clock::admit_periodic_tick() {
-        // SAFETY: actor is valid — cancel_all_timers_for_actor is spinning
-        // on our in_flight guard and won't free the actor until we clear it.
-        unsafe {
-            crate::actor::actor_send_result_internal_reply(
-                ctx.actor,
-                ctx.msg_type,
-                ptr::null_mut(),
-                0,
-                ptr::null_mut(),
-                crate::actor_caller::HewCallerStamp::timer(),
-            );
-        }
+    // There is only one wheel registration per handler. Dispatch or
+    // envelope loss clears the claim, even when admission fails immediately.
+    if crate::platform::clock::admit_periodic_tick() && !ctx.queued.load(Ordering::SeqCst) {
+        ctx.queued.store(true, Ordering::SeqCst);
+        // SAFETY: cancellation waits for in_flight before freeing the actor.
+        unsafe { super::submit_tick(&ctx) };
     }
 
     // Send complete — actor pointer is no longer needed.
@@ -213,6 +203,7 @@ pub(super) unsafe fn schedule_periodic_ns_on_wheel(
         wheel: tw,
         cancelled: AtomicBool::new(false),
         in_flight: AtomicBool::new(false),
+        queued: AtomicBool::new(false),
         pending: Mutex::new(None),
     });
     // Publish registration and its first handle under the same lock used by

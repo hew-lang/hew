@@ -18,7 +18,12 @@ struct Request {
     pending: Option<HewTimerHandle>,
 }
 
-pub(crate) type Delivery = protocol::Delivery<Arc<OneShot>>;
+pub(crate) type Delivery = Box<TimerDelivery>;
+
+pub(crate) enum TimerDelivery {
+    OneShot(protocol::Delivery<Arc<OneShot>>),
+    Periodic(crate::timer_periodic::QueuedTick),
+}
 
 // Keep the envelope's private timer seat one pointer wide on every target.
 const _: () = assert!(size_of::<Option<Delivery>>() == size_of::<Option<Arc<OneShot>>>());
@@ -214,7 +219,11 @@ unsafe extern "C" fn fired(data: *mut c_void) {
     // The timer no longer owns the envelope, so this reference cannot form a
     // cycle. Its final release observes loss unless dispatch already claimed it.
     // SAFETY: firing exclusively owns the envelope until mailbox publication.
-    unsafe { (*envelope).timer = Some(Delivery::new(Arc::clone(&timer))) };
+    unsafe {
+        (*envelope).timer = Some(Box::new(TimerDelivery::OneShot(protocol::Delivery::new(
+            Arc::clone(&timer),
+        ))));
+    };
     let outcome = crate::lifetime::live_actors::with_live_incarnation(timer.actor, |pin| {
         // SAFETY: the timer transfers its bound envelope only on admission.
         unsafe {

@@ -118,6 +118,69 @@ pub unsafe extern "C" fn hew_global_timer_wheel() -> *mut HewTimerWheel {
 // Periodic timer context (stored as callback data)
 // ---------------------------------------------------------------------------
 
+/// One outstanding mailbox claim. Dropping an undelivered envelope releases
+/// exactly the same claim as starting its turn. Neither path needs the actor.
+pub(crate) struct QueuedTick(Arc<PeriodicCtx>);
+
+impl Drop for QueuedTick {
+    fn drop(&mut self) {
+        self.0.queued.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The caller holds the registration's in-flight guard throughout admission.
+unsafe fn submit_tick(ctx: &Arc<PeriodicCtx>) {
+    let tick = QueuedTick(Arc::clone(ctx));
+    // SAFETY: actor teardown waits for this send.
+    if !crate::actor::actor_runtime_matches(unsafe { &*ctx.actor }) {
+        return;
+    }
+    let Ok(_ingress) = crate::platform::executor::admit_external_work() else {
+        return;
+    };
+    // SAFETY: a periodic message has no payload or receiver cleanup.
+    let envelope = unsafe { crate::mailbox::hew_msg_envelope_new(ptr::null_mut(), 0, None) };
+    if envelope.is_null() {
+        return;
+    }
+    // SAFETY: this callback owns the empty envelope through publication.
+    let outcome = unsafe {
+        (*envelope).timer = Some(Box::new(crate::timer_actor::TimerDelivery::Periodic(tick)));
+        crate::actor::submit_bound_native_envelope(
+            ctx.actor,
+            ctx.msg_type,
+            envelope,
+            crate::actor_caller::HewCallerStamp::timer(),
+        )
+    };
+    if !matches!(
+        outcome,
+        crate::mailbox::SendOutcome::Enqueued
+            | crate::mailbox::SendOutcome::Dropped
+            | crate::mailbox::SendOutcome::Coalesced
+            | crate::mailbox::SendOutcome::DroppedOld
+    ) {
+        // SAFETY: refusal leaves this envelope with the producer.
+        unsafe { crate::cow_envelope::release(envelope) };
+    }
+}
+
+/// Count only outstanding tick envelopes, never ordinary sends to the same
+/// handler. This is used at program end when deciding whether to start a tick.
+pub(crate) fn queued_ticks(actor: &HewActor) -> i64 {
+    ACTOR_TIMERS.access(|registry| {
+        let mut count = 0;
+        if let Some(owner) = registry.actors.get(ptr::from_ref(actor) as usize) {
+            owner.entries.visit(&mut |_, timer| {
+                if let ActorTimer::Periodic(ctx) = timer {
+                    count += i64::from(ctx.queued.load(Ordering::SeqCst));
+                }
+            });
+        }
+        count
+    })
+}
+
 /// Per-actor registry of active periodic timer contexts.
 ///
 /// Each [`PeriodicCtx`] is owned through an [`Arc`]. Its persistent owners are:
@@ -126,7 +189,7 @@ pub unsafe extern "C" fn hew_global_timer_wheel() -> *mut HewTimerWheel {
 /// * one held by the *single* pending one-shot in the global wheel
 ///   (handed over via `Arc::into_raw` when the entry is scheduled).
 ///
-/// Registration, callbacks and teardown may hold temporary references too.
+/// Registration, queued ticks, callbacks and teardown hold temporary references too.
 /// Ownership of the ctx allocation is decided by the `Arc` refcount —
 /// the **last** holder to drop its strong reference frees it, so exactly one
 /// party ever performs the deallocation. There is no separate "free flag": the
@@ -895,6 +958,7 @@ mod tests {
             wheel: ptr::null_mut(),
             cancelled: AtomicBool::new(false),
             in_flight: AtomicBool::new(false),
+            queued: AtomicBool::new(false),
             pending: Mutex::new(None),
         });
         let ctx1_probe = Arc::clone(&ctx1);
@@ -908,6 +972,7 @@ mod tests {
             wheel: ptr::null_mut(),
             cancelled: AtomicBool::new(false),
             in_flight: AtomicBool::new(false),
+            queued: AtomicBool::new(false),
             pending: Mutex::new(None),
         });
         register_timer(actor_ptr, ctx2);

@@ -725,7 +725,6 @@ struct LowerCtx<'checked> {
     /// Receiver-identity calls whose result is discarded in statement
     /// position. These call sites borrow the original owner into the exact
     /// receiver/result alias instead of moving it away.
-    method_call_preserves_receiver_identity: HashSet<SpanKey>,
     /// Checker-owned width-conversion method lowering decisions keyed by the
     /// method-call expression span. HIR checks this before `method_call_rewrites`
     /// to emit `NumericCast` (wrapping) or `SaturatingWidthCast` (saturating)

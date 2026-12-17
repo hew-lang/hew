@@ -202,7 +202,6 @@ impl Checker {
                 consumes_receiver,
                 requires_mutable_receiver: false,
                 receiver_update: crate::ReceiverUpdate::Replace,
-                returns_receiver_identity: false,
             },
         );
     }
@@ -235,7 +234,6 @@ impl Checker {
                         consumes_receiver: false,
                         requires_mutable_receiver: false,
                         receiver_update: crate::ReceiverUpdate::Replace,
-                        returns_receiver_identity: false,
                     },
                 );
                 return;
@@ -252,7 +250,6 @@ impl Checker {
                     consumes_receiver: false,
                     requires_mutable_receiver: false,
                     receiver_update: crate::ReceiverUpdate::Replace,
-                    returns_receiver_identity: false,
                 },
             );
             return;
@@ -317,7 +314,6 @@ impl Checker {
                 consumes_receiver,
                 requires_mutable_receiver: false,
                 receiver_update: crate::ReceiverUpdate::Replace,
-                returns_receiver_identity: false,
             },
         );
         true
@@ -413,7 +409,6 @@ impl Checker {
                 consumes_receiver,
                 requires_mutable_receiver: false,
                 receiver_update: crate::ReceiverUpdate::Replace,
-                returns_receiver_identity: false,
             },
         );
     }
@@ -793,7 +788,6 @@ impl Checker {
                 consumes_receiver: contract.consumes_receiver,
                 requires_mutable_receiver: false,
                 receiver_update: crate::ReceiverUpdate::Replace,
-                returns_receiver_identity: false,
             },
         );
         true

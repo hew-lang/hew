@@ -179,8 +179,6 @@ pub const SUBSTRATE_SOURCES: &[AuthoritySource<'static>] = &[
     ),
 ];
 
-const RESERVED_SUBSTRATE_ATTRIBUTES: &[&str] = &["lang_item", "runtime_capability"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AuthorityDeclarationKind {
     Type,
@@ -734,6 +732,14 @@ fn load_function_attributes(
     for attr in &function.attributes {
         ensure_substrate_attribute(source, &declaration, attr)?;
     }
+    if function.intrinsic.is_some()
+        && !function
+            .attributes
+            .iter()
+            .any(|attr| attr.name == "intrinsic")
+    {
+        ensure_known_root(source, &declaration, "intrinsic")?;
+    }
     if source.root.is_none() {
         return Ok(());
     }
@@ -807,7 +813,7 @@ fn ensure_substrate_attribute(
     declaration: &str,
     attr: &Attribute,
 ) -> Result<(), AuthorityError> {
-    if source.root.is_none() && RESERVED_SUBSTRATE_ATTRIBUTES.contains(&attr.name.as_str()) {
+    if source.root.is_none() && hew_parser::is_substrate_attribute(attr.name.as_str()) {
         return Err(error(
             source,
             Some(declaration.to_string()),
@@ -1189,5 +1195,29 @@ extern "C" {
                 key: "blocking_forever".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn intrinsic_and_runtime_outside_std_roots_are_rejected() {
+        for (expected, snippet) in [
+            (
+                "intrinsic",
+                r#"#[intrinsic("math.sqrt")] pub fn sqrt(x: f64) -> f64;"#,
+            ),
+            (
+                "runtime",
+                "type T {} impl T { #[runtime(family = BytesLen)] fn len(self) -> i64 { 0 } }",
+            ),
+        ] {
+            let source = AuthoritySource::external("src/main.hew", snippet);
+            let error = load_stdlib_authority(&[source])
+                .expect_err("substrate attributes outside std roots must fail closed");
+            assert_eq!(
+                error.kind,
+                AuthorityErrorKind::AttributeOutsideStdRoot {
+                    attribute: expected.to_string(),
+                }
+            );
+        }
     }
 }

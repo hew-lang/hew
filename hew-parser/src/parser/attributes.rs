@@ -44,6 +44,19 @@ pub(crate) enum AttrPosition {
     Unsupported,
 }
 
+/// Compiler-internal substrate attributes legal only inside the standard library (`std/`).
+///
+/// Single authoritative list shared between the parser's closed attribute table,
+/// `hew-types::stdlib_authority`, and the type checker's non-`std/` gate.
+pub const SUBSTRATE_ATTRIBUTES: &[&str] =
+    &["lang_item", "intrinsic", "runtime_capability", "runtime"];
+
+/// Whether `name` is a compiler-internal substrate attribute legal only inside `std/`.
+#[must_use]
+pub fn is_substrate_attribute(name: &str) -> bool {
+    SUBSTRATE_ATTRIBUTES.contains(&name)
+}
+
 /// Returns the positions `name` is legal in, or `None` if `name` is not a
 /// recognised attribute at all.
 fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
@@ -52,11 +65,13 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
         InterfaceDecl, MachineDecl, SupervisorMemberFn, TraitDecl, TraitMethod, TypeDecl,
     };
 
-    // Substrate attributes share one broad position set: every declaration
-    // shape `hew-types::stdlib_authority::AuthorityDeclarationKind` tracks
-    // (Type, Trait, TraitMethod, Function, Method, ExternFunction). Whether a
-    // given use is inside `std/` is validated separately after parsing.
-    const SUBSTRATE_POSITIONS: &[AttrPosition] = &[
+    // `#[lang_item]` can appear on every declaration shape tracked by
+    // `hew-types::stdlib_authority::AuthorityDeclarationKind` (all of which
+    // retain `lang_item` or `attributes` on the AST node). Narrower substrate
+    // attributes (`#[intrinsic]`, `#[runtime_capability]`, `#[runtime]`) list
+    // only positions whose AST nodes retain them so no substrate attribute is
+    // ever silently dropped before the checker's `std/` gate runs.
+    const LANG_ITEM_POSITIONS: &[AttrPosition] = &[
         TypeDecl,
         TraitDecl,
         TraitMethod,
@@ -88,14 +103,13 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
         "confined" => &[FreeFn, ActorDecl],
         "extern_symbol" => &[ImplMethod, ExternFn],
         "offload" => &[ExternFn],
+        // Substrate attributes (see `SUBSTRATE_ATTRIBUTES`): legal only inside
+        // `std/`; non-`std/` uses are rejected with `E_UNKNOWN_ATTRIBUTE` by
+        // the type checker.
+        "lang_item" => LANG_ITEM_POSITIONS,
+        "intrinsic" => &[FreeFn, ImplMethod],
+        "runtime_capability" => &[ExternFn, FreeFn, ImplMethod, TraitMethod],
         "runtime" => &[ImplMethod],
-        // Not gated to `std/` by `RESERVED_SUBSTRATE_ATTRIBUTES` today (it is
-        // used by non-stdlib code, e.g.
-        // `tests/vertical-slice/accept/returns_receiver_consuming_result.hew`),
-        // so it is listed as an ordinary attribute rather than folded into
-        // `SUBSTRATE_POSITIONS`.
-        "returns_receiver" => &[TraitMethod, ImplMethod],
-        "lang_item" | "intrinsic" | "runtime_capability" => SUBSTRATE_POSITIONS,
         _ => return None,
     })
 }
@@ -103,6 +117,13 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
 #[must_use]
 pub fn is_builtin_attribute(name: &str) -> bool {
     legal_positions(name).is_some()
+}
+
+/// Whether `name` is legal on an actor `receive fn` according to the parser's
+/// closed attribute table.
+#[must_use]
+pub fn is_valid_receive_attribute(name: &str) -> bool {
+    legal_positions(name).is_some_and(|positions| positions.contains(&AttrPosition::ActorReceiveFn))
 }
 
 impl Parser<'_> {
@@ -114,10 +135,9 @@ impl Parser<'_> {
         quoted_arguments: bool,
     ) {
         let (valid, hint) = match attr.name.as_str() {
-            "test" | "bench" | "real_time" | "offload" | "confined" | "background" => {
-                (argument_count == 0, "remove the arguments")
-            }
-            "ignore" | "should_panic" => (
+            "test" | "bench" | "real_time" | "offload" | "confined" | "background" | "resource"
+            | "linear" | "opaque" | "intercept" => (argument_count == 0, "remove the arguments"),
+            "ignore" | "should_panic" | "deprecated" => (
                 argument_count <= 1 && quoted_arguments,
                 "use no argument or one quoted string, such as (\"reason\")",
             ),
@@ -222,6 +242,17 @@ impl Parser<'_> {
                     "move the owner to the interface",
                     ParseDiagnosticKind::AttributeArgument,
                 );
+            } else if legal
+                && attr.name == "wire"
+                && position == AttrPosition::ActorReceiveFn
+                && !attr.args.is_empty()
+            {
+                self.error_at_with_kind_and_hint(
+                    "invalid arguments for `#[wire]` [E_ATTRIBUTE_ARGUMENT]".into(),
+                    attr.span.clone(),
+                    "remove the arguments; #[wire] on a receive fn takes no arguments",
+                    ParseDiagnosticKind::AttributeArgument,
+                );
             }
             if legal && attr.name == "serial" {
                 match position {
@@ -310,5 +341,78 @@ mod tests {
             .errors
             .iter()
             .any(|error| error.message.contains("E_UNKNOWN_ATTRIBUTE")));
+    }
+
+    #[test]
+    fn every_substrate_attribute_is_builtin_and_rejects_dropping_positions() {
+        for name in super::SUBSTRATE_ATTRIBUTES {
+            assert!(
+                super::is_builtin_attribute(name),
+                "substrate attribute `{name}` must be in the built-in table"
+            );
+            assert!(super::is_substrate_attribute(name));
+        }
+        for source in [
+            r#"#[intrinsic("math.sqrt")] type Bad {}"#,
+            r#"#[intrinsic("math.sqrt")] trait Bad {}"#,
+            "#[runtime_capability(ambient)] type Bad {}",
+            "#[runtime_capability(ambient)] trait Bad {}",
+            "#[runtime(family = BytesLen)] fn free() {}",
+        ] {
+            let parsed = parse(source);
+            assert!(
+                parsed
+                    .errors
+                    .iter()
+                    .any(|error| error.message.contains("E_UNKNOWN_ATTRIBUTE")),
+                "expected E_UNKNOWN_ATTRIBUTE for `{source}`, got: {:?}",
+                parsed.errors
+            );
+        }
+        assert!(
+            !super::is_builtin_attribute("returns_receiver"),
+            "retired `#[returns_receiver]` must no longer be a built-in attribute"
+        );
+    }
+
+    #[test]
+    fn zero_arg_and_deprecated_attributes_validate_arguments() {
+        for valid in [
+            "#[resource] type Handle {}",
+            "#[linear] type Ticket {}",
+            "#[opaque] type Blob {}",
+            "actor Guard { #[intercept] fn around() {} }",
+            "#[deprecated] type Old { x: i64; }",
+            "#[deprecated(\"use New\")] type Old { x: i64; }",
+            "#[deprecated(r\"use New\")] type Old { x: i64; }",
+        ] {
+            let parsed = parse(valid);
+            assert!(parsed.errors.is_empty(), "{valid}: {:?}", parsed.errors);
+        }
+
+        for invalid in [
+            "#[resource(1)] type Handle {}",
+            "#[resource(\"x\")] type Handle {}",
+            "#[linear(1)] type Ticket {}",
+            "#[linear(mode = strict)] type Ticket {}",
+            "#[opaque(1)] type Blob {}",
+            "#[opaque(raw)] type Blob {}",
+            "actor Guard { #[intercept(1)] fn around() {} }",
+            "#[deprecated(reason)] type Old { x: i64; }",
+            "#[deprecated(1)] type Old { x: i64; }",
+            "#[deprecated(\"a\", \"b\")] type Old { x: i64; }",
+            "#[deprecated(since = \"1.0\")] type Old { x: i64; }",
+            "actor Worker { #[wire(version = 2)] receive fn work() {} }",
+        ] {
+            let parsed = parse(invalid);
+            assert!(
+                parsed
+                    .errors
+                    .iter()
+                    .any(|error| error.kind == ParseDiagnosticKind::AttributeArgument),
+                "expected E_ATTRIBUTE_ARGUMENT for `{invalid}`, got: {:?}",
+                parsed.errors
+            );
+        }
     }
 }

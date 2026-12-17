@@ -1312,7 +1312,9 @@ pub fn parse(source: &str) -> ParseResult {
     }
 }
 
-pub use attributes::is_builtin_attribute;
+pub use attributes::{
+    is_builtin_attribute, is_substrate_attribute, is_valid_receive_attribute, SUBSTRATE_ATTRIBUTES,
+};
 
 #[cfg(test)]
 mod diagnostic_kind_totality_tests {

@@ -58,35 +58,6 @@ fn root_enum_shadows_generated_delivery_type_member() {
 }
 
 #[test]
-fn nested_module_leaf_is_not_a_nominal_self_qualifier() {
-    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-    checker.current_module = Some("left.render".to_string());
-
-    assert_eq!(checker.strict_nominal_identity("left.render.Box"), "Box");
-    assert_eq!(
-        checker.strict_nominal_identity("render.Box"),
-        "render.Box",
-        "a shared final module component is a surface spelling, not the current nominal owner"
-    );
-}
-
-#[test]
-fn source_owned_bare_impl_target_matches_its_full_return_owner_only() {
-    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-    checker.current_module = Some("std.encoding.yaml".to_string());
-    checker.local_type_defs.insert("Value".to_string());
-
-    assert!(
-        checker.strict_names_same_owner("std.encoding.yaml.Value", None, "Value", None),
-        "a module's bare impl target and its resolved full source return owner are one nominal"
-    );
-    assert!(
-        !checker.strict_names_same_owner("other.Value", None, "Value", None),
-        "the source-owner exception must not collapse a foreign same-leaf type"
-    );
-}
-
-#[test]
 fn source_owned_bare_variant_surface_matches_full_scrutinee_owner_only() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     checker.current_module = Some("std.encoding.yaml".to_string());

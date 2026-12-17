@@ -619,7 +619,7 @@ impl LowerCtx<'_> {
                     name: name.to_string(),
                 },
                 span,
-                stdlib_catalog::missing_import_hint(module).replace("::", "."),
+                stdlib_catalog::missing_import_hint(module),
             ));
         } else {
             self.diagnostics.push(HirDiagnostic::new(

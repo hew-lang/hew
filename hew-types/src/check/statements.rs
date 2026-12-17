@@ -275,82 +275,6 @@ impl Checker {
         actual
     }
 
-    fn method_chain_root_binding(expr: &Expr) -> Option<Ident> {
-        hew_parser::stack::ensure_sufficient_stack(|| Self::method_chain_root_binding_inner(expr))
-    }
-
-    fn method_chain_root_binding_inner(expr: &Expr) -> Option<Ident> {
-        match expr {
-            Expr::Ident(name) => Some(*name),
-            Expr::MethodCall { receiver, .. } => Self::method_chain_root_binding(&receiver.0),
-            _ => None,
-        }
-    }
-
-    /// A validated `#[returns_receiver]` call transfers the receiver owner to
-    /// its result. When that exact result is discarded in statement position,
-    /// the transfer is a no-op: the original binding remains the sole owner.
-    /// Record that fact per call site for HIR and restore the checker binding
-    /// only when it was live before this statement.
-    fn preserve_discarded_receiver_identity_chain(
-        &mut self,
-        expr: &Expr,
-        span: &Span,
-    ) -> Option<Ident> {
-        hew_parser::stack::ensure_sufficient_stack(|| {
-            self.preserve_discarded_receiver_identity_chain_inner(expr, span)
-        })
-    }
-
-    fn preserve_discarded_receiver_identity_chain_inner(
-        &mut self,
-        expr: &Expr,
-        span: &Span,
-    ) -> Option<Ident> {
-        let Expr::MethodCall { receiver, .. } = expr else {
-            return None;
-        };
-        let key = SpanKey::in_module(span, self.current_module_idx);
-        let (consumes, is_identity) = match self.dyn_trait_method_calls.get(&key) {
-            Some(call) => (
-                call.signature.consumes_receiver,
-                call.signature.returns_receiver_identity,
-            ),
-            None => match self.method_call_rewrites.get(&key) {
-                Some(
-                    MethodCallRewrite::RewriteToFunction {
-                        consumes_receiver,
-                        returns_receiver_identity,
-                        ..
-                    }
-                    | MethodCallRewrite::StaticTraitDispatch {
-                        consumes_receiver,
-                        returns_receiver_identity,
-                        ..
-                    },
-                ) => (*consumes_receiver, *returns_receiver_identity),
-                _ => (false, false),
-            },
-        };
-        if self.method_call_discharges_receiver.contains(&key) || (consumes && !is_identity) {
-            return None;
-        }
-
-        let (root, nested_identity) = match &receiver.0 {
-            Expr::Ident(name) => (*name, false),
-            Expr::MethodCall { .. } => {
-                let root =
-                    self.preserve_discarded_receiver_identity_chain(&receiver.0, &receiver.1)?;
-                (root, true)
-            }
-            _ => return None,
-        };
-        if is_identity {
-            self.method_call_preserves_receiver_identity.insert(key);
-        }
-        (is_identity || nested_identity).then_some(root)
-    }
-
     /// `stmt_span` is the whole statement's span; it reaches past the
     /// expression's own span when a `;` ends the statement.
     fn synthesize_discarded_expression(
@@ -359,14 +283,6 @@ impl Checker {
         span: &Span,
         stmt_span: &Span,
     ) -> Ty {
-        let root = Self::method_chain_root_binding(expr);
-        // Probing the move state is bookkeeping, not a use: `lookup` would
-        // count a read the source never wrote and hide a genuinely unused
-        // binding behind its own discarded method call.
-        let root_was_moved = root
-            .as_ref()
-            .and_then(|name| self.env.lookup_ref(*name))
-            .is_some_and(|binding| binding.is_moved);
         self.task_lifetimes
             .discarded_values
             .insert(SpanKey::in_module(span, self.current_module_idx));
@@ -392,11 +308,6 @@ impl Checker {
         }
         if stmt_span.end <= span.end {
             self.refuse_discarded_block_value(expr, &ty, span);
-        }
-        if !root_was_moved {
-            if let Some(root) = self.preserve_discarded_receiver_identity_chain(expr, span) {
-                self.env.unmark_moved(root);
-            }
         }
         self.record_discard_cleanup_effect(expr, &ty);
         ty

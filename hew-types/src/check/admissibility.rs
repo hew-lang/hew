@@ -2872,7 +2872,6 @@ mod tests {
                 associated: false,
                 receiver_update: crate::ReceiverUpdate::Replace,
                 consumes_receiver: false,
-                returns_receiver_identity: false,
                 is_builtin_variant: false,
             },
         )]);

@@ -349,13 +349,16 @@ impl Checker {
         &mut self,
         module_name: &str,
         source_paths: &[std::path::PathBuf],
-    ) {
+    ) -> bool {
         if source_paths
             .iter()
             .any(|source| self.module_registry.is_std_source(source, module_name))
         {
             self.canonical_std_module_sources
                 .insert(module_name.to_string());
+            true
+        } else {
+            false
         }
     }
 
@@ -667,6 +670,8 @@ impl Checker {
             .get(module_full_path)
             .and_then(|info| info.source_path.as_deref())
             .is_some_and(|source| self.module_registry.is_std_source(source, module_full_path));
+        let saved_is_canonical_std =
+            std::mem::replace(&mut self.current_module_is_canonical_std, canonical_std);
         if self.defs.module_has_source_declarations(identity_module) {
             let mut files: Vec<crate::ModuleId> = item_sources
                 .iter()
@@ -1294,6 +1299,7 @@ impl Checker {
         self.registration_origin_module = saved_registration_origin;
         self.current_item_source = importer_source;
         self.current_module_idx = importer_file;
+        self.current_module_is_canonical_std = saved_is_canonical_std;
         // Declaration annotations belong to their source file. Bare bindings
         // belong to the importing file and are published after its frame is
         // restored, including when this visit first registered the source.

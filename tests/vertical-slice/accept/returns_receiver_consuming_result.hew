@@ -11,12 +11,10 @@ type Child {
 }
 
 trait ValueMethods {
-    #[returns_receiver]
     fn push(consume self, consume child: Child) -> Self;
 }
 
 impl ValueMethods for Value {
-    #[returns_receiver]
     fn push(consume self, consume child: Child) -> Value {
         println(child.release());
         self

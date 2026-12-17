@@ -978,10 +978,6 @@ fn opaque_lifecycle_rejects_a_second_release_hidden_in_control_flow() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the test keeps static-discard, static-capture, and dynamic dispatch evidence together"
-)]
 fn receiver_ownership_metadata_controls_static_and_dynamic_dispatch_intent() {
     let (_, tco, lowered) = parse_typecheck_and_lower(
         r"#[resource]
@@ -994,12 +990,10 @@ impl Builder {
 }
 
 trait Fluent {
-    #[returns_receiver]
     fn touch(consume self) -> Self;
 }
 
 impl Fluent for Builder {
-    #[returns_receiver]
     fn touch(consume self) -> Builder {
         self
     }
@@ -1013,11 +1007,6 @@ impl Finish for Builder {
     fn finish(consume self) -> i64 {
         self.value
     }
-}
-
-fn touch_twice<T: Fluent>(consume value: T) {
-    value.touch();
-    value.touch();
 }
 
 fn transfer<T: Fluent>(consume value: T) -> T {
@@ -1035,11 +1024,10 @@ fn finish_dyn(consume value: dyn Finish) -> i64 {
             MethodCallRewrite::StaticTraitDispatch {
                 consumes_receiver: true,
                 requires_mutable_receiver: false,
-                returns_receiver_identity: true,
                 ..
             }
         )),
-        "static dispatch must carry both receiver-ownership axes"
+        "static dispatch must carry receiver-ownership metadata"
     );
     assert!(
         tco.dyn_trait_method_calls
@@ -1047,27 +1035,6 @@ fn finish_dyn(consume value: dyn Finish) -> i64 {
             .any(|call| call.signature.consumes_receiver),
         "dynamic dispatch must carry consuming-receiver metadata in its FnSig"
     );
-
-    let touch_twice = function_named(&lowered, "touch_twice");
-    for statement in &touch_twice.body.statements {
-        let HirStmtKind::Expr(call) = &statement.kind else {
-            panic!(
-                "expected identity call statement, got {:#?}",
-                statement.kind
-            );
-        };
-        let HirExprKind::CallTraitMethodStatic { receiver, .. } = &call.kind else {
-            panic!("expected static trait dispatch, got {:#?}", call.kind);
-        };
-        assert_eq!(
-            receiver
-                .receiver()
-                .expect("a method call has a receiver")
-                .intent,
-            IntentKind::Read,
-            "a discarded exact receiver result preserves the original owner"
-        );
-    }
 
     let transfer = function_named(&lowered, "transfer");
     let transfer_call = transfer
@@ -3382,4 +3349,59 @@ fn into_result_returns_err_when_any_fatal_diagnostic_is_present() {
         2,
         "into_result must preserve all diagnostics on Err"
     );
+}
+
+#[test]
+fn missing_checker_expr_types_fail_closed_with_boundary_violation() {
+    let cases = [
+        (
+            "if_let",
+            "fn main() { let opt: Option<i64> = .Some(1); let _ = if let .Some(v) = opt { v } else { 0 }; }",
+        ),
+        (
+            "rc_intrinsic",
+            "fn main() { let shared = Rc.new(42); let _ = shared.get(); }",
+        ),
+        (
+            "method_rewrite",
+            "fn main() { let s = \"hello\"; let _ = s.to_upper(); }",
+        ),
+        (
+            "static_trait_dispatch",
+            "trait Measure { fn measure(self) -> i64; } fn run<T: Measure>(v: T) -> i64 { v.measure() }",
+        ),
+        (
+            "binder_static_call",
+            "trait Make { fn make() -> Self; } fn build<T: Make>() -> T { T.make() }",
+        ),
+    ];
+
+    for (label, source) in cases {
+        let parsed = hew_parser::parse(source);
+        assert!(parsed.errors.is_empty(), "{label}: {:?}", parsed.errors);
+        let mut tco = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
+        assert!(tco.errors.is_empty(), "{label}: {:?}", tco.errors);
+
+        // Positive control: full checker output lowers cleanly.
+        let clean = lower_program(&parsed.program, &tco, &ResolutionCtx, TargetArch::host());
+        assert!(
+            clean.diagnostics.is_empty(),
+            "{label} positive control failed: {:#?}",
+            clean.diagnostics
+        );
+
+        // Negative control: clearing checker expr type maps must fail closed
+        // with CheckerBoundaryViolation instead of fabricating ResolvedTy::Unit.
+        tco.expr_types.clear();
+        tco.resolved_expr_types.clear();
+        let degraded = lower_program(&parsed.program, &tco, &ResolutionCtx, TargetArch::host());
+        assert!(
+            degraded
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.kind, HirDiagnosticKind::CheckerBoundaryViolation { .. })),
+            "{label}: missing checker expression type must emit CheckerBoundaryViolation, got: {:#?}",
+            degraded.diagnostics
+        );
+    }
 }

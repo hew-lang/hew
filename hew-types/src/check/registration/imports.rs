@@ -1058,7 +1058,7 @@ impl Checker {
                 // loader without a separately traversed graph node. Preserve
                 // the same source-derived authority before publishing its
                 // function metadata into the importer.
-                self.record_canonical_std_module_source(
+                let is_canonical_std = self.record_canonical_std_module_source(
                     &full_dot_path,
                     &decl.resolved_source_paths,
                 );
@@ -1103,6 +1103,10 @@ impl Checker {
                 } else {
                     // The full dot-path (e.g. "subpkg.helper") is the declaring-module
                     // identity used in access-check side tables.
+                    let saved_is_canonical_std = std::mem::replace(
+                        &mut self.current_module_is_canonical_std,
+                        is_canonical_std,
+                    );
                     self.register_user_module(
                         short.as_str(),
                         &full_dot_path,
@@ -1110,6 +1114,7 @@ impl Checker {
                         &decl.resolved_item_source_paths,
                         &decl.spec,
                     );
+                    self.current_module_is_canonical_std = saved_is_canonical_std;
                 }
             }
         } else if let Some(error) =

@@ -6629,10 +6629,9 @@ fn drain(consume var c: Conn) -> i32 {
     }
 
     #[test]
-    fn preserves_trait_receiver_identity_and_consuming_self() {
+    fn preserves_trait_consuming_self_and_consume_param() {
         let src = "\
 trait Fluent {
-    #[returns_receiver]
     fn with(consume self, consume child: Child) -> Self;
 }
 ";

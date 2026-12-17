@@ -134,6 +134,6 @@ fn test_stdlib_errors_coerce_to_dyn_error() {
     assert(format_dyn(fail_timeline()).len() > 0);
     assert(format_dyn(fail_work()).len() > 0);
     assert(format_dyn(fail_metrics()).contains("9bad"));
-    assert(format_dyn(fail_net()) == "TimedOut(110)");
+    assert(format_dyn(fail_net()).starts_with("TimedOut(110): "));
     assert(format_dyn(fail_observe()).len() > 0);
 }

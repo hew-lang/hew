@@ -178,23 +178,31 @@ pub fn net_error_from_parts(kind: i64, errno: i64, detail: string) -> NetError {
     }
 }
 
+/// Format an errno-carrying `NetError` variant with the host OS description
+/// when `code` is a positive C `int`.
+fn format_net_error(label: string, code: i64) -> string {
+    if code > 0 && code <= 2147483647 {
+        let detail = unsafe {
+            hew_errno_message(code as i32)
+        };
+        if !detail.is_empty() {
+            return f"{label}({code}): {detail}";
+        }
+    }
+    f"{label}({code})"
+}
+
 /// Print a `NetError`'s variant name and raw OS errno or diagnostic detail.
-// NOTE(integrator): Once `@runtime-ir`'s `hew_errno_message(errno: i32) -> string`
-// lands in `hew-runtime/src/stream_error.rs`, hook it into the errno-carrying
-// variants below (`ConnectionRefused`, `AddressInUse`, `AddressNotAvailable`,
-// `TimedOut`, `Cancelled`, `Other`) so non-zero errnos display the OS error
-// description alongside the code (e.g. `NetError.Io(errno)` / errno variants,
-// matching `fs.IoError` and `ProcessError.System`).
 impl Display for NetError {
     fn fmt(self) -> string {
         match self {
-            NetError.ConnectionRefused(code) => f"ConnectionRefused({code})",
-            NetError.AddressInUse(code) => f"AddressInUse({code})",
-            NetError.AddressNotAvailable(code) => f"AddressNotAvailable({code})",
-            NetError.TimedOut(code) => f"TimedOut({code})",
-            NetError.Cancelled(code) => f"Cancelled({code})",
+            NetError.ConnectionRefused(code) => format_net_error("ConnectionRefused", code),
+            NetError.AddressInUse(code) => format_net_error("AddressInUse", code),
+            NetError.AddressNotAvailable(code) => format_net_error("AddressNotAvailable", code),
+            NetError.TimedOut(code) => format_net_error("TimedOut", code),
+            NetError.Cancelled(code) => format_net_error("Cancelled", code),
             NetError.InvalidArgument(detail) => f"InvalidArgument({detail})",
-            NetError.Other(code) => f"Other({code})",
+            NetError.Other(code) => format_net_error("Other", code),
             NetError.Protocol(detail) => f"Protocol({detail})",
             NetError.Closed(detail) => f"Closed({detail})",
             NetError.Message(detail) => f"Message({detail})",
@@ -772,6 +780,7 @@ extern "C" {
     fn hew_stream_last_errno() -> i32; // INTERNAL-ABI: OS errno from thread-local; 0 when none recorded
     fn hew_stream_last_error_kind() -> i32; // INTERNAL-ABI: canonical error-kind tag; read before the errno
     fn hew_errno_kind(errno: i32) -> i32; // INTERNAL-ABI: canonical tag for a raw errno in the running target's errno space
+    fn hew_errno_message(errno: i32) -> string; // INTERNAL-ABI: host OS error description for a raw errno; empty when <= 0
     fn hew_stream_last_write_committed() -> i64;
     // TCP-to-Stream/Sink bridge.  Consumes the connection handle on every
     // return path; returns a StreamPair whose halves are extracted with the

@@ -1160,6 +1160,11 @@ fn a_receiver_field_moved_out_is_refused_at_the_step_that_can_fail() {
             "let conn = self.conn; self.pool.clear(); self.conn = conn; 0",
             "self.pool.clear()",
         ),
+        // A shared vector of plain elements can exceed the heap budget on detach.
+        (
+            "let conn = self.conn; self.items.clear(); self.conn = conn; 0",
+            "self.items.clear()",
+        ),
         // The step is the operation that can fail, not its statement.
         (
             "let c = self.conn; let n = c.fd + work(); self.conn = c; n",
@@ -1183,7 +1188,7 @@ fn a_receiver_kept_whole_where_steps_can_fail_lowers() {
         // A runtime operation fails only where its contract says so.
         "let conn = self.conn; self.count = self.items.len(); self.conn = conn; 0",
         "let label = f\"{divisor}\"; let conn = self.conn; self.count = label.len(); self.conn = conn; 0",
-        "let conn = self.conn; self.items.clear(); self.conn = conn; 0",
+        "let conn = self.conn; self.conn = conn; self.items.clear(); 0",
     ] {
         lower(&touch(body));
     }

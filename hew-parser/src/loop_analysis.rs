@@ -9,8 +9,6 @@ use crate::ast::{condition_exprs, Block, Expr, Ident, Stmt};
 /// statement that would exit THAT loop — i.e., a break that targets the
 /// loop identified by `self_label`.
 ///
-/// This is the public entry point; it calls the internal depth-aware helpers.
-///
 /// # Semantics
 /// * An unlabeled `break` at depth 0 (direct body of the loop) exits this loop.
 /// * A labeled `break @L` at any depth exits the loop whose label is `L`.
@@ -20,11 +18,9 @@ use crate::ast::{condition_exprs, Block, Expr, Ident, Stmt};
 ///   scope boundaries; `break` inside them cannot escape to an outer loop.
 ///
 /// # Completeness guarantee
-/// The walker is exhaustive over every [`Stmt`] and [`Expr`] variant.  Unknown
-/// or unhandled expression forms default to **conservative** (`true`), so this
-/// function only returns `false` when it can **prove** no reachable break
-/// escapes to the outer loop.  The inverse (`_ => false`) is the unsound
-/// direction: it would cause an infinite loop to be mis-typed as `Never`.
+/// Unhandled forms answer `true`, so this returns `false` only when it can
+/// prove no break escapes; the opposite default would mis-type an infinite
+/// loop as `Never`.
 #[must_use]
 pub fn loop_body_has_break(body: &Block, self_label: Option<Ident>) -> bool {
     ast_block_has_break(body, BreakQuery::TargetsLoop(self_label), 0)
@@ -117,7 +113,7 @@ fn ast_stmt_has_break(stmt: &Stmt, query: BreakQuery, depth: usize) -> bool {
             // loop: Hew reports "break used outside of a loop" for a bare break
             // in a header with no outer loop, and binds it to the OUTER loop when
             // one exists. So a break in a block-expr header targets the enclosing
-            // loop — analyse the header at the CURRENT depth; only the body gets
+            // loop — analyze the header at the CURRENT depth; only the body gets
             // `depth + 1`.
             ast_expr_has_break(&iterable.0, query, depth)
                 || ast_block_has_break(body, query, depth + 1)
@@ -215,7 +211,7 @@ fn ast_stmt_has_break(stmt: &Stmt, query: BreakQuery, depth: usize) -> bool {
             value: Some(val), ..
         } => ast_expr_has_break(&val.0, query, depth),
         // `continue` never exits a loop, so it is invisible to the
-        // break-targeting query; it DOES leave the analysed region, jumping to
+        // break-targeting query; it DOES leave the analyzed region, jumping to
         // an enclosing loop's next iteration.
         Stmt::Continue { label } => match query {
             BreakQuery::TargetsLoop(_) => false,

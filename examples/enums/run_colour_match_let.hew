@@ -1,7 +1,7 @@
 // Exercises match-as-expression in a `let` binding.
 //
 // Verifies that the match expression's result type flows correctly
-// through `let` and that the result local is initialised on every arm
+// through `let` and that the result local is initialized on every arm
 // path. The `pick` helper isolates the match site inside a function so
 // the value-producing path is observable through the return convention.
 enum Colour {

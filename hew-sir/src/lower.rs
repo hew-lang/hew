@@ -296,7 +296,7 @@ pub fn lower_module_with_demand(
     facts: &TypeCheckOutput,
     demand: SirLoweringDemand,
 ) -> LoweredModule {
-    // The HIR monomorphisation registry remains deliberately unused here.
+    // The HIR monomorphization registry remains deliberately unused here.
     // SIR discovers concrete direct-user instances from each resolved call's
     // `SiteId -> call_site_type_args` fact, applies the enclosing semantic
     // substitution, and creates its own closed instance worklist.
@@ -962,11 +962,6 @@ struct InstanceService<'a> {
     hit_limit: bool,
 }
 
-/// The declared type parameter a receiver-pattern position names, if any.
-///
-/// Both encodings of a bare parameter reference are accepted: the structural
-/// `TypeParam` and the argument-less `Named` spelling some producers still
-/// emit.
 /// Targets whose lowering reads its arguments by position; the checker binds
 /// no names for them.
 fn positional_call_target(target: &CallTarget) -> bool {
@@ -1934,17 +1929,13 @@ fn require_initial_scalar_read(intent: IntentKind) -> Result<(), SirLoweringErro
     }
 }
 
-/// Lower a value flowing into a binding or function return in the initial
-/// no-drop scalar/tuple domain.
+/// Lower a value flowing into a binding or function return.
 ///
-/// HIR intentionally marks these positions `Consume`: their result transfers
-/// to a new binding or the caller. For bitcopy scalars, that semantic transfer
-/// has no exclusive ownership obligation, so SIR keeps the same virtual value
-/// and represents the receiving flow as `Read`. The same applies recursively
-/// to tuples made solely from such scalar values. This is a narrow value-class
-/// rule, not a general weakening of `Move`: actual operand positions remain
-/// read-only in this slice, and every ownership-bearing transfer fails closed
-/// until ownership/layout MIR can realize it.
+/// HIR marks these positions `Consume`. For bitcopy scalars, and tuples made
+/// only of them, the transfer carries no ownership obligation, so SIR keeps
+/// the same value and treats the flow as `Read`. This is a narrow value-class
+/// rule, not a general weakening of `Move`: an ownership-bearing transfer
+/// still fails closed.
 fn require_initial_value_transfer(
     intent: IntentKind,
     ty: &hew_types::ResolvedTy,

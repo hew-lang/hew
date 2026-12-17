@@ -1,4 +1,4 @@
-// Re-initialisation is the escape hatch for a consumed actor state field: the
+// Re-initialization is the escape hatch for a consumed actor state field: the
 // handler plugs the hole it made, so the next message finds an owned socket.
 // An assignment target is written, not read, which is what lets the moved-out
 // place be named on the left-hand side.

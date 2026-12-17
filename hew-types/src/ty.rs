@@ -207,7 +207,7 @@ pub enum TypeHead {
     /// A declared nominal: record, enum, machine, supervisor, opaque or extern
     /// type, identity alias.
     Nominal(NominalHead),
-    /// The handle type of a declared actor (D489).
+    /// The handle type of a declared actor.
     Actor(NominalHead),
     /// A compiler-owned type: `Vec`, `Option`, `HashMap`, `Rc`, `Stream`, ...
     Builtin(BuiltinType),
@@ -360,7 +360,7 @@ impl TypeHead {
 
     /// The name a string-keyed registry filed this head's declaration under.
     ///
-    /// TRANSITION(A1 commit 3): WHY legacy registries still index by rendered
+    /// TRANSITION: WHY some registries still index by rendered
     /// name. WHEN registries are keyed by head identity. WHAT delete
     /// `registry_key`.
     #[must_use]
@@ -676,7 +676,7 @@ pub enum Ty {
     AssocType {
         /// Carrier of the type parameter (`Ty::Named { name: "I", args: [] }`
         /// at registration time; may become a concrete `Ty` after
-        /// monomorphisation substitutes the type-arg).
+        /// monomorphization substitutes the type-arg).
         base: Box<Ty>,
         /// Trait declaration that declares the associated type.
         trait_id: crate::DefId,
@@ -1299,7 +1299,7 @@ impl Ty {
     /// prelude stdlib type, a builtin handle) against its qualified spelling.
     /// It CANNOT, on its own, tell a same-def alias from a cross-owner
     /// collision — a root-local `Widget` and an imported `widgeti8.Widget` share
-    /// a final segment yet are DISTINCT nominal types (issue #2651). That
+    /// a final segment yet are DISTINCT nominal types. That
     /// discrimination requires the checker's resolution tables and is enforced
     /// by `nominal_owner_conflict` at every checker unification boundary BEFORE
     /// this permissive rule is reached; see `canonical_nominal_name`.
@@ -1410,7 +1410,7 @@ impl Ty {
 
     /// Construct the handle type of actor `name` with its own type arguments.
     ///
-    /// An actor is the type of its handle (D489): `spawn Orders { ... }` has type
+    /// An actor is the type of its handle: `spawn Orders { ... }` has type
     /// `Orders`, and `Orders` written in a field, parameter, return or element
     /// position is this type. The actor's declaration name and type arguments
     /// ride the `Named` carrier, so every consumer that reads a nominal's name
@@ -1531,7 +1531,7 @@ impl Ty {
     /// Construct `LinkError` — error type for `link(handle)` calls.
     ///
     /// The concrete enum (`AlreadyLinked`, `TargetDead`) is declared in
-    /// `std/builtins.hew` and wired in codegen slice B3. At the checker
+    /// `std/builtins.hew`. At the checker
     /// layer this is a named-type marker, consistent with `SendError`.
     ///
     /// # Panics

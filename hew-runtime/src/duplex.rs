@@ -1,7 +1,7 @@
 //! Hew runtime: dual-queue `HewDuplex` substrate.
 //!
-//! Substrate for the M2 unified-concurrency surface. A `HewDuplex<S, R>` is
-//! a refcounted handle holding two independently bounded queues:
+//! A `HewDuplex<S, R>` is a refcounted handle holding two independently
+//! bounded queues:
 //!
 //! - the **S-direction** queue, which this handle writes into;
 //! - the **R-direction** queue, which this handle reads from.
@@ -12,7 +12,7 @@
 //!   `a.s_queue == b.r_queue` and `a.r_queue == b.s_queue`. The MIR
 //!   surface `duplex_pair::<S, R>(N)` lowers to this. This is the
 //!   user-facing construction shape (a Duplex is a connection between
-//!   two endpoints; cf. §8.3).
+//!   two endpoints).
 //! - [`HewDuplex::new_loopback`] — internal-only constructor where a
 //!   single handle's S- and R-queues alias each other. Used by the
 //!   lambda-actor mailbox composition and by tests. Not exposed on
@@ -21,7 +21,7 @@
 //! Half-handle extraction ([`HewDuplex::send_half`], [`HewDuplex::recv_half`])
 //! splits the unified Duplex handle into direction-only aliases (`SendHalf`
 //! holds only the S-write capability; `RecvHalf` holds only the R-read
-//! capability) per the slice-3 MIR `SendHalf` / `RecvHalf` `Place` variants.
+//! capability), matching the MIR `SendHalf` / `RecvHalf` `Place` variants.
 //!
 //! ## Close protocol
 //!
@@ -45,7 +45,7 @@
 //! decrements only the S-queue's `senders`; dropping a `HewRecvHalf`
 //! decrements only the R-queue's `receivers`.
 //!
-//! ## §5.7 race discipline
+//! ## Race discipline
 //!
 //! No `thread::sleep`. Blocking `send` / `recv` use `Condvar::wait`
 //! (`not_full` / `not_empty`) and signal on every state change.
@@ -91,8 +91,7 @@ pub enum SendError {
     /// completed: no consumer can observe the message.
     Closed = 1,
     /// A `try_send` saw the queue full (capacity exhausted) and the
-    /// caller asked for non-blocking semantics. Surfaced for the
-    /// `drop_new` backpressure mode (TBD post-M2).
+    /// caller asked for non-blocking semantics.
     Full = 2,
     /// The lambda-actor's external strong refcount reached zero before
     /// this send (the body-side weak-ref upgrade failed). Specific to
@@ -100,8 +99,7 @@ pub enum SendError {
     ActorStopped = 3,
     /// A close or release function was called on a handle that has
     /// already been closed. The inner resources were already released
-    /// on the first close; this call is a no-op. Per design principle
-    /// D4 ("Hew is designed for failure") this is a typed error rather
+    /// on the first close; this call is a no-op and a typed error rather
     /// than undefined behaviour.
     ///
     /// Exported as `4` across the C-ABI surface.
@@ -138,16 +136,9 @@ pub enum RecvError {
     /// Currently used by the queue's direct fault-injection tests; cluster
     /// membership uses its owned route, ask and monitor failure paths.
     ///
-    /// WHY unit variant: `#[repr(i32)]` + stable ABI discriminants
-    /// mean a payload (peer-id) would require a separate out-parameter
-    /// or a repr change. The Q48/A25 spec says "marker + peer-id minimal
-    /// for v0.5 (a)-tier"; peer-id expansion belongs to M3 with node
-    /// peering (partition tier (b)).
-    /// WHEN obsolete: when the multi-node peer layer lands (M3+) and
-    /// adds a payload-carrying `PartitionDetectedWithPeer { peer_id }`
-    /// variant on a richer type.
-    /// WHAT the real solution looks like: a non-repr(i32) rich error type
-    /// with an optional `PeerId` field, returned via an out-parameter.
+    /// A unit variant because `#[repr(i32)]` with stable ABI discriminants
+    /// cannot carry a peer id; that needs a richer error type returned via
+    /// an out-parameter.
     PartitionDetected = 3,
 }
 
@@ -158,7 +149,7 @@ pub enum RecvError {
 /// aliases the surface produces.
 #[derive(Debug)]
 pub struct Queue {
-    /// Backing buffer + capacity. The `Mutex` is the linearisation
+    /// Backing buffer + capacity. The `Mutex` is the linearization
     /// point for every state transition.
     state: Mutex<QueueState>,
     /// Signalled when the queue transitions empty → non-empty, or
@@ -176,7 +167,7 @@ pub struct Queue {
     /// when this reaches zero.
     receivers: AtomicUsize,
     /// Snapshot flag used by `try_*` paths to short-circuit without
-    /// acquiring the mutex. Lazily synchronised with the refcounts;
+    /// acquiring the mutex. Lazily synchronized with the refcounts;
     /// authoritative state is recomputed under the mutex.
     closed_for_send: AtomicBool,
     closed_for_recv: AtomicBool,
@@ -386,7 +377,7 @@ impl HewDuplex {
     /// This is an internal Rust constructor used by tests and by
     /// the lambda-actor mailbox composition; the user-facing surface
     /// is `new_pair`, which models the Duplex as a connection between
-    /// two endpoints (cf. the §8.3 Duplex-as-TCP-connection design).
+    /// two endpoints.
     pub fn new_loopback(capacity: usize) -> Self {
         let queue = Queue::new(capacity);
         queue.acquire_sender();
@@ -669,7 +660,6 @@ mod tests {
     #[test]
     fn blocking_send_unblocks_on_drain() {
         let (a, b) = HewDuplex::new_pair(1, 1);
-        // Fill capacity.
         assert_eq!(a.send(b"first".to_vec()), SendError::Ok);
         let a_addr = Box::into_raw(Box::new(a)) as usize;
         let h = thread::spawn(move || {
@@ -702,16 +692,10 @@ mod tests {
 
     #[test]
     fn into_send_half_frees_inner_queues_when_half_drops() {
-        // Regression for the Arc<Queue> leak in the prior `clone +
-        // mem::forget` implementation of into_send_half / into_recv_half:
-        // each split stranded both inner Arcs (the queue allocations
-        // were never freed even after every handle dropped).
-        //
-        // Hold `Weak<Queue>` snapshots; assert the in-use queue stays
-        // alive while a half-handle still holds it, and that every
-        // queue is freed once every handle is dropped — the canonical
-        // Arc-leak diagnostic. The leak in the prior implementation
-        // would have kept *every* Arc alive forever.
+        // Splitting must not strand the inner Arcs: hold `Weak<Queue>`
+        // snapshots and assert the in-use queue stays alive while a
+        // half-handle holds it, and every queue is freed once every handle
+        // is dropped.
         let (a, b) = HewDuplex::new_pair(2, 2);
         let (q_ab, q_ba) = a.queue_arcs_for_test();
         let weak_ab = Arc::downgrade(&q_ab);
@@ -884,7 +868,7 @@ mod tests {
     //
     // Stress the queue's locking discipline using a `Barrier` to launch
     // every thread simultaneously. No `thread::sleep`. Use `join` for
-    // termination; close-during-blocking-recv synchronises through the
+    // termination; close-during-blocking-recv synchronizes through the
     // queue itself (the recv thread blocks; the producer thread drops
     // the send-side, which wakes the recv via the not_empty Condvar
     // signal in `release_sender`).
@@ -973,8 +957,6 @@ mod tests {
 
     // ── Double-close guard tests ───────────────────────────────────────────
     //
-    // D4 requirement: every close / release function must return a typed
-    // error on second call rather than invoking undefined behaviour.
-    // Each test calls the C-ABI entry twice and asserts the second call
-    // returns `SendError::DoubleClose` (= 4).
+    // Every close / release function must return `SendError::DoubleClose`
+    // on a second call rather than invoking undefined behaviour.
 }

@@ -33,13 +33,13 @@
 //!
 //! Every `_alloc` must be paired with exactly one `_free`. The closure-
 //! env (or generator-state) constructor calls `_alloc` once per
-//! populated lock slot at env materialisation; the env destructor
+//! populated lock slot at env materialization; the env destructor
 //! calls `_free` once per slot at scope exit. RAII drop fires
 //! `_unlock` on cancel mid-bracket via the standard `DropKind::Resource`
 //! LIFO chain (auto-lock release runs in the same drop stream as
 //! resource close, ordered AFTER the close per the release-before-free invariant).
 //!
-//! ## WASM parity (Tenet 5 / Copilot §4)
+//! ## WASM parity
 //!
 //! Both the native and WASM scheduler land here. On native, the
 //! backing primitive is `std::sync::Mutex<()>` (the standard library
@@ -50,8 +50,7 @@
 //! within a single browser-VM worker is by definition a re-entry
 //! deadlock and we want it to surface immediately rather than silently
 //! pass. The `lock()` call on an already-poisoned mutex returns a
-//! `PoisonError` which we treat as a fail-closed trap (matching
-//! `.github/copilot-instructions.md` §2 fail-closed codegen).
+//! `PoisonError` which we treat as a fail-closed trap.
 
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -126,7 +125,7 @@ pub extern "C" fn hew_auto_mutex_alloc() -> *mut HewAutoMutex {
 ///
 /// # Panics
 ///
-/// Panics on a null `mtx` pointer (boundary-fail-closed: the compiler
+/// Panics on a null `mtx` pointer (the compiler
 /// must not emit a `lock` call against an unallocated slot) or on a
 /// poisoned mutex (a prior holder panicked while holding the lock —
 /// the lane has already failed; surfacing the poison preserves the

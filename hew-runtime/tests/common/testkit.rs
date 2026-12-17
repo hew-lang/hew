@@ -36,14 +36,7 @@
 //! - Direct `(*actor).actor_state` reads. Tests that need the field use
 //!   [`TestActor::state`] when possible; ad-hoc polling loops are out of scope.
 //!
-//! ## Architecture anchors
-//!
-//! Per the runtime's architecture doc:
-//! - §5.7 (no racing polling): wrappers use blocking `_free` semantics, not
-//!   spin-poll on state.
-//! - §5.8 (six-axis SAFETY comments): every `unsafe { … }` in this file uses
-//!   the validity / aliasing / lifetimes / threads / unwind / soundness
-//!   template at the call site.
+//! Wrappers use blocking `_free` semantics rather than spin-polling state.
 //!
 //! ## Drop ordering
 //!
@@ -98,8 +91,8 @@ pub use hew_runtime::mailbox::{HewMailbox, HewMsgNode, OverflowPolicy};
 pub use hew_runtime::stream::HewStream;
 pub use hew_runtime::supervisor::HewSupervisor;
 
-/// `extern "C-unwind"` dispatch callback signature. Re-exported for callers.
-/// Mirrors `HewDispatchFn` (D-A.2): returns the dispatch suspend outcome as a
+/// `extern "C-unwind"` dispatch callback signature. Mirrors `HewDispatchFn`:
+/// returns the dispatch suspend outcome as a
 /// nullable continuation handle (`null` = run-to-completion).
 pub type DispatchFn = unsafe extern "C-unwind" fn(
     *mut HewExecutionContext,
@@ -107,7 +100,7 @@ pub type DispatchFn = unsafe extern "C-unwind" fn(
     i32,
     *mut c_void,
     usize,
-    // P5-RX sub-stage 1: borrow_mode receipt discriminant (HewDispatchFn).
+    // borrow_mode
     i32,
 ) -> *mut c_void;
 
@@ -123,7 +116,7 @@ pub type SysDispatchFn = unsafe extern "C-unwind" fn(
     usize,
 ) -> *mut c_void;
 
-/// Initialise the runtime scheduler exactly once across all tests in the
+/// Initialize the runtime scheduler exactly once across all tests in the
 /// process.
 ///
 /// The scheduler is global state in `hew-runtime`; calling

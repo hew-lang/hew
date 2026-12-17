@@ -1,5 +1,5 @@
 // A `Display` impl over a generic type renders through interpolation: the
-// f-string spine monomorphises the impl for each instantiation instead of
+// f-string spine monomorphizes the impl for each instantiation instead of
 // refusing the call for want of type arguments.
 enum Outcome<T, E> {
     Done(T);

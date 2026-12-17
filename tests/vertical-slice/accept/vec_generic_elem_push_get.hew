@@ -1,7 +1,7 @@
 // #1929 Stage 1: element-typed Vec method dispatch under a type parameter.
 //
 // `store_and_read` is generic over the element type `T`; `push`/`get` resolve
-// to a concrete `hew_vec_*` runtime symbol only once monomorphisation
+// to a concrete `hew_vec_*` runtime symbol only once monomorphization
 // substitutes the concrete element. This fixture round-trips one value per
 // scalar/string ABI plus `set`/`pop`, proving each per-ABI symbol is
 // re-resolved correctly and the exact pushed value is read back.

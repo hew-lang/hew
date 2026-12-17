@@ -299,7 +299,7 @@ fn glob_expand_unix(pattern: &CStr) -> GlobExpansion {
     use libc::{glob as libc_glob, glob_t, globfree, GLOB_ABORTED, GLOB_ERR, GLOB_NOMATCH};
 
     let mut g: glob_t;
-    // SAFETY: `glob_t` is a C struct; zeroing it is the correct initialisation
+    // SAFETY: `glob_t` is a C struct; zeroing it is the correct initialization
     // before passing it to `glob(3)`.
     g = unsafe { std::mem::zeroed() };
 
@@ -339,7 +339,7 @@ fn glob_expand_unix(pattern: &CStr) -> GlobExpansion {
         }
     }
 
-    // SAFETY: `g` was initialised and (successfully or not) filled by `glob`.
+    // SAFETY: `g` was initialized and (successfully or not) filled by `glob`.
     unsafe { globfree(&raw mut g) };
 
     let pattern_text = pattern.to_string_lossy();
@@ -722,8 +722,7 @@ mod tests {
         unsafe { hew_glob_free(res) };
     }
 
-    // #22: an aborted walk used to be indistinguishable from "no matches".
-    // A directory with no read permission is the portable POSIX reproducer:
+    // An aborted walk must be distinguishable from "no matches". A directory with no read permission is the portable POSIX reproducer:
     // GLOB_ERR makes glob(3) return GLOB_ABORTED with zero paths collected.
     #[cfg(target_family = "unix")]
     #[test]

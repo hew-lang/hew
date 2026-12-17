@@ -382,7 +382,7 @@ fn main() -> i64 {
 }
 "#;
 
-/// P1 shape: an enum that is heap-owning through its `string` arm but whose
+/// An enum that is heap-owning through its `string` arm but whose
 /// other payload is a pair of IO handles with SCALAR type arguments. The MIR
 /// heap authority answers "owns no heap" for `Stream<i64>` / `Sink<i64>`, so
 /// the old `!ty_owns_heap_mir` cap re-admitted this composite to `EnumInPlace`
@@ -672,7 +672,7 @@ fn hew_bodied_payload_consumer_is_unaffected() {
     );
 }
 
-/// The P1 cap: an enum whose non-string payload is a pair of IO handles with
+/// An enum whose non-string payload is a pair of IO handles with
 /// SCALAR type arguments must still compile and run. `Stream<i64>` / `Sink<i64>`
 /// read as "owns no heap" to the MIR heap authority, so the old cap admitted
 /// them to `EnumInPlace` and re-opened the clone-synthesis refusal.
@@ -993,11 +993,11 @@ fn a_hew_wrapper_around_an_extern_releases_once_per_frame() {
     );
 }
 
-/// The Vec-ingress P0 this revision closes, counted exactly.
+/// Vec ingress of an extern-wrapper result, counted exactly.
 ///
 /// `expr_is_materialized_owner` read the coarse freshness map with no
 /// opaque-extern veto at all, so a Hew wrapper over an extern was admitted as a
-/// materialised owner and `v.push(wrapHolder())` was routed to the MOVE-in
+/// materialized owner and `v.push(wrapHolder())` was routed to the MOVE-in
 /// `hew_vec_push_owned_move`. The element's heap — here a real header-aware
 /// `string` handle the host minted and still holds — was byte-transferred into
 /// the buffer with no retain, and the Vec's teardown then released it. That is
@@ -1201,7 +1201,7 @@ fn a_vec_push_of_a_wrapped_extern_record_releases_once_per_frame() {
     );
 }
 
-/// The borrowing-callee-argument P0 this revision closes, counted exactly.
+/// A borrowing callee argument from an extern wrapper, counted exactly.
 ///
 /// The caller-side temp-arg mint vetoed a DIRECT extern by name and then fell
 /// through to the coarse freshness map's `unwrap_or(true)`. A Hew wrapper is

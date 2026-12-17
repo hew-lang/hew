@@ -93,8 +93,7 @@ pub enum ReadStatus {
     /// convention: an empty triple).
     Eof = 2,
     /// A hard read error / HUP occurred. The resume edge binds an empty `bytes`
-    /// (the error variant is the empty-buffer signal the blocking path also
-    /// uses; NEW-6 layers a typed-error surface on top of this).
+    /// (the same empty-buffer signal the blocking path uses).
     Error = 3,
     /// The suspended read was explicitly cancelled before readiness completed.
     Cancelled = 4,
@@ -164,9 +163,9 @@ pub struct HewReadSlot {
 // SAFETY: `HewReadSlot` is designed for cross-thread use. `status` is the
 // release/acquire barrier between the reactor writer and the resume-edge reader;
 // `value` is only read after the `status` acquire load observes a non-Pending
-// deposit. The refcount serialises the free.
+// deposit. The refcount serializes the free.
 unsafe impl Send for HewReadSlot {}
-// SAFETY: concurrent access is synchronised through the atomics + the refcount.
+// SAFETY: concurrent access is synchronized through the atomics + the refcount.
 unsafe impl Sync for HewReadSlot {}
 
 /// Allocate a new read slot. Returns a pointer with one creator ref.

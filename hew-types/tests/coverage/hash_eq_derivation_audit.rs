@@ -166,7 +166,7 @@ fn float_literal_is_hash_and_eq() {
 #[test]
 fn int_literal_is_hash_and_eq() {
     // IntLiteral is structurally an integer family; it implements Hash+Eq
-    // at the type level. Stage C admission requires both type-level
+    // at the type level. Admission requires both type-level
     // marker membership AND resolution to a concrete fixed-width int;
     // the latter is enforced separately by the post-inference contract.
     let reg = r();

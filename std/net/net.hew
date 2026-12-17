@@ -106,9 +106,9 @@ pub enum NetError {
 /// can inspect the platform value. errno=0 (no OS error) maps to `Other(0)`.
 ///
 /// The runtime classifies the integer against the errno space of the target the
-/// program runs on (`hew_errno_kind`): a native build recognises the POSIX codes
+/// program runs on (`hew_errno_kind`): a native build recognizes the POSIX codes
 /// of Linux, macOS and FreeBSD plus the Windows WinSock and Win32 codes, while a
-/// `wasm32-wasi` build recognises only the WASI preview1 codes
+/// `wasm32-wasi` build recognizes only the WASI preview1 codes
 /// (`ECONNREFUSED` = 14, `EADDRINUSE` = 3, ...). Codes that collide across
 /// platforms are never matched against a foreign space.
 ///

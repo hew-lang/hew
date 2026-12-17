@@ -186,7 +186,7 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 # process and round-trips an ask over loopback TCP. Every step is a readiness or
 # completion handshake through marker files, and each server holds its node
 # until the client reports its outcome, so the outcomes do not depend on
-# timing and the cases need no serialisation.
+# timing and the cases need no serialization.
 filter = "test(two_process_remote_ask_echo_double_returns_42) | test(remote_ask_two_process_echo_client_helper) | test(remote_ask_two_process_echo_server_helper) | test(two_process_remote_ask_timeout_returns_timeout) | test(remote_ask_two_process_timeout_client_helper) | test(remote_ask_two_process_timeout_server_helper) | test(two_process_remote_ask_dead_actor_reports_dead) | test(remote_ask_two_process_dead_client_helper) | test(remote_ask_two_process_dead_server_helper)"
 # Defense-in-depth: the test's internal wait_output fires at 40 s; 90 s nextest
 # kill (30 s × 3) bounds a wedged test that bypasses that guard.

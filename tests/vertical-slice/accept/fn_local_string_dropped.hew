@@ -10,9 +10,7 @@
 //! never-escaping local, so the loop runs in bounded memory.
 //!
 //! Observable contract: the helper runs many times in a hot loop, the
-//! program prints `done`, and exits 0. The structural proof that the drop
-//! is actually elaborated lives in the `nonescaping_cowvalue_string_gets_
-//! function_scope_drop` unit test (hew-mir/tests/elaborate.rs).
+//! program prints `done`, and exits 0.
 
 fn make_label(n: i64) -> i64 {
     let _label = ("item-" + "-tail");

@@ -274,7 +274,6 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         vec::hew_vec_set_owned_release,
         vec::hew_vec_set_owned_move_release,
         vec::hew_vec_clear_release,
-        vec::hew_vec_get_clone,
         vec::hew_vec_get_owned,
         vec::hew_vec_len,
         callable::hew_callable_env_alloc,

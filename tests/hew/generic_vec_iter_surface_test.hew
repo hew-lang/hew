@@ -25,7 +25,7 @@ fn test_generic_vec_iter_i64() {
 // owned-constructed Vec ("Vec owned operation requires an element layout
 // descriptor") -- `hew check` passed clean, and the panic only surfaced when
 // the generic was instantiated at an owned element type. The fix
-// re-resolves `clone` per-monomorphisation through the same
+// re-resolves `clone` per-monomorphization through the same
 // `is_owned_vec_element` authority `push`/`get`/etc. already use, routing an
 // owned element to `hew_vec_clone_owned` instead.
 type IterOwnedItem {

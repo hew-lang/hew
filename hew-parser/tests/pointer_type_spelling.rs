@@ -1,4 +1,4 @@
-//! Pointer type spelling: v0.5 requires canonical `*const T` / `*mut T`.
+//! Pointer type spelling: only canonical `*const T` / `*mut T` are accepted.
 //!
 //! Bare `*T` and legacy `*var T` must be rejected with explicit
 //! diagnostics so users cannot accidentally end up with the wrong

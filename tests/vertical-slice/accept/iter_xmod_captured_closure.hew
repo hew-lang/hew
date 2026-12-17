@@ -1,4 +1,4 @@
-// Cross-module chained generic-adapter monomorphisation with a closure that
+// Cross-module chained generic-adapter monomorphization with a closure that
 // captures a local.
 //
 // The closure passed to the cross-module `iter::map` captures the local `bump`

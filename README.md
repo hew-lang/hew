@@ -271,14 +271,14 @@ The compiler is a Rust pipeline: **frontend** → **HIR → SIR → MIR** →
 linked into the `hew` binary as a normal Cargo dependency.
 
 ```
-source.hew → Lexer → Parser → Type Checker → HIR → SIR → MIR → LLVM IR/object
-             (hew-lexer) (hew-parser) (hew-types) (hew-hir) (hew-sir) (hew-mir)
-                                                                       │
-                                                                       ▼
-                                               hew-codegen-rs (Rust/Inkwell)
-                                                                       │
-                                                                       ▼
-                                               hew links object + libhew.a → executable
+source.hew → Lexer → Parser → Macro expansion → Type Checker → HIR → SIR → MIR
+            (hew-lexer) (hew-parser) (hew-expand) (hew-types) (hew-hir/hew-sir/hew-mir)
+                                                                      │
+                                                                      ▼
+                                          hew-codegen-rs (Rust/Inkwell) → LLVM IR/object
+                                                                      │
+                                                                      ▼
+                                          hew links object + libhew.a → executable
 ```
 
 > **Detailed diagrams:** See [`docs/diagrams.md`](docs/diagrams.md) for Mermaid diagrams of the compilation pipeline, actor/supervisor state machines, runtime architecture, and wire format.
@@ -291,9 +291,11 @@ source.hew → Lexer → Parser → Type Checker → HIR → SIR → MIR → LLV
 - **hew-lexer/** — Tokenizer
 - **hew-parser/** — Recursive-descent + Pratt precedence parser
 - **hew-types/** — Bidirectional type checker with Hindley-Milner inference; warnings carry source-module attribution so diagnostics in multi-module programs identify which module triggered each warning
-- **hew-hir/** — Resolved high-level intermediate representation
-- **hew-sir/** — Value-oriented semantic SSA IR; fail-closed ownership and resource-effect verifier
-- **hew-mir/** — Verified physical middle-level intermediate representation
+- **hew-expand/** — Declarative macro expansion
+- **hew-hir/** — Resolved high-level IR of the typed program
+- **hew-sir/** — Value-oriented semantic SSA with ownership and resource-effect verification
+- **hew-mir/** — Verified physical MIR
+- **hew-compile/** — Runs the frontend pipeline
 - **hew-codegen-rs/** — LLVM-backed code generation via inkwell (the compiler backend, embedded in the `hew` binary)
 - **hew-runtime/** — Pure Rust actor runtime (`libhew_runtime.a`) with node mesh networking, QUIC transport, SWIM cluster membership, and cross-node actor registry; also compiles for WASM targets
 - **hew-cabi/** — C ABI bridge for stdlib FFI bindings
@@ -405,7 +407,7 @@ The browser runtime provides deterministic execution within its documented
 program's declared operations before execution and reports unsupported host or
 runtime capabilities.
 
-This repo carries the analysis-side browser tooling (`hew-wasm`), the sandbox bytecode emission crate (`hew-sandbox-wasm`), and the TypeScript sandbox runtime ([`hew-sandbox-vm/`](hew-sandbox-vm/)). Try them in the [browser playground](https://hew.sh/playground/).
+This repo carries the browser compiler (`hew-wasm`, which provides analysis and sandbox bytecode compilation) and the TypeScript sandbox runtime ([`hew-sandbox-vm/`](hew-sandbox-vm/)). Try them in the [browser playground](https://hew.sh/playground/).
 
 ```bash
 make baselines                  # regenerate deterministic generated metadata

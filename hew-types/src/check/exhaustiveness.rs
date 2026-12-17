@@ -1,8 +1,8 @@
 //! Match exhaustiveness: one column-wise coverage authority.
 //!
 //! A `match` is exhaustive when its arms leave no value of the scrutinee type
-//! uncovered, and a non-exhaustive `match` is an error for every scrutinee
-//! (D464): a run-time fallthrough reaches no arm at all.
+//! uncovered, and a non-exhaustive `match` is an error for every scrutinee:
+//! a run-time fallthrough reaches no arm at all.
 //!
 //! Coverage is decided on a pattern matrix — one row per unguarded arm leaf
 //! (or-patterns flattened), one column per live slot. Column zero is split
@@ -31,7 +31,7 @@ use super::patterns::{
 use super::*;
 use hew_parser::ast::{NominalPatternPayload, PatternField};
 
-/// The wildcard a specialised row borrows for a slot its pattern left open.
+/// The wildcard a specialized row borrows for a slot its pattern left open.
 static WILDCARD: Pattern = Pattern::Wildcard;
 
 /// One row of the pattern matrix: one pattern per live column.

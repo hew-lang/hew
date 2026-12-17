@@ -1,7 +1,7 @@
 // #1565 / #1929 Stage 3: generic `println` / `print` / `to_string` of a
 // value typed by a `T: Display` type parameter. The builtin surfaces route
 // through the checker-verified `Display` obligation and dispatch to the
-// concrete `Display::fmt` impl per monomorphisation — primitive, string, and
+// concrete `Display::fmt` impl per monomorphization — primitive, string, and
 // user-defined receivers all flow through the same static-trait-dispatch
 // spine.
 type Color {

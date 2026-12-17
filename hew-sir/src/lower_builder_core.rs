@@ -579,10 +579,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     /// Lower one HIR expression in a semantic operand position.
     ///
-    /// The initial scalar SIR domain admits only read uses, but it still
-    /// translates every HIR intent before rejecting a non-read mode. This
-    /// prevents a source move/borrow/discharge from being silently weakened
-    /// into a reusable SIR value during the migration.
+    /// Only read uses are admitted, but every HIR intent is translated before
+    /// a non-read one is rejected, so a source move, borrow or discharge is
+    /// never silently weakened into a reusable value.
     pub(super) fn lower_read_operand(
         &mut self,
         expr: &HirExpr,

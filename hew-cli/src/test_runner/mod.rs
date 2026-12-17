@@ -231,7 +231,6 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
         })
     });
 
-    // Discover test files and test cases.
     let mut all_tests = Vec::new();
     let mut discovered_files = 0usize;
     let mut had_parse_errors = false;

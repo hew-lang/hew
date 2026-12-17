@@ -1530,7 +1530,7 @@ impl Checker {
             return true;
         }
         match ty {
-            // `instant` canonicalises to i64 and satisfies what i64 does.
+            // `instant` canonicalizes to i64 and satisfies what i64 does.
             Ty::Named {
                 head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
                 ..

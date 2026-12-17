@@ -238,14 +238,9 @@ pub fn entry_body_symbol_for_triple(triple: &str) -> &'static str {
 /// Returns the target triple to use when emitting native object files.
 ///
 /// On macOS, `TargetMachine::get_default_triple()` returns the *system* triple
-/// (e.g. `aarch64-apple-macosx26.0.0` on a host with the macOS 26 SDK installed),
-/// which embeds a higher OS-minimum version into the object than the link step
-/// targets.  This causes ld64.lld to emit a "has version X, which is newer than
-/// target minimum of 13.0.0" warning for every object in the archive.
-///
-/// The fix is to construct the triple from the intended deployment target
-/// (read from `MACOSX_DEPLOYMENT_TARGET`, defaulting to `"13.0"`) so the
-/// emitted object's minimum-OS tag matches the linker's target minimum.
+/// (e.g. `aarch64-apple-macosx26.0.0`), whose OS minimum is newer than the link
+/// target and makes ld64.lld warn for every object. The triple is built from
+/// `MACOSX_DEPLOYMENT_TARGET` (default `"13.0"`) instead.
 ///
 /// On non-macOS hosts the system default triple is returned unchanged.
 #[cfg(target_os = "macos")]
@@ -255,7 +250,7 @@ pub fn native_emission_triple() -> String {
     let default_str = default.as_str().to_string_lossy();
 
     // Determine the arch prefix from the system default triple so we don't
-    // hard-code it; fall back to the raw default when the arch is unrecognised.
+    // hard-code it; fall back to the raw default when the arch is unrecognized.
     let arch = if default_str.starts_with("x86_64") {
         "x86_64"
     } else if default_str.starts_with("aarch64") || default_str.starts_with("arm64") {

@@ -1,5 +1,5 @@
 // Validation (FAIL CLOSED): JSON object parsing preserves duplicate string
-// keys until the typed HashMap walk can reject them. Last-value normalisation
+// keys until the typed HashMap walk can reject them. Last-value normalization
 // would silently change the wire value and must never be accepted.
 import std.encoding.json;
 

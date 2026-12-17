@@ -22,7 +22,7 @@ pub(super) struct QualifiedProjectionCheck {
 /// The two owners are enumerated, not derived: an identity the checker minted
 /// is never re-parsed to recover its parts, because reading
 /// `std.failure.CrashKind` as `binding.tail` finds a lexical binding named
-/// `std` and rejects the checker's own canonical spelling (rc1-F1 stage D).
+/// `std` and rejects the checker's own canonical spelling.
 fn canonical_lifecycle_owner_binding(name: &str) -> Option<&'static str> {
     let (owner, _) = crate::source_owned_lifecycle_owner(name)?;
     // Only the CANONICAL spelling is an identity the checker minted. The short
@@ -132,7 +132,7 @@ impl Checker {
         (!self.type_def_spans.contains_key(name)).then_some(candidate)
     }
 
-    /// Canonicalise a qualified lifecycle type through the current importer's
+    /// Canonicalize a qualified lifecycle type through the current importer's
     /// whole-module binding.  The returned binding is the lexical qualifier
     /// that must be marked used (`f` in `f.CrashNotification`); the canonical
     /// identity always retains the full std source owner
@@ -141,8 +141,8 @@ impl Checker {
         &self,
         name: &str,
     ) -> Option<(String, String)> {
-        // An ALREADY-MINTED identity is never re-parsed as `binding.tail`
-        // (rc1-F1 stage D). Once a whole-module alias has been resolved to
+        // An ALREADY-MINTED identity is never re-parsed as `binding.tail`.
+        // Once a whole-module alias has been resolved to
         // `std.failure.CrashKind`, splitting it again reads `std` as a lexical
         // module binding, finds none, and rejects the checker's own canonical
         // spelling. Credit the binding that PROVED the identity instead; with no
@@ -315,7 +315,7 @@ impl Checker {
     /// registry. The C1 layout authority shortens the qualifier back to bare on
     /// a non-colliding lookup, so a single-module reference is unaffected.
     /// The declaration a SOURCE type spelling mints in the module being
-    /// checked (rc1-F1 stage D, source producer).
+    /// checked.
     ///
     /// One answer, used both by the scope gates that guard the mint and by the
     /// mint itself, so a gate can never be computed from a different rung than
@@ -461,7 +461,7 @@ impl Checker {
     /// not resolving a fresh reference.
     ///
     /// Why the checker canonicalizes here instead of trusting a context-free
-    /// suffix compare (issue #2651): a bare name and a module-qualified name
+    /// suffix compare: a bare name and a module-qualified name
     /// sharing a final segment may name the SAME definition (a prelude stdlib
     /// type reached bare — `MonitorRef` ↔ `link_monitor.MonitorRef` — or a
     /// single-publisher import) or DIFFERENT ones (a root-local `Widget` vs an
@@ -537,7 +537,7 @@ impl Checker {
                     return Some(qualified);
                 }
                 // Registration scopes can retain a bare source-name seed
-                // while finalising an expression authored in a sibling
+                // while finalizing an expression authored in a sibling
                 // module.  It is not authority for `{current_module}.{name}`
                 // unless that exact declaration exists; continue to the
                 // proven import/unique-owner paths below (for example
@@ -814,7 +814,7 @@ impl Checker {
         })
     }
 
-    /// Canonicalise a type spelling that uses the current module's *declared
+    /// Canonicalize a type spelling that uses the current module's *declared
     /// lexical leaf* as a qualifier.  Module graph identity is full-path, so
     /// while checking `hew.selfqualtype` the source spelling
     /// `selfqualtype.Meter` denotes `hew.selfqualtype.Meter` — not a separate
@@ -846,7 +846,7 @@ impl Checker {
     /// scope; the gate exists for a reference to ANOTHER module's type a plain
     /// `import` did not publish unqualified, so gating a module against its own
     /// declaration is the over-fire. A genuinely cross-module bare reference
-    /// matches this not at all and stays gated, so #1919's tightening is intact.
+    /// matches this not at all and stays gated.
     fn bare_type_reference_in_own_scope(&self, owner_modules: &[&str]) -> bool {
         self.current_module
             .as_deref()
@@ -1547,7 +1547,7 @@ impl Checker {
         // the expression was checked (a closure body checked before its call
         // site unified the parameter types). Unification has settled by now, so
         // the same decision runs against concrete types and the checker stays
-        // the total authority for the `is` allowance set (#3134). An operand
+        // the total authority for the `is` allowance set. An operand
         // that is *still* unresolved after unification is a program this
         // re-check must refuse itself: a separate general scan over unresolved
         // expression types may or may not run over this exact span, and `is`
@@ -1704,7 +1704,7 @@ impl Checker {
                 }
                 Item::TypeAlias(type_alias) => {
                     // Fail closed only for user-written root `_` holes; nested holes
-                    // remain out of scope in this change.
+                    // are not checked here.
                     if !matches!(type_alias.ty.0, TypeExpr::Infer) {
                         continue;
                     }
@@ -2603,7 +2603,7 @@ impl Checker {
     /// Rewrite every written actor name in a resolved type to the actor's
     /// handle carrier.
     ///
-    /// An actor is the type of its handle (D489): a field, parameter, return,
+    /// An actor is the type of its handle: a field, parameter, return,
     /// element or type argument written `Orders` holds the actor, so the one
     /// place that decides it is here, from the declaration the checker already
     /// registered. Downstream stages read the `ActorHandle` discriminator and
@@ -2721,7 +2721,6 @@ impl Checker {
                     );
                     return Ty::Error;
                 }
-                // Handle `Self` type
                 if single == Some("Self") {
                     if let Some((_, self_ty)) = &self.current_self_type {
                         return self_ty.clone();
@@ -2789,7 +2788,7 @@ impl Checker {
                         }
                     }
                     // Resolving a trait method's declared signature: the
-                    // `Self::Bar` projection must materialise as a deferred
+                    // `Self::Bar` projection must materialize as a deferred
                     // `Ty::AssocType` carrier so downstream call sites (where
                     // `Self` substitutes to a concrete type or a type param
                     // with an `Iterator<Item = …>` bound) can collapse it.
@@ -2860,9 +2859,9 @@ impl Checker {
                 // REPRESENTATION: `T::Bar` projections — the parser stringifies
                 // these as `Named { name: "T::Bar" }`. Split here, locate `T`
                 // as a generic type param in the current scope, scan its
-                // bounds for a trait that declares `Bar`, and materialise a
+                // bounds for a trait that declares `Bar`, and materialize a
                 // `Ty::AssocType` carrier that propagates through unification
-                // until monomorphisation collapses it.
+                // until monomorphization collapses it.
                 //
                 // Diagnostics: missing-bound (T not a known type param with
                 // bounds), missing-assoc (no bound declares `Bar`), and
@@ -2880,8 +2879,7 @@ impl Checker {
                     }
                 }
                 if let Some((base_name, assoc_name)) = single.and_then(|s| s.split_once("::")) {
-                    // Reject multi-segment projections (`T::Iter::Bar`)
-                    // explicitly — deferred per the precursor plan.
+                    // Multi-segment projections (`T::Iter::Bar`) are not supported.
                     if assoc_name.contains("::") {
                         self.report_error(
                             TypeErrorKind::InvalidOperation,
@@ -2916,7 +2914,7 @@ impl Checker {
                 // `Task<T>` is a compiler-internal type produced exclusively by
                 // checking `fork` and `race`; source annotations cannot name it.
                 // Any occurrence of the name "Task" in a user-source type
-                // annotation is an error. Emit `E_TASK_NOT_NAMEABLE` and
+                // annotation is an error. Emit `E_TASK_TYPE` and
                 // return `Ty::Error` so downstream checks don't cascade.
                 //
                 // Guard: if the user declared their own `Task` type in scope,
@@ -3050,7 +3048,6 @@ impl Checker {
                     }
                     _ => {}
                 }
-                // Check for primitive types first
                 if let Some(prim) = single.and_then(Ty::from_name) {
                     return prim;
                 }

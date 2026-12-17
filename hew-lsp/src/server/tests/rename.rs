@@ -292,7 +292,6 @@ fn rename_variable_updates_all_occurrences() {
 fn prepare_rename_on_whitespace_returns_none() {
     let source = "fn main() { }";
     let parse_result = hew_parser::parse(source);
-    // Offset in the whitespace between braces
     let offset = source.find("{ }").unwrap() + 1;
     let span = hew_analysis::rename::prepare_rename(source, &parse_result, offset);
     assert!(span.is_none(), "rename on whitespace should return None");
@@ -313,10 +312,8 @@ fn cross_file_prepare_rename_on_named_import_binding_returns_import_range() {
     let main_doc = documents.get(&main_uri).unwrap();
     let offset = main_source.find("greet").unwrap();
 
-    // `prepare_rename` internally calls `find_all_references` (line 152 of
-    // rename.rs), so the #1283 fix to `find_all_references_raw` propagates
-    // here: the import-binding cursor is now recognised, `find_all_references`
-    // returns Some, and `prepare_rename` no longer falls through to None.
+    // `prepare_rename` goes through `find_all_references`, which recognizes
+    // the import-binding cursor, so it returns Some.
     assert!(
         hew_analysis::rename::prepare_rename(&main_doc.source, &main_doc.parse_result, offset)
             .is_some(),
@@ -660,9 +657,8 @@ fn plan_workspace_rename_detects_same_file_local_shadow() {
 
 #[test]
 fn plan_workspace_rename_detects_cross_file_top_level_clash() {
-    // util::greet is imported into main; main also defines `welcome`.
-    // Renaming greet → welcome should be refused because `welcome`
-    // already exists at the top level of main.hew.
+    // main.hew imports util::greet and defines `welcome`, so greet → welcome
+    // is refused.
     let main_source =
         "import util.{ greet };\nfn welcome() -> i32 { 0 }\nfn m() -> i32 { greet() }";
     let util_source = "pub fn greet() -> i32 { 1 }";
@@ -674,7 +670,6 @@ fn plan_workspace_rename_detects_cross_file_top_level_clash() {
     documents.insert(main_uri.clone(), make_doc(main_source));
     documents.insert(util_uri.clone(), make_doc(util_source));
 
-    // Rename from the definition file — cross-file walk lands in main.hew.
     let util_doc = documents.get(&util_uri).unwrap();
     let offset = util_source.find("fn greet").unwrap() + 3;
     let err = plan_workspace_rename(&util_uri, &util_doc, offset, "welcome", &documents)
@@ -694,10 +689,8 @@ fn plan_workspace_rename_detects_cross_file_top_level_clash() {
 
 #[test]
 fn plan_workspace_rename_detects_cross_file_shadows_import() {
-    // util.hew defines `foo`; other.hew defines `bar`.
-    // main.hew imports both: `import util::{foo}; import other::{bar};`.
-    // Renaming `foo` → `bar` from util.hew walks main.hew, which already
-    // imports `bar` → ShadowsImport must be reported.
+    // main.hew imports `foo` from util and `bar` from other, so renaming
+    // `foo` → `bar` from util.hew is ShadowsImport.
     let util_source = "pub fn foo() -> i32 { 1 }";
     let other_source = "pub fn bar() -> i32 { 2 }";
     let main_source = "import util.{ foo };\nimport other.{ bar };\nfn m() -> i32 { foo() }";
@@ -711,7 +704,6 @@ fn plan_workspace_rename_detects_cross_file_shadows_import() {
     documents.insert(other_uri.clone(), make_doc(other_source));
     documents.insert(main_uri.clone(), make_doc(main_source));
 
-    // Rename from the definition file — cross-file walk lands in main.hew.
     let util_doc = documents.get(&util_uri).unwrap();
     let offset = util_source.find("fn foo").unwrap() + 3;
     let err = plan_workspace_rename(&util_uri, &util_doc, offset, "bar", &documents)
@@ -731,10 +723,8 @@ fn plan_workspace_rename_detects_cross_file_shadows_import() {
 
 #[test]
 fn plan_workspace_rename_detects_cross_file_local_shadow() {
-    // util.hew defines `greet`. main.hew imports it and calls it inside
-    // a function that also declares `let welcome = ...`. Renaming `greet`
-    // → `welcome` must be refused because `welcome` is a local variable
-    // in scope at the usage site in main.hew.
+    // `welcome` is a local in scope at main.hew's call to `greet`, so
+    // `greet` → `welcome` is refused.
     let util_source = "pub fn greet() -> i32 { 1 }";
     let main_source = "import util.{ greet };\nfn m() -> i32 { let welcome = 0; greet() }";
 
@@ -745,7 +735,6 @@ fn plan_workspace_rename_detects_cross_file_local_shadow() {
     documents.insert(util_uri.clone(), make_doc(util_source));
     documents.insert(main_uri.clone(), make_doc(main_source));
 
-    // Rename from the definition file — cross-file walk lands in main.hew.
     let util_doc = documents.get(&util_uri).unwrap();
     let offset = util_source.find("fn greet").unwrap() + 3;
     let err = plan_workspace_rename(&util_uri, &util_doc, offset, "welcome", &documents)
@@ -765,9 +754,7 @@ fn plan_workspace_rename_detects_cross_file_local_shadow() {
 
 #[test]
 fn plan_workspace_rename_detects_cross_file_param_shadow() {
-    // util.hew defines `greet`. main.hew imports it and calls it inside a
-    // function whose parameter is named `hi`. Renaming `greet` → `hi` must
-    // be refused because `hi` is a parameter in scope at the usage site.
+    // `hi` is a parameter in scope at main.hew's call to `greet`.
     let util_source = "pub fn greet() -> i32 { 1 }";
     let main_source = "import util.{ greet };\nfn m(hi: i32) -> i32 { greet() }";
 
@@ -797,22 +784,10 @@ fn plan_workspace_rename_detects_cross_file_param_shadow() {
 
 #[test]
 fn plan_workspace_rename_does_not_duplicate_cross_file_conflicts() {
-    // Verify that when the plan_rename probe at the definition file
-    // re-emits a ShadowsTopLevel conflict already reported by
-    // collect_cross_file_conflict, the dedup filter collapses it to one.
-    //
-    // Setup: util.hew defines both `greet` AND `hello` (top-level).
-    //        main.hew imports `greet` from util.
-    //        Renaming from main.hew's import token (`greet` → `hello`):
-    //   1. collect_cross_file_conflict(util_doc, "hello", "greet") detects
-    //      that `hello` is already a top-level name in util.hew → ShadowsTopLevel.
-    //   2. The plan_rename probe on util.hew (at greet's def span) also hits
-    //      the same clash and extends cross_file_conflicts with an identical entry.
-    //
-    // Before the dedup block, conflicts.len() == 2.  After dedup: 1.
-    // Regression guard: both collection paths emit an identical ShadowsTopLevel
-    // entry for the same (existing_span, offending_span) — the dedup block must
-    // collapse them to one.  Without dedup this assertion fails with len == 2.
+    // util.hew defines `greet` and `hello`; main.hew imports `greet`.
+    // Renaming from main.hew's import token (`greet` → `hello`) hits the
+    // same ShadowsTopLevel clash through collect_cross_file_conflict and
+    // through the plan_rename probe on util.hew; dedup must report it once.
     let util_source = "pub fn greet() -> i32 { 1 }\npub fn hello() -> i32 { 2 }";
     let main_source = "import util.{ greet };\nfn m() -> i32 { greet() }";
 
@@ -823,18 +798,12 @@ fn plan_workspace_rename_does_not_duplicate_cross_file_conflicts() {
     documents.insert(util_uri.clone(), make_doc(util_source));
     documents.insert(main_uri.clone(), make_doc(main_source));
 
-    // Cursor on main.hew's import token `greet` — importer-originated path,
-    // which exercises both collect_cross_file_conflict and the plan_rename probe
-    // on the definition file (the two paths that each independently emit the clash).
     let main_doc = documents.get(&main_uri).unwrap();
     let offset = main_source.find("greet").unwrap();
     let err = plan_workspace_rename(&main_uri, &main_doc, offset, "hello", &documents)
         .expect_err("clash with util.hew's top-level hello should be reported");
     match err {
         hew_analysis::RenameError::Conflicts { conflicts } => {
-            // The key assertion: dedup must reduce two identical ShadowsTopLevel
-            // entries (one from collect_cross_file_conflict, one from the
-            // plan_rename probe) down to exactly one.
             assert_eq!(
                 conflicts.len(),
                 1,
@@ -851,10 +820,8 @@ fn plan_workspace_rename_does_not_duplicate_cross_file_conflicts() {
 
 #[test]
 fn plan_workspace_rename_same_name_is_noop() {
-    // Renaming a symbol to its own name must return Ok(None) — no conflict,
-    // no edit — even when cross-file importers exist.  Before the early-return
-    // guard, the cross-file walk could surface spurious ShadowsTopLevel clashes
-    // (e.g. main.hew's `greet` seen as a clash for new_name == "greet").
+    // Renaming a symbol to its own name returns Ok(None), with no spurious
+    // cross-file clash from importers.
     let util_source = "pub fn greet() -> i32 { 1 }";
     let main_source = "import util.{ greet };\nfn m() -> i32 { greet() }";
 
@@ -879,9 +846,7 @@ fn plan_workspace_rename_same_name_is_noop() {
 
 #[test]
 fn plan_workspace_rename_local_let_does_not_affect_module_top_level() {
-    // Rename a local `let x` to `y`. Even though `y` does not collide
-    // anywhere, the rename must affect ONLY the enclosing function,
-    // not reach any module-level item (regression guard).
+    // A local rename edits only the enclosing function.
     let main_source = "fn greet() {}\nfn main() {\n    let x = 1;\n    x + 2\n}\nfn trailing() {}";
     let uri = make_test_uri("/project/main.hew");
     let documents: DashMap<Url, DocumentState> = DashMap::new();
@@ -901,7 +866,6 @@ fn plan_workspace_rename_local_let_does_not_affect_module_top_level() {
     for edit in edits {
         let line = edit.range.start.line;
         let ch = edit.range.start.character;
-        // Convert position → offset rough check by line.
         assert!(
             (1..=3).contains(&line),
             "edit at line {line}:{ch} should be inside fn main body"

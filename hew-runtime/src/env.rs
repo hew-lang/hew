@@ -510,7 +510,6 @@ pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
             crate::file_io::set_file_io_error("hew_hostname", &error);
             return std::ptr::null_mut();
         }
-        // Ensure NUL-termination.
         buf[buf.len() - 1] = 0;
         // SAFETY: buf is NUL-terminated after gethostname success.
         let cstr = unsafe { CStr::from_ptr(buf.as_ptr().cast::<c_char>()) };
@@ -728,7 +727,6 @@ mod tests {
             assert_eq!(hew_env_has(key.as_ptr()), 0);
             assert!(hew_env_get(key.as_ptr()).is_null());
 
-            // Set and verify.
             assert_eq!(hew_env_set(key.as_ptr(), val.as_ptr()), 0);
             assert_eq!(hew_env_has(key.as_ptr()), 1);
 
@@ -736,7 +734,6 @@ mod tests {
             let text = read_and_free(got);
             assert_eq!(text, "hello_hew");
 
-            // Remove and verify.
             assert_eq!(hew_env_remove(key.as_ptr()), 0);
             assert_eq!(hew_env_has(key.as_ptr()), 0);
         }
@@ -922,7 +919,6 @@ mod tests {
 
         let mut handles = Vec::new();
 
-        // Spawn writer threads.
         for i in 0..NUM_WRITER_THREADS {
             let key = Arc::clone(&key_string);
             let barrier = Arc::clone(&barrier);
@@ -947,7 +943,6 @@ mod tests {
             handles.push(handle);
         }
 
-        // Spawn reader threads.
         for _i in 0..NUM_READER_THREADS {
             let key = Arc::clone(&key_string);
             let barrier = Arc::clone(&barrier);
@@ -971,7 +966,6 @@ mod tests {
             handles.push(handle);
         }
 
-        // Wait for all threads to complete.
         for handle in handles {
             handle.join().expect("Thread panicked");
         }
@@ -1068,7 +1062,6 @@ mod tests {
             h.join().expect("thread panicked — possible data race");
         }
 
-        // Restore original TMPDIR.
         match orig_value {
             // SAFETY: both key and val are live managed strings.
             Some(val) => unsafe {

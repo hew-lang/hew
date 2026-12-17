@@ -145,9 +145,8 @@ fn imported_mem_intrinsics_retain_signatures_without_executable_bodies() {
 #[test]
 fn imported_math_intrinsic_is_not_emitted_as_a_function() {
     // `math.*` uses catalog linkage `CompilerIntrinsic` — it routes through
-    // builtin method-rewrites and must NOT be emitted as a dead empty-body
-    // shell (which, post-Slice-3b, would also trip codegen's fail-closed
-    // authority on an id it cannot synthesize).
+    // builtin method-rewrites and must not be emitted as an empty-body shell,
+    // which codegen would reject as an id it cannot synthesize.
     let program = build_program_with_floor_module(
         &["std", "math"],
         "#[intrinsic(\"math.sqrt\")]\npub fn sqrt(x: f64) -> f64 {}\n",

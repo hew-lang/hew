@@ -289,7 +289,7 @@ impl Checker {
         // `fn_def_spans` is a `HashMap`, so its iteration order is
         // unspecified and varies run to run. Sort findings by (span,
         // fn_name) so diagnostic emission order — and therefore the
-        // rendered warning order a user sees — is deterministic (#3169).
+        // rendered warning order a user sees — is deterministic.
         findings.sort_by(|(a_span, a_name, ..), (b_span, b_name, ..)| {
             (a_span.start, a_span.end, a_name).cmp(&(b_span.start, b_span.end, b_name))
         });
@@ -790,8 +790,8 @@ impl Checker {
     }
 
     /// A `match` must cover every value of its scrutinee: a fallthrough reaches
-    /// no arm at all, so a missing shape is an error for every scrutinee type
-    /// (D464). `missing_match_shapes` is the one coverage authority.
+    /// no arm at all, so a missing shape is an error for every scrutinee type.
+    /// `missing_match_shapes` is the one coverage authority.
     pub(super) fn check_exhaustiveness(
         &mut self,
         scrutinee_ty: &Ty,

@@ -649,7 +649,7 @@ pub struct HewCluster {
     registry_events: Mutex<VecDeque<RegistryEvent>>,
     /// Our own incarnation number.
     ///
-    /// Atomic because incarnation self-refutation (C5) bumps it from the
+    /// Atomic because incarnation self-refutation bumps it from the
     /// connection reader thread (on receiving SUSPECT-about-self) while the
     /// SWIM driver thread reads it to stamp outbound PING/ACK frames.
     local_incarnation: AtomicU64,
@@ -670,9 +670,6 @@ pub struct HewCluster {
     detector_driven: AtomicBool,
     /// Protocol strategy (SWIM message handlers + tick-transition logic).
     ///
-    /// Holds `Box<dyn ClusterProtocol>` so the v0.6 Lifeguard
-    /// implementation can replace `SimpleSwim` without changing any FFI
-    /// surface or membership-callback semantics.
     protocol: Box<dyn ClusterProtocol>,
     /// Per-peer phi-accrual failure detectors.
     ///
@@ -763,7 +760,7 @@ pub struct StateChange {
 /// *membership-state bookkeeping* held by [`HewCluster`].  The cluster
 /// calls these methods, receives decisions, and applies them — so
 /// alternative protocol implementations (e.g. SWIM-Lifeguard with
-/// phi-accrual in v0.6) can be swapped behind this trait without
+/// phi-accrual) can be swapped behind this trait without
 /// touching the FFI surface or the `MembershipCallback` semantics.
 ///
 /// # Design
@@ -772,13 +769,6 @@ pub struct StateChange {
 /// materialized by the caller (phi snapshot, member slice) so no
 /// re-entrant lock is needed.  All mutations are requested through the
 /// return type; the caller executes them.
-///
-/// # v0.5 / v0.6 boundary
-///
-/// v0.5 ships [`SimpleSwim`] behind this trait.  The v0.6 Lifeguard
-/// implementation will carry its own adaptive-timeout logic and can
-/// replace `SimpleSwim` without changing the FFI surface or any caller
-/// of `HewCluster`.
 pub trait ClusterProtocol: Send + Sync + std::fmt::Debug {
     /// Handle an inbound `SWIM_MSG_PING` from `from_node`.
     fn handle_ping(&self, from_node: u16) -> ProtocolDecision;
@@ -791,8 +781,7 @@ pub trait ClusterProtocol: Send + Sync + std::fmt::Debug {
 
     /// Handle an inbound `SWIM_MSG_GOSSIP` from `from_node`.
     ///
-    /// Default: no-op — v0.5 gossip is piggybacked on other messages;
-    /// a dedicated GOSSIP frame handler arrives in v0.6 / C3.
+    /// Default: no-op — gossip is piggybacked on other messages.
     fn handle_gossip(&self, _from_node: u16, _incarnation: u64) -> ProtocolDecision {
         ProtocolDecision::default()
     }
@@ -829,15 +818,12 @@ pub trait ClusterProtocol: Send + Sync + std::fmt::Debug {
     fn next_ping_target(&self, alive_members: &[u16]) -> Option<u16>;
 }
 
-// ── SimpleSwim: the v0.5 ClusterProtocol implementation ───────────────
+// ── SimpleSwim ─────────────────────────────────────────────────────────
 
-/// Simple SWIM protocol implementation — the v0.5 cluster protocol
-/// strategy.
-///
-/// Implements the SWIM message handlers and a round-robin ping-target
-/// selector.  Tick-time ALIVE→SUSPECT decisions defer to the phi-accrual
-/// snapshot supplied by [`HewCluster::tick`] so the detector itself stays
-/// orthogonal to the protocol (per A152 ratification).
+/// Simple SWIM protocol: the SWIM message handlers and a round-robin
+/// ping-target selector. Tick-time ALIVE→SUSPECT decisions defer to the
+/// phi-accrual snapshot supplied by [`HewCluster::tick`], so the detector
+/// stays independent of the protocol.
 ///
 /// The connection SWIM receiver forwards indirect probes after applying the
 /// membership decision returned here.
@@ -845,10 +831,8 @@ pub trait ClusterProtocol: Send + Sync + std::fmt::Debug {
 pub struct SimpleSwim {
     /// Cursor for round-robin ping target selection.
     ///
-    /// Owned here (not on `HewCluster`) because it is purely
-    /// SWIM-protocol-driver state; a Lifeguard impl may use a different
-    /// target-selection strategy. Atomic so `next_ping_target` takes `&self`
-    /// (the driver and reader threads share the protocol via `&self`).
+    /// Atomic so `next_ping_target` takes `&self`: the driver and reader
+    /// threads share the protocol.
     ping_index: AtomicUsize,
 }
 
@@ -959,13 +943,9 @@ impl ClusterProtocol for SimpleSwim {
 
 // ── Phi-accrual failure-detector tuning ────────────────────────────────
 //
-// These constants tune the phi-accrual replacement of the legacy
-// fixed-threshold ALIVE → SUSPECT trigger. They are module-level (not
-// fields on the FFI-stable [`ClusterConfig`]) so that future re-tuning
-// is a one-line change without breaking the C ABI.
-//
-// Defaults match the production-SOTA choices used by Akka, Cassandra,
-// and Hashicorp memberlist:
+// Module-level rather than fields on the FFI-stable [`ClusterConfig`], so
+// re-tuning does not change the C ABI. Defaults match Akka, Cassandra and
+// Hashicorp memberlist:
 //   - threshold 8.0 ⇒ "very likely dead" (≤10⁻⁸ probability under the
 //     learned distribution)
 //   - 200-sample sliding window — enough to track minutes of cadence
@@ -1750,7 +1730,6 @@ impl HewCluster {
         accepted
     }
 
-    /// Stage-1 compatibility helper for tests and low-level callers.
     #[cfg(test)]
     pub(crate) fn admit_handshake_peer(&self, node_id: u16) {
         if self.member_incarnation(node_id).is_none() {
@@ -1829,7 +1808,6 @@ impl HewCluster {
         let mut events = self.events.lock_or_recover();
         // Deduplicate: remove older event for this node.
         events.retain(|e| e.node_id != node_id);
-        // Add new event.
         if events.len() >= MAX_GOSSIP_EVENTS {
             events.pop_front();
         }
@@ -2642,7 +2620,7 @@ impl HewCluster {
     }
 
     /// Drain up to `max_count` membership-gossip entries for piggybacking on
-    /// an outbound SWIM frame to `to` (C6 infection-style export).
+    /// an outbound SWIM frame to `to`.
     ///
     /// Returns `(node_id, session, state, incarnation)` tuples. The caller maps
     /// these onto the wire `SwimGossipEntry` type; the cluster stays decoupled
@@ -2704,7 +2682,7 @@ impl HewCluster {
     }
 
     /// Apply a batch of piggybacked membership-gossip entries received on a
-    /// SWIM frame (C6 infection-style import).
+    /// SWIM frame.
     ///
     /// Each entry is folded into the membership list via the normal
     /// incarnation-LWW `upsert_member` path, so a node learns of a peer's
@@ -2817,7 +2795,7 @@ impl HewCluster {
         }
     }
 
-    /// Incarnation self-refutation (C5).
+    /// Incarnation self-refutation.
     ///
     /// If any entry in `entries` claims the local node is `MEMBER_SUSPECT`
     /// (or DEAD) at an incarnation greater-or-equal to ours, bump the local
@@ -5940,7 +5918,7 @@ mod tests {
         }
     }
 
-    // ── SWIM gossip export / import / self-refutation (C5/C6) ───────────
+    // ── SWIM gossip export / import / self-refutation ───────────────────
 
     #[test]
     fn take_swim_gossip_exports_pending_member_events() {

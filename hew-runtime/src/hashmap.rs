@@ -78,16 +78,11 @@ pub const TOMBSTONE: u8 = 2;
 // blobs. Key identity callbacks borrow those blobs. Both fields carry the same
 // semantic copy/drop protocol used by descriptor-backed vectors.
 
-/// Test-only linker anchor (W4.001 Stage C0b).
-///
-/// Returns the layout-init capacity as a `u64`. The body is trivial; the
-/// real purpose is to give external dev-dependency users (e.g.
-/// `hew-types/tests/resolved_call_kernel_symbols`) a safe Rust function
-/// to reference so the linker pulls `hew_runtime`'s archive into the
-/// test binary — which folds in the `#[no_mangle]` layout descriptor
-/// statics that the test then resolves via `dlsym`.
-///
-/// `#[inline(never)]` prevents constant-fold-through-LTO from elision.
+/// Test-only linker anchor: gives dev-dependency users (e.g.
+/// `hew-types/tests/resolved_call_kernel_symbols`) a Rust symbol to reference
+/// so the linker pulls in this archive and its `#[no_mangle]` layout
+/// descriptor statics, which the test then resolves via `dlsym`.
+/// `#[inline(never)]` keeps LTO from folding the reference away.
 #[inline(never)]
 #[doc(hidden)]
 #[must_use]
@@ -97,12 +92,12 @@ pub fn layout_init_capacity_for_link_anchor() -> u64 {
 
 /// Layout-backed open-addressing hash map with variable-stride slots.
 ///
-/// The struct shape is fixed by the C ABI; field order and types are part of
-/// the contract that C-3 codegen synthesizes against.
+/// The struct shape is fixed by the C ABI; codegen synthesizes against its
+/// field order and types.
 ///
 /// # Concurrency
 ///
-/// This type contains **no internal synchronisation**. Every operation
+/// This type contains **no internal synchronization**. Every operation
 /// (`insert_layout` / `get_layout` / `contains_key_layout` / `remove_layout`
 /// / `len_layout` / `free_layout`) requires the caller to guarantee exclusive
 /// access for the duration of the call. Borrowed value pointers returned by
@@ -113,7 +108,7 @@ pub fn layout_init_capacity_for_link_anchor() -> u64 {
 #[repr(C)]
 #[derive(Debug)]
 pub struct HewLayoutHashMap {
-    /// Pointer to the raw byte storage holding `cap * stride` bytes.
+    /// `cap * stride` bytes.
     pub entries: *mut u8,
     /// Number of `OCCUPIED` slots.
     pub len: usize,
@@ -126,14 +121,11 @@ pub struct HewLayoutHashMap {
     pub val_offset: usize,
     /// Total slot size in bytes (already padded to `max(key_align, val_align)`).
     pub stride: usize,
-    /// Key descriptor — **owned by-value snapshot** taken at constructor entry
-    /// (W4.001 Stage C0a; plan rev6 §4 Blocker B2). Snapshotting decouples the
-    /// map's hash/eq/drop discipline from any post-construction mutation the
-    /// caller may make to their original descriptor: the constructor's
-    /// fail-closed consistency check is therefore a lifetime invariant for the
-    /// map, not just a one-shot at-entry check.
+    /// Key descriptor, snapshotted by value at construction so later caller
+    /// mutation of the original cannot invalidate the constructor's
+    /// consistency check for the map's lifetime.
     pub key_layout: HewMapKeyLayout,
-    /// Value descriptor — owned by-value snapshot (same rationale).
+    /// Value descriptor, snapshotted the same way.
     pub val_layout: HewValueLayout,
 }
 
@@ -286,7 +278,7 @@ pub fn compute_slot_layout(
     let after_val = val_offset.checked_add(val_size)?;
     let entries_align = core::cmp::max(key_align, val_align);
     let stride = align_up(after_val, entries_align)?;
-    // Guard total table size against isize::MAX/4 per council Rev 1.
+    // Guard total table size against isize::MAX/4.
     // Caller will multiply stride * cap; pre-check stride alone now and recheck
     // after multiplying by capacity at allocation time.
     if stride > (isize::MAX as usize) / 4 {
@@ -296,7 +288,7 @@ pub fn compute_slot_layout(
 }
 
 /// Allocate the entries byte array for a layout map with `cap` slots of size
-/// `stride`, zero-initialised. Aborts on overflow or allocation failure.
+/// `stride`, zero-initialized. Aborts on overflow or allocation failure.
 ///
 /// # Safety
 ///
@@ -364,7 +356,7 @@ unsafe fn slot_val(entries: *mut u8, idx: usize, stride: usize, val_offset: usiz
 }
 
 /// Validate a `HewMapKeyLayout` at constructor time. Aborts fail-closed on any
-/// violation (LESSONS `boundary-fail-closed` P0).
+/// violation.
 ///
 /// Exposed `pub` so `should_panic` tests can target the validator directly:
 /// panics cannot unwind across the `extern "C"` boundary under
@@ -378,10 +370,8 @@ unsafe fn slot_val(entries: *mut u8, idx: usize, stride: usize, val_offset: usiz
 /// the state byte provides nonzero slot stride, and callbacks receive aligned,
 /// non-null key addresses even when no payload bytes exist.
 ///
-/// **W4.001 Stage C0a:** `LayoutManaged` ownership is no longer rejected
-/// here. The new descriptor-consistency check in `new_layout` rejects
-/// `String`/`LayoutManaged` ownership combined with `drop_fn == None`
-/// instead — fail-closed but more precise.
+/// Ownership/drop-thunk consistency is checked separately by
+/// [`validate_descriptor_ownership`].
 ///
 /// # Safety
 ///
@@ -397,9 +387,6 @@ pub unsafe fn validate_key_layout(key_layout: *const HewMapKeyLayout) {
         crate::set_last_error("HewLayoutHashMap: key_layout.value.align is not a power of two");
         panic!("HewLayoutHashMap: key_layout.value.align is not a power of two");
     }
-    // C0a: LayoutManaged / String ownership are admitted; their drop_fn
-    // requirement is enforced by validate_descriptor_ownership (called from
-    // the constructor).
 }
 
 /// Validate a `HewValueLayout` at constructor time.
@@ -410,9 +397,6 @@ pub unsafe fn validate_key_layout(key_layout: *const HewMapKeyLayout) {
 ///
 /// Panics if `val_layout` is null, `align` is not a power of two, or a
 /// zero-size value layout has `align != 1`.
-///
-/// **W4.001 Stage C0a:** `LayoutManaged` ownership is no longer rejected
-/// here; see [`validate_key_layout`].
 ///
 /// # Safety
 ///
@@ -434,11 +418,9 @@ pub unsafe fn validate_val_layout(val_layout: *const HewValueLayout) {
         );
         panic!("HewLayoutHashMap: zero-size value layout must have align == 1");
     }
-    // C0a: see validate_key_layout for the LayoutManaged-relaxation rationale.
 }
 
-/// Fail-closed descriptor-consistency check (W4.001 Stage C0a; plan rev6
-/// §4 "Fail-closed descriptor consistency check"; CLAUDE.md §2).
+/// Fail-closed descriptor-consistency check.
 ///
 /// Rejects descriptors that declare owned-ownership semantics without a
 /// matching drop thunk. The four enumerated rejection cases are asserted
@@ -548,8 +530,7 @@ pub unsafe fn validate_and_compute_slot_layout(
     unsafe { validate_key_layout(key_layout) };
     // SAFETY: same.
     unsafe { validate_val_layout(val_layout) };
-    // SAFETY: both pointers validated non-null above; ownership check is
-    // the W4.001 Stage C0a fail-closed descriptor-consistency gate.
+    // SAFETY: both pointers validated non-null above.
     unsafe { validate_descriptor_ownership(key_layout, val_layout) };
     // SAFETY: validated non-null above.
     let kl = unsafe { &*key_layout };
@@ -563,7 +544,7 @@ pub unsafe fn validate_and_compute_slot_layout(
 }
 
 /// Fail-closed gate for operational entry points (`insert`/`get`/`contains`/
-/// `remove`). Centralises the null checks so both the `extern "C"` boundary
+/// `remove`). Centralizes the null checks so both the `extern "C"` boundary
 /// and `should_panic` tests drive the same code path — under `panic = "abort"`
 /// the panics on this path abort the process (matching the precedent set by
 /// `hew_vtable_dispatch_panic_on_oob` in `trait_object.rs`), while under the
@@ -599,9 +580,7 @@ pub unsafe fn validate_op_inputs(
         panic!("HewLayoutHashMap op: key is null");
     }
     if let Some(v) = val {
-        // SAFETY: m non-null per check above; val_layout is now an owned
-        // by-value field on the map (W4.001 Stage C0a snapshot), no
-        // pointer chase required.
+        // SAFETY: m non-null per check above; val_layout is a by-value field.
         let val_size = unsafe { (*m).val_layout.size };
         if val_size > 0 && v.is_null() {
             crate::set_last_error("HewLayoutHashMap op: val is null but value size > 0");
@@ -633,16 +612,9 @@ pub unsafe fn validate_op_map(m: *const HewLayoutHashMap) {
 
 /// Create a new layout-backed `HewLayoutHashMap`.
 ///
-/// Fail-closed gates (council Rev 2/3 + W4.001 Stage C0a): aborts on null
-/// layout pointers, non-power-of-two
-/// alignment, malformed ZST value layout, owned ownership without matching
-/// `drop_fn` (`String`/`LayoutManaged` require `Some(_)`), or stride overflow.
-///
-/// **W4.001 Stage C0a — descriptor snapshot by value.** Caller-provided
-/// descriptors are copied into the map at constructor entry (after all
-/// fail-closed validation). Subsequent caller mutation of the original
-/// descriptor bytes is harmless — the map honours its snapshot for the
-/// remainder of its lifetime (plan rev6 §4 Blocker B2).
+/// Aborts on null layout pointers, non-power-of-two alignment, malformed ZST
+/// value layout, owned ownership without a matching `drop_fn`, or stride
+/// overflow. The descriptors are copied into the map after validation.
 ///
 /// # Safety
 ///
@@ -668,13 +640,12 @@ pub unsafe extern "C" fn hew_hashmap_new_with_layout(
         std::process::abort();
     }
     // SAFETY: non-null checked above; validator panics fail-closed on any
-    // gate violation (including the C0a ownership/drop-fn consistency check).
+    // gate violation.
     // Under `panic = "abort"` the panic aborts the process before unwinding
     // crosses this frame, preserving the C ABI contract.
     let (key_offset, val_offset, stride, entries_align) =
         unsafe { validate_and_compute_slot_layout(key_layout, val_layout) };
 
-    // W4.001 Stage C0a: snapshot descriptors by value *after* validation.
     // SAFETY: validated non-null + valid by the call above; descriptors are
     // `#[repr(C)] Copy` PODs, so `read` is a fixed-size memcpy with no drop
     // glue. After this point the map no longer reads through the caller's
@@ -1243,24 +1214,11 @@ pub unsafe extern "C-unwind" fn hew_hashmap_remove_layout(
     unsafe { complete(present_out, found, fault_out) }
 }
 
-/// Remove a key, MOVING its value out into `out`. On success, writes whether
-/// it was found to `present_out`. A found value moves exactly `val_layout.size`
-/// bytes into `out`; an absent lookup leaves the value output untouched. This is the
-/// `Option<V>`-producing twin of [`hew_hashmap_remove_layout`]: the KEY is
-/// dropped via `key_drop` (the map owned it and it is being removed), but the
-/// VALUE is MOVED — byte-copied into `out` with NO `val_drop` — so ownership
-/// transfers to the caller's `Some` payload.
-///
-/// # Ownership invariant (the crux)
-///
-/// After the move there is exactly ONE owner of V: the caller's `out` slot.
-/// The tombstoned entry is never read or dropped again (the slot is dead and
-/// `len` shrank), so the value is neither leaked (the caller owns and will
-/// drop it) nor double-freed (the map does NOT run `val_drop`). The KEY, by
-/// contrast, is dropped here because the map owned it and the caller never
-/// receives it. Getting this wrong is a leaked key or a double-freed value.
-/// Mirrors `hew_hashmap_get_clone_layout`'s out-param discipline but MOVES the
-/// value instead of cloning it (the map keeps no copy).
+/// Remove a key, moving its value out into `out`. On success, writes whether
+/// it was found to `present_out`; an absent lookup leaves `out` untouched.
+/// This is the `Option<V>`-producing twin of [`hew_hashmap_remove_layout`]:
+/// the key is dropped, but the value bytes move into `out` without `val_drop`,
+/// so the caller becomes its only owner.
 ///
 /// Status zero initializes the scalar output and clears `fault_out`. A callback
 /// failure returns its exact nonzero status and fault owner, leaving all result
@@ -1324,29 +1282,10 @@ pub unsafe extern "C" fn hew_hashmap_len_layout(m: *const HewLayoutHashMap) -> i
     map.len as i64
 }
 
-/// Free a layout-backed map and its byte storage. A null `m` is a documented
-/// no-op (LESSONS `boundary-fail-closed`: fail-closed shape, not silent
-/// success — null in / null out, no further work).
+/// Free a layout-backed map and its byte storage. A null `m` is a no-op.
 ///
-/// # Concurrency contract
-///
-/// All `HewLayoutHashMap` operations — including `free_layout` — require
-/// **external synchronisation by the caller**. The type does *not* contain
-/// internal locking. Specifically, when this function is called:
-///
-/// * No other thread may hold a reference to (or pointer into) `*m`.
-/// * No other thread may be mid-probe (mid-call) on any of the
-///   `insert_layout` / `get_layout` / `contains_key_layout` / `remove_layout`
-///   / `len_layout` entry points against `m`.
-/// * No thread may still be holding a borrowed value pointer returned by a
-///   prior `get_layout` call against `m` (such pointers become dangling the
-///   instant this function returns; reading them after the free is undefined
-///   behaviour).
-///
-/// Violating any of these requirements is undefined behaviour. The map ABI is
-/// designed for single-owner / single-threaded use at the boundary; callers
-/// that need shared ownership must layer their own synchronisation
-/// (`Mutex<*mut HewLayoutHashMap>` or equivalent) above this surface.
+/// The caller must have exclusive access: no other thread may be using `m`,
+/// and any value pointer borrowed from `get_layout` dangles once this returns.
 ///
 /// # Safety
 ///
@@ -1557,23 +1496,12 @@ pub unsafe extern "C" fn hew_hashmap_clear_release(
 }
 
 // ---------------------------------------------------------------------------
-// keys_layout / values_layout — eager Vec snapshot (Gap A)
+// keys_layout / values_layout — eager Vec snapshot
 // ---------------------------------------------------------------------------
 //
-// Both functions walk occupied slots (following the `free_layout` slot-walk
-// pattern) and copy each key or value blob into a freshly allocated `HewVec`.
-// The caller owns the returned Vec and is responsible for freeing it.
-//
-// Ownership contract:
-//   - `Plain` blobs: raw-copied via `hew_vec_push_layout` (BitCopy).
-//   - `String` blobs: the map slot holds a headerless `*const c_char` pointer;
-//     `hew_vec_push_str` makes an independent header-aware copy. The Vec owns
-//     the resulting header-bearing element.
-//   - `LayoutManaged`: not supported — aborts fail-closed (no clone thunk
-//     available at this stage; marked for revisit at W5.011-P2b-maps).
-//
-// Security note: both functions clone owned blobs (String keys/values are
-// deep-copied via `hew_string_clone`). No aliasing of live map storage.
+// Both copy each occupied key or value through its descriptor's clone
+// protocol into a new caller-owned `HewVec`; owned types without a clone
+// callback abort.
 //
 // WHY eager Vec (not lazy iterator): every Hew collection iterates a snapshot.
 // `for x in v`, `for x in s` and `for (k, v) in m` all walk owned copies, so a
@@ -1643,7 +1571,7 @@ pub unsafe extern "C" fn hew_hashmap_keys_layout(m: *const HewLayoutHashMap) -> 
 
 /// Collect every occupied `(K, V)` pair into an independently owned Vec.
 ///
-/// `pair_layout` is the codegen-synthesised tuple element descriptor, including
+/// `pair_layout` is the codegen-synthesized tuple element descriptor, including
 /// its composite clone/drop thunks. `v_offset` is the target ABI offset of the
 /// tuple's V field; the runtime deliberately does not reproduce tuple layout.
 /// Each map element is cloned once into aligned scratch storage, then moved
@@ -1704,11 +1632,11 @@ pub unsafe extern "C" fn hew_hashmap_entries_layout(
             std::alloc::handle_alloc_error(scratch_layout);
         }
         // SAFETY: idx addresses an OCCUPIED slot, so its key field is live and
-        // initialised at the map's recorded key offset.
+        // initialized at the map's recorded key offset.
         let key = unsafe { slot_key(map.entries, idx, map.stride, map.key_offset) };
         // SAFETY: as above for the value field at the recorded value offset.
         let val = unsafe { slot_val(map.entries, idx, map.stride, map.val_offset) };
-        // SAFETY: key/val point at live initialised blobs; scratch is a fresh
+        // SAFETY: key/val point at live initialized blobs; scratch is a fresh
         // zeroed allocation of pair.size with v_offset..v_end validated to lie
         // inside it, so both clones write within bounds. The push then moves
         // that single owned copy into the Vec, after which the scratch storage

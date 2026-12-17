@@ -258,24 +258,14 @@ fn eval_result_to_json(
             exit_code,
             signal,
         }) => {
-            // Determine the stderr and diagnostics fields for the JSON output.
-            //
-            // Three cases:
-            // 1. Child wrote nothing to stderr and was signal-killed (pre-F1.3
-            //    behaviour for arithmetic traps): synthesise a user-facing message
-            //    into both `stderr` and `diagnostics`.
-            // 2. Child wrote a diagnostic to stderr AND was killed by a signal:
-            //    preserve the child's stderr but also synthesise a user-facing
-            //    description into `diagnostics` so the JSON contract's cause
-            //    field is never empty.
-            // 3. Child exited with a non-zero code (a logical trap or `panic()`
-            //    exits 1) and wrote its own stderr: preserve both, keep
-            //    `diagnostics` empty (the child's message IS the diagnostic).
+            // A signal-killed child gets a synthesized description in
+            // `diagnostics` so the cause is never empty; a child that exited
+            // non-zero wrote its own diagnostic to stderr.
             let (stderr, diagnostics) = if stderr.is_empty() {
                 let synth = format!("{}\n", repl::describe_runtime_failure(exit_code, signal));
                 (synth.clone(), synth)
             } else if signal.is_some() {
-                // Signal-killed: synthesise the user-facing description for
+                // Signal-killed: synthesize the user-facing description for
                 // `diagnostics`.
                 let synth = format!("{}\n", repl::describe_runtime_failure(exit_code, signal));
                 (stderr, synth)

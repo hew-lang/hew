@@ -1315,7 +1315,7 @@ fn make_pub_struct(name: &str, field: &str) -> TypeDecl {
     }
 }
 
-/// P1 — a bare `import m;` of a `pub type` publishes only its full source
+/// A bare `import m;` of a `pub type` publishes only its full source
 /// owner; the importer-scope bare binding is NOT recorded.
 #[test]
 fn bare_import_type_registers_qualified_only() {
@@ -1354,7 +1354,7 @@ fn bare_import_type_registers_qualified_only() {
     );
 }
 
-/// P3 — an explicit `import m.{ Reply };` restores the bare binding.
+/// An explicit `import m.{ Reply };` restores the bare binding.
 #[test]
 fn named_import_type_publishes_bare_binding() {
     let reply = make_pub_struct("Reply", "code");
@@ -1390,7 +1390,7 @@ fn named_import_type_publishes_bare_binding() {
     );
 }
 
-/// P3-alias — a named import alias publishes under the aliased name only.
+/// A named import alias publishes under the aliased name only.
 #[test]
 fn named_import_type_alias_publishes_alias_binding() {
     let reply = make_pub_struct("Reply", "code");
@@ -1424,9 +1424,9 @@ fn named_import_type_alias_publishes_alias_binding() {
     );
 }
 
-/// P3-alias-identity — an aliased opt-in (`import m.{ Reply as R }`) makes the
+/// An aliased opt-in (`import m.{ Reply as R }`) makes the
 /// bare binding `R` resolve to the SOURCE identity `myapp.mod_a.Reply`, not a
-/// phantom `myapp.mod_a.R`. This is the resolver half of the aliased-import fix: the published-bare
+/// phantom `myapp.mod_a.R`. The published-bare
 /// map carries the owner-qualified source name, so `published_bare_type_qualified`
 /// returns the type `m` actually exports under `Reply`.
 #[test]
@@ -1463,7 +1463,7 @@ fn alias_import_resolves_bare_binding_to_source_identity() {
     );
 }
 
-/// P3-alias-no-conflation — `import m.{ Reply as Other }` where `m` ALSO exports
+/// `import m.{ Reply as Other }` where `m` ALSO exports
 /// a DISTINCT `Other` must bind the alias to the SOURCE `m.Reply`, never the
 /// same-named export `m.Other`. Source-name matching opts in only `Reply`; the
 /// real `Other` is not opted in by the alias, and the published-bare map records
@@ -1514,7 +1514,7 @@ fn alias_import_does_not_conflate_with_same_named_export() {
     );
 }
 
-/// P7 — a glob import publishes every exported type bare (intentional opt-in).
+/// A glob import publishes every exported type bare (intentional opt-in).
 #[test]
 fn glob_import_type_publishes_bare_binding() {
     let reply = make_pub_struct("Reply", "code");
@@ -1826,7 +1826,7 @@ fn stdlib_nested_private_local_bare_type_uses_full_module_identity() {
     }
 }
 
-/// P2 — the canonical definition published for a bare import carries the
+/// The canonical definition published for a bare import carries the
 /// source definition's fields after temporary registration keys are retired.
 #[test]
 fn bare_import_type_qualified_alias_has_fields() {
@@ -2020,8 +2020,7 @@ fn same_leaf_named_imports_publish_one_resolved_ty_spelling_per_owner() {
 }
 
 // (The machine arm is structurally identical to the type arm; its gate is
-// proven end-to-end by the `import-qual-c2` probe corpus and the examples
-// cutover ratchet rather than a hand-built `MachineDecl` literal.)
+// covered end-to-end by the corpus rather than a hand-built `MachineDecl`.)
 
 // -- Pub visibility enforcement --
 
@@ -2896,7 +2895,7 @@ fn empty_module_import_no_crash() {
 
 // -- Import alias binding --
 
-// -- #2202: import alias in type-declaration MEMBER position --
+// -- import alias in type-declaration MEMBER position --
 //
 // A bare import alias used as a record/struct field type or an enum-variant
 // payload type is resolved in Pass 1 (`collect_types`) BEFORE imports are
@@ -2946,7 +2945,7 @@ fn import_alias_in_record_field_resolves_to_source_identity() {
     // mod_a exports `pub type Payload { code: i64 }`; root imports it as `Tag`
     // and declares `pub type Boxed { item: Tag }`. The stored field type must be
     // the canonical `myapp.mod_a.Payload`, not the frozen bare alias `Tag` — otherwise
-    // the field freezes mismatched against the construction site (#2202).
+    // the field freezes mismatched against the construction site.
     let payload = make_pub_struct("Payload", "code");
     let import = make_user_import(
         &["myapp", "mod_a"],

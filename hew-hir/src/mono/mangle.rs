@@ -59,7 +59,7 @@ pub fn sanitize_for_symbol(s: &str) -> String {
         .collect()
 }
 
-/// Discriminator selecting which monomorphisation category a mangled
+/// Discriminator selecting which monomorphization category a mangled
 /// symbol belongs to.
 ///
 /// The variant determines the class-prefix that
@@ -68,17 +68,17 @@ pub fn sanitize_for_symbol(s: &str) -> String {
 /// to distinct symbols.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SymbolClass {
-    /// Generic function monomorphisation. No class prefix is emitted and
+    /// Generic function monomorphization. No class prefix is emitted and
     /// the origin name is kept verbatim.
     Function,
-    /// Generic record / `pub type` monomorphisation.
+    /// Generic record / `pub type` monomorphization.
     Record,
-    /// Compiler-synthesised record carrier. Kept disjoint from user records
+    /// Compiler-synthesized record carrier. Kept disjoint from user records
     /// even when a user declaration has the same leaf and type arguments.
     SyntheticRecord,
-    /// Generic enum monomorphisation.
+    /// Generic enum monomorphization.
     Enum,
-    /// Generic actor-spawn monomorphisation (consumed by the
+    /// Generic actor-spawn monomorphization (consumed by the
     /// actor-spawn discovery subsystem).
     Actor,
     /// A `(trait, concrete-type)` pair used for static dispatch

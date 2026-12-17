@@ -1,13 +1,11 @@
 //! Consumed-connection ownership tests for the TCP-as-Stream/Sink bridge
-//! (`hew_tcp_stream_from_conn`, #2650).
+//! (`hew_tcp_stream_from_conn`).
 //!
 //! `into_stream_sink(self)` consumes its `Connection`: the source-level handle
 //! is dead-by-move on every return path, so the runtime is its sole releaser.
-//! Before the fix, the two `try_clone` early-returns released nothing — a
-//! clone failure (EMFILE/ENFILE under fd pressure) leaked the original socket
-//! fd *and* its `TCP_API_STATE` table slot, compounding to process-wide
-//! descriptor exhaustion. These tests prove the runtime now fully closes and
-//! releases the consumed connection on both clone-failure branches.
+//! A clone failure (EMFILE/ENFILE under fd pressure) must still close the
+//! socket and release its `TCP_API_STATE` slot on both clone-failure branches,
+//! or failures compound into descriptor exhaustion.
 //!
 //! Determinism comes from the `clone-failure-test` injection seam
 //! (`force_next_clone_failures`), which fails a chosen clone *with a live table
@@ -161,8 +159,7 @@ fn second_clone_failure_releases_table_entry() {
 // ── Shape 3: descriptor-leak slope ─────────────────────────────────────────────
 
 /// Repeated clone failures must not grow the process fd table (flat slope).
-/// This is the `DoS` guard: before the fix each failed conversion leaked the
-/// original socket fd, so the slope grew with N. Peers are dropped each
+/// Peers are dropped each
 /// iteration so only the *runtime-side* accounting is under test.
 #[test]
 fn repeated_clone_failure_does_not_leak_fds() {
@@ -221,7 +218,6 @@ fn repeated_clone_failure_does_not_leak_fds() {
 
 /// With no injection the bridge succeeds, round-trips bytes, and releases the
 /// table entry *without shutdown* (the two clones keep the socket alive).
-/// Regression guard that the fix did not change success accounting.
 #[test]
 fn success_path_releases_entry_without_breaking_roundtrip() {
     clear_clone_failures();

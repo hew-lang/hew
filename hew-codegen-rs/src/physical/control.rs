@@ -283,6 +283,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 args,
                 result,
                 result_abi,
+                c_variadic,
                 normal,
                 ..
             } => {
@@ -291,7 +292,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         "foreign calls cannot propagate Hew faults or host unwinds".into(),
                     ));
                 }
-                self.emit_extern_call(symbol, args, *result, result_abi, normal)
+                self.emit_extern_call(symbol, args, *result, (result_abi, *c_variadic), normal)
             }
             PhysicalTerminator::Panic {
                 message,

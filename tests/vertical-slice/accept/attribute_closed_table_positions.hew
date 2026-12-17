@@ -1,5 +1,5 @@
 // Accept twin for the closed-table reject fixtures: every attribute
-// HEW-SPEC-2026 §12.6 legalises, used in each position the spec lists for
+// HEW-SPEC-2026 §12.6 legalizes, used in each position the spec lists for
 // it, must still type-check cleanly. Proves the closed table doesn't
 // over-refuse legitimate uses.
 #[resource]

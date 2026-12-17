@@ -4,7 +4,7 @@
 //! a fixed byte stream, so a seed names the same program on every host.
 //! `parity_gen --out DIR --corpus DIR` renders each libFuzzer input of the
 //! `fuzz_parity_gen` target. `--only 0,2` keeps a subset of each program's
-//! cases, which the oracle uses to minimise a mismatch. Each program is written
+//! cases, which the oracle uses to minimize a mismatch. Each program is written
 //! as `NAME.hew` beside `NAME.json`, the generator's model of its output.
 
 use std::fmt::Write as _;

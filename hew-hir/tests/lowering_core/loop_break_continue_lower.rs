@@ -1,10 +1,8 @@
-//! HIR-shape regression for `break` / `continue` / bare `loop {}` lowering
-//! (Stage 1 of the break/continue completeness lane).
+//! HIR-shape regression for `break` / `continue` / bare `loop {}` lowering.
 //!
-//! Before this change, `Stmt::Break` / `Stmt::Continue` / `Stmt::Loop` fell
-//! through the `lower_stmt` `_` catchall to `unsupported(..,"slice-2")`,
-//! producing `HirExprKind::Unsupported` plus a `NotYetImplemented`
-//! diagnostic. These tests pin that both unlabeled and labeled forms lower to
+//! These statements must not fall through the `lower_stmt` catch-all to
+//! `HirExprKind::Unsupported` and a `NotYetImplemented` diagnostic. These
+//! tests pin that both unlabeled and labeled forms lower to
 //! the dedicated `HirExprKind::Break` / `Continue` / loop nodes and emit no
 //! `NotYetImplemented`; MIR owns the target selection and defer-flush window.
 
@@ -35,8 +33,7 @@ fn typecheck_and_lower(source: &str) -> hew_hir::LowerOutput {
 }
 
 /// Walk a block (statements + tail) and return `true` if any contained
-/// `HirExprKind` satisfies `pred`. Recurses into the loop bodies this change
-/// introduces so nested `break`/`continue` are reachable.
+/// `HirExprKind` satisfies `pred`. Recurses into loop bodies so nested `break`/`continue` are reachable.
 fn block_has_kind<F: Fn(&HirExprKind) -> bool + Copy>(block: &HirBlock, pred: F) -> bool {
     for stmt in &block.statements {
         match &stmt.kind {

@@ -274,7 +274,7 @@ impl Builder<'_, '_> {
     }
 
     /// Lower short-circuit `&&` and `||` as CFG rather than an eager binary
-    /// operation. The short-circuit edge materialises the result while the
+    /// operation. The short-circuit edge materializes the result while the
     /// other edge alone evaluates the right-hand side, so effectful operations
     /// on the right stay structurally guarded.
     fn lower_logical_step(

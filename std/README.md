@@ -251,12 +251,12 @@ Every shipped module under `std/` should appear here.
 Each stdlib module includes:
 
 - **`.hew` surface** -- Declares the public API (types, traits, functions) that Hew programs import, including Hew-native wrappers that can lift raw native status codes/messages into `Result` and enum surfaces like `IoError`
-- **Rust crate** (`src/lib.rs`, when present) -- Either exports native `#[no_mangle] pub extern "C" fn` symbols or remains as a placeholder static library to keep the workspace and `hew-lib` build graph intact
+- **Native implementation** (when needed) -- `#[no_mangle] pub extern "C" fn` symbols in the [`hew-std`](../hew-std/) crate (or in [`hew-runtime`](../hew-runtime/) for runtime-owned services), declared by the module's `extern` blocks
 
 Implementation strategy varies by module:
 
-- Some modules are implemented entirely in Hew, with the Rust crate retained only as a build placeholder
-- Some modules, such as `std.math`, expose a Hew surface that codegen lowers directly to compiler intrinsics / Rust backend LLVM lowering, again leaving the Rust crate as a placeholder
-- Modules that need native capabilities still use their Rust crates for the final linked implementation
+- Some modules are implemented entirely in Hew
+- Some modules, such as `std.math` and `std.mem`, expose a Hew surface that the compiler lowers directly to intrinsics
+- Modules that need native capabilities call into `hew-std` or `hew-runtime`
 
-The compiler resolves `import std.*` paths against the `HEW_STD` directory and links any corresponding native static libraries required by the build graph at compile time, whether they provide runtime FFI symbols or act only as placeholders.
+The compiler resolves `import std.*` paths against the `HEW_STD` directory. The native symbols ship in one archive, `libhew.a` (built by [`hew-lib`](../hew-lib/) from `hew-runtime` and `hew-std`), which every native program links.

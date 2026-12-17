@@ -119,8 +119,7 @@ fn nested_vec() {
     report("nested", before, held, live_bytes(), payload);
 }
 
-// Control: a bit-copy Vec was visible to the counters before this change and
-// still is, so a regression that lost accounting would show here too.
+// Control: a bit-copy Vec is visible to the counters, so a regression that lost accounting would show here too.
 fn bit_copy_control() {
     let payload: i64 = 8000000;
     let before = live_bytes();

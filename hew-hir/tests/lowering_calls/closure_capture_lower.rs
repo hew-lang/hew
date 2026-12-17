@@ -1,15 +1,5 @@
-//! HIR-level closure capture probe tests.
-//!
-//! These tests verify that the HIR lowering pass correctly materialises
-//! binding-accurate capture facts from the checker's `closure_capture_facts`
-//! side-table into `HirExprKind::Closure::captures`. The checker-level
-//! equivalents live in `hew-types/src/check/tests.rs`; this file pins the
-//! producer-to-HIR boundary so a regression in `lower_closure` or
-//! `materialize_closure_captures` surfaces here before reaching MIR.
-//!
-//! LESSONS trigger: `feedback_verify_ast_carries_discriminator_before_codegen_fix`
-//! — verify the HIR closure node carries non-empty captures for a closure that
-//! references an outer binding before relying on capture facts downstream.
+//! The checker's `closure_capture_facts` reach `HirExprKind::Closure::captures`.
+//! Checker-level equivalents live in `hew-types/src/check/tests/`.
 
 use hew_hir::{lower_program, HirExprKind, HirItem, HirStmtKind, ResolutionCtx};
 use hew_types::Checker;
@@ -110,7 +100,7 @@ fn copy_capture_produces_one_hir_capture_entry() {
     // A closure that references one outer `i64` binding via Copy capture
     // must produce exactly one `HirClosureCapture` with the correct name,
     // type, and mode.  This exercises the `checker_facts → HIR captures`
-    // materialisation path in `lower_closure` / `materialize_closure_captures`.
+    // materialization path in `lower_closure` / `materialize_closure_captures`.
     let output = typecheck_and_lower(
         r"
         fn main() {
@@ -168,10 +158,10 @@ fn repeated_use_of_same_binding_is_deduplicated_to_one_capture() {
     // A closure body that references the same outer binding twice (e.g. `k + k`)
     // must produce exactly ONE `HirClosureCapture` entry for that binding — the
     // checker deduplicates by `binding_id` before populating `closure_capture_facts`,
-    // and the HIR materialisation walk must honour that.
+    // and the HIR materialization walk must honour that.
     //
     // This pins the deduplication path documented in the checker test at
-    // `hew-types/src/check/tests.rs::closure_capture_facts_are_binding_accurate_and_deduplicated`.
+    // `hew-types/src/check/tests/control_flow.rs::closure_capture_facts_are_binding_accurate_and_deduplicated`.
     let output = typecheck_and_lower(
         r"
         fn main() {

@@ -5,7 +5,7 @@
 // captured from the enclosing frame through the runtime env channel. Before
 // the fix a captured outer local read in a gen body lowered to an unresolved
 // place and failed closed at MIR check. `count` is read in the loop bound and
-// `base` in the yielded value, so both captures are materialised into the env
+// `base` in the yielded value, so both captures are materialized into the env
 // record in source/first-reference order.
 fn main() {
     let base = 10;

@@ -1455,7 +1455,7 @@ const schema19 = {
         {
           const: "FromBits",
           description:
-            "`f64.from_bits(u64) -> f64`: reinterpret the bit pattern (`bitcast`,\nnot a real LLVM intrinsic call — codegen special-cases it like the\nlibm symbols above). Spelled `math.from_bits`, not the primitive\ntype-path call `f64.from_bits` the brief for this looked for: the\nchecker does not admit a bare builtin type name (`f64`, `i32`, …) as\na call receiver today (`error: type f64 cannot be used as a value`),\nand adding that surface is out of scope for one function.",
+            "`f64.from_bits(u64) -> f64`: reinterpret the bit pattern (`bitcast`,\nnot a real LLVM intrinsic call — codegen special-cases it like the\nlibm symbols above). Spelled `math.from_bits` because the checker does\nnot admit a bare builtin type name (`f64`) as a call receiver.",
           type: "string",
         },
       ],
@@ -4423,148 +4423,7 @@ const schema19 = {
           },
         },
         {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecAppend" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecClear" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecClone" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecCloneLayout" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecCloneOwned" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecContainsLayout" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecContainsOwned" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecIsEmpty" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecJoinStr" },
-          },
-        },
-        {
-          properties: { detail: { type: "null" }, family: { const: "VecLen" } },
-        },
-        {
           properties: { detail: { type: "null" }, family: { const: "VecNew" } },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecPopBool" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecPopLayout" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecPopOwned" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecPushBool" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecPushLayout" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecPushOwned" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecPushOwnedMove" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecRemoveAtBool" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecRemoveAtLayout" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecRemoveAtOwned" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecSetBool" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecSetLayout" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecSetOwned" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "VecSetOwnedMove" },
-          },
         },
         {
           properties: {
@@ -4869,41 +4728,6 @@ const schema19 = {
           properties: {
             detail: { $ref: "#/$defs/SetValueOp" },
             family: { const: "Set" },
-          },
-          required: ["detail"],
-        },
-        {
-          properties: {
-            detail: { $ref: "#/$defs/VecContainsScalarElem" },
-            family: { const: "VecContainsScalar" },
-          },
-          required: ["detail"],
-        },
-        {
-          properties: {
-            detail: { $ref: "#/$defs/VecGetElem" },
-            family: { const: "VecGet" },
-          },
-          required: ["detail"],
-        },
-        {
-          properties: {
-            detail: {
-              properties: {
-                elem: { $ref: "#/$defs/VecScalarElem" },
-                op: { $ref: "#/$defs/VecScalarOp" },
-              },
-              required: ["op", "elem"],
-              type: "object",
-            },
-            family: { const: "VecScalar" },
-          },
-          required: ["detail"],
-        },
-        {
-          properties: {
-            detail: { $ref: "#/$defs/VecSliceElem" },
-            family: { const: "VecSliceRange" },
           },
           required: ["detail"],
         },
@@ -6637,77 +6461,6 @@ const schema19 = {
       },
       required: ["id", "name", "cases"],
       type: "object",
-    },
-    VecContainsScalarElem: {
-      description:
-        "Element discriminators for the scalar `Vec::contains` ABI entries that\nexist in the runtime. Other element representations use their dedicated\nlayout/owned families.",
-      enum: ["F64", "I32", "I64", "Str"],
-      type: "string",
-    },
-    VecGetElem: {
-      description:
-        "Element-type discriminator for `Vec<T>::get` runtime entries\n(`hew_vec_get_*`). One variant per monomorphic-element C-ABI symbol\nemitted today by `hew-runtime/src/vec.rs`.\n\n`Layout` covers the layout-descriptor path for `BitCopy` Named records\nand tuples; `Owned` is the W5.016 borrow-getter for non-Copy owned\nelements. The pending Vec genericisation work will collapse most of\nthese onto a single `Generic` variant that reads the descriptor's\n`elem` field — out of scope here.",
-      oneOf: [
-        {
-          enum: [
-            "Bool",
-            "F32",
-            "F64",
-            "I8",
-            "I16",
-            "I32",
-            "I64",
-            "Layout",
-            "Owned",
-            "Ptr",
-            "Str",
-            "U8",
-            "U16",
-          ],
-          type: "string",
-        },
-        {
-          const: "Clone",
-          description:
-            "Descriptor-backed deep clone into a caller-provided output slot.\n\nUnlike the scalar getters, this family rides the intercepted\n`Terminator::Call` path because its concrete element layout determines\nthe hidden output-pointer ABI.",
-          type: "string",
-        },
-        {
-          const: "Take",
-          description:
-            "Descriptor-backed move into a caller-provided output slot. Used by\nconsuming iteration over drop-only elements.",
-          type: "string",
-        },
-      ],
-    },
-    VecScalarElem: {
-      description:
-        "Scalar element ABI discriminator shared by the direct Vec operation\nmatrix. `bool`, layout-managed, owned, and closure-pair paths remain\ndistinct families because their ABI/ownership contracts differ.",
-      enum: [
-        "F32",
-        "F64",
-        "I8",
-        "I16",
-        "I32",
-        "I64",
-        "Ptr",
-        "Str",
-        "U8",
-        "U16",
-      ],
-      type: "string",
-    },
-    VecScalarOp: {
-      description:
-        "The scalar Vec operations that share the same element discriminator.",
-      enum: ["Push", "Pop", "Set", "RemoveAt"],
-      type: "string",
-    },
-    VecSliceElem: {
-      description:
-        "Element-type discriminator for `Vec<T>::slice_range` runtime entries\n(`hew_vec_slice_range_*`). Narrower than [`VecGetElem`] because slice\ndoes not have a bool path today; descriptor-backed record/tuple elements\nroute through the `Layout`/`Owned` substrate variants.",
-      enum: ["Bytesize", "F64", "I32", "I64", "Layout", "Owned", "Ptr", "Str"],
-      type: "string",
     },
     VecValueOp: {
       description:
@@ -58719,121 +58472,7 @@ const schema88 = {
         family: { const: "GeneratorFree" },
       },
     },
-    {
-      properties: { detail: { type: "null" }, family: { const: "VecAppend" } },
-    },
-    { properties: { detail: { type: "null" }, family: { const: "VecClear" } } },
-    { properties: { detail: { type: "null" }, family: { const: "VecClone" } } },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecCloneLayout" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecCloneOwned" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecContainsLayout" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecContainsOwned" },
-      },
-    },
-    {
-      properties: { detail: { type: "null" }, family: { const: "VecIsEmpty" } },
-    },
-    {
-      properties: { detail: { type: "null" }, family: { const: "VecJoinStr" } },
-    },
-    { properties: { detail: { type: "null" }, family: { const: "VecLen" } } },
     { properties: { detail: { type: "null" }, family: { const: "VecNew" } } },
-    {
-      properties: { detail: { type: "null" }, family: { const: "VecPopBool" } },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecPopLayout" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecPopOwned" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecPushBool" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecPushLayout" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecPushOwned" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecPushOwnedMove" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecRemoveAtBool" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecRemoveAtLayout" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecRemoveAtOwned" },
-      },
-    },
-    {
-      properties: { detail: { type: "null" }, family: { const: "VecSetBool" } },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecSetLayout" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecSetOwned" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "VecSetOwnedMove" },
-      },
-    },
     {
       properties: {
         detail: { type: "null" },
@@ -59126,41 +58765,6 @@ const schema88 = {
       properties: {
         detail: { $ref: "#/$defs/SetValueOp" },
         family: { const: "Set" },
-      },
-      required: ["detail"],
-    },
-    {
-      properties: {
-        detail: { $ref: "#/$defs/VecContainsScalarElem" },
-        family: { const: "VecContainsScalar" },
-      },
-      required: ["detail"],
-    },
-    {
-      properties: {
-        detail: { $ref: "#/$defs/VecGetElem" },
-        family: { const: "VecGet" },
-      },
-      required: ["detail"],
-    },
-    {
-      properties: {
-        detail: {
-          properties: {
-            elem: { $ref: "#/$defs/VecScalarElem" },
-            op: { $ref: "#/$defs/VecScalarOp" },
-          },
-          required: ["op", "elem"],
-          type: "object",
-        },
-        family: { const: "VecScalar" },
-      },
-      required: ["detail"],
-    },
-    {
-      properties: {
-        detail: { $ref: "#/$defs/VecSliceElem" },
-        family: { const: "VecSliceRange" },
       },
       required: ["detail"],
     },
@@ -59621,7 +59225,7 @@ const schema94 = {
     {
       const: "FromBits",
       description:
-        "`f64.from_bits(u64) -> f64`: reinterpret the bit pattern (`bitcast`,\nnot a real LLVM intrinsic call — codegen special-cases it like the\nlibm symbols above). Spelled `math.from_bits`, not the primitive\ntype-path call `f64.from_bits` the brief for this looked for: the\nchecker does not admit a bare builtin type name (`f64`, `i32`, …) as\na call receiver today (`error: type f64 cannot be used as a value`),\nand adding that surface is out of scope for one function.",
+        "`f64.from_bits(u64) -> f64`: reinterpret the bit pattern (`bitcast`,\nnot a real LLVM intrinsic call — codegen special-cases it like the\nlibm symbols above). Spelled `math.from_bits` because the checker does\nnot admit a bare builtin type name (`f64`) as a call receiver.",
       type: "string",
     },
   ],
@@ -61365,471 +60969,6 @@ function validate311(
   return errors === 0;
 }
 validate311.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema105 = {
-  description:
-    "Element discriminators for the scalar `Vec::contains` ABI entries that\nexist in the runtime. Other element representations use their dedicated\nlayout/owned families.",
-  enum: ["F64", "I32", "I64", "Str"],
-  type: "string",
-};
-function validate313(
-  data,
-  {
-    instancePath = "",
-    parentData,
-    parentDataProperty,
-    rootData = data,
-    dynamicAnchors = {},
-  } = {},
-) {
-  let vErrors = null;
-  let errors = 0;
-  const evaluated0 = validate313.evaluated;
-  if (evaluated0.dynamicProps) {
-    evaluated0.props = undefined;
-  }
-  if (evaluated0.dynamicItems) {
-    evaluated0.items = undefined;
-  }
-  if (typeof data !== "string") {
-    validate313.errors = [
-      {
-        instancePath,
-        schemaPath: "#/type",
-        keyword: "type",
-        params: { type: "string" },
-        message: "must be string",
-      },
-    ];
-    return false;
-  }
-  if (!(data === "F64" || data === "I32" || data === "I64" || data === "Str")) {
-    validate313.errors = [
-      {
-        instancePath,
-        schemaPath: "#/enum",
-        keyword: "enum",
-        params: { allowedValues: schema105.enum },
-        message: "must be equal to one of the allowed values",
-      },
-    ];
-    return false;
-  }
-  validate313.errors = vErrors;
-  return errors === 0;
-}
-validate313.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema106 = {
-  description:
-    "Element-type discriminator for `Vec<T>::get` runtime entries\n(`hew_vec_get_*`). One variant per monomorphic-element C-ABI symbol\nemitted today by `hew-runtime/src/vec.rs`.\n\n`Layout` covers the layout-descriptor path for `BitCopy` Named records\nand tuples; `Owned` is the W5.016 borrow-getter for non-Copy owned\nelements. The pending Vec genericisation work will collapse most of\nthese onto a single `Generic` variant that reads the descriptor's\n`elem` field — out of scope here.",
-  oneOf: [
-    {
-      enum: [
-        "Bool",
-        "F32",
-        "F64",
-        "I8",
-        "I16",
-        "I32",
-        "I64",
-        "Layout",
-        "Owned",
-        "Ptr",
-        "Str",
-        "U8",
-        "U16",
-      ],
-      type: "string",
-    },
-    {
-      const: "Clone",
-      description:
-        "Descriptor-backed deep clone into a caller-provided output slot.\n\nUnlike the scalar getters, this family rides the intercepted\n`Terminator::Call` path because its concrete element layout determines\nthe hidden output-pointer ABI.",
-      type: "string",
-    },
-    {
-      const: "Take",
-      description:
-        "Descriptor-backed move into a caller-provided output slot. Used by\nconsuming iteration over drop-only elements.",
-      type: "string",
-    },
-  ],
-};
-function validate315(
-  data,
-  {
-    instancePath = "",
-    parentData,
-    parentDataProperty,
-    rootData = data,
-    dynamicAnchors = {},
-  } = {},
-) {
-  let vErrors = null;
-  let errors = 0;
-  const evaluated0 = validate315.evaluated;
-  if (evaluated0.dynamicProps) {
-    evaluated0.props = undefined;
-  }
-  if (evaluated0.dynamicItems) {
-    evaluated0.items = undefined;
-  }
-  const _errs0 = errors;
-  let valid0 = false;
-  let passing0 = null;
-  const _errs1 = errors;
-  if (typeof data !== "string") {
-    const err0 = {
-      instancePath,
-      schemaPath: "#/oneOf/0/type",
-      keyword: "type",
-      params: { type: "string" },
-      message: "must be string",
-    };
-    if (vErrors === null) {
-      vErrors = [err0];
-    } else {
-      vErrors.push(err0);
-    }
-    errors++;
-  }
-  if (
-    !(
-      data === "Bool" ||
-      data === "F32" ||
-      data === "F64" ||
-      data === "I8" ||
-      data === "I16" ||
-      data === "I32" ||
-      data === "I64" ||
-      data === "Layout" ||
-      data === "Owned" ||
-      data === "Ptr" ||
-      data === "Str" ||
-      data === "U8" ||
-      data === "U16"
-    )
-  ) {
-    const err1 = {
-      instancePath,
-      schemaPath: "#/oneOf/0/enum",
-      keyword: "enum",
-      params: { allowedValues: schema106.oneOf[0].enum },
-      message: "must be equal to one of the allowed values",
-    };
-    if (vErrors === null) {
-      vErrors = [err1];
-    } else {
-      vErrors.push(err1);
-    }
-    errors++;
-  }
-  var _valid0 = _errs1 === errors;
-  if (_valid0) {
-    valid0 = true;
-    passing0 = 0;
-  }
-  const _errs3 = errors;
-  if (typeof data !== "string") {
-    const err2 = {
-      instancePath,
-      schemaPath: "#/oneOf/1/type",
-      keyword: "type",
-      params: { type: "string" },
-      message: "must be string",
-    };
-    if (vErrors === null) {
-      vErrors = [err2];
-    } else {
-      vErrors.push(err2);
-    }
-    errors++;
-  }
-  if ("Clone" !== data) {
-    const err3 = {
-      instancePath,
-      schemaPath: "#/oneOf/1/const",
-      keyword: "const",
-      params: { allowedValue: "Clone" },
-      message: "must be equal to constant",
-    };
-    if (vErrors === null) {
-      vErrors = [err3];
-    } else {
-      vErrors.push(err3);
-    }
-    errors++;
-  }
-  var _valid0 = _errs3 === errors;
-  if (_valid0 && valid0) {
-    valid0 = false;
-    passing0 = [passing0, 1];
-  } else {
-    if (_valid0) {
-      valid0 = true;
-      passing0 = 1;
-    }
-    const _errs5 = errors;
-    if (typeof data !== "string") {
-      const err4 = {
-        instancePath,
-        schemaPath: "#/oneOf/2/type",
-        keyword: "type",
-        params: { type: "string" },
-        message: "must be string",
-      };
-      if (vErrors === null) {
-        vErrors = [err4];
-      } else {
-        vErrors.push(err4);
-      }
-      errors++;
-    }
-    if ("Take" !== data) {
-      const err5 = {
-        instancePath,
-        schemaPath: "#/oneOf/2/const",
-        keyword: "const",
-        params: { allowedValue: "Take" },
-        message: "must be equal to constant",
-      };
-      if (vErrors === null) {
-        vErrors = [err5];
-      } else {
-        vErrors.push(err5);
-      }
-      errors++;
-    }
-    var _valid0 = _errs5 === errors;
-    if (_valid0 && valid0) {
-      valid0 = false;
-      passing0 = [passing0, 2];
-    } else {
-      if (_valid0) {
-        valid0 = true;
-        passing0 = 2;
-      }
-    }
-  }
-  if (!valid0) {
-    const err6 = {
-      instancePath,
-      schemaPath: "#/oneOf",
-      keyword: "oneOf",
-      params: { passingSchemas: passing0 },
-      message: "must match exactly one schema in oneOf",
-    };
-    if (vErrors === null) {
-      vErrors = [err6];
-    } else {
-      vErrors.push(err6);
-    }
-    errors++;
-    validate315.errors = vErrors;
-    return false;
-  } else {
-    errors = _errs0;
-    if (vErrors !== null) {
-      if (_errs0) {
-        vErrors.length = _errs0;
-      } else {
-        vErrors = null;
-      }
-    }
-  }
-  validate315.errors = vErrors;
-  return errors === 0;
-}
-validate315.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema107 = {
-  description:
-    "Scalar element ABI discriminator shared by the direct Vec operation\nmatrix. `bool`, layout-managed, owned, and closure-pair paths remain\ndistinct families because their ABI/ownership contracts differ.",
-  enum: ["F32", "F64", "I8", "I16", "I32", "I64", "Ptr", "Str", "U8", "U16"],
-  type: "string",
-};
-function validate317(
-  data,
-  {
-    instancePath = "",
-    parentData,
-    parentDataProperty,
-    rootData = data,
-    dynamicAnchors = {},
-  } = {},
-) {
-  let vErrors = null;
-  let errors = 0;
-  const evaluated0 = validate317.evaluated;
-  if (evaluated0.dynamicProps) {
-    evaluated0.props = undefined;
-  }
-  if (evaluated0.dynamicItems) {
-    evaluated0.items = undefined;
-  }
-  if (typeof data !== "string") {
-    validate317.errors = [
-      {
-        instancePath,
-        schemaPath: "#/type",
-        keyword: "type",
-        params: { type: "string" },
-        message: "must be string",
-      },
-    ];
-    return false;
-  }
-  if (
-    !(
-      data === "F32" ||
-      data === "F64" ||
-      data === "I8" ||
-      data === "I16" ||
-      data === "I32" ||
-      data === "I64" ||
-      data === "Ptr" ||
-      data === "Str" ||
-      data === "U8" ||
-      data === "U16"
-    )
-  ) {
-    validate317.errors = [
-      {
-        instancePath,
-        schemaPath: "#/enum",
-        keyword: "enum",
-        params: { allowedValues: schema107.enum },
-        message: "must be equal to one of the allowed values",
-      },
-    ];
-    return false;
-  }
-  validate317.errors = vErrors;
-  return errors === 0;
-}
-validate317.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema108 = {
-  description:
-    "The scalar Vec operations that share the same element discriminator.",
-  enum: ["Push", "Pop", "Set", "RemoveAt"],
-  type: "string",
-};
-function validate319(
-  data,
-  {
-    instancePath = "",
-    parentData,
-    parentDataProperty,
-    rootData = data,
-    dynamicAnchors = {},
-  } = {},
-) {
-  let vErrors = null;
-  let errors = 0;
-  const evaluated0 = validate319.evaluated;
-  if (evaluated0.dynamicProps) {
-    evaluated0.props = undefined;
-  }
-  if (evaluated0.dynamicItems) {
-    evaluated0.items = undefined;
-  }
-  if (typeof data !== "string") {
-    validate319.errors = [
-      {
-        instancePath,
-        schemaPath: "#/type",
-        keyword: "type",
-        params: { type: "string" },
-        message: "must be string",
-      },
-    ];
-    return false;
-  }
-  if (
-    !(
-      data === "Push" ||
-      data === "Pop" ||
-      data === "Set" ||
-      data === "RemoveAt"
-    )
-  ) {
-    validate319.errors = [
-      {
-        instancePath,
-        schemaPath: "#/enum",
-        keyword: "enum",
-        params: { allowedValues: schema108.enum },
-        message: "must be equal to one of the allowed values",
-      },
-    ];
-    return false;
-  }
-  validate319.errors = vErrors;
-  return errors === 0;
-}
-validate319.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema109 = {
-  description:
-    "Element-type discriminator for `Vec<T>::slice_range` runtime entries\n(`hew_vec_slice_range_*`). Narrower than [`VecGetElem`] because slice\ndoes not have a bool path today; descriptor-backed record/tuple elements\nroute through the `Layout`/`Owned` substrate variants.",
-  enum: ["Bytesize", "F64", "I32", "I64", "Layout", "Owned", "Ptr", "Str"],
-  type: "string",
-};
-function validate321(
-  data,
-  {
-    instancePath = "",
-    parentData,
-    parentDataProperty,
-    rootData = data,
-    dynamicAnchors = {},
-  } = {},
-) {
-  let vErrors = null;
-  let errors = 0;
-  const evaluated0 = validate321.evaluated;
-  if (evaluated0.dynamicProps) {
-    evaluated0.props = undefined;
-  }
-  if (evaluated0.dynamicItems) {
-    evaluated0.items = undefined;
-  }
-  if (typeof data !== "string") {
-    validate321.errors = [
-      {
-        instancePath,
-        schemaPath: "#/type",
-        keyword: "type",
-        params: { type: "string" },
-        message: "must be string",
-      },
-    ];
-    return false;
-  }
-  if (
-    !(
-      data === "Bytesize" ||
-      data === "F64" ||
-      data === "I32" ||
-      data === "I64" ||
-      data === "Layout" ||
-      data === "Owned" ||
-      data === "Ptr" ||
-      data === "Str"
-    )
-  ) {
-    validate321.errors = [
-      {
-        instancePath,
-        schemaPath: "#/enum",
-        keyword: "enum",
-        params: { allowedValues: schema109.enum },
-        message: "must be equal to one of the allowed values",
-      },
-    ];
-    return false;
-  }
-  validate321.errors = vErrors;
-  return errors === 0;
-}
-validate321.evaluated = { dynamicProps: false, dynamicItems: false };
 function validate277(
   data,
   {
@@ -70046,7 +69185,7 @@ function validate277(
                       }
                     }
                   }
-                } else if (tag0 === "VecAppend") {
+                } else if (tag0 === "VecNew") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs796 = errors;
@@ -70069,13 +69208,13 @@ function validate277(
                     if (valid397) {
                       if (data.family !== undefined) {
                         const _errs798 = errors;
-                        if ("VecAppend" !== data.family) {
+                        if ("VecNew" !== data.family) {
                           validate277.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/197/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "VecAppend" },
+                              params: { allowedValue: "VecNew" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70087,7 +69226,7 @@ function validate277(
                       }
                     }
                   }
-                } else if (tag0 === "VecClear") {
+                } else if (tag0 === "VtableDispatchPanicOnOob") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs800 = errors;
@@ -70110,13 +69249,15 @@ function validate277(
                     if (valid399) {
                       if (data.family !== undefined) {
                         const _errs802 = errors;
-                        if ("VecClear" !== data.family) {
+                        if ("VtableDispatchPanicOnOob" !== data.family) {
                           validate277.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/198/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "VecClear" },
+                              params: {
+                                allowedValue: "VtableDispatchPanicOnOob",
+                              },
                               message: "must be equal to constant",
                             },
                           ];
@@ -70128,992 +69269,6 @@ function validate277(
                       }
                     }
                   }
-                } else if (tag0 === "VecClone") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs804 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/199/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid401 = _errs804 === errors;
-                    } else {
-                      var valid401 = true;
-                    }
-                    if (valid401) {
-                      if (data.family !== undefined) {
-                        const _errs806 = errors;
-                        if ("VecClone" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/199/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecClone" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid401 = _errs806 === errors;
-                      } else {
-                        var valid401 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecCloneLayout") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs808 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/200/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid403 = _errs808 === errors;
-                    } else {
-                      var valid403 = true;
-                    }
-                    if (valid403) {
-                      if (data.family !== undefined) {
-                        const _errs810 = errors;
-                        if ("VecCloneLayout" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/200/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecCloneLayout" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid403 = _errs810 === errors;
-                      } else {
-                        var valid403 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecCloneOwned") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs812 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/201/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid405 = _errs812 === errors;
-                    } else {
-                      var valid405 = true;
-                    }
-                    if (valid405) {
-                      if (data.family !== undefined) {
-                        const _errs814 = errors;
-                        if ("VecCloneOwned" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/201/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecCloneOwned" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid405 = _errs814 === errors;
-                      } else {
-                        var valid405 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecContainsLayout") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs816 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/202/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid407 = _errs816 === errors;
-                    } else {
-                      var valid407 = true;
-                    }
-                    if (valid407) {
-                      if (data.family !== undefined) {
-                        const _errs818 = errors;
-                        if ("VecContainsLayout" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/202/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecContainsLayout" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid407 = _errs818 === errors;
-                      } else {
-                        var valid407 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecContainsOwned") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs820 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/203/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid409 = _errs820 === errors;
-                    } else {
-                      var valid409 = true;
-                    }
-                    if (valid409) {
-                      if (data.family !== undefined) {
-                        const _errs822 = errors;
-                        if ("VecContainsOwned" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/203/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecContainsOwned" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid409 = _errs822 === errors;
-                      } else {
-                        var valid409 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecIsEmpty") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs824 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/204/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid411 = _errs824 === errors;
-                    } else {
-                      var valid411 = true;
-                    }
-                    if (valid411) {
-                      if (data.family !== undefined) {
-                        const _errs826 = errors;
-                        if ("VecIsEmpty" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/204/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecIsEmpty" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid411 = _errs826 === errors;
-                      } else {
-                        var valid411 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecJoinStr") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs828 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/205/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid413 = _errs828 === errors;
-                    } else {
-                      var valid413 = true;
-                    }
-                    if (valid413) {
-                      if (data.family !== undefined) {
-                        const _errs830 = errors;
-                        if ("VecJoinStr" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/205/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecJoinStr" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid413 = _errs830 === errors;
-                      } else {
-                        var valid413 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecLen") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs832 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/206/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid415 = _errs832 === errors;
-                    } else {
-                      var valid415 = true;
-                    }
-                    if (valid415) {
-                      if (data.family !== undefined) {
-                        const _errs834 = errors;
-                        if ("VecLen" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/206/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecLen" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid415 = _errs834 === errors;
-                      } else {
-                        var valid415 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecNew") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs836 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/207/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid417 = _errs836 === errors;
-                    } else {
-                      var valid417 = true;
-                    }
-                    if (valid417) {
-                      if (data.family !== undefined) {
-                        const _errs838 = errors;
-                        if ("VecNew" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/207/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecNew" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid417 = _errs838 === errors;
-                      } else {
-                        var valid417 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecPopBool") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs840 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/208/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid419 = _errs840 === errors;
-                    } else {
-                      var valid419 = true;
-                    }
-                    if (valid419) {
-                      if (data.family !== undefined) {
-                        const _errs842 = errors;
-                        if ("VecPopBool" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/208/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecPopBool" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid419 = _errs842 === errors;
-                      } else {
-                        var valid419 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecPopLayout") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs844 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/209/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid421 = _errs844 === errors;
-                    } else {
-                      var valid421 = true;
-                    }
-                    if (valid421) {
-                      if (data.family !== undefined) {
-                        const _errs846 = errors;
-                        if ("VecPopLayout" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/209/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecPopLayout" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid421 = _errs846 === errors;
-                      } else {
-                        var valid421 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecPopOwned") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs848 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/210/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid423 = _errs848 === errors;
-                    } else {
-                      var valid423 = true;
-                    }
-                    if (valid423) {
-                      if (data.family !== undefined) {
-                        const _errs850 = errors;
-                        if ("VecPopOwned" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/210/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecPopOwned" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid423 = _errs850 === errors;
-                      } else {
-                        var valid423 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecPushBool") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs852 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/211/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid425 = _errs852 === errors;
-                    } else {
-                      var valid425 = true;
-                    }
-                    if (valid425) {
-                      if (data.family !== undefined) {
-                        const _errs854 = errors;
-                        if ("VecPushBool" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/211/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecPushBool" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid425 = _errs854 === errors;
-                      } else {
-                        var valid425 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecPushLayout") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs856 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/212/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid427 = _errs856 === errors;
-                    } else {
-                      var valid427 = true;
-                    }
-                    if (valid427) {
-                      if (data.family !== undefined) {
-                        const _errs858 = errors;
-                        if ("VecPushLayout" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/212/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecPushLayout" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid427 = _errs858 === errors;
-                      } else {
-                        var valid427 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecPushOwned") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs860 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/213/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid429 = _errs860 === errors;
-                    } else {
-                      var valid429 = true;
-                    }
-                    if (valid429) {
-                      if (data.family !== undefined) {
-                        const _errs862 = errors;
-                        if ("VecPushOwned" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/213/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecPushOwned" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid429 = _errs862 === errors;
-                      } else {
-                        var valid429 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecPushOwnedMove") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs864 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/214/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid431 = _errs864 === errors;
-                    } else {
-                      var valid431 = true;
-                    }
-                    if (valid431) {
-                      if (data.family !== undefined) {
-                        const _errs866 = errors;
-                        if ("VecPushOwnedMove" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/214/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecPushOwnedMove" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid431 = _errs866 === errors;
-                      } else {
-                        var valid431 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecRemoveAtBool") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs868 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/215/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid433 = _errs868 === errors;
-                    } else {
-                      var valid433 = true;
-                    }
-                    if (valid433) {
-                      if (data.family !== undefined) {
-                        const _errs870 = errors;
-                        if ("VecRemoveAtBool" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/215/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecRemoveAtBool" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid433 = _errs870 === errors;
-                      } else {
-                        var valid433 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecRemoveAtLayout") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs872 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/216/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid435 = _errs872 === errors;
-                    } else {
-                      var valid435 = true;
-                    }
-                    if (valid435) {
-                      if (data.family !== undefined) {
-                        const _errs874 = errors;
-                        if ("VecRemoveAtLayout" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/216/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecRemoveAtLayout" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid435 = _errs874 === errors;
-                      } else {
-                        var valid435 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecRemoveAtOwned") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs876 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/217/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid437 = _errs876 === errors;
-                    } else {
-                      var valid437 = true;
-                    }
-                    if (valid437) {
-                      if (data.family !== undefined) {
-                        const _errs878 = errors;
-                        if ("VecRemoveAtOwned" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/217/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecRemoveAtOwned" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid437 = _errs878 === errors;
-                      } else {
-                        var valid437 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecSetBool") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs880 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/218/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid439 = _errs880 === errors;
-                    } else {
-                      var valid439 = true;
-                    }
-                    if (valid439) {
-                      if (data.family !== undefined) {
-                        const _errs882 = errors;
-                        if ("VecSetBool" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/218/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecSetBool" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid439 = _errs882 === errors;
-                      } else {
-                        var valid439 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecSetLayout") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs884 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/219/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid441 = _errs884 === errors;
-                    } else {
-                      var valid441 = true;
-                    }
-                    if (valid441) {
-                      if (data.family !== undefined) {
-                        const _errs886 = errors;
-                        if ("VecSetLayout" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/219/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecSetLayout" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid441 = _errs886 === errors;
-                      } else {
-                        var valid441 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecSetOwned") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs888 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/220/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid443 = _errs888 === errors;
-                    } else {
-                      var valid443 = true;
-                    }
-                    if (valid443) {
-                      if (data.family !== undefined) {
-                        const _errs890 = errors;
-                        if ("VecSetOwned" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/220/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecSetOwned" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid443 = _errs890 === errors;
-                      } else {
-                        var valid443 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecSetOwnedMove") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs892 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/221/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid445 = _errs892 === errors;
-                    } else {
-                      var valid445 = true;
-                    }
-                    if (valid445) {
-                      if (data.family !== undefined) {
-                        const _errs894 = errors;
-                        if ("VecSetOwnedMove" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/221/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "VecSetOwnedMove" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid445 = _errs894 === errors;
-                      } else {
-                        var valid445 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "VtableDispatchPanicOnOob") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs896 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/222/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid447 = _errs896 === errors;
-                    } else {
-                      var valid447 = true;
-                    }
-                    if (valid447) {
-                      if (data.family !== undefined) {
-                        const _errs898 = errors;
-                        if ("VtableDispatchPanicOnOob" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/222/properties/family/const",
-                              keyword: "const",
-                              params: {
-                                allowedValue: "VtableDispatchPanicOnOob",
-                              },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid447 = _errs898 === errors;
-                      } else {
-                        var valid447 = true;
-                      }
-                    }
-                  }
                 } else if (tag0 === "AsyncIo") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing1;
@@ -71121,7 +69276,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/223/required",
+                          schemaPath: "#/oneOf/199/required",
                           keyword: "required",
                           params: { missingProperty: missing1 },
                           message:
@@ -71131,7 +69286,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs900 = errors;
+                        const _errs804 = errors;
                         if (
                           !validate236(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71147,19 +69302,19 @@ function validate277(
                               : vErrors.concat(validate236.errors);
                           errors = vErrors.length;
                         }
-                        var valid449 = _errs900 === errors;
+                        var valid401 = _errs804 === errors;
                       } else {
-                        var valid449 = true;
+                        var valid401 = true;
                       }
-                      if (valid449) {
+                      if (valid401) {
                         if (data.family !== undefined) {
-                          const _errs901 = errors;
+                          const _errs805 = errors;
                           if ("AsyncIo" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/223/properties/family/const",
+                                  "#/oneOf/199/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "AsyncIo" },
                                 message: "must be equal to constant",
@@ -71167,9 +69322,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid449 = _errs901 === errors;
+                          var valid401 = _errs805 === errors;
                         } else {
-                          var valid449 = true;
+                          var valid401 = true;
                         }
                       }
                     }
@@ -71181,7 +69336,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/224/required",
+                          schemaPath: "#/oneOf/200/required",
                           keyword: "required",
                           params: { missingProperty: missing2 },
                           message:
@@ -71191,7 +69346,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs903 = errors;
+                        const _errs807 = errors;
                         if (
                           !validate232(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71207,19 +69362,19 @@ function validate277(
                               : vErrors.concat(validate232.errors);
                           errors = vErrors.length;
                         }
-                        var valid451 = _errs903 === errors;
+                        var valid403 = _errs807 === errors;
                       } else {
-                        var valid451 = true;
+                        var valid403 = true;
                       }
-                      if (valid451) {
+                      if (valid403) {
                         if (data.family !== undefined) {
-                          const _errs904 = errors;
+                          const _errs808 = errors;
                           if ("Semaphore" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/224/properties/family/const",
+                                  "#/oneOf/200/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Semaphore" },
                                 message: "must be equal to constant",
@@ -71227,9 +69382,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid451 = _errs904 === errors;
+                          var valid403 = _errs808 === errors;
                         } else {
-                          var valid451 = true;
+                          var valid403 = true;
                         }
                       }
                     }
@@ -71241,7 +69396,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/225/required",
+                          schemaPath: "#/oneOf/201/required",
                           keyword: "required",
                           params: { missingProperty: missing3 },
                           message:
@@ -71251,7 +69406,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs906 = errors;
+                        const _errs810 = errors;
                         if (
                           !validate280(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71267,19 +69422,19 @@ function validate277(
                               : vErrors.concat(validate280.errors);
                           errors = vErrors.length;
                         }
-                        var valid453 = _errs906 === errors;
+                        var valid405 = _errs810 === errors;
                       } else {
-                        var valid453 = true;
+                        var valid405 = true;
                       }
-                      if (valid453) {
+                      if (valid405) {
                         if (data.family !== undefined) {
-                          const _errs907 = errors;
+                          const _errs811 = errors;
                           if ("FileRead" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/225/properties/family/const",
+                                  "#/oneOf/201/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "FileRead" },
                                 message: "must be equal to constant",
@@ -71287,9 +69442,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid453 = _errs907 === errors;
+                          var valid405 = _errs811 === errors;
                         } else {
-                          var valid453 = true;
+                          var valid405 = true;
                         }
                       }
                     }
@@ -71301,7 +69456,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/226/required",
+                          schemaPath: "#/oneOf/202/required",
                           keyword: "required",
                           params: { missingProperty: missing4 },
                           message:
@@ -71311,7 +69466,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs909 = errors;
+                        const _errs813 = errors;
                         if (
                           !validate282(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71327,19 +69482,19 @@ function validate277(
                               : vErrors.concat(validate282.errors);
                           errors = vErrors.length;
                         }
-                        var valid455 = _errs909 === errors;
+                        var valid407 = _errs813 === errors;
                       } else {
-                        var valid455 = true;
+                        var valid407 = true;
                       }
-                      if (valid455) {
+                      if (valid407) {
                         if (data.family !== undefined) {
-                          const _errs910 = errors;
+                          const _errs814 = errors;
                           if ("Service" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/226/properties/family/const",
+                                  "#/oneOf/202/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Service" },
                                 message: "must be equal to constant",
@@ -71347,9 +69502,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid455 = _errs910 === errors;
+                          var valid407 = _errs814 === errors;
                         } else {
-                          var valid455 = true;
+                          var valid407 = true;
                         }
                       }
                     }
@@ -71361,7 +69516,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/227/required",
+                          schemaPath: "#/oneOf/203/required",
                           keyword: "required",
                           params: { missingProperty: missing5 },
                           message:
@@ -71371,7 +69526,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs912 = errors;
+                        const _errs816 = errors;
                         if (
                           !validate284(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71387,19 +69542,19 @@ function validate277(
                               : vErrors.concat(validate284.errors);
                           errors = vErrors.length;
                         }
-                        var valid457 = _errs912 === errors;
+                        var valid409 = _errs816 === errors;
                       } else {
-                        var valid457 = true;
+                        var valid409 = true;
                       }
-                      if (valid457) {
+                      if (valid409) {
                         if (data.family !== undefined) {
-                          const _errs913 = errors;
+                          const _errs817 = errors;
                           if ("Tcp" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/227/properties/family/const",
+                                  "#/oneOf/203/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Tcp" },
                                 message: "must be equal to constant",
@@ -71407,9 +69562,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid457 = _errs913 === errors;
+                          var valid409 = _errs817 === errors;
                         } else {
-                          var valid457 = true;
+                          var valid409 = true;
                         }
                       }
                     }
@@ -71421,7 +69576,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/228/required",
+                          schemaPath: "#/oneOf/204/required",
                           keyword: "required",
                           params: { missingProperty: missing6 },
                           message:
@@ -71431,25 +69586,25 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        let data458 = data.detail;
-                        const _errs915 = errors;
-                        if (errors === _errs915) {
+                        let data410 = data.detail;
+                        const _errs819 = errors;
+                        if (errors === _errs819) {
                           if (
-                            data458 &&
-                            typeof data458 == "object" &&
-                            !Array.isArray(data458)
+                            data410 &&
+                            typeof data410 == "object" &&
+                            !Array.isArray(data410)
                           ) {
                             let missing7;
                             if (
-                              (data458.format === undefined &&
+                              (data410.format === undefined &&
                                 (missing7 = "format")) ||
-                              (data458.op === undefined && (missing7 = "op"))
+                              (data410.op === undefined && (missing7 = "op"))
                             ) {
                               validate277.errors = [
                                 {
                                   instancePath: instancePath + "/detail",
                                   schemaPath:
-                                    "#/oneOf/228/properties/detail/required",
+                                    "#/oneOf/204/properties/detail/required",
                                   keyword: "required",
                                   params: { missingProperty: missing7 },
                                   message:
@@ -71460,13 +69615,13 @@ function validate277(
                               ];
                               return false;
                             } else {
-                              if (data458.format !== undefined) {
-                                const _errs917 = errors;
+                              if (data410.format !== undefined) {
+                                const _errs821 = errors;
                                 if (
-                                  !validate286(data458.format, {
+                                  !validate286(data410.format, {
                                     instancePath:
                                       instancePath + "/detail/format",
-                                    parentData: data458,
+                                    parentData: data410,
                                     parentDataProperty: "format",
                                     rootData,
                                     dynamicAnchors,
@@ -71478,17 +69633,17 @@ function validate277(
                                       : vErrors.concat(validate286.errors);
                                   errors = vErrors.length;
                                 }
-                                var valid460 = _errs917 === errors;
+                                var valid412 = _errs821 === errors;
                               } else {
-                                var valid460 = true;
+                                var valid412 = true;
                               }
-                              if (valid460) {
-                                if (data458.op !== undefined) {
-                                  const _errs918 = errors;
+                              if (valid412) {
+                                if (data410.op !== undefined) {
+                                  const _errs822 = errors;
                                   if (
-                                    !validate288(data458.op, {
+                                    !validate288(data410.op, {
                                       instancePath: instancePath + "/detail/op",
-                                      parentData: data458,
+                                      parentData: data410,
                                       parentDataProperty: "op",
                                       rootData,
                                       dynamicAnchors,
@@ -71500,9 +69655,1396 @@ function validate277(
                                         : vErrors.concat(validate288.errors);
                                     errors = vErrors.length;
                                   }
-                                  var valid460 = _errs918 === errors;
+                                  var valid412 = _errs822 === errors;
                                 } else {
-                                  var valid460 = true;
+                                  var valid412 = true;
+                                }
+                              }
+                            }
+                          } else {
+                            validate277.errors = [
+                              {
+                                instancePath: instancePath + "/detail",
+                                schemaPath:
+                                  "#/oneOf/204/properties/detail/type",
+                                keyword: "type",
+                                params: { type: "object" },
+                                message: "must be object",
+                              },
+                            ];
+                            return false;
+                          }
+                        }
+                        var valid411 = _errs819 === errors;
+                      } else {
+                        var valid411 = true;
+                      }
+                      if (valid411) {
+                        if (data.family !== undefined) {
+                          const _errs823 = errors;
+                          if ("Encoding" !== data.family) {
+                            validate277.errors = [
+                              {
+                                instancePath: instancePath + "/family",
+                                schemaPath:
+                                  "#/oneOf/204/properties/family/const",
+                                keyword: "const",
+                                params: { allowedValue: "Encoding" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid411 = _errs823 === errors;
+                        } else {
+                          var valid411 = true;
+                        }
+                      }
+                    }
+                  }
+                } else if (tag0 === "ActorDemonitor") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs825 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/205/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid414 = _errs825 === errors;
+                    } else {
+                      var valid414 = true;
+                    }
+                    if (valid414) {
+                      if (data.family !== undefined) {
+                        const _errs827 = errors;
+                        if ("ActorDemonitor" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/205/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "ActorDemonitor" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid414 = _errs827 === errors;
+                      } else {
+                        var valid414 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "BytesConcat") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs829 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/206/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid416 = _errs829 === errors;
+                    } else {
+                      var valid416 = true;
+                    }
+                    if (valid416) {
+                      if (data.family !== undefined) {
+                        const _errs831 = errors;
+                        if ("BytesConcat" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/206/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "BytesConcat" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid416 = _errs831 === errors;
+                      } else {
+                        var valid416 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "BytesSliceFrom") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs833 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/207/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid418 = _errs833 === errors;
+                    } else {
+                      var valid418 = true;
+                    }
+                    if (valid418) {
+                      if (data.family !== undefined) {
+                        const _errs835 = errors;
+                        if ("BytesSliceFrom" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/207/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "BytesSliceFrom" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid418 = _errs835 === errors;
+                      } else {
+                        var valid418 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "BytesNew") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs837 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/208/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid420 = _errs837 === errors;
+                    } else {
+                      var valid420 = true;
+                    }
+                    if (valid420) {
+                      if (data.family !== undefined) {
+                        const _errs839 = errors;
+                        if ("BytesNew" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/208/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "BytesNew" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid420 = _errs839 === errors;
+                      } else {
+                        var valid420 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "HashMapKeysLayout") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs841 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/209/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid422 = _errs841 === errors;
+                    } else {
+                      var valid422 = true;
+                    }
+                    if (valid422) {
+                      if (data.family !== undefined) {
+                        const _errs843 = errors;
+                        if ("HashMapKeysLayout" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/209/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "HashMapKeysLayout" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid422 = _errs843 === errors;
+                      } else {
+                        var valid422 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "HashMapNew") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs845 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/210/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid424 = _errs845 === errors;
+                    } else {
+                      var valid424 = true;
+                    }
+                    if (valid424) {
+                      if (data.family !== undefined) {
+                        const _errs847 = errors;
+                        if ("HashMapNew" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/210/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "HashMapNew" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid424 = _errs847 === errors;
+                      } else {
+                        var valid424 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "HashSetNew") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs849 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/211/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid426 = _errs849 === errors;
+                    } else {
+                      var valid426 = true;
+                    }
+                    if (valid426) {
+                      if (data.family !== undefined) {
+                        const _errs851 = errors;
+                        if ("HashSetNew" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/211/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "HashSetNew" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid426 = _errs851 === errors;
+                      } else {
+                        var valid426 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "MathIntrinsic") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    let missing8;
+                    if (data.detail === undefined && (missing8 = "detail")) {
+                      validate277.errors = [
+                        {
+                          instancePath,
+                          schemaPath: "#/oneOf/212/required",
+                          keyword: "required",
+                          params: { missingProperty: missing8 },
+                          message:
+                            "must have required property '" + missing8 + "'",
+                        },
+                      ];
+                      return false;
+                    } else {
+                      if (data.detail !== undefined) {
+                        const _errs853 = errors;
+                        if (
+                          !validate290(data.detail, {
+                            instancePath: instancePath + "/detail",
+                            parentData: data,
+                            parentDataProperty: "detail",
+                            rootData,
+                            dynamicAnchors,
+                          })
+                        ) {
+                          vErrors =
+                            vErrors === null
+                              ? validate290.errors
+                              : vErrors.concat(validate290.errors);
+                          errors = vErrors.length;
+                        }
+                        var valid428 = _errs853 === errors;
+                      } else {
+                        var valid428 = true;
+                      }
+                      if (valid428) {
+                        if (data.family !== undefined) {
+                          const _errs854 = errors;
+                          if ("MathIntrinsic" !== data.family) {
+                            validate277.errors = [
+                              {
+                                instancePath: instancePath + "/family",
+                                schemaPath:
+                                  "#/oneOf/212/properties/family/const",
+                                keyword: "const",
+                                params: { allowedValue: "MathIntrinsic" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid428 = _errs854 === errors;
+                        } else {
+                          var valid428 = true;
+                        }
+                      }
+                    }
+                  }
+                } else if (tag0 === "IntMethod") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    let missing9;
+                    if (data.detail === undefined && (missing9 = "detail")) {
+                      validate277.errors = [
+                        {
+                          instancePath,
+                          schemaPath: "#/oneOf/213/required",
+                          keyword: "required",
+                          params: { missingProperty: missing9 },
+                          message:
+                            "must have required property '" + missing9 + "'",
+                        },
+                      ];
+                      return false;
+                    } else {
+                      if (data.detail !== undefined) {
+                        let data430 = data.detail;
+                        const _errs856 = errors;
+                        if (errors === _errs856) {
+                          if (Array.isArray(data430)) {
+                            if (data430.length > 2) {
+                              validate277.errors = [
+                                {
+                                  instancePath: instancePath + "/detail",
+                                  schemaPath:
+                                    "#/oneOf/213/properties/detail/maxItems",
+                                  keyword: "maxItems",
+                                  params: { limit: 2 },
+                                  message: "must NOT have more than 2 items",
+                                },
+                              ];
+                              return false;
+                            } else {
+                              if (data430.length < 2) {
+                                validate277.errors = [
+                                  {
+                                    instancePath: instancePath + "/detail",
+                                    schemaPath:
+                                      "#/oneOf/213/properties/detail/minItems",
+                                    keyword: "minItems",
+                                    params: { limit: 2 },
+                                    message: "must NOT have fewer than 2 items",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                const len0 = data430.length;
+                                if (len0 > 0) {
+                                  const _errs858 = errors;
+                                  if (
+                                    !validate292(data430[0], {
+                                      instancePath: instancePath + "/detail/0",
+                                      parentData: data430,
+                                      parentDataProperty: 0,
+                                      rootData,
+                                      dynamicAnchors,
+                                    })
+                                  ) {
+                                    vErrors =
+                                      vErrors === null
+                                        ? validate292.errors
+                                        : vErrors.concat(validate292.errors);
+                                    errors = vErrors.length;
+                                  }
+                                  var valid431 = _errs858 === errors;
+                                }
+                                if (valid431) {
+                                  if (len0 > 1) {
+                                    const _errs859 = errors;
+                                    if (
+                                      !validate294(data430[1], {
+                                        instancePath:
+                                          instancePath + "/detail/1",
+                                        parentData: data430,
+                                        parentDataProperty: 1,
+                                        rootData,
+                                        dynamicAnchors,
+                                      })
+                                    ) {
+                                      vErrors =
+                                        vErrors === null
+                                          ? validate294.errors
+                                          : vErrors.concat(validate294.errors);
+                                      errors = vErrors.length;
+                                    }
+                                    var valid431 = _errs859 === errors;
+                                  }
+                                }
+                              }
+                            }
+                          } else {
+                            validate277.errors = [
+                              {
+                                instancePath: instancePath + "/detail",
+                                schemaPath:
+                                  "#/oneOf/213/properties/detail/type",
+                                keyword: "type",
+                                params: { type: "array" },
+                                message: "must be array",
+                              },
+                            ];
+                            return false;
+                          }
+                        }
+                        var valid430 = _errs856 === errors;
+                      } else {
+                        var valid430 = true;
+                      }
+                      if (valid430) {
+                        if (data.family !== undefined) {
+                          const _errs860 = errors;
+                          if ("IntMethod" !== data.family) {
+                            validate277.errors = [
+                              {
+                                instancePath: instancePath + "/family",
+                                schemaPath:
+                                  "#/oneOf/213/properties/family/const",
+                                keyword: "const",
+                                params: { allowedValue: "IntMethod" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid430 = _errs860 === errors;
+                        } else {
+                          var valid430 = true;
+                        }
+                      }
+                    }
+                  }
+                } else if (tag0 === "IntArith") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    let missing10;
+                    if (data.detail === undefined && (missing10 = "detail")) {
+                      validate277.errors = [
+                        {
+                          instancePath,
+                          schemaPath: "#/oneOf/214/required",
+                          keyword: "required",
+                          params: { missingProperty: missing10 },
+                          message:
+                            "must have required property '" + missing10 + "'",
+                        },
+                      ];
+                      return false;
+                    } else {
+                      if (data.detail !== undefined) {
+                        let data434 = data.detail;
+                        const _errs862 = errors;
+                        if (errors === _errs862) {
+                          if (Array.isArray(data434)) {
+                            if (data434.length > 2) {
+                              validate277.errors = [
+                                {
+                                  instancePath: instancePath + "/detail",
+                                  schemaPath:
+                                    "#/oneOf/214/properties/detail/maxItems",
+                                  keyword: "maxItems",
+                                  params: { limit: 2 },
+                                  message: "must NOT have more than 2 items",
+                                },
+                              ];
+                              return false;
+                            } else {
+                              if (data434.length < 2) {
+                                validate277.errors = [
+                                  {
+                                    instancePath: instancePath + "/detail",
+                                    schemaPath:
+                                      "#/oneOf/214/properties/detail/minItems",
+                                    keyword: "minItems",
+                                    params: { limit: 2 },
+                                    message: "must NOT have fewer than 2 items",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                const len1 = data434.length;
+                                if (len1 > 0) {
+                                  const _errs864 = errors;
+                                  if (
+                                    !validate296(data434[0], {
+                                      instancePath: instancePath + "/detail/0",
+                                      parentData: data434,
+                                      parentDataProperty: 0,
+                                      rootData,
+                                      dynamicAnchors,
+                                    })
+                                  ) {
+                                    vErrors =
+                                      vErrors === null
+                                        ? validate296.errors
+                                        : vErrors.concat(validate296.errors);
+                                    errors = vErrors.length;
+                                  }
+                                  var valid434 = _errs864 === errors;
+                                }
+                                if (valid434) {
+                                  if (len1 > 1) {
+                                    const _errs865 = errors;
+                                    if (
+                                      !validate294(data434[1], {
+                                        instancePath:
+                                          instancePath + "/detail/1",
+                                        parentData: data434,
+                                        parentDataProperty: 1,
+                                        rootData,
+                                        dynamicAnchors,
+                                      })
+                                    ) {
+                                      vErrors =
+                                        vErrors === null
+                                          ? validate294.errors
+                                          : vErrors.concat(validate294.errors);
+                                      errors = vErrors.length;
+                                    }
+                                    var valid434 = _errs865 === errors;
+                                  }
+                                }
+                              }
+                            }
+                          } else {
+                            validate277.errors = [
+                              {
+                                instancePath: instancePath + "/detail",
+                                schemaPath:
+                                  "#/oneOf/214/properties/detail/type",
+                                keyword: "type",
+                                params: { type: "array" },
+                                message: "must be array",
+                              },
+                            ];
+                            return false;
+                          }
+                        }
+                        var valid433 = _errs862 === errors;
+                      } else {
+                        var valid433 = true;
+                      }
+                      if (valid433) {
+                        if (data.family !== undefined) {
+                          const _errs866 = errors;
+                          if ("IntArith" !== data.family) {
+                            validate277.errors = [
+                              {
+                                instancePath: instancePath + "/family",
+                                schemaPath:
+                                  "#/oneOf/214/properties/family/const",
+                                keyword: "const",
+                                params: { allowedValue: "IntArith" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid433 = _errs866 === errors;
+                        } else {
+                          var valid433 = true;
+                        }
+                      }
+                    }
+                  }
+                } else if (tag0 === "FloatMethod") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    let missing11;
+                    if (data.detail === undefined && (missing11 = "detail")) {
+                      validate277.errors = [
+                        {
+                          instancePath,
+                          schemaPath: "#/oneOf/215/required",
+                          keyword: "required",
+                          params: { missingProperty: missing11 },
+                          message:
+                            "must have required property '" + missing11 + "'",
+                        },
+                      ];
+                      return false;
+                    } else {
+                      if (data.detail !== undefined) {
+                        const _errs868 = errors;
+                        if (
+                          !validate299(data.detail, {
+                            instancePath: instancePath + "/detail",
+                            parentData: data,
+                            parentDataProperty: "detail",
+                            rootData,
+                            dynamicAnchors,
+                          })
+                        ) {
+                          vErrors =
+                            vErrors === null
+                              ? validate299.errors
+                              : vErrors.concat(validate299.errors);
+                          errors = vErrors.length;
+                        }
+                        var valid436 = _errs868 === errors;
+                      } else {
+                        var valid436 = true;
+                      }
+                      if (valid436) {
+                        if (data.family !== undefined) {
+                          const _errs869 = errors;
+                          if ("FloatMethod" !== data.family) {
+                            validate277.errors = [
+                              {
+                                instancePath: instancePath + "/family",
+                                schemaPath:
+                                  "#/oneOf/215/properties/family/const",
+                                keyword: "const",
+                                params: { allowedValue: "FloatMethod" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid436 = _errs869 === errors;
+                        } else {
+                          var valid436 = true;
+                        }
+                      }
+                    }
+                  }
+                } else if (tag0 === "NodeIdDisplay") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs871 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/216/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid438 = _errs871 === errors;
+                    } else {
+                      var valid438 = true;
+                    }
+                    if (valid438) {
+                      if (data.family !== undefined) {
+                        const _errs873 = errors;
+                        if ("NodeIdDisplay" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/216/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "NodeIdDisplay" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid438 = _errs873 === errors;
+                      } else {
+                        var valid438 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "MetricHistogramRegisterSimple") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs875 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/217/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid440 = _errs875 === errors;
+                    } else {
+                      var valid440 = true;
+                    }
+                    if (valid440) {
+                      if (data.family !== undefined) {
+                        const _errs877 = errors;
+                        if ("MetricHistogramRegisterSimple" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/217/properties/family/const",
+                              keyword: "const",
+                              params: {
+                                allowedValue: "MetricHistogramRegisterSimple",
+                              },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid440 = _errs877 === errors;
+                      } else {
+                        var valid440 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "RegexHandle") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs879 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/218/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid442 = _errs879 === errors;
+                    } else {
+                      var valid442 = true;
+                    }
+                    if (valid442) {
+                      if (data.family !== undefined) {
+                        const _errs881 = errors;
+                        if ("RegexHandle" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/218/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "RegexHandle" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid442 = _errs881 === errors;
+                      } else {
+                        var valid442 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "ReplyPayloadFree") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs883 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/219/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid444 = _errs883 === errors;
+                    } else {
+                      var valid444 = true;
+                    }
+                    if (valid444) {
+                      if (data.family !== undefined) {
+                        const _errs885 = errors;
+                        if ("ReplyPayloadFree" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/219/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "ReplyPayloadFree" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid444 = _errs885 === errors;
+                      } else {
+                        var valid444 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "StreamPairSink") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs887 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/220/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid446 = _errs887 === errors;
+                    } else {
+                      var valid446 = true;
+                    }
+                    if (valid446) {
+                      if (data.family !== undefined) {
+                        const _errs889 = errors;
+                        if ("StreamPairSink" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/220/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "StreamPairSink" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid446 = _errs889 === errors;
+                      } else {
+                        var valid446 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "StringAppendI64") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs891 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/221/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid448 = _errs891 === errors;
+                    } else {
+                      var valid448 = true;
+                    }
+                    if (valid448) {
+                      if (data.family !== undefined) {
+                        const _errs893 = errors;
+                        if ("StringAppendI64" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/221/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "StringAppendI64" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid448 = _errs893 === errors;
+                      } else {
+                        var valid448 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "StringAppendLiteral") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs895 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/222/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid450 = _errs895 === errors;
+                    } else {
+                      var valid450 = true;
+                    }
+                    if (valid450) {
+                      if (data.family !== undefined) {
+                        const _errs897 = errors;
+                        if ("StringAppendLiteral" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/222/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "StringAppendLiteral" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid450 = _errs897 === errors;
+                      } else {
+                        var valid450 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "StringRepeat") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs899 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/223/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid452 = _errs899 === errors;
+                    } else {
+                      var valid452 = true;
+                    }
+                    if (valid452) {
+                      if (data.family !== undefined) {
+                        const _errs901 = errors;
+                        if ("StringRepeat" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/223/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "StringRepeat" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid452 = _errs901 === errors;
+                      } else {
+                        var valid452 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "StringSplit") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs903 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/224/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid454 = _errs903 === errors;
+                    } else {
+                      var valid454 = true;
+                    }
+                    if (valid454) {
+                      if (data.family !== undefined) {
+                        const _errs905 = errors;
+                        if ("StringSplit" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/224/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "StringSplit" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid454 = _errs905 === errors;
+                      } else {
+                        var valid454 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "StringLines") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs907 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/225/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid456 = _errs907 === errors;
+                    } else {
+                      var valid456 = true;
+                    }
+                    if (valid456) {
+                      if (data.family !== undefined) {
+                        const _errs909 = errors;
+                        if ("StringLines" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/225/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "StringLines" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid456 = _errs909 === errors;
+                      } else {
+                        var valid456 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "Print") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    let missing12;
+                    if (data.detail === undefined && (missing12 = "detail")) {
+                      validate277.errors = [
+                        {
+                          instancePath,
+                          schemaPath: "#/oneOf/226/required",
+                          keyword: "required",
+                          params: { missingProperty: missing12 },
+                          message:
+                            "must have required property '" + missing12 + "'",
+                        },
+                      ];
+                      return false;
+                    } else {
+                      if (data.detail !== undefined) {
+                        let data460 = data.detail;
+                        const _errs911 = errors;
+                        if (errors === _errs911) {
+                          if (
+                            data460 &&
+                            typeof data460 == "object" &&
+                            !Array.isArray(data460)
+                          ) {
+                            let missing13;
+                            if (
+                              (data460.kind === undefined &&
+                                (missing13 = "kind")) ||
+                              (data460.newline === undefined &&
+                                (missing13 = "newline"))
+                            ) {
+                              validate277.errors = [
+                                {
+                                  instancePath: instancePath + "/detail",
+                                  schemaPath:
+                                    "#/oneOf/226/properties/detail/required",
+                                  keyword: "required",
+                                  params: { missingProperty: missing13 },
+                                  message:
+                                    "must have required property '" +
+                                    missing13 +
+                                    "'",
+                                },
+                              ];
+                              return false;
+                            } else {
+                              if (data460.kind !== undefined) {
+                                const _errs913 = errors;
+                                if (
+                                  !validate301(data460.kind, {
+                                    instancePath: instancePath + "/detail/kind",
+                                    parentData: data460,
+                                    parentDataProperty: "kind",
+                                    rootData,
+                                    dynamicAnchors,
+                                  })
+                                ) {
+                                  vErrors =
+                                    vErrors === null
+                                      ? validate301.errors
+                                      : vErrors.concat(validate301.errors);
+                                  errors = vErrors.length;
+                                }
+                                var valid459 = _errs913 === errors;
+                              } else {
+                                var valid459 = true;
+                              }
+                              if (valid459) {
+                                if (data460.newline !== undefined) {
+                                  const _errs914 = errors;
+                                  if (typeof data460.newline !== "boolean") {
+                                    validate277.errors = [
+                                      {
+                                        instancePath:
+                                          instancePath + "/detail/newline",
+                                        schemaPath:
+                                          "#/oneOf/226/properties/detail/properties/newline/type",
+                                        keyword: "type",
+                                        params: { type: "boolean" },
+                                        message: "must be boolean",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                  var valid459 = _errs914 === errors;
+                                } else {
+                                  var valid459 = true;
+                                }
+                              }
+                            }
+                          } else {
+                            validate277.errors = [
+                              {
+                                instancePath: instancePath + "/detail",
+                                schemaPath:
+                                  "#/oneOf/226/properties/detail/type",
+                                keyword: "type",
+                                params: { type: "object" },
+                                message: "must be object",
+                              },
+                            ];
+                            return false;
+                          }
+                        }
+                        var valid458 = _errs911 === errors;
+                      } else {
+                        var valid458 = true;
+                      }
+                      if (valid458) {
+                        if (data.family !== undefined) {
+                          const _errs916 = errors;
+                          if ("Print" !== data.family) {
+                            validate277.errors = [
+                              {
+                                instancePath: instancePath + "/family",
+                                schemaPath:
+                                  "#/oneOf/226/properties/family/const",
+                                keyword: "const",
+                                params: { allowedValue: "Print" },
+                                message: "must be equal to constant",
+                              },
+                            ];
+                            return false;
+                          }
+                          var valid458 = _errs916 === errors;
+                        } else {
+                          var valid458 = true;
+                        }
+                      }
+                    }
+                  }
+                } else if (tag0 === "ProcessExit") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    if (data.detail !== undefined) {
+                      const _errs918 = errors;
+                      if (data.detail !== null) {
+                        validate277.errors = [
+                          {
+                            instancePath: instancePath + "/detail",
+                            schemaPath: "#/oneOf/227/properties/detail/type",
+                            keyword: "type",
+                            params: { type: "null" },
+                            message: "must be null",
+                          },
+                        ];
+                        return false;
+                      }
+                      var valid461 = _errs918 === errors;
+                    } else {
+                      var valid461 = true;
+                    }
+                    if (valid461) {
+                      if (data.family !== undefined) {
+                        const _errs920 = errors;
+                        if ("ProcessExit" !== data.family) {
+                          validate277.errors = [
+                            {
+                              instancePath: instancePath + "/family",
+                              schemaPath: "#/oneOf/227/properties/family/const",
+                              keyword: "const",
+                              params: { allowedValue: "ProcessExit" },
+                              message: "must be equal to constant",
+                            },
+                          ];
+                          return false;
+                        }
+                        var valid461 = _errs920 === errors;
+                      } else {
+                        var valid461 = true;
+                      }
+                    }
+                  }
+                } else if (tag0 === "ProcessShutdown") {
+                  if (data && typeof data == "object" && !Array.isArray(data)) {
+                    let missing14;
+                    if (data.detail === undefined && (missing14 = "detail")) {
+                      validate277.errors = [
+                        {
+                          instancePath,
+                          schemaPath: "#/oneOf/228/required",
+                          keyword: "required",
+                          params: { missingProperty: missing14 },
+                          message:
+                            "must have required property '" + missing14 + "'",
+                        },
+                      ];
+                      return false;
+                    } else {
+                      if (data.detail !== undefined) {
+                        let data466 = data.detail;
+                        const _errs922 = errors;
+                        if (errors === _errs922) {
+                          if (
+                            data466 &&
+                            typeof data466 == "object" &&
+                            !Array.isArray(data466)
+                          ) {
+                            let missing15;
+                            if (
+                              (data466.within === undefined &&
+                                (missing15 = "within")) ||
+                              (data466.code === undefined &&
+                                (missing15 = "code"))
+                            ) {
+                              validate277.errors = [
+                                {
+                                  instancePath: instancePath + "/detail",
+                                  schemaPath:
+                                    "#/oneOf/228/properties/detail/required",
+                                  keyword: "required",
+                                  params: { missingProperty: missing15 },
+                                  message:
+                                    "must have required property '" +
+                                    missing15 +
+                                    "'",
+                                },
+                              ];
+                              return false;
+                            } else {
+                              if (data466.code !== undefined) {
+                                const _errs924 = errors;
+                                if (typeof data466.code !== "boolean") {
+                                  validate277.errors = [
+                                    {
+                                      instancePath:
+                                        instancePath + "/detail/code",
+                                      schemaPath:
+                                        "#/oneOf/228/properties/detail/properties/code/type",
+                                      keyword: "type",
+                                      params: { type: "boolean" },
+                                      message: "must be boolean",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                                var valid464 = _errs924 === errors;
+                              } else {
+                                var valid464 = true;
+                              }
+                              if (valid464) {
+                                if (data466.within !== undefined) {
+                                  const _errs926 = errors;
+                                  if (typeof data466.within !== "boolean") {
+                                    validate277.errors = [
+                                      {
+                                        instancePath:
+                                          instancePath + "/detail/within",
+                                        schemaPath:
+                                          "#/oneOf/228/properties/detail/properties/within/type",
+                                        keyword: "type",
+                                        params: { type: "boolean" },
+                                        message: "must be boolean",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                  var valid464 = _errs926 === errors;
+                                } else {
+                                  var valid464 = true;
                                 }
                               }
                             }
@@ -71520,37 +71062,37 @@ function validate277(
                             return false;
                           }
                         }
-                        var valid459 = _errs915 === errors;
+                        var valid463 = _errs922 === errors;
                       } else {
-                        var valid459 = true;
+                        var valid463 = true;
                       }
-                      if (valid459) {
+                      if (valid463) {
                         if (data.family !== undefined) {
-                          const _errs919 = errors;
-                          if ("Encoding" !== data.family) {
+                          const _errs928 = errors;
+                          if ("ProcessShutdown" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
                                   "#/oneOf/228/properties/family/const",
                                 keyword: "const",
-                                params: { allowedValue: "Encoding" },
+                                params: { allowedValue: "ProcessShutdown" },
                                 message: "must be equal to constant",
                               },
                             ];
                             return false;
                           }
-                          var valid459 = _errs919 === errors;
+                          var valid463 = _errs928 === errors;
                         } else {
-                          var valid459 = true;
+                          var valid463 = true;
                         }
                       }
                     }
                   }
-                } else if (tag0 === "ActorDemonitor") {
+                } else if (tag0 === "StderrWrite") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
-                      const _errs921 = errors;
+                      const _errs930 = errors;
                       if (data.detail !== null) {
                         validate277.errors = [
                           {
@@ -71563,35 +71105,35 @@ function validate277(
                         ];
                         return false;
                       }
-                      var valid462 = _errs921 === errors;
+                      var valid466 = _errs930 === errors;
                     } else {
-                      var valid462 = true;
+                      var valid466 = true;
                     }
-                    if (valid462) {
+                    if (valid466) {
                       if (data.family !== undefined) {
-                        const _errs923 = errors;
-                        if ("ActorDemonitor" !== data.family) {
+                        const _errs932 = errors;
+                        if ("StderrWrite" !== data.family) {
                           validate277.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/229/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "ActorDemonitor" },
+                              params: { allowedValue: "StderrWrite" },
                               message: "must be equal to constant",
                             },
                           ];
                           return false;
                         }
-                        var valid462 = _errs923 === errors;
+                        var valid466 = _errs932 === errors;
                       } else {
-                        var valid462 = true;
+                        var valid466 = true;
                       }
                     }
                   }
-                } else if (tag0 === "BytesConcat") {
+                } else if (tag0 === "SupervisorDirectId") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
-                      const _errs925 = errors;
+                      const _errs934 = errors;
                       if (data.detail !== null) {
                         validate277.errors = [
                           {
@@ -71604,35 +71146,35 @@ function validate277(
                         ];
                         return false;
                       }
-                      var valid464 = _errs925 === errors;
+                      var valid468 = _errs934 === errors;
                     } else {
-                      var valid464 = true;
+                      var valid468 = true;
                     }
-                    if (valid464) {
+                    if (valid468) {
                       if (data.family !== undefined) {
-                        const _errs927 = errors;
-                        if ("BytesConcat" !== data.family) {
+                        const _errs936 = errors;
+                        if ("SupervisorDirectId" !== data.family) {
                           validate277.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/230/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "BytesConcat" },
+                              params: { allowedValue: "SupervisorDirectId" },
                               message: "must be equal to constant",
                             },
                           ];
                           return false;
                         }
-                        var valid464 = _errs927 === errors;
+                        var valid468 = _errs936 === errors;
                       } else {
-                        var valid464 = true;
+                        var valid468 = true;
                       }
                     }
                   }
-                } else if (tag0 === "BytesSliceFrom") {
+                } else if (tag0 === "LocalPidSupervisorChildGet") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
-                      const _errs929 = errors;
+                      const _errs938 = errors;
                       if (data.detail !== null) {
                         validate277.errors = [
                           {
@@ -71645,35 +71187,37 @@ function validate277(
                         ];
                         return false;
                       }
-                      var valid466 = _errs929 === errors;
+                      var valid470 = _errs938 === errors;
                     } else {
-                      var valid466 = true;
+                      var valid470 = true;
                     }
-                    if (valid466) {
+                    if (valid470) {
                       if (data.family !== undefined) {
-                        const _errs931 = errors;
-                        if ("BytesSliceFrom" !== data.family) {
+                        const _errs940 = errors;
+                        if ("LocalPidSupervisorChildGet" !== data.family) {
                           validate277.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/231/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "BytesSliceFrom" },
+                              params: {
+                                allowedValue: "LocalPidSupervisorChildGet",
+                              },
                               message: "must be equal to constant",
                             },
                           ];
                           return false;
                         }
-                        var valid466 = _errs931 === errors;
+                        var valid470 = _errs940 === errors;
                       } else {
-                        var valid466 = true;
+                        var valid470 = true;
                       }
                     }
                   }
-                } else if (tag0 === "BytesNew") {
+                } else if (tag0 === "SupervisorPoolChildGet") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
-                      const _errs933 = errors;
+                      const _errs942 = errors;
                       if (data.detail !== null) {
                         validate277.errors = [
                           {
@@ -71686,35 +71230,37 @@ function validate277(
                         ];
                         return false;
                       }
-                      var valid468 = _errs933 === errors;
+                      var valid472 = _errs942 === errors;
                     } else {
-                      var valid468 = true;
+                      var valid472 = true;
                     }
-                    if (valid468) {
+                    if (valid472) {
                       if (data.family !== undefined) {
-                        const _errs935 = errors;
-                        if ("BytesNew" !== data.family) {
+                        const _errs944 = errors;
+                        if ("SupervisorPoolChildGet" !== data.family) {
                           validate277.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/232/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "BytesNew" },
+                              params: {
+                                allowedValue: "SupervisorPoolChildGet",
+                              },
                               message: "must be equal to constant",
                             },
                           ];
                           return false;
                         }
-                        var valid468 = _errs935 === errors;
+                        var valid472 = _errs944 === errors;
                       } else {
-                        var valid468 = true;
+                        var valid472 = true;
                       }
                     }
                   }
-                } else if (tag0 === "HashMapKeysLayout") {
+                } else if (tag0 === "LocalPidSupervisorPoolChildRefGet") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
-                      const _errs937 = errors;
+                      const _errs946 = errors;
                       if (data.detail !== null) {
                         validate277.errors = [
                           {
@@ -71727,35 +71273,40 @@ function validate277(
                         ];
                         return false;
                       }
-                      var valid470 = _errs937 === errors;
+                      var valid474 = _errs946 === errors;
                     } else {
-                      var valid470 = true;
+                      var valid474 = true;
                     }
-                    if (valid470) {
+                    if (valid474) {
                       if (data.family !== undefined) {
-                        const _errs939 = errors;
-                        if ("HashMapKeysLayout" !== data.family) {
+                        const _errs948 = errors;
+                        if (
+                          "LocalPidSupervisorPoolChildRefGet" !== data.family
+                        ) {
                           validate277.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/233/properties/family/const",
                               keyword: "const",
-                              params: { allowedValue: "HashMapKeysLayout" },
+                              params: {
+                                allowedValue:
+                                  "LocalPidSupervisorPoolChildRefGet",
+                              },
                               message: "must be equal to constant",
                             },
                           ];
                           return false;
                         }
-                        var valid470 = _errs939 === errors;
+                        var valid474 = _errs948 === errors;
                       } else {
-                        var valid470 = true;
+                        var valid474 = true;
                       }
                     }
                   }
-                } else if (tag0 === "HashMapNew") {
+                } else if (tag0 === "SupervisorPoolLen") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
-                      const _errs941 = errors;
+                      const _errs950 = errors;
                       if (data.detail !== null) {
                         validate277.errors = [
                           {
@@ -71768,1414 +71319,18 @@ function validate277(
                         ];
                         return false;
                       }
-                      var valid472 = _errs941 === errors;
+                      var valid476 = _errs950 === errors;
                     } else {
-                      var valid472 = true;
+                      var valid476 = true;
                     }
-                    if (valid472) {
+                    if (valid476) {
                       if (data.family !== undefined) {
-                        const _errs943 = errors;
-                        if ("HashMapNew" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/234/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "HashMapNew" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid472 = _errs943 === errors;
-                      } else {
-                        var valid472 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "HashSetNew") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs945 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/235/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid474 = _errs945 === errors;
-                    } else {
-                      var valid474 = true;
-                    }
-                    if (valid474) {
-                      if (data.family !== undefined) {
-                        const _errs947 = errors;
-                        if ("HashSetNew" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/235/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "HashSetNew" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid474 = _errs947 === errors;
-                      } else {
-                        var valid474 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "MathIntrinsic") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing8;
-                    if (data.detail === undefined && (missing8 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/236/required",
-                          keyword: "required",
-                          params: { missingProperty: missing8 },
-                          message:
-                            "must have required property '" + missing8 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        const _errs949 = errors;
-                        if (
-                          !validate290(data.detail, {
-                            instancePath: instancePath + "/detail",
-                            parentData: data,
-                            parentDataProperty: "detail",
-                            rootData,
-                            dynamicAnchors,
-                          })
-                        ) {
-                          vErrors =
-                            vErrors === null
-                              ? validate290.errors
-                              : vErrors.concat(validate290.errors);
-                          errors = vErrors.length;
-                        }
-                        var valid476 = _errs949 === errors;
-                      } else {
-                        var valid476 = true;
-                      }
-                      if (valid476) {
-                        if (data.family !== undefined) {
-                          const _errs950 = errors;
-                          if ("MathIntrinsic" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/236/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "MathIntrinsic" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid476 = _errs950 === errors;
-                        } else {
-                          var valid476 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "IntMethod") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing9;
-                    if (data.detail === undefined && (missing9 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/237/required",
-                          keyword: "required",
-                          params: { missingProperty: missing9 },
-                          message:
-                            "must have required property '" + missing9 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        let data478 = data.detail;
                         const _errs952 = errors;
-                        if (errors === _errs952) {
-                          if (Array.isArray(data478)) {
-                            if (data478.length > 2) {
-                              validate277.errors = [
-                                {
-                                  instancePath: instancePath + "/detail",
-                                  schemaPath:
-                                    "#/oneOf/237/properties/detail/maxItems",
-                                  keyword: "maxItems",
-                                  params: { limit: 2 },
-                                  message: "must NOT have more than 2 items",
-                                },
-                              ];
-                              return false;
-                            } else {
-                              if (data478.length < 2) {
-                                validate277.errors = [
-                                  {
-                                    instancePath: instancePath + "/detail",
-                                    schemaPath:
-                                      "#/oneOf/237/properties/detail/minItems",
-                                    keyword: "minItems",
-                                    params: { limit: 2 },
-                                    message: "must NOT have fewer than 2 items",
-                                  },
-                                ];
-                                return false;
-                              } else {
-                                const len0 = data478.length;
-                                if (len0 > 0) {
-                                  const _errs954 = errors;
-                                  if (
-                                    !validate292(data478[0], {
-                                      instancePath: instancePath + "/detail/0",
-                                      parentData: data478,
-                                      parentDataProperty: 0,
-                                      rootData,
-                                      dynamicAnchors,
-                                    })
-                                  ) {
-                                    vErrors =
-                                      vErrors === null
-                                        ? validate292.errors
-                                        : vErrors.concat(validate292.errors);
-                                    errors = vErrors.length;
-                                  }
-                                  var valid479 = _errs954 === errors;
-                                }
-                                if (valid479) {
-                                  if (len0 > 1) {
-                                    const _errs955 = errors;
-                                    if (
-                                      !validate294(data478[1], {
-                                        instancePath:
-                                          instancePath + "/detail/1",
-                                        parentData: data478,
-                                        parentDataProperty: 1,
-                                        rootData,
-                                        dynamicAnchors,
-                                      })
-                                    ) {
-                                      vErrors =
-                                        vErrors === null
-                                          ? validate294.errors
-                                          : vErrors.concat(validate294.errors);
-                                      errors = vErrors.length;
-                                    }
-                                    var valid479 = _errs955 === errors;
-                                  }
-                                }
-                              }
-                            }
-                          } else {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/detail",
-                                schemaPath:
-                                  "#/oneOf/237/properties/detail/type",
-                                keyword: "type",
-                                params: { type: "array" },
-                                message: "must be array",
-                              },
-                            ];
-                            return false;
-                          }
-                        }
-                        var valid478 = _errs952 === errors;
-                      } else {
-                        var valid478 = true;
-                      }
-                      if (valid478) {
-                        if (data.family !== undefined) {
-                          const _errs956 = errors;
-                          if ("IntMethod" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/237/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "IntMethod" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid478 = _errs956 === errors;
-                        } else {
-                          var valid478 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "IntArith") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing10;
-                    if (data.detail === undefined && (missing10 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/238/required",
-                          keyword: "required",
-                          params: { missingProperty: missing10 },
-                          message:
-                            "must have required property '" + missing10 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        let data482 = data.detail;
-                        const _errs958 = errors;
-                        if (errors === _errs958) {
-                          if (Array.isArray(data482)) {
-                            if (data482.length > 2) {
-                              validate277.errors = [
-                                {
-                                  instancePath: instancePath + "/detail",
-                                  schemaPath:
-                                    "#/oneOf/238/properties/detail/maxItems",
-                                  keyword: "maxItems",
-                                  params: { limit: 2 },
-                                  message: "must NOT have more than 2 items",
-                                },
-                              ];
-                              return false;
-                            } else {
-                              if (data482.length < 2) {
-                                validate277.errors = [
-                                  {
-                                    instancePath: instancePath + "/detail",
-                                    schemaPath:
-                                      "#/oneOf/238/properties/detail/minItems",
-                                    keyword: "minItems",
-                                    params: { limit: 2 },
-                                    message: "must NOT have fewer than 2 items",
-                                  },
-                                ];
-                                return false;
-                              } else {
-                                const len1 = data482.length;
-                                if (len1 > 0) {
-                                  const _errs960 = errors;
-                                  if (
-                                    !validate296(data482[0], {
-                                      instancePath: instancePath + "/detail/0",
-                                      parentData: data482,
-                                      parentDataProperty: 0,
-                                      rootData,
-                                      dynamicAnchors,
-                                    })
-                                  ) {
-                                    vErrors =
-                                      vErrors === null
-                                        ? validate296.errors
-                                        : vErrors.concat(validate296.errors);
-                                    errors = vErrors.length;
-                                  }
-                                  var valid482 = _errs960 === errors;
-                                }
-                                if (valid482) {
-                                  if (len1 > 1) {
-                                    const _errs961 = errors;
-                                    if (
-                                      !validate294(data482[1], {
-                                        instancePath:
-                                          instancePath + "/detail/1",
-                                        parentData: data482,
-                                        parentDataProperty: 1,
-                                        rootData,
-                                        dynamicAnchors,
-                                      })
-                                    ) {
-                                      vErrors =
-                                        vErrors === null
-                                          ? validate294.errors
-                                          : vErrors.concat(validate294.errors);
-                                      errors = vErrors.length;
-                                    }
-                                    var valid482 = _errs961 === errors;
-                                  }
-                                }
-                              }
-                            }
-                          } else {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/detail",
-                                schemaPath:
-                                  "#/oneOf/238/properties/detail/type",
-                                keyword: "type",
-                                params: { type: "array" },
-                                message: "must be array",
-                              },
-                            ];
-                            return false;
-                          }
-                        }
-                        var valid481 = _errs958 === errors;
-                      } else {
-                        var valid481 = true;
-                      }
-                      if (valid481) {
-                        if (data.family !== undefined) {
-                          const _errs962 = errors;
-                          if ("IntArith" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/238/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "IntArith" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid481 = _errs962 === errors;
-                        } else {
-                          var valid481 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "FloatMethod") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing11;
-                    if (data.detail === undefined && (missing11 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/239/required",
-                          keyword: "required",
-                          params: { missingProperty: missing11 },
-                          message:
-                            "must have required property '" + missing11 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        const _errs964 = errors;
-                        if (
-                          !validate299(data.detail, {
-                            instancePath: instancePath + "/detail",
-                            parentData: data,
-                            parentDataProperty: "detail",
-                            rootData,
-                            dynamicAnchors,
-                          })
-                        ) {
-                          vErrors =
-                            vErrors === null
-                              ? validate299.errors
-                              : vErrors.concat(validate299.errors);
-                          errors = vErrors.length;
-                        }
-                        var valid484 = _errs964 === errors;
-                      } else {
-                        var valid484 = true;
-                      }
-                      if (valid484) {
-                        if (data.family !== undefined) {
-                          const _errs965 = errors;
-                          if ("FloatMethod" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/239/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "FloatMethod" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid484 = _errs965 === errors;
-                        } else {
-                          var valid484 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "NodeIdDisplay") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs967 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/240/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid486 = _errs967 === errors;
-                    } else {
-                      var valid486 = true;
-                    }
-                    if (valid486) {
-                      if (data.family !== undefined) {
-                        const _errs969 = errors;
-                        if ("NodeIdDisplay" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/240/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "NodeIdDisplay" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid486 = _errs969 === errors;
-                      } else {
-                        var valid486 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "MetricHistogramRegisterSimple") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs971 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/241/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid488 = _errs971 === errors;
-                    } else {
-                      var valid488 = true;
-                    }
-                    if (valid488) {
-                      if (data.family !== undefined) {
-                        const _errs973 = errors;
-                        if ("MetricHistogramRegisterSimple" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/241/properties/family/const",
-                              keyword: "const",
-                              params: {
-                                allowedValue: "MetricHistogramRegisterSimple",
-                              },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid488 = _errs973 === errors;
-                      } else {
-                        var valid488 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "RegexHandle") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs975 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/242/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid490 = _errs975 === errors;
-                    } else {
-                      var valid490 = true;
-                    }
-                    if (valid490) {
-                      if (data.family !== undefined) {
-                        const _errs977 = errors;
-                        if ("RegexHandle" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/242/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "RegexHandle" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid490 = _errs977 === errors;
-                      } else {
-                        var valid490 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "ReplyPayloadFree") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs979 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/243/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid492 = _errs979 === errors;
-                    } else {
-                      var valid492 = true;
-                    }
-                    if (valid492) {
-                      if (data.family !== undefined) {
-                        const _errs981 = errors;
-                        if ("ReplyPayloadFree" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/243/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "ReplyPayloadFree" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid492 = _errs981 === errors;
-                      } else {
-                        var valid492 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "StreamPairSink") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs983 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/244/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid494 = _errs983 === errors;
-                    } else {
-                      var valid494 = true;
-                    }
-                    if (valid494) {
-                      if (data.family !== undefined) {
-                        const _errs985 = errors;
-                        if ("StreamPairSink" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/244/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "StreamPairSink" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid494 = _errs985 === errors;
-                      } else {
-                        var valid494 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "StringAppendI64") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs987 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/245/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid496 = _errs987 === errors;
-                    } else {
-                      var valid496 = true;
-                    }
-                    if (valid496) {
-                      if (data.family !== undefined) {
-                        const _errs989 = errors;
-                        if ("StringAppendI64" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/245/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "StringAppendI64" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid496 = _errs989 === errors;
-                      } else {
-                        var valid496 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "StringAppendLiteral") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs991 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/246/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid498 = _errs991 === errors;
-                    } else {
-                      var valid498 = true;
-                    }
-                    if (valid498) {
-                      if (data.family !== undefined) {
-                        const _errs993 = errors;
-                        if ("StringAppendLiteral" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/246/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "StringAppendLiteral" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid498 = _errs993 === errors;
-                      } else {
-                        var valid498 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "StringRepeat") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs995 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/247/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid500 = _errs995 === errors;
-                    } else {
-                      var valid500 = true;
-                    }
-                    if (valid500) {
-                      if (data.family !== undefined) {
-                        const _errs997 = errors;
-                        if ("StringRepeat" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/247/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "StringRepeat" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid500 = _errs997 === errors;
-                      } else {
-                        var valid500 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "StringSplit") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs999 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/248/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid502 = _errs999 === errors;
-                    } else {
-                      var valid502 = true;
-                    }
-                    if (valid502) {
-                      if (data.family !== undefined) {
-                        const _errs1001 = errors;
-                        if ("StringSplit" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/248/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "StringSplit" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid502 = _errs1001 === errors;
-                      } else {
-                        var valid502 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "StringLines") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs1003 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/249/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid504 = _errs1003 === errors;
-                    } else {
-                      var valid504 = true;
-                    }
-                    if (valid504) {
-                      if (data.family !== undefined) {
-                        const _errs1005 = errors;
-                        if ("StringLines" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/249/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "StringLines" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid504 = _errs1005 === errors;
-                      } else {
-                        var valid504 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "Print") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing12;
-                    if (data.detail === undefined && (missing12 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/250/required",
-                          keyword: "required",
-                          params: { missingProperty: missing12 },
-                          message:
-                            "must have required property '" + missing12 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        let data508 = data.detail;
-                        const _errs1007 = errors;
-                        if (errors === _errs1007) {
-                          if (
-                            data508 &&
-                            typeof data508 == "object" &&
-                            !Array.isArray(data508)
-                          ) {
-                            let missing13;
-                            if (
-                              (data508.kind === undefined &&
-                                (missing13 = "kind")) ||
-                              (data508.newline === undefined &&
-                                (missing13 = "newline"))
-                            ) {
-                              validate277.errors = [
-                                {
-                                  instancePath: instancePath + "/detail",
-                                  schemaPath:
-                                    "#/oneOf/250/properties/detail/required",
-                                  keyword: "required",
-                                  params: { missingProperty: missing13 },
-                                  message:
-                                    "must have required property '" +
-                                    missing13 +
-                                    "'",
-                                },
-                              ];
-                              return false;
-                            } else {
-                              if (data508.kind !== undefined) {
-                                const _errs1009 = errors;
-                                if (
-                                  !validate301(data508.kind, {
-                                    instancePath: instancePath + "/detail/kind",
-                                    parentData: data508,
-                                    parentDataProperty: "kind",
-                                    rootData,
-                                    dynamicAnchors,
-                                  })
-                                ) {
-                                  vErrors =
-                                    vErrors === null
-                                      ? validate301.errors
-                                      : vErrors.concat(validate301.errors);
-                                  errors = vErrors.length;
-                                }
-                                var valid507 = _errs1009 === errors;
-                              } else {
-                                var valid507 = true;
-                              }
-                              if (valid507) {
-                                if (data508.newline !== undefined) {
-                                  const _errs1010 = errors;
-                                  if (typeof data508.newline !== "boolean") {
-                                    validate277.errors = [
-                                      {
-                                        instancePath:
-                                          instancePath + "/detail/newline",
-                                        schemaPath:
-                                          "#/oneOf/250/properties/detail/properties/newline/type",
-                                        keyword: "type",
-                                        params: { type: "boolean" },
-                                        message: "must be boolean",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                  var valid507 = _errs1010 === errors;
-                                } else {
-                                  var valid507 = true;
-                                }
-                              }
-                            }
-                          } else {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/detail",
-                                schemaPath:
-                                  "#/oneOf/250/properties/detail/type",
-                                keyword: "type",
-                                params: { type: "object" },
-                                message: "must be object",
-                              },
-                            ];
-                            return false;
-                          }
-                        }
-                        var valid506 = _errs1007 === errors;
-                      } else {
-                        var valid506 = true;
-                      }
-                      if (valid506) {
-                        if (data.family !== undefined) {
-                          const _errs1012 = errors;
-                          if ("Print" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/250/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "Print" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid506 = _errs1012 === errors;
-                        } else {
-                          var valid506 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "ProcessExit") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs1014 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/251/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid509 = _errs1014 === errors;
-                    } else {
-                      var valid509 = true;
-                    }
-                    if (valid509) {
-                      if (data.family !== undefined) {
-                        const _errs1016 = errors;
-                        if ("ProcessExit" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/251/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "ProcessExit" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid509 = _errs1016 === errors;
-                      } else {
-                        var valid509 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "ProcessShutdown") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing14;
-                    if (data.detail === undefined && (missing14 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/252/required",
-                          keyword: "required",
-                          params: { missingProperty: missing14 },
-                          message:
-                            "must have required property '" + missing14 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        let data514 = data.detail;
-                        const _errs1018 = errors;
-                        if (errors === _errs1018) {
-                          if (
-                            data514 &&
-                            typeof data514 == "object" &&
-                            !Array.isArray(data514)
-                          ) {
-                            let missing15;
-                            if (
-                              (data514.within === undefined &&
-                                (missing15 = "within")) ||
-                              (data514.code === undefined &&
-                                (missing15 = "code"))
-                            ) {
-                              validate277.errors = [
-                                {
-                                  instancePath: instancePath + "/detail",
-                                  schemaPath:
-                                    "#/oneOf/252/properties/detail/required",
-                                  keyword: "required",
-                                  params: { missingProperty: missing15 },
-                                  message:
-                                    "must have required property '" +
-                                    missing15 +
-                                    "'",
-                                },
-                              ];
-                              return false;
-                            } else {
-                              if (data514.code !== undefined) {
-                                const _errs1020 = errors;
-                                if (typeof data514.code !== "boolean") {
-                                  validate277.errors = [
-                                    {
-                                      instancePath:
-                                        instancePath + "/detail/code",
-                                      schemaPath:
-                                        "#/oneOf/252/properties/detail/properties/code/type",
-                                      keyword: "type",
-                                      params: { type: "boolean" },
-                                      message: "must be boolean",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                                var valid512 = _errs1020 === errors;
-                              } else {
-                                var valid512 = true;
-                              }
-                              if (valid512) {
-                                if (data514.within !== undefined) {
-                                  const _errs1022 = errors;
-                                  if (typeof data514.within !== "boolean") {
-                                    validate277.errors = [
-                                      {
-                                        instancePath:
-                                          instancePath + "/detail/within",
-                                        schemaPath:
-                                          "#/oneOf/252/properties/detail/properties/within/type",
-                                        keyword: "type",
-                                        params: { type: "boolean" },
-                                        message: "must be boolean",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                  var valid512 = _errs1022 === errors;
-                                } else {
-                                  var valid512 = true;
-                                }
-                              }
-                            }
-                          } else {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/detail",
-                                schemaPath:
-                                  "#/oneOf/252/properties/detail/type",
-                                keyword: "type",
-                                params: { type: "object" },
-                                message: "must be object",
-                              },
-                            ];
-                            return false;
-                          }
-                        }
-                        var valid511 = _errs1018 === errors;
-                      } else {
-                        var valid511 = true;
-                      }
-                      if (valid511) {
-                        if (data.family !== undefined) {
-                          const _errs1024 = errors;
-                          if ("ProcessShutdown" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/252/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "ProcessShutdown" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid511 = _errs1024 === errors;
-                        } else {
-                          var valid511 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "StderrWrite") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs1026 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/253/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid514 = _errs1026 === errors;
-                    } else {
-                      var valid514 = true;
-                    }
-                    if (valid514) {
-                      if (data.family !== undefined) {
-                        const _errs1028 = errors;
-                        if ("StderrWrite" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/253/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "StderrWrite" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid514 = _errs1028 === errors;
-                      } else {
-                        var valid514 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "SupervisorDirectId") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs1030 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/254/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid516 = _errs1030 === errors;
-                    } else {
-                      var valid516 = true;
-                    }
-                    if (valid516) {
-                      if (data.family !== undefined) {
-                        const _errs1032 = errors;
-                        if ("SupervisorDirectId" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/254/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "SupervisorDirectId" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid516 = _errs1032 === errors;
-                      } else {
-                        var valid516 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "LocalPidSupervisorChildGet") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs1034 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/255/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid518 = _errs1034 === errors;
-                    } else {
-                      var valid518 = true;
-                    }
-                    if (valid518) {
-                      if (data.family !== undefined) {
-                        const _errs1036 = errors;
-                        if ("LocalPidSupervisorChildGet" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/255/properties/family/const",
-                              keyword: "const",
-                              params: {
-                                allowedValue: "LocalPidSupervisorChildGet",
-                              },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid518 = _errs1036 === errors;
-                      } else {
-                        var valid518 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "SupervisorPoolChildGet") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs1038 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/256/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid520 = _errs1038 === errors;
-                    } else {
-                      var valid520 = true;
-                    }
-                    if (valid520) {
-                      if (data.family !== undefined) {
-                        const _errs1040 = errors;
-                        if ("SupervisorPoolChildGet" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/256/properties/family/const",
-                              keyword: "const",
-                              params: {
-                                allowedValue: "SupervisorPoolChildGet",
-                              },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid520 = _errs1040 === errors;
-                      } else {
-                        var valid520 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "LocalPidSupervisorPoolChildRefGet") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs1042 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/257/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid522 = _errs1042 === errors;
-                    } else {
-                      var valid522 = true;
-                    }
-                    if (valid522) {
-                      if (data.family !== undefined) {
-                        const _errs1044 = errors;
-                        if (
-                          "LocalPidSupervisorPoolChildRefGet" !== data.family
-                        ) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/257/properties/family/const",
-                              keyword: "const",
-                              params: {
-                                allowedValue:
-                                  "LocalPidSupervisorPoolChildRefGet",
-                              },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid522 = _errs1044 === errors;
-                      } else {
-                        var valid522 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "SupervisorPoolLen") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs1046 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/258/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid524 = _errs1046 === errors;
-                    } else {
-                      var valid524 = true;
-                    }
-                    if (valid524) {
-                      if (data.family !== undefined) {
-                        const _errs1048 = errors;
                         if ("SupervisorPoolLen" !== data.family) {
                           validate277.errors = [
                             {
                               instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/258/properties/family/const",
+                              schemaPath: "#/oneOf/234/properties/family/const",
                               keyword: "const",
                               params: { allowedValue: "SupervisorPoolLen" },
                               message: "must be equal to constant",
@@ -73183,9 +71338,9 @@ function validate277(
                           ];
                           return false;
                         }
-                        var valid524 = _errs1048 === errors;
+                        var valid476 = _errs952 === errors;
                       } else {
-                        var valid524 = true;
+                        var valid476 = true;
                       }
                     }
                   }
@@ -73196,7 +71351,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/259/required",
+                          schemaPath: "#/oneOf/235/required",
                           keyword: "required",
                           params: { missingProperty: missing16 },
                           message:
@@ -73206,7 +71361,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs1050 = errors;
+                        const _errs954 = errors;
                         if (
                           !validate303(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -73222,19 +71377,19 @@ function validate277(
                               : vErrors.concat(validate303.errors);
                           errors = vErrors.length;
                         }
-                        var valid526 = _errs1050 === errors;
+                        var valid478 = _errs954 === errors;
                       } else {
-                        var valid526 = true;
+                        var valid478 = true;
                       }
-                      if (valid526) {
+                      if (valid478) {
                         if (data.family !== undefined) {
-                          const _errs1051 = errors;
+                          const _errs955 = errors;
                           if ("Vector" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/259/properties/family/const",
+                                  "#/oneOf/235/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Vector" },
                                 message: "must be equal to constant",
@@ -73242,9 +71397,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid526 = _errs1051 === errors;
+                          var valid478 = _errs955 === errors;
                         } else {
-                          var valid526 = true;
+                          var valid478 = true;
                         }
                       }
                     }
@@ -73256,7 +71411,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/260/required",
+                          schemaPath: "#/oneOf/236/required",
                           keyword: "required",
                           params: { missingProperty: missing17 },
                           message:
@@ -73266,7 +71421,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs1053 = errors;
+                        const _errs957 = errors;
                         if (
                           !validate305(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -73282,19 +71437,19 @@ function validate277(
                               : vErrors.concat(validate305.errors);
                           errors = vErrors.length;
                         }
-                        var valid528 = _errs1053 === errors;
+                        var valid480 = _errs957 === errors;
                       } else {
-                        var valid528 = true;
+                        var valid480 = true;
                       }
-                      if (valid528) {
+                      if (valid480) {
                         if (data.family !== undefined) {
-                          const _errs1054 = errors;
+                          const _errs958 = errors;
                           if ("Array" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/260/properties/family/const",
+                                  "#/oneOf/236/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Array" },
                                 message: "must be equal to constant",
@@ -73302,9 +71457,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid528 = _errs1054 === errors;
+                          var valid480 = _errs958 === errors;
                         } else {
-                          var valid528 = true;
+                          var valid480 = true;
                         }
                       }
                     }
@@ -73316,7 +71471,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/261/required",
+                          schemaPath: "#/oneOf/237/required",
                           keyword: "required",
                           params: { missingProperty: missing18 },
                           message:
@@ -73326,7 +71481,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs1056 = errors;
+                        const _errs960 = errors;
                         if (
                           !validate307(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -73342,19 +71497,19 @@ function validate277(
                               : vErrors.concat(validate307.errors);
                           errors = vErrors.length;
                         }
-                        var valid530 = _errs1056 === errors;
+                        var valid482 = _errs960 === errors;
                       } else {
-                        var valid530 = true;
+                        var valid482 = true;
                       }
-                      if (valid530) {
+                      if (valid482) {
                         if (data.family !== undefined) {
-                          const _errs1057 = errors;
+                          const _errs961 = errors;
                           if ("SupervisorPool" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/261/properties/family/const",
+                                  "#/oneOf/237/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "SupervisorPool" },
                                 message: "must be equal to constant",
@@ -73362,9 +71517,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid530 = _errs1057 === errors;
+                          var valid482 = _errs961 === errors;
                         } else {
-                          var valid530 = true;
+                          var valid482 = true;
                         }
                       }
                     }
@@ -73376,7 +71531,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/262/required",
+                          schemaPath: "#/oneOf/238/required",
                           keyword: "required",
                           params: { missingProperty: missing19 },
                           message:
@@ -73386,7 +71541,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs1059 = errors;
+                        const _errs963 = errors;
                         if (
                           !validate309(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -73402,19 +71557,19 @@ function validate277(
                               : vErrors.concat(validate309.errors);
                           errors = vErrors.length;
                         }
-                        var valid532 = _errs1059 === errors;
+                        var valid484 = _errs963 === errors;
                       } else {
-                        var valid532 = true;
+                        var valid484 = true;
                       }
-                      if (valid532) {
+                      if (valid484) {
                         if (data.family !== undefined) {
-                          const _errs1060 = errors;
+                          const _errs964 = errors;
                           if ("Map" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/262/properties/family/const",
+                                  "#/oneOf/238/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Map" },
                                 message: "must be equal to constant",
@@ -73422,9 +71577,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid532 = _errs1060 === errors;
+                          var valid484 = _errs964 === errors;
                         } else {
-                          var valid532 = true;
+                          var valid484 = true;
                         }
                       }
                     }
@@ -73436,7 +71591,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/263/required",
+                          schemaPath: "#/oneOf/239/required",
                           keyword: "required",
                           params: { missingProperty: missing20 },
                           message:
@@ -73446,7 +71601,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs1062 = errors;
+                        const _errs966 = errors;
                         if (
                           !validate311(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -73462,19 +71617,19 @@ function validate277(
                               : vErrors.concat(validate311.errors);
                           errors = vErrors.length;
                         }
-                        var valid534 = _errs1062 === errors;
+                        var valid486 = _errs966 === errors;
                       } else {
-                        var valid534 = true;
+                        var valid486 = true;
                       }
-                      if (valid534) {
+                      if (valid486) {
                         if (data.family !== undefined) {
-                          const _errs1063 = errors;
+                          const _errs967 = errors;
                           if ("Set" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/263/properties/family/const",
+                                  "#/oneOf/239/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Set" },
                                 message: "must be equal to constant",
@@ -73482,322 +71637,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid534 = _errs1063 === errors;
+                          var valid486 = _errs967 === errors;
                         } else {
-                          var valid534 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecContainsScalar") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing21;
-                    if (data.detail === undefined && (missing21 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/264/required",
-                          keyword: "required",
-                          params: { missingProperty: missing21 },
-                          message:
-                            "must have required property '" + missing21 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        const _errs1065 = errors;
-                        if (
-                          !validate313(data.detail, {
-                            instancePath: instancePath + "/detail",
-                            parentData: data,
-                            parentDataProperty: "detail",
-                            rootData,
-                            dynamicAnchors,
-                          })
-                        ) {
-                          vErrors =
-                            vErrors === null
-                              ? validate313.errors
-                              : vErrors.concat(validate313.errors);
-                          errors = vErrors.length;
-                        }
-                        var valid536 = _errs1065 === errors;
-                      } else {
-                        var valid536 = true;
-                      }
-                      if (valid536) {
-                        if (data.family !== undefined) {
-                          const _errs1066 = errors;
-                          if ("VecContainsScalar" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/264/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "VecContainsScalar" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid536 = _errs1066 === errors;
-                        } else {
-                          var valid536 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecGet") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing22;
-                    if (data.detail === undefined && (missing22 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/265/required",
-                          keyword: "required",
-                          params: { missingProperty: missing22 },
-                          message:
-                            "must have required property '" + missing22 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        const _errs1068 = errors;
-                        if (
-                          !validate315(data.detail, {
-                            instancePath: instancePath + "/detail",
-                            parentData: data,
-                            parentDataProperty: "detail",
-                            rootData,
-                            dynamicAnchors,
-                          })
-                        ) {
-                          vErrors =
-                            vErrors === null
-                              ? validate315.errors
-                              : vErrors.concat(validate315.errors);
-                          errors = vErrors.length;
-                        }
-                        var valid538 = _errs1068 === errors;
-                      } else {
-                        var valid538 = true;
-                      }
-                      if (valid538) {
-                        if (data.family !== undefined) {
-                          const _errs1069 = errors;
-                          if ("VecGet" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/265/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "VecGet" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid538 = _errs1069 === errors;
-                        } else {
-                          var valid538 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecScalar") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing23;
-                    if (data.detail === undefined && (missing23 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/266/required",
-                          keyword: "required",
-                          params: { missingProperty: missing23 },
-                          message:
-                            "must have required property '" + missing23 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        let data544 = data.detail;
-                        const _errs1071 = errors;
-                        if (errors === _errs1071) {
-                          if (
-                            data544 &&
-                            typeof data544 == "object" &&
-                            !Array.isArray(data544)
-                          ) {
-                            let missing24;
-                            if (
-                              (data544.op === undefined &&
-                                (missing24 = "op")) ||
-                              (data544.elem === undefined &&
-                                (missing24 = "elem"))
-                            ) {
-                              validate277.errors = [
-                                {
-                                  instancePath: instancePath + "/detail",
-                                  schemaPath:
-                                    "#/oneOf/266/properties/detail/required",
-                                  keyword: "required",
-                                  params: { missingProperty: missing24 },
-                                  message:
-                                    "must have required property '" +
-                                    missing24 +
-                                    "'",
-                                },
-                              ];
-                              return false;
-                            } else {
-                              if (data544.elem !== undefined) {
-                                const _errs1073 = errors;
-                                if (
-                                  !validate317(data544.elem, {
-                                    instancePath: instancePath + "/detail/elem",
-                                    parentData: data544,
-                                    parentDataProperty: "elem",
-                                    rootData,
-                                    dynamicAnchors,
-                                  })
-                                ) {
-                                  vErrors =
-                                    vErrors === null
-                                      ? validate317.errors
-                                      : vErrors.concat(validate317.errors);
-                                  errors = vErrors.length;
-                                }
-                                var valid541 = _errs1073 === errors;
-                              } else {
-                                var valid541 = true;
-                              }
-                              if (valid541) {
-                                if (data544.op !== undefined) {
-                                  const _errs1074 = errors;
-                                  if (
-                                    !validate319(data544.op, {
-                                      instancePath: instancePath + "/detail/op",
-                                      parentData: data544,
-                                      parentDataProperty: "op",
-                                      rootData,
-                                      dynamicAnchors,
-                                    })
-                                  ) {
-                                    vErrors =
-                                      vErrors === null
-                                        ? validate319.errors
-                                        : vErrors.concat(validate319.errors);
-                                    errors = vErrors.length;
-                                  }
-                                  var valid541 = _errs1074 === errors;
-                                } else {
-                                  var valid541 = true;
-                                }
-                              }
-                            }
-                          } else {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/detail",
-                                schemaPath:
-                                  "#/oneOf/266/properties/detail/type",
-                                keyword: "type",
-                                params: { type: "object" },
-                                message: "must be object",
-                              },
-                            ];
-                            return false;
-                          }
-                        }
-                        var valid540 = _errs1071 === errors;
-                      } else {
-                        var valid540 = true;
-                      }
-                      if (valid540) {
-                        if (data.family !== undefined) {
-                          const _errs1075 = errors;
-                          if ("VecScalar" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/266/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "VecScalar" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid540 = _errs1075 === errors;
-                        } else {
-                          var valid540 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "VecSliceRange") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing25;
-                    if (data.detail === undefined && (missing25 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/267/required",
-                          keyword: "required",
-                          params: { missingProperty: missing25 },
-                          message:
-                            "must have required property '" + missing25 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        const _errs1077 = errors;
-                        if (
-                          !validate321(data.detail, {
-                            instancePath: instancePath + "/detail",
-                            parentData: data,
-                            parentDataProperty: "detail",
-                            rootData,
-                            dynamicAnchors,
-                          })
-                        ) {
-                          vErrors =
-                            vErrors === null
-                              ? validate321.errors
-                              : vErrors.concat(validate321.errors);
-                          errors = vErrors.length;
-                        }
-                        var valid543 = _errs1077 === errors;
-                      } else {
-                        var valid543 = true;
-                      }
-                      if (valid543) {
-                        if (data.family !== undefined) {
-                          const _errs1078 = errors;
-                          if ("VecSliceRange" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/267/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "VecSliceRange" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid543 = _errs1078 === errors;
-                        } else {
-                          var valid543 = true;
+                          var valid486 = true;
                         }
                       }
                     }
@@ -73855,8 +71697,8 @@ validate277.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema110 = { enum: ["hew.sandbox.bytecode.v1"], type: "string" };
-function validate324(
+const schema105 = { enum: ["hew.sandbox.bytecode.v1"], type: "string" };
+function validate314(
   data,
   {
     instancePath = "",
@@ -73868,7 +71710,7 @@ function validate324(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate324.evaluated;
+  const evaluated0 = validate314.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -73876,7 +71718,7 @@ function validate324(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate324.errors = [
+    validate314.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -73888,22 +71730,22 @@ function validate324(
     return false;
   }
   if (!(data === "hew.sandbox.bytecode.v1")) {
-    validate324.errors = [
+    validate314.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema110.enum },
+        params: { allowedValues: schema105.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate324.errors = vErrors;
+  validate314.errors = vErrors;
   return errors === 0;
 }
-validate324.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema111 = {
+validate314.evaluated = { dynamicProps: false, dynamicItems: false };
+const schema106 = {
   properties: {
     column: {
       format: "uint32",
@@ -73922,7 +71764,7 @@ const schema111 = {
   required: ["file", "line", "column"],
   type: "object",
 };
-function validate326(
+function validate316(
   data,
   {
     instancePath = "",
@@ -73934,7 +71776,7 @@ function validate326(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate326.evaluated;
+  const evaluated0 = validate316.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -73949,7 +71791,7 @@ function validate326(
         (data.line === undefined && (missing0 = "line")) ||
         (data.column === undefined && (missing0 = "column"))
       ) {
-        validate326.errors = [
+        validate316.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -73971,7 +71813,7 @@ function validate326(
               isFinite(data0)
             )
           ) {
-            validate326.errors = [
+            validate316.errors = [
               {
                 instancePath: instancePath + "/column",
                 schemaPath: "#/properties/column/type",
@@ -73985,7 +71827,7 @@ function validate326(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate326.errors = [
+                validate316.errors = [
                   {
                     instancePath: instancePath + "/column",
                     schemaPath: "#/properties/column/maximum",
@@ -73997,7 +71839,7 @@ function validate326(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate326.errors = [
+                  validate316.errors = [
                     {
                       instancePath: instancePath + "/column",
                       schemaPath: "#/properties/column/minimum",
@@ -74019,7 +71861,7 @@ function validate326(
           if (data.file !== undefined) {
             const _errs3 = errors;
             if (typeof data.file !== "string") {
-              validate326.errors = [
+              validate316.errors = [
                 {
                   instancePath: instancePath + "/file",
                   schemaPath: "#/properties/file/type",
@@ -74046,7 +71888,7 @@ function validate326(
                   isFinite(data2)
                 )
               ) {
-                validate326.errors = [
+                validate316.errors = [
                   {
                     instancePath: instancePath + "/line",
                     schemaPath: "#/properties/line/type",
@@ -74060,7 +71902,7 @@ function validate326(
               if (errors === _errs5) {
                 if (typeof data2 == "number" && isFinite(data2)) {
                   if (data2 > 4294967295 || isNaN(data2)) {
-                    validate326.errors = [
+                    validate316.errors = [
                       {
                         instancePath: instancePath + "/line",
                         schemaPath: "#/properties/line/maximum",
@@ -74072,7 +71914,7 @@ function validate326(
                     return false;
                   } else {
                     if (data2 < 0 || isNaN(data2)) {
-                      validate326.errors = [
+                      validate316.errors = [
                         {
                           instancePath: instancePath + "/line",
                           schemaPath: "#/properties/line/minimum",
@@ -74094,7 +71936,7 @@ function validate326(
         }
       }
     } else {
-      validate326.errors = [
+      validate316.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -74106,15 +71948,15 @@ function validate326(
       return false;
     }
   }
-  validate326.errors = vErrors;
+  validate316.errors = vErrors;
   return errors === 0;
 }
-validate326.evaluated = {
+validate316.evaluated = {
   props: { column: true, file: true, line: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema112 = {
+const schema107 = {
   oneOf: [
     {
       properties: { kind: { const: "scalar", type: "string" } },
@@ -74214,7 +72056,7 @@ const schema112 = {
     },
   ],
 };
-const schema113 = {
+const schema108 = {
   properties: {
     name: { type: "string" },
     recipe: {
@@ -74227,7 +72069,7 @@ const schema113 = {
   required: ["name", "recipe"],
   type: "object",
 };
-function validate329(
+function validate319(
   data,
   {
     instancePath = "",
@@ -74239,7 +72081,7 @@ function validate329(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate329.evaluated;
+  const evaluated0 = validate319.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -74253,7 +72095,7 @@ function validate329(
         (data.name === undefined && (missing0 = "name")) ||
         (data.recipe === undefined && (missing0 = "recipe"))
       ) {
-        validate329.errors = [
+        validate319.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -74267,7 +72109,7 @@ function validate329(
         if (data.name !== undefined) {
           const _errs1 = errors;
           if (typeof data.name !== "string") {
-            validate329.errors = [
+            validate319.errors = [
               {
                 instancePath: instancePath + "/name",
                 schemaPath: "#/properties/name/type",
@@ -74294,7 +72136,7 @@ function validate329(
                 isFinite(data1)
               )
             ) {
-              validate329.errors = [
+              validate319.errors = [
                 {
                   instancePath: instancePath + "/recipe",
                   schemaPath: "#/properties/recipe/type",
@@ -74308,7 +72150,7 @@ function validate329(
             if (errors === _errs3) {
               if (typeof data1 == "number" && isFinite(data1)) {
                 if (data1 > 4294967295 || isNaN(data1)) {
-                  validate329.errors = [
+                  validate319.errors = [
                     {
                       instancePath: instancePath + "/recipe",
                       schemaPath: "#/properties/recipe/maximum",
@@ -74320,7 +72162,7 @@ function validate329(
                   return false;
                 } else {
                   if (data1 < 0 || isNaN(data1)) {
-                    validate329.errors = [
+                    validate319.errors = [
                       {
                         instancePath: instancePath + "/recipe",
                         schemaPath: "#/properties/recipe/minimum",
@@ -74341,7 +72183,7 @@ function validate329(
         }
       }
     } else {
-      validate329.errors = [
+      validate319.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -74353,15 +72195,15 @@ function validate329(
       return false;
     }
   }
-  validate329.errors = vErrors;
+  validate319.errors = vErrors;
   return errors === 0;
 }
-validate329.evaluated = {
+validate319.evaluated = {
   props: { name: true, recipe: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema114 = {
+const schema109 = {
   properties: {
     fields: { items: { $ref: "#/$defs/StructuralField" }, type: "array" },
     kind: { $ref: "#/$defs/StructuralCaseKind" },
@@ -74370,8 +72212,8 @@ const schema114 = {
   required: ["name", "kind", "fields"],
   type: "object",
 };
-const schema115 = { enum: ["unit", "tuple", "struct"], type: "string" };
-function validate333(
+const schema110 = { enum: ["unit", "tuple", "struct"], type: "string" };
+function validate323(
   data,
   {
     instancePath = "",
@@ -74383,7 +72225,7 @@ function validate333(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate333.evaluated;
+  const evaluated0 = validate323.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -74391,7 +72233,7 @@ function validate333(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate333.errors = [
+    validate323.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -74403,22 +72245,22 @@ function validate333(
     return false;
   }
   if (!(data === "unit" || data === "tuple" || data === "struct")) {
-    validate333.errors = [
+    validate323.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema115.enum },
+        params: { allowedValues: schema110.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate333.errors = vErrors;
+  validate323.errors = vErrors;
   return errors === 0;
 }
-validate333.evaluated = { dynamicProps: false, dynamicItems: false };
-function validate331(
+validate323.evaluated = { dynamicProps: false, dynamicItems: false };
+function validate321(
   data,
   {
     instancePath = "",
@@ -74430,7 +72272,7 @@ function validate331(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate331.evaluated;
+  const evaluated0 = validate321.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -74445,7 +72287,7 @@ function validate331(
         (data.kind === undefined && (missing0 = "kind")) ||
         (data.fields === undefined && (missing0 = "fields"))
       ) {
-        validate331.errors = [
+        validate321.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -74466,7 +72308,7 @@ function validate331(
               for (let i0 = 0; i0 < len0; i0++) {
                 const _errs3 = errors;
                 if (
-                  !validate329(data0[i0], {
+                  !validate319(data0[i0], {
                     instancePath: instancePath + "/fields/" + i0,
                     parentData: data0,
                     parentDataProperty: i0,
@@ -74476,8 +72318,8 @@ function validate331(
                 ) {
                   vErrors =
                     vErrors === null
-                      ? validate329.errors
-                      : vErrors.concat(validate329.errors);
+                      ? validate319.errors
+                      : vErrors.concat(validate319.errors);
                   errors = vErrors.length;
                 }
                 var valid1 = _errs3 === errors;
@@ -74486,7 +72328,7 @@ function validate331(
                 }
               }
             } else {
-              validate331.errors = [
+              validate321.errors = [
                 {
                   instancePath: instancePath + "/fields",
                   schemaPath: "#/properties/fields/type",
@@ -74506,7 +72348,7 @@ function validate331(
           if (data.kind !== undefined) {
             const _errs4 = errors;
             if (
-              !validate333(data.kind, {
+              !validate323(data.kind, {
                 instancePath: instancePath + "/kind",
                 parentData: data,
                 parentDataProperty: "kind",
@@ -74516,8 +72358,8 @@ function validate331(
             ) {
               vErrors =
                 vErrors === null
-                  ? validate333.errors
-                  : vErrors.concat(validate333.errors);
+                  ? validate323.errors
+                  : vErrors.concat(validate323.errors);
               errors = vErrors.length;
             }
             var valid0 = _errs4 === errors;
@@ -74528,7 +72370,7 @@ function validate331(
             if (data.name !== undefined) {
               const _errs5 = errors;
               if (typeof data.name !== "string") {
-                validate331.errors = [
+                validate321.errors = [
                   {
                     instancePath: instancePath + "/name",
                     schemaPath: "#/properties/name/type",
@@ -74547,7 +72389,7 @@ function validate331(
         }
       }
     } else {
-      validate331.errors = [
+      validate321.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -74559,15 +72401,15 @@ function validate331(
       return false;
     }
   }
-  validate331.errors = vErrors;
+  validate321.errors = vErrors;
   return errors === 0;
 }
-validate331.evaluated = {
+validate321.evaluated = {
   props: { fields: true, kind: true, name: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-function validate328(
+function validate318(
   data,
   {
     instancePath = "",
@@ -74579,7 +72421,7 @@ function validate328(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate328.evaluated;
+  const evaluated0 = validate318.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -75622,7 +73464,7 @@ function validate328(
                           for (let i3 = 0; i3 < len3; i3++) {
                             const _errs49 = errors;
                             if (
-                              !validate329(data15[i3], {
+                              !validate319(data15[i3], {
                                 instancePath: instancePath + "/fields/" + i3,
                                 parentData: data15,
                                 parentDataProperty: i3,
@@ -75632,8 +73474,8 @@ function validate328(
                             ) {
                               vErrors =
                                 vErrors === null
-                                  ? validate329.errors
-                                  : vErrors.concat(validate329.errors);
+                                  ? validate319.errors
+                                  : vErrors.concat(validate319.errors);
                               errors = vErrors.length;
                             }
                             var valid12 = _errs49 === errors;
@@ -75788,7 +73630,7 @@ function validate328(
                             for (let i4 = 0; i4 < len4; i4++) {
                               const _errs58 = errors;
                               if (
-                                !validate331(data19[i4], {
+                                !validate321(data19[i4], {
                                   instancePath: instancePath + "/cases/" + i4,
                                   parentData: data19,
                                   parentDataProperty: i4,
@@ -75798,8 +73640,8 @@ function validate328(
                               ) {
                                 vErrors =
                                   vErrors === null
-                                    ? validate331.errors
-                                    : vErrors.concat(validate331.errors);
+                                    ? validate321.errors
+                                    : vErrors.concat(validate321.errors);
                                 errors = vErrors.length;
                               }
                               var valid14 = _errs58 === errors;
@@ -75919,7 +73761,7 @@ function validate328(
       vErrors.push(err55);
     }
     errors++;
-    validate328.errors = vErrors;
+    validate318.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -75931,12 +73773,12 @@ function validate328(
       }
     }
   }
-  validate328.errors = vErrors;
+  validate318.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate328.evaluated = { dynamicProps: true, dynamicItems: false };
-const schema116 = {
+validate318.evaluated = { dynamicProps: true, dynamicItems: false };
+const schema111 = {
   description:
     "One demanded supervisor: its restart policy and the children it starts.",
   properties: {
@@ -75964,7 +73806,7 @@ const schema116 = {
   required: ["id", "strategy", "max_restarts", "window_secs", "children"],
   type: "object",
 };
-const schema117 = {
+const schema112 = {
   properties: {
     backoff: {
       description:
@@ -76004,11 +73846,11 @@ const schema117 = {
   required: ["name", "role", "restart", "spawn"],
   type: "object",
 };
-const schema118 = {
+const schema113 = {
   enum: ["permanent", "transient", "temporary"],
   type: "string",
 };
-function validate339(
+function validate329(
   data,
   {
     instancePath = "",
@@ -76020,7 +73862,7 @@ function validate339(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate339.evaluated;
+  const evaluated0 = validate329.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76028,7 +73870,7 @@ function validate339(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate339.errors = [
+    validate329.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -76040,22 +73882,22 @@ function validate339(
     return false;
   }
   if (!(data === "permanent" || data === "transient" || data === "temporary")) {
-    validate339.errors = [
+    validate329.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema118.enum },
+        params: { allowedValues: schema113.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate339.errors = vErrors;
+  validate329.errors = vErrors;
   return errors === 0;
 }
-validate339.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema119 = {
+validate329.evaluated = { dynamicProps: false, dynamicItems: false };
+const schema114 = {
   oneOf: [
     {
       additionalProperties: false,
@@ -76085,7 +73927,7 @@ const schema119 = {
     },
   ],
 };
-function validate341(
+function validate331(
   data,
   {
     instancePath = "",
@@ -76097,7 +73939,7 @@ function validate341(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate341.evaluated;
+  const evaluated0 = validate331.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76376,7 +74218,7 @@ function validate341(
       vErrors.push(err12);
     }
     errors++;
-    validate341.errors = vErrors;
+    validate331.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -76388,12 +74230,12 @@ function validate341(
       }
     }
   }
-  validate341.errors = vErrors;
+  validate331.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate341.evaluated = { dynamicProps: true, dynamicItems: false };
-function validate338(
+validate331.evaluated = { dynamicProps: true, dynamicItems: false };
+function validate328(
   data,
   {
     instancePath = "",
@@ -76405,7 +74247,7 @@ function validate338(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate338.evaluated;
+  const evaluated0 = validate328.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76421,7 +74263,7 @@ function validate338(
         (data.restart === undefined && (missing0 = "restart")) ||
         (data.spawn === undefined && (missing0 = "spawn"))
       ) {
-        validate338.errors = [
+        validate328.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -76435,7 +74277,7 @@ function validate338(
         if (data.backoff !== undefined) {
           const _errs1 = errors;
           if (typeof data.backoff !== "boolean") {
-            validate338.errors = [
+            validate328.errors = [
               {
                 instancePath: instancePath + "/backoff",
                 schemaPath: "#/properties/backoff/type",
@@ -76469,7 +74311,7 @@ function validate338(
                       isFinite(data2)
                     )
                   ) {
-                    validate338.errors = [
+                    validate328.errors = [
                       {
                         instancePath: instancePath + "/dependencies/" + i0,
                         schemaPath: "#/properties/dependencies/items/type",
@@ -76483,7 +74325,7 @@ function validate338(
                   if (errors === _errs5) {
                     if (typeof data2 == "number" && isFinite(data2)) {
                       if (data2 < 0 || isNaN(data2)) {
-                        validate338.errors = [
+                        validate328.errors = [
                           {
                             instancePath: instancePath + "/dependencies/" + i0,
                             schemaPath:
@@ -76503,7 +74345,7 @@ function validate338(
                   }
                 }
               } else {
-                validate338.errors = [
+                validate328.errors = [
                   {
                     instancePath: instancePath + "/dependencies",
                     schemaPath: "#/properties/dependencies/type",
@@ -76523,7 +74365,7 @@ function validate338(
             if (data.is_pool !== undefined) {
               const _errs7 = errors;
               if (typeof data.is_pool !== "boolean") {
-                validate338.errors = [
+                validate328.errors = [
                   {
                     instancePath: instancePath + "/is_pool",
                     schemaPath: "#/properties/is_pool/type",
@@ -76542,7 +74384,7 @@ function validate338(
               if (data.name !== undefined) {
                 const _errs9 = errors;
                 if (typeof data.name !== "string") {
-                  validate338.errors = [
+                  validate328.errors = [
                     {
                       instancePath: instancePath + "/name",
                       schemaPath: "#/properties/name/type",
@@ -76561,7 +74403,7 @@ function validate338(
                 if (data.restart !== undefined) {
                   const _errs11 = errors;
                   if (
-                    !validate339(data.restart, {
+                    !validate329(data.restart, {
                       instancePath: instancePath + "/restart",
                       parentData: data,
                       parentDataProperty: "restart",
@@ -76571,8 +74413,8 @@ function validate338(
                   ) {
                     vErrors =
                       vErrors === null
-                        ? validate339.errors
-                        : vErrors.concat(validate339.errors);
+                        ? validate329.errors
+                        : vErrors.concat(validate329.errors);
                     errors = vErrors.length;
                   }
                   var valid0 = _errs11 === errors;
@@ -76583,7 +74425,7 @@ function validate338(
                   if (data.role !== undefined) {
                     const _errs12 = errors;
                     if (
-                      !validate341(data.role, {
+                      !validate331(data.role, {
                         instancePath: instancePath + "/role",
                         parentData: data,
                         parentDataProperty: "role",
@@ -76593,8 +74435,8 @@ function validate338(
                     ) {
                       vErrors =
                         vErrors === null
-                          ? validate341.errors
-                          : vErrors.concat(validate341.errors);
+                          ? validate331.errors
+                          : vErrors.concat(validate331.errors);
                       errors = vErrors.length;
                     }
                     var valid0 = _errs12 === errors;
@@ -76613,7 +74455,7 @@ function validate338(
                           isFinite(data7)
                         )
                       ) {
-                        validate338.errors = [
+                        validate328.errors = [
                           {
                             instancePath: instancePath + "/spawn",
                             schemaPath: "#/properties/spawn/type",
@@ -76627,7 +74469,7 @@ function validate338(
                       if (errors === _errs13) {
                         if (typeof data7 == "number" && isFinite(data7)) {
                           if (data7 > 4294967295 || isNaN(data7)) {
-                            validate338.errors = [
+                            validate328.errors = [
                               {
                                 instancePath: instancePath + "/spawn",
                                 schemaPath: "#/properties/spawn/maximum",
@@ -76639,7 +74481,7 @@ function validate338(
                             return false;
                           } else {
                             if (data7 < 0 || isNaN(data7)) {
-                              validate338.errors = [
+                              validate328.errors = [
                                 {
                                   instancePath: instancePath + "/spawn",
                                   schemaPath: "#/properties/spawn/minimum",
@@ -76661,7 +74503,7 @@ function validate338(
                       if (data.stop_bound !== undefined) {
                         const _errs15 = errors;
                         if (typeof data.stop_bound !== "boolean") {
-                          validate338.errors = [
+                          validate328.errors = [
                             {
                               instancePath: instancePath + "/stop_bound",
                               schemaPath: "#/properties/stop_bound/type",
@@ -76689,13 +74531,13 @@ function validate338(
                             ) &&
                             data9 !== null
                           ) {
-                            validate338.errors = [
+                            validate328.errors = [
                               {
                                 instancePath: instancePath + "/stop_ns",
                                 schemaPath: "#/properties/stop_ns/type",
                                 keyword: "type",
                                 params: {
-                                  type: schema117.properties.stop_ns.type,
+                                  type: schema112.properties.stop_ns.type,
                                 },
                                 message: "must be integer,null",
                               },
@@ -76705,7 +74547,7 @@ function validate338(
                           if (errors === _errs17) {
                             if (typeof data9 == "number" && isFinite(data9)) {
                               if (data9 > 9223372036854776000 || isNaN(data9)) {
-                                validate338.errors = [
+                                validate328.errors = [
                                   {
                                     instancePath: instancePath + "/stop_ns",
                                     schemaPath: "#/properties/stop_ns/maximum",
@@ -76720,7 +74562,7 @@ function validate338(
                                 return false;
                               } else {
                                 if (data9 < 0 || isNaN(data9)) {
-                                  validate338.errors = [
+                                  validate328.errors = [
                                     {
                                       instancePath: instancePath + "/stop_ns",
                                       schemaPath:
@@ -76749,7 +74591,7 @@ function validate338(
         }
       }
     } else {
-      validate338.errors = [
+      validate328.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -76761,10 +74603,10 @@ function validate338(
       return false;
     }
   }
-  validate338.errors = vErrors;
+  validate328.errors = vErrors;
   return errors === 0;
 }
-validate338.evaluated = {
+validate328.evaluated = {
   props: {
     backoff: true,
     dependencies: true,
@@ -76779,11 +74621,11 @@ validate338.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema120 = {
+const schema115 = {
   enum: ["one_for_one", "one_for_all", "rest_for_one", "simple_one_for_one"],
   type: "string",
 };
-function validate344(
+function validate334(
   data,
   {
     instancePath = "",
@@ -76795,7 +74637,7 @@ function validate344(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate344.evaluated;
+  const evaluated0 = validate334.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76803,7 +74645,7 @@ function validate344(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate344.errors = [
+    validate334.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -76822,22 +74664,22 @@ function validate344(
       data === "simple_one_for_one"
     )
   ) {
-    validate344.errors = [
+    validate334.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema120.enum },
+        params: { allowedValues: schema115.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate344.errors = vErrors;
+  validate334.errors = vErrors;
   return errors === 0;
 }
-validate344.evaluated = { dynamicProps: false, dynamicItems: false };
-function validate337(
+validate334.evaluated = { dynamicProps: false, dynamicItems: false };
+function validate327(
   data,
   {
     instancePath = "",
@@ -76849,7 +74691,7 @@ function validate337(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate337.evaluated;
+  const evaluated0 = validate327.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76866,7 +74708,7 @@ function validate337(
         (data.window_secs === undefined && (missing0 = "window_secs")) ||
         (data.children === undefined && (missing0 = "children"))
       ) {
-        validate337.errors = [
+        validate327.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -76887,7 +74729,7 @@ function validate337(
               for (let i0 = 0; i0 < len0; i0++) {
                 const _errs3 = errors;
                 if (
-                  !validate338(data0[i0], {
+                  !validate328(data0[i0], {
                     instancePath: instancePath + "/children/" + i0,
                     parentData: data0,
                     parentDataProperty: i0,
@@ -76897,8 +74739,8 @@ function validate337(
                 ) {
                   vErrors =
                     vErrors === null
-                      ? validate338.errors
-                      : vErrors.concat(validate338.errors);
+                      ? validate328.errors
+                      : vErrors.concat(validate328.errors);
                   errors = vErrors.length;
                 }
                 var valid1 = _errs3 === errors;
@@ -76907,7 +74749,7 @@ function validate337(
                 }
               }
             } else {
-              validate337.errors = [
+              validate327.errors = [
                 {
                   instancePath: instancePath + "/children",
                   schemaPath: "#/properties/children/type",
@@ -76935,7 +74777,7 @@ function validate337(
                 isFinite(data2)
               )
             ) {
-              validate337.errors = [
+              validate327.errors = [
                 {
                   instancePath: instancePath + "/id",
                   schemaPath: "#/properties/id/type",
@@ -76949,7 +74791,7 @@ function validate337(
             if (errors === _errs4) {
               if (typeof data2 == "number" && isFinite(data2)) {
                 if (data2 > 4294967295 || isNaN(data2)) {
-                  validate337.errors = [
+                  validate327.errors = [
                     {
                       instancePath: instancePath + "/id",
                       schemaPath: "#/properties/id/maximum",
@@ -76961,7 +74803,7 @@ function validate337(
                   return false;
                 } else {
                   if (data2 < 0 || isNaN(data2)) {
-                    validate337.errors = [
+                    validate327.errors = [
                       {
                         instancePath: instancePath + "/id",
                         schemaPath: "#/properties/id/minimum",
@@ -76991,7 +74833,7 @@ function validate337(
                   isFinite(data3)
                 )
               ) {
-                validate337.errors = [
+                validate327.errors = [
                   {
                     instancePath: instancePath + "/max_restarts",
                     schemaPath: "#/properties/max_restarts/type",
@@ -77005,7 +74847,7 @@ function validate337(
               if (errors === _errs6) {
                 if (typeof data3 == "number" && isFinite(data3)) {
                   if (data3 > 4294967295 || isNaN(data3)) {
-                    validate337.errors = [
+                    validate327.errors = [
                       {
                         instancePath: instancePath + "/max_restarts",
                         schemaPath: "#/properties/max_restarts/maximum",
@@ -77017,7 +74859,7 @@ function validate337(
                     return false;
                   } else {
                     if (data3 < 0 || isNaN(data3)) {
-                      validate337.errors = [
+                      validate327.errors = [
                         {
                           instancePath: instancePath + "/max_restarts",
                           schemaPath: "#/properties/max_restarts/minimum",
@@ -77040,12 +74882,12 @@ function validate337(
                 let data4 = data.name;
                 const _errs8 = errors;
                 if (typeof data4 !== "string" && data4 !== null) {
-                  validate337.errors = [
+                  validate327.errors = [
                     {
                       instancePath: instancePath + "/name",
                       schemaPath: "#/properties/name/type",
                       keyword: "type",
-                      params: { type: schema116.properties.name.type },
+                      params: { type: schema111.properties.name.type },
                       message: "must be string,null",
                     },
                   ];
@@ -77074,7 +74916,7 @@ function validate337(
                             isFinite(data6)
                           )
                         ) {
-                          validate337.errors = [
+                          validate327.errors = [
                             {
                               instancePath:
                                 instancePath + "/startup_order/" + i1,
@@ -77090,7 +74932,7 @@ function validate337(
                         if (errors === _errs12) {
                           if (typeof data6 == "number" && isFinite(data6)) {
                             if (data6 < 0 || isNaN(data6)) {
-                              validate337.errors = [
+                              validate327.errors = [
                                 {
                                   instancePath:
                                     instancePath + "/startup_order/" + i1,
@@ -77111,7 +74953,7 @@ function validate337(
                         }
                       }
                     } else {
-                      validate337.errors = [
+                      validate327.errors = [
                         {
                           instancePath: instancePath + "/startup_order",
                           schemaPath: "#/properties/startup_order/type",
@@ -77131,7 +74973,7 @@ function validate337(
                   if (data.strategy !== undefined) {
                     const _errs14 = errors;
                     if (
-                      !validate344(data.strategy, {
+                      !validate334(data.strategy, {
                         instancePath: instancePath + "/strategy",
                         parentData: data,
                         parentDataProperty: "strategy",
@@ -77141,8 +74983,8 @@ function validate337(
                     ) {
                       vErrors =
                         vErrors === null
-                          ? validate344.errors
-                          : vErrors.concat(validate344.errors);
+                          ? validate334.errors
+                          : vErrors.concat(validate334.errors);
                       errors = vErrors.length;
                     }
                     var valid0 = _errs14 === errors;
@@ -77161,7 +75003,7 @@ function validate337(
                           isFinite(data8)
                         )
                       ) {
-                        validate337.errors = [
+                        validate327.errors = [
                           {
                             instancePath: instancePath + "/window_secs",
                             schemaPath: "#/properties/window_secs/type",
@@ -77175,7 +75017,7 @@ function validate337(
                       if (errors === _errs15) {
                         if (typeof data8 == "number" && isFinite(data8)) {
                           if (data8 > 4294967295 || isNaN(data8)) {
-                            validate337.errors = [
+                            validate327.errors = [
                               {
                                 instancePath: instancePath + "/window_secs",
                                 schemaPath: "#/properties/window_secs/maximum",
@@ -77187,7 +75029,7 @@ function validate337(
                             return false;
                           } else {
                             if (data8 < 0 || isNaN(data8)) {
-                              validate337.errors = [
+                              validate327.errors = [
                                 {
                                   instancePath: instancePath + "/window_secs",
                                   schemaPath:
@@ -77214,7 +75056,7 @@ function validate337(
         }
       }
     } else {
-      validate337.errors = [
+      validate327.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -77226,10 +75068,10 @@ function validate337(
       return false;
     }
   }
-  validate337.errors = vErrors;
+  validate327.errors = vErrors;
   return errors === 0;
 }
-validate337.evaluated = {
+validate327.evaluated = {
   props: {
     children: true,
     id: true,
@@ -77242,7 +75084,7 @@ validate337.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema121 = {
+const schema116 = {
   enum: [
     "Sleep",
     "SleepUntil",
@@ -77269,7 +75111,7 @@ const schema121 = {
   ],
   type: "string",
 };
-function validate347(
+function validate337(
   data,
   {
     instancePath = "",
@@ -77281,7 +75123,7 @@ function validate347(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate347.evaluated;
+  const evaluated0 = validate337.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -77289,7 +75131,7 @@ function validate347(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate347.errors = [
+    validate337.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -77326,22 +75168,22 @@ function validate347(
       data === "Select"
     )
   ) {
-    validate347.errors = [
+    validate337.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema121.enum },
+        params: { allowedValues: schema116.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate347.errors = vErrors;
+  validate337.errors = vErrors;
   return errors === 0;
 }
-validate347.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema122 = {
+validate337.evaluated = { dynamicProps: false, dynamicItems: false };
+const schema117 = {
   description:
     "The checker's selection for one `(type, capability)` pair.\n\n`callable` names a user implementation; its absence is the derived\nstructural operation, which the VM performs over its own value\nrepresentation.",
   properties: {
@@ -77370,11 +75212,11 @@ const schema122 = {
   required: ["id", "capability", "ty"],
   type: "object",
 };
-const schema123 = {
+const schema118 = {
   enum: ["Eq", "Hash", "Less", "LessEqual", "Greater", "GreaterEqual"],
   type: "string",
 };
-function validate350(
+function validate340(
   data,
   {
     instancePath = "",
@@ -77386,7 +75228,7 @@ function validate350(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate350.evaluated;
+  const evaluated0 = validate340.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -77394,7 +75236,7 @@ function validate350(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate350.errors = [
+    validate340.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -77415,22 +75257,22 @@ function validate350(
       data === "GreaterEqual"
     )
   ) {
-    validate350.errors = [
+    validate340.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema123.enum },
+        params: { allowedValues: schema118.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate350.errors = vErrors;
+  validate340.errors = vErrors;
   return errors === 0;
 }
-validate350.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema124 = {
+validate340.evaluated = { dynamicProps: false, dynamicItems: false };
+const schema119 = {
   properties: {
     ordering: {
       anyOf: [{ $ref: "#/$defs/ValueOrderingCapabilities" }, { type: "null" }],
@@ -77445,7 +75287,7 @@ const schema124 = {
   required: ["selected"],
   type: "object",
 };
-const schema125 = {
+const schema120 = {
   properties: {
     greater: {
       format: "uint32",
@@ -77475,7 +75317,7 @@ const schema125 = {
   required: ["less", "less_equal", "greater", "greater_equal"],
   type: "object",
 };
-function validate353(
+function validate343(
   data,
   {
     instancePath = "",
@@ -77487,7 +75329,7 @@ function validate353(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate353.evaluated;
+  const evaluated0 = validate343.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -77503,7 +75345,7 @@ function validate353(
         (data.greater === undefined && (missing0 = "greater")) ||
         (data.greater_equal === undefined && (missing0 = "greater_equal"))
       ) {
-        validate353.errors = [
+        validate343.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -77525,7 +75367,7 @@ function validate353(
               isFinite(data0)
             )
           ) {
-            validate353.errors = [
+            validate343.errors = [
               {
                 instancePath: instancePath + "/greater",
                 schemaPath: "#/properties/greater/type",
@@ -77539,7 +75381,7 @@ function validate353(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate353.errors = [
+                validate343.errors = [
                   {
                     instancePath: instancePath + "/greater",
                     schemaPath: "#/properties/greater/maximum",
@@ -77551,7 +75393,7 @@ function validate353(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate353.errors = [
+                  validate343.errors = [
                     {
                       instancePath: instancePath + "/greater",
                       schemaPath: "#/properties/greater/minimum",
@@ -77581,7 +75423,7 @@ function validate353(
                 isFinite(data1)
               )
             ) {
-              validate353.errors = [
+              validate343.errors = [
                 {
                   instancePath: instancePath + "/greater_equal",
                   schemaPath: "#/properties/greater_equal/type",
@@ -77595,7 +75437,7 @@ function validate353(
             if (errors === _errs3) {
               if (typeof data1 == "number" && isFinite(data1)) {
                 if (data1 > 4294967295 || isNaN(data1)) {
-                  validate353.errors = [
+                  validate343.errors = [
                     {
                       instancePath: instancePath + "/greater_equal",
                       schemaPath: "#/properties/greater_equal/maximum",
@@ -77607,7 +75449,7 @@ function validate353(
                   return false;
                 } else {
                   if (data1 < 0 || isNaN(data1)) {
-                    validate353.errors = [
+                    validate343.errors = [
                       {
                         instancePath: instancePath + "/greater_equal",
                         schemaPath: "#/properties/greater_equal/minimum",
@@ -77637,7 +75479,7 @@ function validate353(
                   isFinite(data2)
                 )
               ) {
-                validate353.errors = [
+                validate343.errors = [
                   {
                     instancePath: instancePath + "/less",
                     schemaPath: "#/properties/less/type",
@@ -77651,7 +75493,7 @@ function validate353(
               if (errors === _errs5) {
                 if (typeof data2 == "number" && isFinite(data2)) {
                   if (data2 > 4294967295 || isNaN(data2)) {
-                    validate353.errors = [
+                    validate343.errors = [
                       {
                         instancePath: instancePath + "/less",
                         schemaPath: "#/properties/less/maximum",
@@ -77663,7 +75505,7 @@ function validate353(
                     return false;
                   } else {
                     if (data2 < 0 || isNaN(data2)) {
-                      validate353.errors = [
+                      validate343.errors = [
                         {
                           instancePath: instancePath + "/less",
                           schemaPath: "#/properties/less/minimum",
@@ -77693,7 +75535,7 @@ function validate353(
                     isFinite(data3)
                   )
                 ) {
-                  validate353.errors = [
+                  validate343.errors = [
                     {
                       instancePath: instancePath + "/less_equal",
                       schemaPath: "#/properties/less_equal/type",
@@ -77707,7 +75549,7 @@ function validate353(
                 if (errors === _errs7) {
                   if (typeof data3 == "number" && isFinite(data3)) {
                     if (data3 > 4294967295 || isNaN(data3)) {
-                      validate353.errors = [
+                      validate343.errors = [
                         {
                           instancePath: instancePath + "/less_equal",
                           schemaPath: "#/properties/less_equal/maximum",
@@ -77719,7 +75561,7 @@ function validate353(
                       return false;
                     } else {
                       if (data3 < 0 || isNaN(data3)) {
-                        validate353.errors = [
+                        validate343.errors = [
                           {
                             instancePath: instancePath + "/less_equal",
                             schemaPath: "#/properties/less_equal/minimum",
@@ -77742,7 +75584,7 @@ function validate353(
         }
       }
     } else {
-      validate353.errors = [
+      validate343.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -77754,15 +75596,15 @@ function validate353(
       return false;
     }
   }
-  validate353.errors = vErrors;
+  validate343.errors = vErrors;
   return errors === 0;
 }
-validate353.evaluated = {
+validate343.evaluated = {
   props: { greater: true, greater_equal: true, less: true, less_equal: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-function validate352(
+function validate342(
   data,
   {
     instancePath = "",
@@ -77774,7 +75616,7 @@ function validate352(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate352.evaluated;
+  const evaluated0 = validate342.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -77785,7 +75627,7 @@ function validate352(
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.selected === undefined && (missing0 = "selected")) {
-        validate352.errors = [
+        validate342.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -77803,7 +75645,7 @@ function validate352(
           let valid1 = false;
           const _errs3 = errors;
           if (
-            !validate353(data0, {
+            !validate343(data0, {
               instancePath: instancePath + "/ordering",
               parentData: data,
               parentDataProperty: "ordering",
@@ -77813,8 +75655,8 @@ function validate352(
           ) {
             vErrors =
               vErrors === null
-                ? validate353.errors
-                : vErrors.concat(validate353.errors);
+                ? validate343.errors
+                : vErrors.concat(validate343.errors);
             errors = vErrors.length;
           }
           var _valid0 = _errs3 === errors;
@@ -77858,7 +75700,7 @@ function validate352(
               vErrors.push(err1);
             }
             errors++;
-            validate352.errors = vErrors;
+            validate342.errors = vErrors;
             return false;
           } else {
             errors = _errs2;
@@ -77886,7 +75728,7 @@ function validate352(
                 isFinite(data1)
               )
             ) {
-              validate352.errors = [
+              validate342.errors = [
                 {
                   instancePath: instancePath + "/selected",
                   schemaPath: "#/properties/selected/type",
@@ -77900,7 +75742,7 @@ function validate352(
             if (errors === _errs6) {
               if (typeof data1 == "number" && isFinite(data1)) {
                 if (data1 > 4294967295 || isNaN(data1)) {
-                  validate352.errors = [
+                  validate342.errors = [
                     {
                       instancePath: instancePath + "/selected",
                       schemaPath: "#/properties/selected/maximum",
@@ -77912,7 +75754,7 @@ function validate352(
                   return false;
                 } else {
                   if (data1 < 0 || isNaN(data1)) {
-                    validate352.errors = [
+                    validate342.errors = [
                       {
                         instancePath: instancePath + "/selected",
                         schemaPath: "#/properties/selected/minimum",
@@ -77933,7 +75775,7 @@ function validate352(
         }
       }
     } else {
-      validate352.errors = [
+      validate342.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -77945,15 +75787,15 @@ function validate352(
       return false;
     }
   }
-  validate352.errors = vErrors;
+  validate342.errors = vErrors;
   return errors === 0;
 }
-validate352.evaluated = {
+validate342.evaluated = {
   props: { ordering: true, selected: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-function validate349(
+function validate339(
   data,
   {
     instancePath = "",
@@ -77965,7 +75807,7 @@ function validate349(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate349.evaluated;
+  const evaluated0 = validate339.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -77980,7 +75822,7 @@ function validate349(
         (data.capability === undefined && (missing0 = "capability")) ||
         (data.ty === undefined && (missing0 = "ty"))
       ) {
-        validate349.errors = [
+        validate339.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -78003,12 +75845,12 @@ function validate349(
             ) &&
             data0 !== null
           ) {
-            validate349.errors = [
+            validate339.errors = [
               {
                 instancePath: instancePath + "/callable",
                 schemaPath: "#/properties/callable/type",
                 keyword: "type",
-                params: { type: schema122.properties.callable.type },
+                params: { type: schema117.properties.callable.type },
                 message: "must be integer,null",
               },
             ];
@@ -78017,7 +75859,7 @@ function validate349(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate349.errors = [
+                validate339.errors = [
                   {
                     instancePath: instancePath + "/callable",
                     schemaPath: "#/properties/callable/maximum",
@@ -78029,7 +75871,7 @@ function validate349(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate349.errors = [
+                  validate339.errors = [
                     {
                       instancePath: instancePath + "/callable",
                       schemaPath: "#/properties/callable/minimum",
@@ -78051,7 +75893,7 @@ function validate349(
           if (data.capability !== undefined) {
             const _errs3 = errors;
             if (
-              !validate350(data.capability, {
+              !validate340(data.capability, {
                 instancePath: instancePath + "/capability",
                 parentData: data,
                 parentDataProperty: "capability",
@@ -78061,8 +75903,8 @@ function validate349(
             ) {
               vErrors =
                 vErrors === null
-                  ? validate350.errors
-                  : vErrors.concat(validate350.errors);
+                  ? validate340.errors
+                  : vErrors.concat(validate340.errors);
               errors = vErrors.length;
             }
             var valid0 = _errs3 === errors;
@@ -78080,7 +75922,7 @@ function validate349(
                   for (let i0 = 0; i0 < len0; i0++) {
                     const _errs6 = errors;
                     if (
-                      !validate352(data2[i0], {
+                      !validate342(data2[i0], {
                         instancePath: instancePath + "/components/" + i0,
                         parentData: data2,
                         parentDataProperty: i0,
@@ -78090,8 +75932,8 @@ function validate349(
                     ) {
                       vErrors =
                         vErrors === null
-                          ? validate352.errors
-                          : vErrors.concat(validate352.errors);
+                          ? validate342.errors
+                          : vErrors.concat(validate342.errors);
                       errors = vErrors.length;
                     }
                     var valid1 = _errs6 === errors;
@@ -78100,7 +75942,7 @@ function validate349(
                     }
                   }
                 } else {
-                  validate349.errors = [
+                  validate339.errors = [
                     {
                       instancePath: instancePath + "/components",
                       schemaPath: "#/properties/components/type",
@@ -78128,7 +75970,7 @@ function validate349(
                     isFinite(data4)
                   )
                 ) {
-                  validate349.errors = [
+                  validate339.errors = [
                     {
                       instancePath: instancePath + "/id",
                       schemaPath: "#/properties/id/type",
@@ -78142,7 +75984,7 @@ function validate349(
                 if (errors === _errs7) {
                   if (typeof data4 == "number" && isFinite(data4)) {
                     if (data4 > 4294967295 || isNaN(data4)) {
-                      validate349.errors = [
+                      validate339.errors = [
                         {
                           instancePath: instancePath + "/id",
                           schemaPath: "#/properties/id/maximum",
@@ -78154,7 +75996,7 @@ function validate349(
                       return false;
                     } else {
                       if (data4 < 0 || isNaN(data4)) {
-                        validate349.errors = [
+                        validate339.errors = [
                           {
                             instancePath: instancePath + "/id",
                             schemaPath: "#/properties/id/minimum",
@@ -78176,7 +76018,7 @@ function validate349(
                 if (data.ty !== undefined) {
                   const _errs9 = errors;
                   if (typeof data.ty !== "string") {
-                    validate349.errors = [
+                    validate339.errors = [
                       {
                         instancePath: instancePath + "/ty",
                         schemaPath: "#/properties/ty/type",
@@ -78196,12 +76038,12 @@ function validate349(
                     let data6 = data.variants;
                     const _errs11 = errors;
                     if (!Array.isArray(data6) && data6 !== null) {
-                      validate349.errors = [
+                      validate339.errors = [
                         {
                           instancePath: instancePath + "/variants",
                           schemaPath: "#/properties/variants/type",
                           keyword: "type",
-                          params: { type: schema122.properties.variants.type },
+                          params: { type: schema117.properties.variants.type },
                           message: "must be array,null",
                         },
                       ];
@@ -78221,7 +76063,7 @@ function validate349(
                               for (let i2 = 0; i2 < len2; i2++) {
                                 const _errs15 = errors;
                                 if (
-                                  !validate352(data7[i2], {
+                                  !validate342(data7[i2], {
                                     instancePath:
                                       instancePath +
                                       "/variants/" +
@@ -78236,8 +76078,8 @@ function validate349(
                                 ) {
                                   vErrors =
                                     vErrors === null
-                                      ? validate352.errors
-                                      : vErrors.concat(validate352.errors);
+                                      ? validate342.errors
+                                      : vErrors.concat(validate342.errors);
                                   errors = vErrors.length;
                                 }
                                 var valid3 = _errs15 === errors;
@@ -78246,7 +76088,7 @@ function validate349(
                                 }
                               }
                             } else {
-                              validate349.errors = [
+                              validate339.errors = [
                                 {
                                   instancePath:
                                     instancePath + "/variants/" + i1,
@@ -78278,7 +76120,7 @@ function validate349(
         }
       }
     } else {
-      validate349.errors = [
+      validate339.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -78290,10 +76132,10 @@ function validate349(
       return false;
     }
   }
-  validate349.errors = vErrors;
+  validate339.errors = vErrors;
   return errors === 0;
 }
-validate349.evaluated = {
+validate339.evaluated = {
   props: {
     callable: true,
     capability: true,
@@ -78305,7 +76147,7 @@ validate349.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema126 = {
+const schema121 = {
   properties: {
     cases: { items: { $ref: "#/$defs/VariantCase" }, type: "array" },
     id: { format: "uint32", maximum: 4294967295, minimum: 0, type: "integer" },
@@ -78663,7 +76505,7 @@ const schema126 = {
   required: ["id", "name", "cases"],
   type: "object",
 };
-const schema127 = {
+const schema122 = {
   properties: {
     fields: { items: { type: "string" }, type: "array" },
     name: { type: "string" },
@@ -78671,7 +76513,7 @@ const schema127 = {
   required: ["name", "fields"],
   type: "object",
 };
-function validate359(
+function validate349(
   data,
   {
     instancePath = "",
@@ -78683,7 +76525,7 @@ function validate359(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate359.evaluated;
+  const evaluated0 = validate349.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -78697,7 +76539,7 @@ function validate359(
         (data.name === undefined && (missing0 = "name")) ||
         (data.fields === undefined && (missing0 = "fields"))
       ) {
-        validate359.errors = [
+        validate349.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -78718,7 +76560,7 @@ function validate359(
               for (let i0 = 0; i0 < len0; i0++) {
                 const _errs3 = errors;
                 if (typeof data0[i0] !== "string") {
-                  validate359.errors = [
+                  validate349.errors = [
                     {
                       instancePath: instancePath + "/fields/" + i0,
                       schemaPath: "#/properties/fields/items/type",
@@ -78735,7 +76577,7 @@ function validate359(
                 }
               }
             } else {
-              validate359.errors = [
+              validate349.errors = [
                 {
                   instancePath: instancePath + "/fields",
                   schemaPath: "#/properties/fields/type",
@@ -78755,7 +76597,7 @@ function validate359(
           if (data.name !== undefined) {
             const _errs5 = errors;
             if (typeof data.name !== "string") {
-              validate359.errors = [
+              validate349.errors = [
                 {
                   instancePath: instancePath + "/name",
                   schemaPath: "#/properties/name/type",
@@ -78773,7 +76615,7 @@ function validate359(
         }
       }
     } else {
-      validate359.errors = [
+      validate349.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -78785,16 +76627,16 @@ function validate359(
       return false;
     }
   }
-  validate359.errors = vErrors;
+  validate349.errors = vErrors;
   return errors === 0;
 }
-validate359.evaluated = {
+validate349.evaluated = {
   props: { fields: true, name: true },
   dynamicProps: false,
   dynamicItems: false,
 };
 const func1 = Object.prototype.hasOwnProperty;
-function validate358(
+function validate348(
   data,
   {
     instancePath = "",
@@ -78806,7 +76648,7 @@ function validate358(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate358.evaluated;
+  const evaluated0 = validate348.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -78821,7 +76663,7 @@ function validate358(
         (data.name === undefined && (missing0 = "name")) ||
         (data.cases === undefined && (missing0 = "cases"))
       ) {
-        validate358.errors = [
+        validate348.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -78842,7 +76684,7 @@ function validate358(
               for (let i0 = 0; i0 < len0; i0++) {
                 const _errs3 = errors;
                 if (
-                  !validate359(data0[i0], {
+                  !validate349(data0[i0], {
                     instancePath: instancePath + "/cases/" + i0,
                     parentData: data0,
                     parentDataProperty: i0,
@@ -78852,8 +76694,8 @@ function validate358(
                 ) {
                   vErrors =
                     vErrors === null
-                      ? validate359.errors
-                      : vErrors.concat(validate359.errors);
+                      ? validate349.errors
+                      : vErrors.concat(validate349.errors);
                   errors = vErrors.length;
                 }
                 var valid1 = _errs3 === errors;
@@ -78862,7 +76704,7 @@ function validate358(
                 }
               }
             } else {
-              validate358.errors = [
+              validate348.errors = [
                 {
                   instancePath: instancePath + "/cases",
                   schemaPath: "#/properties/cases/type",
@@ -78890,7 +76732,7 @@ function validate358(
                 isFinite(data2)
               )
             ) {
-              validate358.errors = [
+              validate348.errors = [
                 {
                   instancePath: instancePath + "/id",
                   schemaPath: "#/properties/id/type",
@@ -78904,7 +76746,7 @@ function validate358(
             if (errors === _errs4) {
               if (typeof data2 == "number" && isFinite(data2)) {
                 if (data2 > 4294967295 || isNaN(data2)) {
-                  validate358.errors = [
+                  validate348.errors = [
                     {
                       instancePath: instancePath + "/id",
                       schemaPath: "#/properties/id/maximum",
@@ -78916,7 +76758,7 @@ function validate358(
                   return false;
                 } else {
                   if (data2 < 0 || isNaN(data2)) {
-                    validate358.errors = [
+                    validate348.errors = [
                       {
                         instancePath: instancePath + "/id",
                         schemaPath: "#/properties/id/minimum",
@@ -78938,7 +76780,7 @@ function validate358(
             if (data.name !== undefined) {
               const _errs6 = errors;
               if (typeof data.name !== "string") {
-                validate358.errors = [
+                validate348.errors = [
                   {
                     instancePath: instancePath + "/name",
                     schemaPath: "#/properties/name/type",
@@ -78967,11 +76809,11 @@ function validate358(
                     for (const key0 in data4) {
                       if (
                         !func1.call(
-                          schema126.properties.runtime_tags.properties,
+                          schema121.properties.runtime_tags.properties,
                           key0,
                         )
                       ) {
-                        validate358.errors = [
+                        validate348.errors = [
                           {
                             instancePath: instancePath + "/runtime_tags",
                             schemaPath:
@@ -78997,7 +76839,7 @@ function validate358(
                             isFinite(data5)
                           )
                         ) {
-                          validate358.errors = [
+                          validate348.errors = [
                             {
                               instancePath:
                                 instancePath +
@@ -79014,7 +76856,7 @@ function validate358(
                         if (errors === _errs11) {
                           if (typeof data5 == "number" && isFinite(data5)) {
                             if (data5 > 4294967295 || isNaN(data5)) {
-                              validate358.errors = [
+                              validate348.errors = [
                                 {
                                   instancePath:
                                     instancePath +
@@ -79032,7 +76874,7 @@ function validate358(
                               return false;
                             } else {
                               if (data5 < 0 || isNaN(data5)) {
-                                validate358.errors = [
+                                validate348.errors = [
                                   {
                                     instancePath:
                                       instancePath +
@@ -79065,7 +76907,7 @@ function validate358(
                               isFinite(data6)
                             )
                           ) {
-                            validate358.errors = [
+                            validate348.errors = [
                               {
                                 instancePath:
                                   instancePath + "/runtime_tags/ActorErrorDead",
@@ -79081,7 +76923,7 @@ function validate358(
                           if (errors === _errs13) {
                             if (typeof data6 == "number" && isFinite(data6)) {
                               if (data6 > 4294967295 || isNaN(data6)) {
-                                validate358.errors = [
+                                validate348.errors = [
                                   {
                                     instancePath:
                                       instancePath +
@@ -79099,7 +76941,7 @@ function validate358(
                                 return false;
                               } else {
                                 if (data6 < 0 || isNaN(data6)) {
-                                  validate358.errors = [
+                                  validate348.errors = [
                                     {
                                       instancePath:
                                         instancePath +
@@ -79132,7 +76974,7 @@ function validate358(
                                 isFinite(data7)
                               )
                             ) {
-                              validate358.errors = [
+                              validate348.errors = [
                                 {
                                   instancePath:
                                     instancePath +
@@ -79149,7 +76991,7 @@ function validate358(
                             if (errors === _errs15) {
                               if (typeof data7 == "number" && isFinite(data7)) {
                                 if (data7 > 4294967295 || isNaN(data7)) {
-                                  validate358.errors = [
+                                  validate348.errors = [
                                     {
                                       instancePath:
                                         instancePath +
@@ -79167,7 +77009,7 @@ function validate358(
                                   return false;
                                 } else {
                                   if (data7 < 0 || isNaN(data7)) {
-                                    validate358.errors = [
+                                    validate348.errors = [
                                       {
                                         instancePath:
                                           instancePath +
@@ -79200,7 +77042,7 @@ function validate358(
                                   isFinite(data8)
                                 )
                               ) {
-                                validate358.errors = [
+                                validate348.errors = [
                                   {
                                     instancePath:
                                       instancePath +
@@ -79220,7 +77062,7 @@ function validate358(
                                   isFinite(data8)
                                 ) {
                                   if (data8 > 4294967295 || isNaN(data8)) {
-                                    validate358.errors = [
+                                    validate348.errors = [
                                       {
                                         instancePath:
                                           instancePath +
@@ -79238,7 +77080,7 @@ function validate358(
                                     return false;
                                   } else {
                                     if (data8 < 0 || isNaN(data8)) {
-                                      validate358.errors = [
+                                      validate348.errors = [
                                         {
                                           instancePath:
                                             instancePath +
@@ -79276,7 +77118,7 @@ function validate358(
                                     isFinite(data9)
                                   )
                                 ) {
-                                  validate358.errors = [
+                                  validate348.errors = [
                                     {
                                       instancePath:
                                         instancePath +
@@ -79296,7 +77138,7 @@ function validate358(
                                     isFinite(data9)
                                   ) {
                                     if (data9 > 4294967295 || isNaN(data9)) {
-                                      validate358.errors = [
+                                      validate348.errors = [
                                         {
                                           instancePath:
                                             instancePath +
@@ -79314,7 +77156,7 @@ function validate358(
                                       return false;
                                     } else {
                                       if (data9 < 0 || isNaN(data9)) {
-                                        validate358.errors = [
+                                        validate348.errors = [
                                           {
                                             instancePath:
                                               instancePath +
@@ -79352,7 +77194,7 @@ function validate358(
                                       isFinite(data10)
                                     )
                                   ) {
-                                    validate358.errors = [
+                                    validate348.errors = [
                                       {
                                         instancePath:
                                           instancePath +
@@ -79375,7 +77217,7 @@ function validate358(
                                         data10 > 4294967295 ||
                                         isNaN(data10)
                                       ) {
-                                        validate358.errors = [
+                                        validate348.errors = [
                                           {
                                             instancePath:
                                               instancePath +
@@ -79393,7 +77235,7 @@ function validate358(
                                         return false;
                                       } else {
                                         if (data10 < 0 || isNaN(data10)) {
-                                          validate358.errors = [
+                                          validate348.errors = [
                                             {
                                               instancePath:
                                                 instancePath +
@@ -79429,7 +77271,7 @@ function validate358(
                                         isFinite(data11)
                                       )
                                     ) {
-                                      validate358.errors = [
+                                      validate348.errors = [
                                         {
                                           instancePath:
                                             instancePath +
@@ -79452,7 +77294,7 @@ function validate358(
                                           data11 > 4294967295 ||
                                           isNaN(data11)
                                         ) {
-                                          validate358.errors = [
+                                          validate348.errors = [
                                             {
                                               instancePath:
                                                 instancePath +
@@ -79470,7 +77312,7 @@ function validate358(
                                           return false;
                                         } else {
                                           if (data11 < 0 || isNaN(data11)) {
-                                            validate358.errors = [
+                                            validate348.errors = [
                                               {
                                                 instancePath:
                                                   instancePath +
@@ -79506,7 +77348,7 @@ function validate358(
                                           isFinite(data12)
                                         )
                                       ) {
-                                        validate358.errors = [
+                                        validate348.errors = [
                                           {
                                             instancePath:
                                               instancePath +
@@ -79529,7 +77371,7 @@ function validate358(
                                             data12 > 4294967295 ||
                                             isNaN(data12)
                                           ) {
-                                            validate358.errors = [
+                                            validate348.errors = [
                                               {
                                                 instancePath:
                                                   instancePath +
@@ -79548,7 +77390,7 @@ function validate358(
                                             return false;
                                           } else {
                                             if (data12 < 0 || isNaN(data12)) {
-                                              validate358.errors = [
+                                              validate348.errors = [
                                                 {
                                                   instancePath:
                                                     instancePath +
@@ -79586,7 +77428,7 @@ function validate358(
                                             isFinite(data13)
                                           )
                                         ) {
-                                          validate358.errors = [
+                                          validate348.errors = [
                                             {
                                               instancePath:
                                                 instancePath +
@@ -79609,7 +77451,7 @@ function validate358(
                                               data13 > 4294967295 ||
                                               isNaN(data13)
                                             ) {
-                                              validate358.errors = [
+                                              validate348.errors = [
                                                 {
                                                   instancePath:
                                                     instancePath +
@@ -79628,7 +77470,7 @@ function validate358(
                                               return false;
                                             } else {
                                               if (data13 < 0 || isNaN(data13)) {
-                                                validate358.errors = [
+                                                validate348.errors = [
                                                   {
                                                     instancePath:
                                                       instancePath +
@@ -79668,7 +77510,7 @@ function validate358(
                                               isFinite(data14)
                                             )
                                           ) {
-                                            validate358.errors = [
+                                            validate348.errors = [
                                               {
                                                 instancePath:
                                                   instancePath +
@@ -79691,7 +77533,7 @@ function validate358(
                                                 data14 > 4294967295 ||
                                                 isNaN(data14)
                                               ) {
-                                                validate358.errors = [
+                                                validate348.errors = [
                                                   {
                                                     instancePath:
                                                       instancePath +
@@ -79713,7 +77555,7 @@ function validate358(
                                                   data14 < 0 ||
                                                   isNaN(data14)
                                                 ) {
-                                                  validate358.errors = [
+                                                  validate348.errors = [
                                                     {
                                                       instancePath:
                                                         instancePath +
@@ -79753,7 +77595,7 @@ function validate358(
                                                 isFinite(data15)
                                               )
                                             ) {
-                                              validate358.errors = [
+                                              validate348.errors = [
                                                 {
                                                   instancePath:
                                                     instancePath +
@@ -79776,7 +77618,7 @@ function validate358(
                                                   data15 > 4294967295 ||
                                                   isNaN(data15)
                                                 ) {
-                                                  validate358.errors = [
+                                                  validate348.errors = [
                                                     {
                                                       instancePath:
                                                         instancePath +
@@ -79798,7 +77640,7 @@ function validate358(
                                                     data15 < 0 ||
                                                     isNaN(data15)
                                                   ) {
-                                                    validate358.errors = [
+                                                    validate348.errors = [
                                                       {
                                                         instancePath:
                                                           instancePath +
@@ -79838,7 +77680,7 @@ function validate358(
                                                   isFinite(data16)
                                                 )
                                               ) {
-                                                validate358.errors = [
+                                                validate348.errors = [
                                                   {
                                                     instancePath:
                                                       instancePath +
@@ -79861,7 +77703,7 @@ function validate358(
                                                     data16 > 4294967295 ||
                                                     isNaN(data16)
                                                   ) {
-                                                    validate358.errors = [
+                                                    validate348.errors = [
                                                       {
                                                         instancePath:
                                                           instancePath +
@@ -79883,7 +77725,7 @@ function validate358(
                                                       data16 < 0 ||
                                                       isNaN(data16)
                                                     ) {
-                                                      validate358.errors = [
+                                                      validate348.errors = [
                                                         {
                                                           instancePath:
                                                             instancePath +
@@ -79924,7 +77766,7 @@ function validate358(
                                                     isFinite(data17)
                                                   )
                                                 ) {
-                                                  validate358.errors = [
+                                                  validate348.errors = [
                                                     {
                                                       instancePath:
                                                         instancePath +
@@ -79950,7 +77792,7 @@ function validate358(
                                                       data17 > 4294967295 ||
                                                       isNaN(data17)
                                                     ) {
-                                                      validate358.errors = [
+                                                      validate348.errors = [
                                                         {
                                                           instancePath:
                                                             instancePath +
@@ -79972,7 +77814,7 @@ function validate358(
                                                         data17 < 0 ||
                                                         isNaN(data17)
                                                       ) {
-                                                        validate358.errors = [
+                                                        validate348.errors = [
                                                           {
                                                             instancePath:
                                                               instancePath +
@@ -80014,7 +77856,7 @@ function validate358(
                                                       isFinite(data18)
                                                     )
                                                   ) {
-                                                    validate358.errors = [
+                                                    validate348.errors = [
                                                       {
                                                         instancePath:
                                                           instancePath +
@@ -80041,7 +77883,7 @@ function validate358(
                                                         data18 > 4294967295 ||
                                                         isNaN(data18)
                                                       ) {
-                                                        validate358.errors = [
+                                                        validate348.errors = [
                                                           {
                                                             instancePath:
                                                               instancePath +
@@ -80063,7 +77905,7 @@ function validate358(
                                                           data18 < 0 ||
                                                           isNaN(data18)
                                                         ) {
-                                                          validate358.errors = [
+                                                          validate348.errors = [
                                                             {
                                                               instancePath:
                                                                 instancePath +
@@ -80108,7 +77950,7 @@ function validate358(
                                                         isFinite(data19)
                                                       )
                                                     ) {
-                                                      validate358.errors = [
+                                                      validate348.errors = [
                                                         {
                                                           instancePath:
                                                             instancePath +
@@ -80135,7 +77977,7 @@ function validate358(
                                                           data19 > 4294967295 ||
                                                           isNaN(data19)
                                                         ) {
-                                                          validate358.errors = [
+                                                          validate348.errors = [
                                                             {
                                                               instancePath:
                                                                 instancePath +
@@ -80159,7 +78001,7 @@ function validate358(
                                                             data19 < 0 ||
                                                             isNaN(data19)
                                                           ) {
-                                                            validate358.errors =
+                                                            validate348.errors =
                                                               [
                                                                 {
                                                                   instancePath:
@@ -80205,7 +78047,7 @@ function validate358(
                                                           isFinite(data20)
                                                         )
                                                       ) {
-                                                        validate358.errors = [
+                                                        validate348.errors = [
                                                           {
                                                             instancePath:
                                                               instancePath +
@@ -80233,7 +78075,7 @@ function validate358(
                                                               4294967295 ||
                                                             isNaN(data20)
                                                           ) {
-                                                            validate358.errors =
+                                                            validate348.errors =
                                                               [
                                                                 {
                                                                   instancePath:
@@ -80258,7 +78100,7 @@ function validate358(
                                                               data20 < 0 ||
                                                               isNaN(data20)
                                                             ) {
-                                                              validate358.errors =
+                                                              validate348.errors =
                                                                 [
                                                                   {
                                                                     instancePath:
@@ -80304,7 +78146,7 @@ function validate358(
                                                             isFinite(data21)
                                                           )
                                                         ) {
-                                                          validate358.errors = [
+                                                          validate348.errors = [
                                                             {
                                                               instancePath:
                                                                 instancePath +
@@ -80334,7 +78176,7 @@ function validate358(
                                                                 4294967295 ||
                                                               isNaN(data21)
                                                             ) {
-                                                              validate358.errors =
+                                                              validate348.errors =
                                                                 [
                                                                   {
                                                                     instancePath:
@@ -80359,7 +78201,7 @@ function validate358(
                                                                 data21 < 0 ||
                                                                 isNaN(data21)
                                                               ) {
-                                                                validate358.errors =
+                                                                validate348.errors =
                                                                   [
                                                                     {
                                                                       instancePath:
@@ -80406,7 +78248,7 @@ function validate358(
                                                               isFinite(data22)
                                                             )
                                                           ) {
-                                                            validate358.errors =
+                                                            validate348.errors =
                                                               [
                                                                 {
                                                                   instancePath:
@@ -80438,7 +78280,7 @@ function validate358(
                                                                   4294967295 ||
                                                                 isNaN(data22)
                                                               ) {
-                                                                validate358.errors =
+                                                                validate348.errors =
                                                                   [
                                                                     {
                                                                       instancePath:
@@ -80463,7 +78305,7 @@ function validate358(
                                                                   data22 < 0 ||
                                                                   isNaN(data22)
                                                                 ) {
-                                                                  validate358.errors =
+                                                                  validate348.errors =
                                                                     [
                                                                       {
                                                                         instancePath:
@@ -80513,7 +78355,7 @@ function validate358(
                                                                 isFinite(data23)
                                                               )
                                                             ) {
-                                                              validate358.errors =
+                                                              validate348.errors =
                                                                 [
                                                                   {
                                                                     instancePath:
@@ -80545,7 +78387,7 @@ function validate358(
                                                                     4294967295 ||
                                                                   isNaN(data23)
                                                                 ) {
-                                                                  validate358.errors =
+                                                                  validate348.errors =
                                                                     [
                                                                       {
                                                                         instancePath:
@@ -80574,7 +78416,7 @@ function validate358(
                                                                       data23,
                                                                     )
                                                                   ) {
-                                                                    validate358.errors =
+                                                                    validate348.errors =
                                                                       [
                                                                         {
                                                                           instancePath:
@@ -80629,7 +78471,7 @@ function validate358(
                                                                   )
                                                                 )
                                                               ) {
-                                                                validate358.errors =
+                                                                validate348.errors =
                                                                   [
                                                                     {
                                                                       instancePath:
@@ -80666,7 +78508,7 @@ function validate358(
                                                                       data24,
                                                                     )
                                                                   ) {
-                                                                    validate358.errors =
+                                                                    validate348.errors =
                                                                       [
                                                                         {
                                                                           instancePath:
@@ -80695,7 +78537,7 @@ function validate358(
                                                                         data24,
                                                                       )
                                                                     ) {
-                                                                      validate358.errors =
+                                                                      validate348.errors =
                                                                         [
                                                                           {
                                                                             instancePath:
@@ -80750,7 +78592,7 @@ function validate358(
                                                                     )
                                                                   )
                                                                 ) {
-                                                                  validate358.errors =
+                                                                  validate348.errors =
                                                                     [
                                                                       {
                                                                         instancePath:
@@ -80788,7 +78630,7 @@ function validate358(
                                                                         data25,
                                                                       )
                                                                     ) {
-                                                                      validate358.errors =
+                                                                      validate348.errors =
                                                                         [
                                                                           {
                                                                             instancePath:
@@ -80817,7 +78659,7 @@ function validate358(
                                                                           data25,
                                                                         )
                                                                       ) {
-                                                                        validate358.errors =
+                                                                        validate348.errors =
                                                                           [
                                                                             {
                                                                               instancePath:
@@ -80873,7 +78715,7 @@ function validate358(
                                                                       )
                                                                     )
                                                                   ) {
-                                                                    validate358.errors =
+                                                                    validate348.errors =
                                                                       [
                                                                         {
                                                                           instancePath:
@@ -80911,7 +78753,7 @@ function validate358(
                                                                           data26,
                                                                         )
                                                                       ) {
-                                                                        validate358.errors =
+                                                                        validate348.errors =
                                                                           [
                                                                             {
                                                                               instancePath:
@@ -80940,7 +78782,7 @@ function validate358(
                                                                             data26,
                                                                           )
                                                                         ) {
-                                                                          validate358.errors =
+                                                                          validate348.errors =
                                                                             [
                                                                               {
                                                                                 instancePath:
@@ -80996,7 +78838,7 @@ function validate358(
                                                                         )
                                                                       )
                                                                     ) {
-                                                                      validate358.errors =
+                                                                      validate348.errors =
                                                                         [
                                                                           {
                                                                             instancePath:
@@ -81034,7 +78876,7 @@ function validate358(
                                                                             data27,
                                                                           )
                                                                         ) {
-                                                                          validate358.errors =
+                                                                          validate348.errors =
                                                                             [
                                                                               {
                                                                                 instancePath:
@@ -81063,7 +78905,7 @@ function validate358(
                                                                               data27,
                                                                             )
                                                                           ) {
-                                                                            validate358.errors =
+                                                                            validate348.errors =
                                                                               [
                                                                                 {
                                                                                   instancePath:
@@ -81119,7 +78961,7 @@ function validate358(
                                                                           )
                                                                         )
                                                                       ) {
-                                                                        validate358.errors =
+                                                                        validate348.errors =
                                                                           [
                                                                             {
                                                                               instancePath:
@@ -81157,7 +78999,7 @@ function validate358(
                                                                               data28,
                                                                             )
                                                                           ) {
-                                                                            validate358.errors =
+                                                                            validate348.errors =
                                                                               [
                                                                                 {
                                                                                   instancePath:
@@ -81186,7 +79028,7 @@ function validate358(
                                                                                 data28,
                                                                               )
                                                                             ) {
-                                                                              validate358.errors =
+                                                                              validate348.errors =
                                                                                 [
                                                                                   {
                                                                                     instancePath:
@@ -81244,7 +79086,7 @@ function validate358(
                                                                             )
                                                                           )
                                                                         ) {
-                                                                          validate358.errors =
+                                                                          validate348.errors =
                                                                             [
                                                                               {
                                                                                 instancePath:
@@ -81282,7 +79124,7 @@ function validate358(
                                                                                 data29,
                                                                               )
                                                                             ) {
-                                                                              validate358.errors =
+                                                                              validate348.errors =
                                                                                 [
                                                                                   {
                                                                                     instancePath:
@@ -81311,7 +79153,7 @@ function validate358(
                                                                                   data29,
                                                                                 )
                                                                               ) {
-                                                                                validate358.errors =
+                                                                                validate348.errors =
                                                                                   [
                                                                                     {
                                                                                       instancePath:
@@ -81369,7 +79211,7 @@ function validate358(
                                                                               )
                                                                             )
                                                                           ) {
-                                                                            validate358.errors =
+                                                                            validate348.errors =
                                                                               [
                                                                                 {
                                                                                   instancePath:
@@ -81407,7 +79249,7 @@ function validate358(
                                                                                   data30,
                                                                                 )
                                                                               ) {
-                                                                                validate358.errors =
+                                                                                validate348.errors =
                                                                                   [
                                                                                     {
                                                                                       instancePath:
@@ -81436,7 +79278,7 @@ function validate358(
                                                                                     data30,
                                                                                   )
                                                                                 ) {
-                                                                                  validate358.errors =
+                                                                                  validate348.errors =
                                                                                     [
                                                                                       {
                                                                                         instancePath:
@@ -81494,7 +79336,7 @@ function validate358(
                                                                                 )
                                                                               )
                                                                             ) {
-                                                                              validate358.errors =
+                                                                              validate348.errors =
                                                                                 [
                                                                                   {
                                                                                     instancePath:
@@ -81532,7 +79374,7 @@ function validate358(
                                                                                     data31,
                                                                                   )
                                                                                 ) {
-                                                                                  validate358.errors =
+                                                                                  validate348.errors =
                                                                                     [
                                                                                       {
                                                                                         instancePath:
@@ -81561,7 +79403,7 @@ function validate358(
                                                                                       data31,
                                                                                     )
                                                                                   ) {
-                                                                                    validate358.errors =
+                                                                                    validate348.errors =
                                                                                       [
                                                                                         {
                                                                                           instancePath:
@@ -81619,7 +79461,7 @@ function validate358(
                                                                                   )
                                                                                 )
                                                                               ) {
-                                                                                validate358.errors =
+                                                                                validate348.errors =
                                                                                   [
                                                                                     {
                                                                                       instancePath:
@@ -81657,7 +79499,7 @@ function validate358(
                                                                                       data32,
                                                                                     )
                                                                                   ) {
-                                                                                    validate358.errors =
+                                                                                    validate348.errors =
                                                                                       [
                                                                                         {
                                                                                           instancePath:
@@ -81686,7 +79528,7 @@ function validate358(
                                                                                         data32,
                                                                                       )
                                                                                     ) {
-                                                                                      validate358.errors =
+                                                                                      validate348.errors =
                                                                                         [
                                                                                           {
                                                                                             instancePath:
@@ -81744,7 +79586,7 @@ function validate358(
                                                                                     )
                                                                                   )
                                                                                 ) {
-                                                                                  validate358.errors =
+                                                                                  validate348.errors =
                                                                                     [
                                                                                       {
                                                                                         instancePath:
@@ -81782,7 +79624,7 @@ function validate358(
                                                                                         data33,
                                                                                       )
                                                                                     ) {
-                                                                                      validate358.errors =
+                                                                                      validate348.errors =
                                                                                         [
                                                                                           {
                                                                                             instancePath:
@@ -81811,7 +79653,7 @@ function validate358(
                                                                                           data33,
                                                                                         )
                                                                                       ) {
-                                                                                        validate358.errors =
+                                                                                        validate348.errors =
                                                                                           [
                                                                                             {
                                                                                               instancePath:
@@ -81869,7 +79711,7 @@ function validate358(
                                                                                       )
                                                                                     )
                                                                                   ) {
-                                                                                    validate358.errors =
+                                                                                    validate348.errors =
                                                                                       [
                                                                                         {
                                                                                           instancePath:
@@ -81907,7 +79749,7 @@ function validate358(
                                                                                           data34,
                                                                                         )
                                                                                       ) {
-                                                                                        validate358.errors =
+                                                                                        validate348.errors =
                                                                                           [
                                                                                             {
                                                                                               instancePath:
@@ -81936,7 +79778,7 @@ function validate358(
                                                                                             data34,
                                                                                           )
                                                                                         ) {
-                                                                                          validate358.errors =
+                                                                                          validate348.errors =
                                                                                             [
                                                                                               {
                                                                                                 instancePath:
@@ -81994,7 +79836,7 @@ function validate358(
                                                                                         )
                                                                                       )
                                                                                     ) {
-                                                                                      validate358.errors =
+                                                                                      validate348.errors =
                                                                                         [
                                                                                           {
                                                                                             instancePath:
@@ -82032,7 +79874,7 @@ function validate358(
                                                                                             data35,
                                                                                           )
                                                                                         ) {
-                                                                                          validate358.errors =
+                                                                                          validate348.errors =
                                                                                             [
                                                                                               {
                                                                                                 instancePath:
@@ -82061,7 +79903,7 @@ function validate358(
                                                                                               data35,
                                                                                             )
                                                                                           ) {
-                                                                                            validate358.errors =
+                                                                                            validate348.errors =
                                                                                               [
                                                                                                 {
                                                                                                   instancePath:
@@ -82119,7 +79961,7 @@ function validate358(
                                                                                           )
                                                                                         )
                                                                                       ) {
-                                                                                        validate358.errors =
+                                                                                        validate348.errors =
                                                                                           [
                                                                                             {
                                                                                               instancePath:
@@ -82157,7 +79999,7 @@ function validate358(
                                                                                               data36,
                                                                                             )
                                                                                           ) {
-                                                                                            validate358.errors =
+                                                                                            validate348.errors =
                                                                                               [
                                                                                                 {
                                                                                                   instancePath:
@@ -82186,7 +80028,7 @@ function validate358(
                                                                                                 data36,
                                                                                               )
                                                                                             ) {
-                                                                                              validate358.errors =
+                                                                                              validate348.errors =
                                                                                                 [
                                                                                                   {
                                                                                                     instancePath:
@@ -82244,7 +80086,7 @@ function validate358(
                                                                                             )
                                                                                           )
                                                                                         ) {
-                                                                                          validate358.errors =
+                                                                                          validate348.errors =
                                                                                             [
                                                                                               {
                                                                                                 instancePath:
@@ -82282,7 +80124,7 @@ function validate358(
                                                                                                 data37,
                                                                                               )
                                                                                             ) {
-                                                                                              validate358.errors =
+                                                                                              validate348.errors =
                                                                                                 [
                                                                                                   {
                                                                                                     instancePath:
@@ -82311,7 +80153,7 @@ function validate358(
                                                                                                   data37,
                                                                                                 )
                                                                                               ) {
-                                                                                                validate358.errors =
+                                                                                                validate348.errors =
                                                                                                   [
                                                                                                     {
                                                                                                       instancePath:
@@ -82369,7 +80211,7 @@ function validate358(
                                                                                               )
                                                                                             )
                                                                                           ) {
-                                                                                            validate358.errors =
+                                                                                            validate348.errors =
                                                                                               [
                                                                                                 {
                                                                                                   instancePath:
@@ -82407,7 +80249,7 @@ function validate358(
                                                                                                   data38,
                                                                                                 )
                                                                                               ) {
-                                                                                                validate358.errors =
+                                                                                                validate348.errors =
                                                                                                   [
                                                                                                     {
                                                                                                       instancePath:
@@ -82436,7 +80278,7 @@ function validate358(
                                                                                                     data38,
                                                                                                   )
                                                                                                 ) {
-                                                                                                  validate358.errors =
+                                                                                                  validate348.errors =
                                                                                                     [
                                                                                                       {
                                                                                                         instancePath:
@@ -82494,7 +80336,7 @@ function validate358(
                                                                                                 )
                                                                                               )
                                                                                             ) {
-                                                                                              validate358.errors =
+                                                                                              validate348.errors =
                                                                                                 [
                                                                                                   {
                                                                                                     instancePath:
@@ -82532,7 +80374,7 @@ function validate358(
                                                                                                     data39,
                                                                                                   )
                                                                                                 ) {
-                                                                                                  validate358.errors =
+                                                                                                  validate348.errors =
                                                                                                     [
                                                                                                       {
                                                                                                         instancePath:
@@ -82561,7 +80403,7 @@ function validate358(
                                                                                                       data39,
                                                                                                     )
                                                                                                   ) {
-                                                                                                    validate358.errors =
+                                                                                                    validate348.errors =
                                                                                                       [
                                                                                                         {
                                                                                                           instancePath:
@@ -82619,7 +80461,7 @@ function validate358(
                                                                                                   )
                                                                                                 )
                                                                                               ) {
-                                                                                                validate358.errors =
+                                                                                                validate348.errors =
                                                                                                   [
                                                                                                     {
                                                                                                       instancePath:
@@ -82657,7 +80499,7 @@ function validate358(
                                                                                                       data40,
                                                                                                     )
                                                                                                   ) {
-                                                                                                    validate358.errors =
+                                                                                                    validate348.errors =
                                                                                                       [
                                                                                                         {
                                                                                                           instancePath:
@@ -82686,7 +80528,7 @@ function validate358(
                                                                                                         data40,
                                                                                                       )
                                                                                                     ) {
-                                                                                                      validate358.errors =
+                                                                                                      validate348.errors =
                                                                                                         [
                                                                                                           {
                                                                                                             instancePath:
@@ -82744,7 +80586,7 @@ function validate358(
                                                                                                     )
                                                                                                   )
                                                                                                 ) {
-                                                                                                  validate358.errors =
+                                                                                                  validate348.errors =
                                                                                                     [
                                                                                                       {
                                                                                                         instancePath:
@@ -82782,7 +80624,7 @@ function validate358(
                                                                                                         data41,
                                                                                                       )
                                                                                                     ) {
-                                                                                                      validate358.errors =
+                                                                                                      validate348.errors =
                                                                                                         [
                                                                                                           {
                                                                                                             instancePath:
@@ -82811,7 +80653,7 @@ function validate358(
                                                                                                           data41,
                                                                                                         )
                                                                                                       ) {
-                                                                                                        validate358.errors =
+                                                                                                        validate348.errors =
                                                                                                           [
                                                                                                             {
                                                                                                               instancePath:
@@ -82869,7 +80711,7 @@ function validate358(
                                                                                                       )
                                                                                                     )
                                                                                                   ) {
-                                                                                                    validate358.errors =
+                                                                                                    validate348.errors =
                                                                                                       [
                                                                                                         {
                                                                                                           instancePath:
@@ -82907,7 +80749,7 @@ function validate358(
                                                                                                           data42,
                                                                                                         )
                                                                                                       ) {
-                                                                                                        validate358.errors =
+                                                                                                        validate348.errors =
                                                                                                           [
                                                                                                             {
                                                                                                               instancePath:
@@ -82936,7 +80778,7 @@ function validate358(
                                                                                                             data42,
                                                                                                           )
                                                                                                         ) {
-                                                                                                          validate358.errors =
+                                                                                                          validate348.errors =
                                                                                                             [
                                                                                                               {
                                                                                                                 instancePath:
@@ -82994,7 +80836,7 @@ function validate358(
                                                                                                         )
                                                                                                       )
                                                                                                     ) {
-                                                                                                      validate358.errors =
+                                                                                                      validate348.errors =
                                                                                                         [
                                                                                                           {
                                                                                                             instancePath:
@@ -83032,7 +80874,7 @@ function validate358(
                                                                                                             data43,
                                                                                                           )
                                                                                                         ) {
-                                                                                                          validate358.errors =
+                                                                                                          validate348.errors =
                                                                                                             [
                                                                                                               {
                                                                                                                 instancePath:
@@ -83061,7 +80903,7 @@ function validate358(
                                                                                                               data43,
                                                                                                             )
                                                                                                           ) {
-                                                                                                            validate358.errors =
+                                                                                                            validate348.errors =
                                                                                                               [
                                                                                                                 {
                                                                                                                   instancePath:
@@ -83119,7 +80961,7 @@ function validate358(
                                                                                                           )
                                                                                                         )
                                                                                                       ) {
-                                                                                                        validate358.errors =
+                                                                                                        validate348.errors =
                                                                                                           [
                                                                                                             {
                                                                                                               instancePath:
@@ -83157,7 +80999,7 @@ function validate358(
                                                                                                               data44,
                                                                                                             )
                                                                                                           ) {
-                                                                                                            validate358.errors =
+                                                                                                            validate348.errors =
                                                                                                               [
                                                                                                                 {
                                                                                                                   instancePath:
@@ -83186,7 +81028,7 @@ function validate358(
                                                                                                                 data44,
                                                                                                               )
                                                                                                             ) {
-                                                                                                              validate358.errors =
+                                                                                                              validate348.errors =
                                                                                                                 [
                                                                                                                   {
                                                                                                                     instancePath:
@@ -83244,7 +81086,7 @@ function validate358(
                                                                                                             )
                                                                                                           )
                                                                                                         ) {
-                                                                                                          validate358.errors =
+                                                                                                          validate348.errors =
                                                                                                             [
                                                                                                               {
                                                                                                                 instancePath:
@@ -83282,7 +81124,7 @@ function validate358(
                                                                                                                 data45,
                                                                                                               )
                                                                                                             ) {
-                                                                                                              validate358.errors =
+                                                                                                              validate348.errors =
                                                                                                                 [
                                                                                                                   {
                                                                                                                     instancePath:
@@ -83311,7 +81153,7 @@ function validate358(
                                                                                                                   data45,
                                                                                                                 )
                                                                                                               ) {
-                                                                                                                validate358.errors =
+                                                                                                                validate348.errors =
                                                                                                                   [
                                                                                                                     {
                                                                                                                       instancePath:
@@ -83369,7 +81211,7 @@ function validate358(
                                                                                                               )
                                                                                                             )
                                                                                                           ) {
-                                                                                                            validate358.errors =
+                                                                                                            validate348.errors =
                                                                                                               [
                                                                                                                 {
                                                                                                                   instancePath:
@@ -83407,7 +81249,7 @@ function validate358(
                                                                                                                   data46,
                                                                                                                 )
                                                                                                               ) {
-                                                                                                                validate358.errors =
+                                                                                                                validate348.errors =
                                                                                                                   [
                                                                                                                     {
                                                                                                                       instancePath:
@@ -83436,7 +81278,7 @@ function validate358(
                                                                                                                     data46,
                                                                                                                   )
                                                                                                                 ) {
-                                                                                                                  validate358.errors =
+                                                                                                                  validate348.errors =
                                                                                                                     [
                                                                                                                       {
                                                                                                                         instancePath:
@@ -83494,7 +81336,7 @@ function validate358(
                                                                                                                 )
                                                                                                               )
                                                                                                             ) {
-                                                                                                              validate358.errors =
+                                                                                                              validate348.errors =
                                                                                                                 [
                                                                                                                   {
                                                                                                                     instancePath:
@@ -83532,7 +81374,7 @@ function validate358(
                                                                                                                     data47,
                                                                                                                   )
                                                                                                                 ) {
-                                                                                                                  validate358.errors =
+                                                                                                                  validate348.errors =
                                                                                                                     [
                                                                                                                       {
                                                                                                                         instancePath:
@@ -83561,7 +81403,7 @@ function validate358(
                                                                                                                       data47,
                                                                                                                     )
                                                                                                                   ) {
-                                                                                                                    validate358.errors =
+                                                                                                                    validate348.errors =
                                                                                                                       [
                                                                                                                         {
                                                                                                                           instancePath:
@@ -83619,7 +81461,7 @@ function validate358(
                                                                                                                   )
                                                                                                                 )
                                                                                                               ) {
-                                                                                                                validate358.errors =
+                                                                                                                validate348.errors =
                                                                                                                   [
                                                                                                                     {
                                                                                                                       instancePath:
@@ -83657,7 +81499,7 @@ function validate358(
                                                                                                                       data48,
                                                                                                                     )
                                                                                                                   ) {
-                                                                                                                    validate358.errors =
+                                                                                                                    validate348.errors =
                                                                                                                       [
                                                                                                                         {
                                                                                                                           instancePath:
@@ -83686,7 +81528,7 @@ function validate358(
                                                                                                                         data48,
                                                                                                                       )
                                                                                                                     ) {
-                                                                                                                      validate358.errors =
+                                                                                                                      validate348.errors =
                                                                                                                         [
                                                                                                                           {
                                                                                                                             instancePath:
@@ -83744,7 +81586,7 @@ function validate358(
                                                                                                                     )
                                                                                                                   )
                                                                                                                 ) {
-                                                                                                                  validate358.errors =
+                                                                                                                  validate348.errors =
                                                                                                                     [
                                                                                                                       {
                                                                                                                         instancePath:
@@ -83782,7 +81624,7 @@ function validate358(
                                                                                                                         data49,
                                                                                                                       )
                                                                                                                     ) {
-                                                                                                                      validate358.errors =
+                                                                                                                      validate348.errors =
                                                                                                                         [
                                                                                                                           {
                                                                                                                             instancePath:
@@ -83811,7 +81653,7 @@ function validate358(
                                                                                                                           data49,
                                                                                                                         )
                                                                                                                       ) {
-                                                                                                                        validate358.errors =
+                                                                                                                        validate348.errors =
                                                                                                                           [
                                                                                                                             {
                                                                                                                               instancePath:
@@ -83869,7 +81711,7 @@ function validate358(
                                                                                                                       )
                                                                                                                     )
                                                                                                                   ) {
-                                                                                                                    validate358.errors =
+                                                                                                                    validate348.errors =
                                                                                                                       [
                                                                                                                         {
                                                                                                                           instancePath:
@@ -83907,7 +81749,7 @@ function validate358(
                                                                                                                           data50,
                                                                                                                         )
                                                                                                                       ) {
-                                                                                                                        validate358.errors =
+                                                                                                                        validate348.errors =
                                                                                                                           [
                                                                                                                             {
                                                                                                                               instancePath:
@@ -83936,7 +81778,7 @@ function validate358(
                                                                                                                             data50,
                                                                                                                           )
                                                                                                                         ) {
-                                                                                                                          validate358.errors =
+                                                                                                                          validate348.errors =
                                                                                                                             [
                                                                                                                               {
                                                                                                                                 instancePath:
@@ -83994,7 +81836,7 @@ function validate358(
                                                                                                                         )
                                                                                                                       )
                                                                                                                     ) {
-                                                                                                                      validate358.errors =
+                                                                                                                      validate348.errors =
                                                                                                                         [
                                                                                                                           {
                                                                                                                             instancePath:
@@ -84032,7 +81874,7 @@ function validate358(
                                                                                                                             data51,
                                                                                                                           )
                                                                                                                         ) {
-                                                                                                                          validate358.errors =
+                                                                                                                          validate348.errors =
                                                                                                                             [
                                                                                                                               {
                                                                                                                                 instancePath:
@@ -84061,7 +81903,7 @@ function validate358(
                                                                                                                               data51,
                                                                                                                             )
                                                                                                                           ) {
-                                                                                                                            validate358.errors =
+                                                                                                                            validate348.errors =
                                                                                                                               [
                                                                                                                                 {
                                                                                                                                   instancePath:
@@ -84119,7 +81961,7 @@ function validate358(
                                                                                                                           )
                                                                                                                         )
                                                                                                                       ) {
-                                                                                                                        validate358.errors =
+                                                                                                                        validate348.errors =
                                                                                                                           [
                                                                                                                             {
                                                                                                                               instancePath:
@@ -84157,7 +81999,7 @@ function validate358(
                                                                                                                               data52,
                                                                                                                             )
                                                                                                                           ) {
-                                                                                                                            validate358.errors =
+                                                                                                                            validate348.errors =
                                                                                                                               [
                                                                                                                                 {
                                                                                                                                   instancePath:
@@ -84186,7 +82028,7 @@ function validate358(
                                                                                                                                 data52,
                                                                                                                               )
                                                                                                                             ) {
-                                                                                                                              validate358.errors =
+                                                                                                                              validate348.errors =
                                                                                                                                 [
                                                                                                                                   {
                                                                                                                                     instancePath:
@@ -84244,7 +82086,7 @@ function validate358(
                                                                                                                             )
                                                                                                                           )
                                                                                                                         ) {
-                                                                                                                          validate358.errors =
+                                                                                                                          validate348.errors =
                                                                                                                             [
                                                                                                                               {
                                                                                                                                 instancePath:
@@ -84282,7 +82124,7 @@ function validate358(
                                                                                                                                 data53,
                                                                                                                               )
                                                                                                                             ) {
-                                                                                                                              validate358.errors =
+                                                                                                                              validate348.errors =
                                                                                                                                 [
                                                                                                                                   {
                                                                                                                                     instancePath:
@@ -84311,7 +82153,7 @@ function validate358(
                                                                                                                                   data53,
                                                                                                                                 )
                                                                                                                               ) {
-                                                                                                                                validate358.errors =
+                                                                                                                                validate348.errors =
                                                                                                                                   [
                                                                                                                                     {
                                                                                                                                       instancePath:
@@ -84369,7 +82211,7 @@ function validate358(
                                                                                                                               )
                                                                                                                             )
                                                                                                                           ) {
-                                                                                                                            validate358.errors =
+                                                                                                                            validate348.errors =
                                                                                                                               [
                                                                                                                                 {
                                                                                                                                   instancePath:
@@ -84407,7 +82249,7 @@ function validate358(
                                                                                                                                   data54,
                                                                                                                                 )
                                                                                                                               ) {
-                                                                                                                                validate358.errors =
+                                                                                                                                validate348.errors =
                                                                                                                                   [
                                                                                                                                     {
                                                                                                                                       instancePath:
@@ -84436,7 +82278,7 @@ function validate358(
                                                                                                                                     data54,
                                                                                                                                   )
                                                                                                                                 ) {
-                                                                                                                                  validate358.errors =
+                                                                                                                                  validate348.errors =
                                                                                                                                     [
                                                                                                                                       {
                                                                                                                                         instancePath:
@@ -84494,7 +82336,7 @@ function validate358(
                                                                                                                                 )
                                                                                                                               )
                                                                                                                             ) {
-                                                                                                                              validate358.errors =
+                                                                                                                              validate348.errors =
                                                                                                                                 [
                                                                                                                                   {
                                                                                                                                     instancePath:
@@ -84532,7 +82374,7 @@ function validate358(
                                                                                                                                     data55,
                                                                                                                                   )
                                                                                                                                 ) {
-                                                                                                                                  validate358.errors =
+                                                                                                                                  validate348.errors =
                                                                                                                                     [
                                                                                                                                       {
                                                                                                                                         instancePath:
@@ -84561,7 +82403,7 @@ function validate358(
                                                                                                                                       data55,
                                                                                                                                     )
                                                                                                                                   ) {
-                                                                                                                                    validate358.errors =
+                                                                                                                                    validate348.errors =
                                                                                                                                       [
                                                                                                                                         {
                                                                                                                                           instancePath:
@@ -84619,7 +82461,7 @@ function validate358(
                                                                                                                                   )
                                                                                                                                 )
                                                                                                                               ) {
-                                                                                                                                validate358.errors =
+                                                                                                                                validate348.errors =
                                                                                                                                   [
                                                                                                                                     {
                                                                                                                                       instancePath:
@@ -84657,7 +82499,7 @@ function validate358(
                                                                                                                                       data56,
                                                                                                                                     )
                                                                                                                                   ) {
-                                                                                                                                    validate358.errors =
+                                                                                                                                    validate348.errors =
                                                                                                                                       [
                                                                                                                                         {
                                                                                                                                           instancePath:
@@ -84686,7 +82528,7 @@ function validate358(
                                                                                                                                         data56,
                                                                                                                                       )
                                                                                                                                     ) {
-                                                                                                                                      validate358.errors =
+                                                                                                                                      validate348.errors =
                                                                                                                                         [
                                                                                                                                           {
                                                                                                                                             instancePath:
@@ -84744,7 +82586,7 @@ function validate358(
                                                                                                                                     )
                                                                                                                                   )
                                                                                                                                 ) {
-                                                                                                                                  validate358.errors =
+                                                                                                                                  validate348.errors =
                                                                                                                                     [
                                                                                                                                       {
                                                                                                                                         instancePath:
@@ -84782,7 +82624,7 @@ function validate358(
                                                                                                                                         data57,
                                                                                                                                       )
                                                                                                                                     ) {
-                                                                                                                                      validate358.errors =
+                                                                                                                                      validate348.errors =
                                                                                                                                         [
                                                                                                                                           {
                                                                                                                                             instancePath:
@@ -84811,7 +82653,7 @@ function validate358(
                                                                                                                                           data57,
                                                                                                                                         )
                                                                                                                                       ) {
-                                                                                                                                        validate358.errors =
+                                                                                                                                        validate348.errors =
                                                                                                                                           [
                                                                                                                                             {
                                                                                                                                               instancePath:
@@ -84869,7 +82711,7 @@ function validate358(
                                                                                                                                       )
                                                                                                                                     )
                                                                                                                                   ) {
-                                                                                                                                    validate358.errors =
+                                                                                                                                    validate348.errors =
                                                                                                                                       [
                                                                                                                                         {
                                                                                                                                           instancePath:
@@ -84907,7 +82749,7 @@ function validate358(
                                                                                                                                           data58,
                                                                                                                                         )
                                                                                                                                       ) {
-                                                                                                                                        validate358.errors =
+                                                                                                                                        validate348.errors =
                                                                                                                                           [
                                                                                                                                             {
                                                                                                                                               instancePath:
@@ -84936,7 +82778,7 @@ function validate358(
                                                                                                                                             data58,
                                                                                                                                           )
                                                                                                                                         ) {
-                                                                                                                                          validate358.errors =
+                                                                                                                                          validate348.errors =
                                                                                                                                             [
                                                                                                                                               {
                                                                                                                                                 instancePath:
@@ -84994,7 +82836,7 @@ function validate358(
                                                                                                                                         )
                                                                                                                                       )
                                                                                                                                     ) {
-                                                                                                                                      validate358.errors =
+                                                                                                                                      validate348.errors =
                                                                                                                                         [
                                                                                                                                           {
                                                                                                                                             instancePath:
@@ -85032,7 +82874,7 @@ function validate358(
                                                                                                                                             data59,
                                                                                                                                           )
                                                                                                                                         ) {
-                                                                                                                                          validate358.errors =
+                                                                                                                                          validate348.errors =
                                                                                                                                             [
                                                                                                                                               {
                                                                                                                                                 instancePath:
@@ -85061,7 +82903,7 @@ function validate358(
                                                                                                                                               data59,
                                                                                                                                             )
                                                                                                                                           ) {
-                                                                                                                                            validate358.errors =
+                                                                                                                                            validate348.errors =
                                                                                                                                               [
                                                                                                                                                 {
                                                                                                                                                   instancePath:
@@ -85119,7 +82961,7 @@ function validate358(
                                                                                                                                           )
                                                                                                                                         )
                                                                                                                                       ) {
-                                                                                                                                        validate358.errors =
+                                                                                                                                        validate348.errors =
                                                                                                                                           [
                                                                                                                                             {
                                                                                                                                               instancePath:
@@ -85157,7 +82999,7 @@ function validate358(
                                                                                                                                               data60,
                                                                                                                                             )
                                                                                                                                           ) {
-                                                                                                                                            validate358.errors =
+                                                                                                                                            validate348.errors =
                                                                                                                                               [
                                                                                                                                                 {
                                                                                                                                                   instancePath:
@@ -85186,7 +83028,7 @@ function validate358(
                                                                                                                                                 data60,
                                                                                                                                               )
                                                                                                                                             ) {
-                                                                                                                                              validate358.errors =
+                                                                                                                                              validate348.errors =
                                                                                                                                                 [
                                                                                                                                                   {
                                                                                                                                                     instancePath:
@@ -85244,7 +83086,7 @@ function validate358(
                                                                                                                                             )
                                                                                                                                           )
                                                                                                                                         ) {
-                                                                                                                                          validate358.errors =
+                                                                                                                                          validate348.errors =
                                                                                                                                             [
                                                                                                                                               {
                                                                                                                                                 instancePath:
@@ -85282,7 +83124,7 @@ function validate358(
                                                                                                                                                 data61,
                                                                                                                                               )
                                                                                                                                             ) {
-                                                                                                                                              validate358.errors =
+                                                                                                                                              validate348.errors =
                                                                                                                                                 [
                                                                                                                                                   {
                                                                                                                                                     instancePath:
@@ -85311,7 +83153,7 @@ function validate358(
                                                                                                                                                   data61,
                                                                                                                                                 )
                                                                                                                                               ) {
-                                                                                                                                                validate358.errors =
+                                                                                                                                                validate348.errors =
                                                                                                                                                   [
                                                                                                                                                     {
                                                                                                                                                       instancePath:
@@ -85400,7 +83242,7 @@ function validate358(
                       }
                     }
                   } else {
-                    validate358.errors = [
+                    validate348.errors = [
                       {
                         instancePath: instancePath + "/runtime_tags",
                         schemaPath: "#/properties/runtime_tags/type",
@@ -85421,7 +83263,7 @@ function validate358(
         }
       }
     } else {
-      validate358.errors = [
+      validate348.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -85433,15 +83275,15 @@ function validate358(
       return false;
     }
   }
-  validate358.errors = vErrors;
+  validate348.errors = vErrors;
   return errors === 0;
 }
-validate358.evaluated = {
+validate348.evaluated = {
   props: { cases: true, id: true, name: true, runtime_tags: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema128 = {
+const schema123 = {
   properties: {
     id: { format: "uint32", maximum: 4294967295, minimum: 0, type: "integer" },
     slots: { items: { $ref: "#/$defs/VtableSlot" }, type: "array" },
@@ -85449,7 +83291,7 @@ const schema128 = {
   required: ["id", "slots"],
   type: "object",
 };
-const schema129 = {
+const schema124 = {
   properties: {
     callee: {
       format: "uint32",
@@ -85474,7 +83316,7 @@ const schema129 = {
   required: ["slot", "method", "callee", "receiver"],
   type: "object",
 };
-function validate363(
+function validate353(
   data,
   {
     instancePath = "",
@@ -85486,7 +83328,7 @@ function validate363(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate363.evaluated;
+  const evaluated0 = validate353.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -85502,7 +83344,7 @@ function validate363(
         (data.callee === undefined && (missing0 = "callee")) ||
         (data.receiver === undefined && (missing0 = "receiver"))
       ) {
-        validate363.errors = [
+        validate353.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -85524,7 +83366,7 @@ function validate363(
               isFinite(data0)
             )
           ) {
-            validate363.errors = [
+            validate353.errors = [
               {
                 instancePath: instancePath + "/callee",
                 schemaPath: "#/properties/callee/type",
@@ -85538,7 +83380,7 @@ function validate363(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate363.errors = [
+                validate353.errors = [
                   {
                     instancePath: instancePath + "/callee",
                     schemaPath: "#/properties/callee/maximum",
@@ -85550,7 +83392,7 @@ function validate363(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate363.errors = [
+                  validate353.errors = [
                     {
                       instancePath: instancePath + "/callee",
                       schemaPath: "#/properties/callee/minimum",
@@ -85572,7 +83414,7 @@ function validate363(
           if (data.method !== undefined) {
             const _errs3 = errors;
             if (typeof data.method !== "string") {
-              validate363.errors = [
+              validate353.errors = [
                 {
                   instancePath: instancePath + "/method",
                   schemaPath: "#/properties/method/type",
@@ -85613,7 +83455,7 @@ function validate363(
               if (data.receiver_handback !== undefined) {
                 const _errs6 = errors;
                 if (typeof data.receiver_handback !== "boolean") {
-                  validate363.errors = [
+                  validate353.errors = [
                     {
                       instancePath: instancePath + "/receiver_handback",
                       schemaPath: "#/properties/receiver_handback/type",
@@ -85640,7 +83482,7 @@ function validate363(
                       isFinite(data4)
                     )
                   ) {
-                    validate363.errors = [
+                    validate353.errors = [
                       {
                         instancePath: instancePath + "/slot",
                         schemaPath: "#/properties/slot/type",
@@ -85654,7 +83496,7 @@ function validate363(
                   if (errors === _errs8) {
                     if (typeof data4 == "number" && isFinite(data4)) {
                       if (data4 > 4294967295 || isNaN(data4)) {
-                        validate363.errors = [
+                        validate353.errors = [
                           {
                             instancePath: instancePath + "/slot",
                             schemaPath: "#/properties/slot/maximum",
@@ -85666,7 +83508,7 @@ function validate363(
                         return false;
                       } else {
                         if (data4 < 0 || isNaN(data4)) {
-                          validate363.errors = [
+                          validate353.errors = [
                             {
                               instancePath: instancePath + "/slot",
                               schemaPath: "#/properties/slot/minimum",
@@ -85690,7 +83532,7 @@ function validate363(
         }
       }
     } else {
-      validate363.errors = [
+      validate353.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -85702,10 +83544,10 @@ function validate363(
       return false;
     }
   }
-  validate363.errors = vErrors;
+  validate353.errors = vErrors;
   return errors === 0;
 }
-validate363.evaluated = {
+validate353.evaluated = {
   props: {
     callee: true,
     method: true,
@@ -85716,7 +83558,7 @@ validate363.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-function validate362(
+function validate352(
   data,
   {
     instancePath = "",
@@ -85728,7 +83570,7 @@ function validate362(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate362.evaluated;
+  const evaluated0 = validate352.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -85742,7 +83584,7 @@ function validate362(
         (data.id === undefined && (missing0 = "id")) ||
         (data.slots === undefined && (missing0 = "slots"))
       ) {
-        validate362.errors = [
+        validate352.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -85764,7 +83606,7 @@ function validate362(
               isFinite(data0)
             )
           ) {
-            validate362.errors = [
+            validate352.errors = [
               {
                 instancePath: instancePath + "/id",
                 schemaPath: "#/properties/id/type",
@@ -85778,7 +83620,7 @@ function validate362(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate362.errors = [
+                validate352.errors = [
                   {
                     instancePath: instancePath + "/id",
                     schemaPath: "#/properties/id/maximum",
@@ -85790,7 +83632,7 @@ function validate362(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate362.errors = [
+                  validate352.errors = [
                     {
                       instancePath: instancePath + "/id",
                       schemaPath: "#/properties/id/minimum",
@@ -85819,7 +83661,7 @@ function validate362(
                 for (let i0 = 0; i0 < len0; i0++) {
                   const _errs5 = errors;
                   if (
-                    !validate363(data1[i0], {
+                    !validate353(data1[i0], {
                       instancePath: instancePath + "/slots/" + i0,
                       parentData: data1,
                       parentDataProperty: i0,
@@ -85829,8 +83671,8 @@ function validate362(
                   ) {
                     vErrors =
                       vErrors === null
-                        ? validate363.errors
-                        : vErrors.concat(validate363.errors);
+                        ? validate353.errors
+                        : vErrors.concat(validate353.errors);
                     errors = vErrors.length;
                   }
                   var valid1 = _errs5 === errors;
@@ -85839,7 +83681,7 @@ function validate362(
                   }
                 }
               } else {
-                validate362.errors = [
+                validate352.errors = [
                   {
                     instancePath: instancePath + "/slots",
                     schemaPath: "#/properties/slots/type",
@@ -85858,7 +83700,7 @@ function validate362(
         }
       }
     } else {
-      validate362.errors = [
+      validate352.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -85870,10 +83712,10 @@ function validate362(
       return false;
     }
   }
-  validate362.errors = vErrors;
+  validate352.errors = vErrors;
   return errors === 0;
 }
-validate362.evaluated = {
+validate352.evaluated = {
   props: { id: true, slots: true },
   dynamicProps: false,
   dynamicItems: false,
@@ -86765,7 +84607,7 @@ function validate52(
                                         if (data.schema_version !== undefined) {
                                           const _errs56 = errors;
                                           if (
-                                            !validate324(data.schema_version, {
+                                            !validate314(data.schema_version, {
                                               instancePath:
                                                 instancePath +
                                                 "/schema_version",
@@ -86778,9 +84620,9 @@ function validate52(
                                           ) {
                                             vErrors =
                                               vErrors === null
-                                                ? validate324.errors
+                                                ? validate314.errors
                                                 : vErrors.concat(
-                                                    validate324.errors,
+                                                    validate314.errors,
                                                   );
                                             errors = vErrors.length;
                                           }
@@ -86803,7 +84645,7 @@ function validate52(
                                                 ) {
                                                   const _errs59 = errors;
                                                   if (
-                                                    !validate326(data29[i12], {
+                                                    !validate316(data29[i12], {
                                                       instancePath:
                                                         instancePath +
                                                         "/source_sites/" +
@@ -86816,9 +84658,9 @@ function validate52(
                                                   ) {
                                                     vErrors =
                                                       vErrors === null
-                                                        ? validate326.errors
+                                                        ? validate316.errors
                                                         : vErrors.concat(
-                                                            validate326.errors,
+                                                            validate316.errors,
                                                           );
                                                     errors = vErrors.length;
                                                   }
@@ -86929,7 +84771,7 @@ function validate52(
                                                     ) {
                                                       const _errs66 = errors;
                                                       if (
-                                                        !validate328(
+                                                        !validate318(
                                                           data33[i14],
                                                           {
                                                             instancePath:
@@ -86946,9 +84788,9 @@ function validate52(
                                                       ) {
                                                         vErrors =
                                                           vErrors === null
-                                                            ? validate328.errors
+                                                            ? validate318.errors
                                                             : vErrors.concat(
-                                                                validate328.errors,
+                                                                validate318.errors,
                                                               );
                                                         errors = vErrors.length;
                                                       }
@@ -86999,7 +84841,7 @@ function validate52(
                                                       ) {
                                                         const _errs69 = errors;
                                                         if (
-                                                          !validate337(
+                                                          !validate327(
                                                             data35[i15],
                                                             {
                                                               instancePath:
@@ -87017,9 +84859,9 @@ function validate52(
                                                         ) {
                                                           vErrors =
                                                             vErrors === null
-                                                              ? validate337.errors
+                                                              ? validate327.errors
                                                               : vErrors.concat(
-                                                                  validate337.errors,
+                                                                  validate327.errors,
                                                                 );
                                                           errors =
                                                             vErrors.length;
@@ -87077,7 +84919,7 @@ function validate52(
                                                           const _errs72 =
                                                             errors;
                                                           if (
-                                                            !validate347(
+                                                            !validate337(
                                                               data37[i16],
                                                               {
                                                                 instancePath:
@@ -87095,9 +84937,9 @@ function validate52(
                                                           ) {
                                                             vErrors =
                                                               vErrors === null
-                                                                ? validate347.errors
+                                                                ? validate337.errors
                                                                 : vErrors.concat(
-                                                                    validate347.errors,
+                                                                    validate337.errors,
                                                                   );
                                                             errors =
                                                               vErrors.length;
@@ -87155,7 +84997,7 @@ function validate52(
                                                             const _errs75 =
                                                               errors;
                                                             if (
-                                                              !validate349(
+                                                              !validate339(
                                                                 data39[i17],
                                                                 {
                                                                   instancePath:
@@ -87173,9 +85015,9 @@ function validate52(
                                                             ) {
                                                               vErrors =
                                                                 vErrors === null
-                                                                  ? validate349.errors
+                                                                  ? validate339.errors
                                                                   : vErrors.concat(
-                                                                      validate349.errors,
+                                                                      validate339.errors,
                                                                     );
                                                               errors =
                                                                 vErrors.length;
@@ -87238,7 +85080,7 @@ function validate52(
                                                               const _errs78 =
                                                                 errors;
                                                               if (
-                                                                !validate358(
+                                                                !validate348(
                                                                   data41[i18],
                                                                   {
                                                                     instancePath:
@@ -87257,9 +85099,9 @@ function validate52(
                                                                 vErrors =
                                                                   vErrors ===
                                                                   null
-                                                                    ? validate358.errors
+                                                                    ? validate348.errors
                                                                     : vErrors.concat(
-                                                                        validate358.errors,
+                                                                        validate348.errors,
                                                                       );
                                                                 errors =
                                                                   vErrors.length;
@@ -87325,7 +85167,7 @@ function validate52(
                                                                 const _errs81 =
                                                                   errors;
                                                                 if (
-                                                                  !validate362(
+                                                                  !validate352(
                                                                     data43[i19],
                                                                     {
                                                                       instancePath:
@@ -87344,9 +85186,9 @@ function validate52(
                                                                   vErrors =
                                                                     vErrors ===
                                                                     null
-                                                                      ? validate362.errors
+                                                                      ? validate352.errors
                                                                       : vErrors.concat(
-                                                                          validate362.errors,
+                                                                          validate352.errors,
                                                                         );
                                                                   errors =
                                                                     vErrors.length;
@@ -87456,8 +85298,8 @@ validate52.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export const validCodecShape: ValidateFunction = validate367;
-const schema130 = {
+export const validCodecShape: ValidateFunction = validate357;
+const schema125 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   description:
     "The compiler's structural plan, with child indices preserving recursion.",
@@ -87501,7 +85343,7 @@ const schema130 = {
   title: "Shape",
   type: "object",
 };
-const schema131 = {
+const schema126 = {
   oneOf: [
     { enum: ["Unit", "Bool", "Char", "String", "Bytes"], type: "string" },
     {
@@ -87651,7 +85493,7 @@ const schema131 = {
     },
   ],
 };
-const schema132 = {
+const schema127 = {
   properties: {
     flags: {
       format: "uint32",
@@ -87665,7 +85507,7 @@ const schema132 = {
   required: ["name", "flags"],
   type: "object",
 };
-function validate369(
+function validate359(
   data,
   {
     instancePath = "",
@@ -87677,7 +85519,7 @@ function validate369(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate369.evaluated;
+  const evaluated0 = validate359.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -87691,7 +85533,7 @@ function validate369(
         (data.name === undefined && (missing0 = "name")) ||
         (data.flags === undefined && (missing0 = "flags"))
       ) {
-        validate369.errors = [
+        validate359.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -87713,7 +85555,7 @@ function validate369(
               isFinite(data0)
             )
           ) {
-            validate369.errors = [
+            validate359.errors = [
               {
                 instancePath: instancePath + "/flags",
                 schemaPath: "#/properties/flags/type",
@@ -87727,7 +85569,7 @@ function validate369(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate369.errors = [
+                validate359.errors = [
                   {
                     instancePath: instancePath + "/flags",
                     schemaPath: "#/properties/flags/maximum",
@@ -87739,7 +85581,7 @@ function validate369(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate369.errors = [
+                  validate359.errors = [
                     {
                       instancePath: instancePath + "/flags",
                       schemaPath: "#/properties/flags/minimum",
@@ -87761,7 +85603,7 @@ function validate369(
           if (data.name !== undefined) {
             const _errs3 = errors;
             if (typeof data.name !== "string") {
-              validate369.errors = [
+              validate359.errors = [
                 {
                   instancePath: instancePath + "/name",
                   schemaPath: "#/properties/name/type",
@@ -87789,12 +85631,12 @@ function validate369(
                 ) &&
                 data2 !== null
               ) {
-                validate369.errors = [
+                validate359.errors = [
                   {
                     instancePath: instancePath + "/tag",
                     schemaPath: "#/properties/tag/type",
                     keyword: "type",
-                    params: { type: schema132.properties.tag.type },
+                    params: { type: schema127.properties.tag.type },
                     message: "must be integer,null",
                   },
                 ];
@@ -87803,7 +85645,7 @@ function validate369(
               if (errors === _errs5) {
                 if (typeof data2 == "number" && isFinite(data2)) {
                   if (data2 < 0 || isNaN(data2)) {
-                    validate369.errors = [
+                    validate359.errors = [
                       {
                         instancePath: instancePath + "/tag",
                         schemaPath: "#/properties/tag/minimum",
@@ -87824,7 +85666,7 @@ function validate369(
         }
       }
     } else {
-      validate369.errors = [
+      validate359.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -87836,15 +85678,15 @@ function validate369(
       return false;
     }
   }
-  validate369.errors = vErrors;
+  validate359.errors = vErrors;
   return errors === 0;
 }
-validate369.evaluated = {
+validate359.evaluated = {
   props: { flags: true, name: true, tag: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-function validate368(
+function validate358(
   data,
   {
     instancePath = "",
@@ -87856,7 +85698,7 @@ function validate368(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate368.evaluated;
+  const evaluated0 = validate358.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -87895,7 +85737,7 @@ function validate368(
       instancePath,
       schemaPath: "#/oneOf/0/enum",
       keyword: "enum",
-      params: { allowedValues: schema131.oneOf[0].enum },
+      params: { allowedValues: schema126.oneOf[0].enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -89351,7 +87193,7 @@ function validate368(
                                           if (len2 > 0) {
                                             const _errs68 = errors;
                                             if (
-                                              !validate369(data18[0], {
+                                              !validate359(data18[0], {
                                                 instancePath:
                                                   instancePath +
                                                   "/Record/" +
@@ -89365,9 +87207,9 @@ function validate368(
                                             ) {
                                               vErrors =
                                                 vErrors === null
-                                                  ? validate369.errors
+                                                  ? validate359.errors
                                                   : vErrors.concat(
-                                                      validate369.errors,
+                                                      validate359.errors,
                                                     );
                                               errors = vErrors.length;
                                             }
@@ -89612,7 +87454,7 @@ function validate368(
                                             if (len4 > 0) {
                                               const _errs78 = errors;
                                               if (
-                                                !validate369(data22[0], {
+                                                !validate359(data22[0], {
                                                   instancePath:
                                                     instancePath +
                                                     "/Variant/" +
@@ -89626,9 +87468,9 @@ function validate368(
                                               ) {
                                                 vErrors =
                                                   vErrors === null
-                                                    ? validate369.errors
+                                                    ? validate359.errors
                                                     : vErrors.concat(
-                                                        validate369.errors,
+                                                        validate359.errors,
                                                       );
                                                 errors = vErrors.length;
                                               }
@@ -89657,7 +87499,7 @@ function validate368(
                                                       "#/oneOf/10/properties/Variant/items/prefixItems/1/type",
                                                     keyword: "type",
                                                     params: {
-                                                      type: schema131.oneOf[10]
+                                                      type: schema126.oneOf[10]
                                                         .properties.Variant
                                                         .items.prefixItems[1]
                                                         .type,
@@ -89937,7 +87779,7 @@ function validate368(
       vErrors.push(err81);
     }
     errors++;
-    validate368.errors = vErrors;
+    validate358.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -89949,12 +87791,12 @@ function validate368(
       }
     }
   }
-  validate368.errors = vErrors;
+  validate358.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate368.evaluated = { dynamicProps: true, dynamicItems: false };
-function validate367(
+validate358.evaluated = { dynamicProps: true, dynamicItems: false };
+function validate357(
   data,
   {
     instancePath = "",
@@ -89966,7 +87808,7 @@ function validate367(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate367.evaluated;
+  const evaluated0 = validate357.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -89984,7 +87826,7 @@ function validate367(
         (data.variants === undefined && (missing0 = "variants")) ||
         (data.grouped_payloads === undefined && (missing0 = "grouped_payloads"))
       ) {
-        validate367.errors = [
+        validate357.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -90014,13 +87856,13 @@ function validate367(
                   ) &&
                   data1 !== null
                 ) {
-                  validate367.errors = [
+                  validate357.errors = [
                     {
                       instancePath: instancePath + "/aggregates/" + i0,
                       schemaPath: "#/properties/aggregates/items/type",
                       keyword: "type",
                       params: {
-                        type: schema130.properties.aggregates.items.type,
+                        type: schema125.properties.aggregates.items.type,
                       },
                       message: "must be integer,null",
                     },
@@ -90030,7 +87872,7 @@ function validate367(
                 if (errors === _errs3) {
                   if (typeof data1 == "number" && isFinite(data1)) {
                     if (data1 > 4294967295 || isNaN(data1)) {
-                      validate367.errors = [
+                      validate357.errors = [
                         {
                           instancePath: instancePath + "/aggregates/" + i0,
                           schemaPath: "#/properties/aggregates/items/maximum",
@@ -90042,7 +87884,7 @@ function validate367(
                       return false;
                     } else {
                       if (data1 < 0 || isNaN(data1)) {
-                        validate367.errors = [
+                        validate357.errors = [
                           {
                             instancePath: instancePath + "/aggregates/" + i0,
                             schemaPath: "#/properties/aggregates/items/minimum",
@@ -90062,7 +87904,7 @@ function validate367(
                 }
               }
             } else {
-              validate367.errors = [
+              validate357.errors = [
                 {
                   instancePath: instancePath + "/aggregates",
                   schemaPath: "#/properties/aggregates/type",
@@ -90089,7 +87931,7 @@ function validate367(
                 for (let i1 = 0; i1 < len1; i1++) {
                   const _errs7 = errors;
                   if (typeof data2[i1] !== "boolean") {
-                    validate367.errors = [
+                    validate357.errors = [
                       {
                         instancePath: instancePath + "/grouped_payloads/" + i1,
                         schemaPath: "#/properties/grouped_payloads/items/type",
@@ -90106,7 +87948,7 @@ function validate367(
                   }
                 }
               } else {
-                validate367.errors = [
+                validate357.errors = [
                   {
                     instancePath: instancePath + "/grouped_payloads",
                     schemaPath: "#/properties/grouped_payloads/type",
@@ -90133,7 +87975,7 @@ function validate367(
                   for (let i2 = 0; i2 < len2; i2++) {
                     const _errs11 = errors;
                     if (typeof data4[i2] !== "string") {
-                      validate367.errors = [
+                      validate357.errors = [
                         {
                           instancePath: instancePath + "/names/" + i2,
                           schemaPath: "#/properties/names/items/type",
@@ -90150,7 +87992,7 @@ function validate367(
                     }
                   }
                 } else {
-                  validate367.errors = [
+                  validate357.errors = [
                     {
                       instancePath: instancePath + "/names",
                       schemaPath: "#/properties/names/type",
@@ -90177,7 +88019,7 @@ function validate367(
                     for (let i3 = 0; i3 < len3; i3++) {
                       const _errs15 = errors;
                       if (
-                        !validate368(data6[i3], {
+                        !validate358(data6[i3], {
                           instancePath: instancePath + "/nodes/" + i3,
                           parentData: data6,
                           parentDataProperty: i3,
@@ -90187,8 +88029,8 @@ function validate367(
                       ) {
                         vErrors =
                           vErrors === null
-                            ? validate368.errors
-                            : vErrors.concat(validate368.errors);
+                            ? validate358.errors
+                            : vErrors.concat(validate358.errors);
                         errors = vErrors.length;
                       }
                       var valid4 = _errs15 === errors;
@@ -90197,7 +88039,7 @@ function validate367(
                       }
                     }
                   } else {
-                    validate367.errors = [
+                    validate357.errors = [
                       {
                         instancePath: instancePath + "/nodes",
                         schemaPath: "#/properties/nodes/type",
@@ -90225,7 +88067,7 @@ function validate367(
                       isFinite(data8)
                     )
                   ) {
-                    validate367.errors = [
+                    validate357.errors = [
                       {
                         instancePath: instancePath + "/root",
                         schemaPath: "#/properties/root/type",
@@ -90239,7 +88081,7 @@ function validate367(
                   if (errors === _errs16) {
                     if (typeof data8 == "number" && isFinite(data8)) {
                       if (data8 < 0 || isNaN(data8)) {
-                        validate367.errors = [
+                        validate357.errors = [
                           {
                             instancePath: instancePath + "/root",
                             schemaPath: "#/properties/root/minimum",
@@ -90276,13 +88118,13 @@ function validate367(
                             ) &&
                             data10 !== null
                           ) {
-                            validate367.errors = [
+                            validate357.errors = [
                               {
                                 instancePath: instancePath + "/variants/" + i4,
                                 schemaPath: "#/properties/variants/items/type",
                                 keyword: "type",
                                 params: {
-                                  type: schema130.properties.variants.items
+                                  type: schema125.properties.variants.items
                                     .type,
                                 },
                                 message: "must be integer,null",
@@ -90293,7 +88135,7 @@ function validate367(
                           if (errors === _errs20) {
                             if (typeof data10 == "number" && isFinite(data10)) {
                               if (data10 > 4294967295 || isNaN(data10)) {
-                                validate367.errors = [
+                                validate357.errors = [
                                   {
                                     instancePath:
                                       instancePath + "/variants/" + i4,
@@ -90310,7 +88152,7 @@ function validate367(
                                 return false;
                               } else {
                                 if (data10 < 0 || isNaN(data10)) {
-                                  validate367.errors = [
+                                  validate357.errors = [
                                     {
                                       instancePath:
                                         instancePath + "/variants/" + i4,
@@ -90332,7 +88174,7 @@ function validate367(
                           }
                         }
                       } else {
-                        validate367.errors = [
+                        validate357.errors = [
                           {
                             instancePath: instancePath + "/variants",
                             schemaPath: "#/properties/variants/type",
@@ -90355,7 +88197,7 @@ function validate367(
         }
       }
     } else {
-      validate367.errors = [
+      validate357.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -90367,10 +88209,10 @@ function validate367(
       return false;
     }
   }
-  validate367.errors = vErrors;
+  validate357.errors = vErrors;
   return errors === 0;
 }
-validate367.evaluated = {
+validate357.evaluated = {
   props: {
     aggregates: true,
     grouped_payloads: true,

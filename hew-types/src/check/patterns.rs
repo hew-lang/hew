@@ -12,7 +12,7 @@ fn or_branch_bound_names(
     // authoritative binding result — the delta between the env before binding
     // the branch and the env after — rather than re-derived from pattern syntax
     // by casing. This removes the case heuristic from the binding-consistency
-    // path entirely (#2116): a bare identifier counts as a binder iff
+    // path entirely: a bare identifier counts as a binder iff
     // `bind_pattern` actually defined it (which it does only when the name does
     // not resolve as a constructor of the scrutinee type), so uppercase binders
     // (`FOO | BAR`) are detected and inconsistent constructors (`Red | Green`,
@@ -939,7 +939,7 @@ impl Checker {
     /// Whether `name` is a struct-variant of `ty`'s definition — the test that
     /// separates a struct-variant pattern (`Shape { … }` where `Shape` names a
     /// variant) from a record destructure (`Point { … }` where it names the
-    /// scrutinee's own type). Resolution decides it, never casing (#2116).
+    /// scrutinee's own type). Resolution decides it, never casing.
     pub(super) fn names_struct_variant_of(&self, name: &str, ty: &Ty) -> bool {
         let resolved = self.normalize_for_use(ty);
         let Ty::Named { .. } = resolved else {
@@ -1648,8 +1648,7 @@ impl Checker {
                     return;
                 }
                 // Determine if this identifier names a constructor (unit variant) so we
-                // can resolve the constructor. Use scope
-                // resolution rather than the old uppercase-first casing heuristic (#2116):
+                // can resolve the constructor. Never decide by casing:
                 // a bare name is a constructor only if `resolve_variant_match` returns a
                 // match; otherwise it is a plain binding regardless of case.
                 let is_constructor_like = if name.name.as_str().contains("::") {
@@ -1706,7 +1705,6 @@ impl Checker {
                 {
                     return;
                 }
-                // Look up variant in enum definition
                 if let Some(payload_tys) = self.lookup_variant_types(name, ty, patterns.len()) {
                     if !name.contains("::") {
                         self.report_bare_variant_pattern(name, span);
@@ -1820,7 +1818,6 @@ impl Checker {
                     self.bind_record_pattern_plan(pattern, &plan, is_mutable, span);
                     return;
                 }
-                // Bind field patterns to field types
                 let type_name_opt = ty.type_name();
                 if let Some(type_name) = type_name_opt {
                     if let Some(td) = self.ty_type_def(ty).cloned() {
@@ -2328,8 +2325,8 @@ impl Checker {
                 // Resolve whether this identifier names a unit-variant constructor
                 // or is a plain binder.  Path-qualified names (`name.contains("::")`)
                 // are always constructors (a binder cannot contain `::`). For bare
-                // names, use scope resolution against the scrutinee type rather than
-                // the old uppercase-first heuristic (#2116): if the name resolves to
+                // names, use scope resolution against the scrutinee type, never
+                // casing: if the name resolves to
                 // a known unit-variant, classify it as a VariantCtor; otherwise it
                 // is a Binding regardless of case. This allows uppercase plain
                 // binders like `INF` or `MAX` against non-enum types.
@@ -2540,7 +2537,7 @@ impl Checker {
             }
             Pattern::Tuple(pats) => {
                 // Compute element types before the subpattern validation loop so we can
-                // resolve bare identifier subpatterns against their slot types (#2116).
+                // resolve bare identifier subpatterns against their slot types.
                 let elem_tys: Vec<Ty> = if let Ty::Tuple(tys) = scrutinee_ty {
                     tys.clone()
                 } else {
@@ -3074,7 +3071,6 @@ impl Checker {
         }
         // Strip enum prefix from qualified names (e.g., "Option::Some" -> "Some")
         let short_name = variant_name.rsplit("::").next().unwrap_or(variant_name);
-        // Handle Option<T> variants
         if let Some(inner) = enum_ty.as_option() {
             return match short_name {
                 "Some" => Some(vec![inner.clone()]),
@@ -3082,7 +3078,6 @@ impl Checker {
                 _ => None,
             };
         }
-        // Handle Result<T, E> variants
         if let Some((ok, err)) = enum_ty.as_result() {
             return match short_name {
                 "Ok" => Some(vec![ok.clone()]),

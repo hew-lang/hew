@@ -1,5 +1,5 @@
 // A field inside a `type { .. }` body only carries `#[wire]` (HEW-SPEC-2026
-// §12.6). An unrecognised attribute on a field must fail closed the same
+// §12.6). An unrecognized attribute on a field must fail closed the same
 // way it does on a type declaration or a free function — it is not a
 // special-cased position with its own silent-accept path.
 type Point {

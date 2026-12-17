@@ -459,7 +459,6 @@ fn build_fn_signature(f: &hew_parser::ast::FnDecl) -> String {
     sig
 }
 
-/// Build a receive handler signature string.
 fn build_receive_signature(r: &hew_parser::ast::ReceiveFnDecl) -> String {
     let mut sig = String::from("receive ");
     if r.is_generator {
@@ -483,7 +482,6 @@ fn build_receive_signature(r: &hew_parser::ast::ReceiveFnDecl) -> String {
     sig
 }
 
-/// Build a trait method signature string.
 fn build_trait_method_signature(m: &hew_parser::ast::TraitMethod) -> String {
     let mut sig = String::from("fn ");
     sig.push_str(m.name.name.as_str());

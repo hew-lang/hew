@@ -1,13 +1,6 @@
-//! TO-1 acceptance tests for the runtime trait-object ABI substrate.
-//!
-//! Verifies the wire layout of `HewTraitObject` / `HewVtable`, the
-//! drop-slot invocation path codegen will emit, the method-slot
-//! call path codegen will emit, and the diagnostic OOB-panic helper.
-//!
-//! These tests exercise the substrate directly with hand-built
-//! vtables — no codegen, no checker, no MIR. Per the design notes, that
-//! cross-component composition lands in TO-3 (MIR) and TO-4
-//! (codegen).
+//! Tests for the runtime trait-object ABI substrate: the layout of
+//! `HewTraitObject` / `HewVtable`, the drop-slot and method-slot call paths
+//! codegen emits, and the OOB-panic helper, using hand-built vtables.
 
 #![expect(
     clippy::undocumented_unsafe_blocks,
@@ -48,8 +41,6 @@ fn hew_trait_object_is_two_pointer_words() {
         mem::align_of::<*const c_void>(),
         "HewTraitObject must align to pointer width."
     );
-    // On every Hew target (x86_64 SysV, aarch64 AAPCS, wasm32) this
-    // means 16 bytes — symmetric with `ChildLookupResult`.
     assert_eq!(mem::size_of::<HewTraitObject>(), 16);
 }
 
@@ -73,8 +64,6 @@ fn hew_vtable_prefix_is_four_pointer_words() {
 static DROP_OBSERVED: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "C" fn synthetic_drop(data: *mut u8) {
-    // The caller's data pointer carries the value the test wants
-    // observed in `DROP_OBSERVED`. We read it once and record it.
     let token = unsafe { *data.cast::<u32>() };
     DROP_OBSERVED.store(token, Ordering::SeqCst);
 }
@@ -85,9 +74,7 @@ unsafe extern "C" fn never_called_drop(_data: *mut u8) {
 
 #[test]
 fn vtable_drop_slot_runs_when_invoked() {
-    // Hand-build a vtable with only the prefix populated. Codegen
-    // would widen this with method slots; the prefix triple suffices
-    // for the drop path.
+    // The prefix alone suffices for the drop path.
     let vt = HewVtable {
         drop_in_place: synthetic_drop,
         size_of: mem::size_of::<u32>(),
@@ -117,17 +104,14 @@ fn vtable_drop_slot_runs_when_invoked() {
 // Method-slot invocation
 // ---------------------------------------------------------------------------
 
-/// Synthetic trait method: takes a receiver pointer, returns the
-/// receiver's value cast to `i64`. Modelled on the signature shape
-/// codegen will emit for `fn fmt(self) -> i64` style methods
-/// (the `string`-returning real `Display` shape arrives in TO-7).
+/// Synthetic trait method: returns the receiver's value as `i64`.
 unsafe extern "C" fn method_return_value(receiver: *mut u8) -> i64 {
     i64::from(unsafe { *receiver.cast::<u32>() })
 }
 
 /// Widened vtable shape codegen will emit for a one-method trait.
-/// `#[repr(C)]` so the prefix triple is byte-identical to
-/// `HewVtable` and slot 3 follows immediately.
+/// `#[repr(C)]` so the prefix is byte-identical to `HewVtable` and the first
+/// method slot follows immediately.
 #[repr(C)]
 struct WidenedVtable {
     drop_in_place: unsafe extern "C" fn(*mut u8),
@@ -157,7 +141,7 @@ fn vtable_method_slot_dispatches_through_pointer() {
         vtable: (&raw const widened).cast::<HewVtable>(),
     };
 
-    // The dispatch sequence codegen will emit:
+    // The dispatch sequence codegen emits:
     //   1. extractvalue the vtable pointer from the trait object.
     //   2. GEP past the prefix to slot 4 (here: `method0`).
     //   3. load the function pointer.
@@ -182,12 +166,8 @@ fn vtable_method_slot_dispatches_through_pointer() {
 
 #[test]
 fn dispatch_oob_message_names_offending_slot_and_width() {
-    // The workspace profile is `panic = "abort"`, so we cannot
-    // `catch_unwind` the extern-C entry. The message builder is
-    // factored out for exactly this reason: it is what
-    // `hew_vtable_dispatch_panic_on_oob` panics with, and naming
-    // the offending slot + the trait's advertised width is the
-    // diagnosable surface codegen relies on.
+    // `panic = "abort"` stops `catch_unwind` from observing the extern-C
+    // entry, so test the message builder it panics with.
     let msg = vtable_dispatch_oob_message(7, 3);
     assert!(
         msg.contains("slot 7"),
@@ -205,18 +185,9 @@ fn dispatch_oob_message_names_offending_slot_and_width() {
 
 #[test]
 fn dispatch_panic_helper_is_addressable_and_diverges() {
-    // The diagnostic helper must be addressable from Rust so codegen's
-    // extern-C declaration can name it at link time. The function-
-    // pointer cast below would fail to compile if the symbol's
-    // signature drifted from `extern "C" fn(u32, u32) -> !`. We
-    // never call through the pointer — invocation aborts under
-    // `panic = "abort"` and a `should_panic` test cannot observe an
-    // abort either — but the type-check is what TO-1 needs to lock.
+    // The cast fails to compile if the symbol's signature drifts from
+    // `extern "C" fn(u32, u32) -> !`; calling it would abort.
     let fn_ptr: extern "C" fn(u32, u32) -> ! = hew_vtable_dispatch_panic_on_oob;
-    // The cast itself is the lock: it would fail to compile if the
-    // signature drifted. Reading the address through `core::ptr::fn_addr_eq`
-    // would be overkill; an explicit `_ =` is enough to keep the
-    // binding alive against future dead-code lints.
     let _ = fn_ptr;
 }
 
@@ -227,11 +198,8 @@ fn dispatch_panic_helper_is_addressable_and_diverges() {
 #[test]
 fn null_vtable_is_observable_before_dispatch() {
     // Codegen's null-vtable arm reads `obj.vtable` and branches to
-    // `hew_vtable_dispatch_panic_on_oob` when it is null. We model
-    // the producer-side check here: the runtime substrate exposes
-    // the field plainly so codegen can fail closed without
-    // dereferencing. Dereferencing a null vtable is a program bug,
-    // never a defined runtime behaviour.
+    // `hew_vtable_dispatch_panic_on_oob` when it is null, without
+    // dereferencing it.
     let obj = HewTraitObject {
         data: std::ptr::null_mut(),
         vtable: std::ptr::null(),
@@ -243,15 +211,8 @@ fn null_vtable_is_observable_before_dispatch() {
 }
 
 // ---------------------------------------------------------------------------
-// Heap-box ABI (W3.031 Stage 0): hew_dyn_box_alloc / hew_dyn_box_free
+// Heap-box ABI: hew_dyn_box_alloc / hew_dyn_box_free
 // ---------------------------------------------------------------------------
-//
-// These tests model the codegen call sequence for a `dyn Trait` returned
-// by value: callee allocates a buffer sized from the vtable's
-// `(size_of, align_of)` prefix slots, memcpy's the concrete value in,
-// and returns the fat pointer. The receiving `DropKind::TraitObject
-// { storage: HeapBoxed }` ritual then runs slot-0 (drop_in_place) and
-// frees the buffer with the same `(size, align)` triple.
 //
 // The matrix below covers:
 //   - representative scalar layouts (i32, i64, large struct)
@@ -277,10 +238,8 @@ fn dyn_box_alloc_and_free_round_trip_for_scalar_layouts() {
             0,
             "alloc must return a buffer aligned to {align}; got ptr={ptr:p}"
         );
-        // The buffer is uninitialised; codegen would memcpy the
-        // concrete value in here. We model that by writing the entire
-        // buffer to a known pattern and reading it back — the
-        // round-trip pins that the alloc honoured `size`.
+        // Write and read back the whole buffer to pin that alloc honoured
+        // `size`.
         unsafe {
             std::ptr::write_bytes(ptr, 0xA5, size);
             for off in 0..size {
@@ -314,12 +273,8 @@ fn dyn_box_alloc_honors_overaligned_layout() {
 
 #[test]
 fn dyn_box_alloc_zero_size_returns_dangling_non_null() {
-    // ZST convention: `Layout::from_size_align(0, align)` is well-
-    // formed; codegen for a `dyn Trait` whose concrete type is a
-    // unit struct would still construct a fat pointer. The alloc
-    // entry skips the allocator and returns `align as *mut u8` —
-    // a non-null but dangling pointer matching `NonNull::dangling`.
-    // The matching free is a no-op.
+    // ZST: alloc returns `align as *mut u8` without touching the allocator,
+    // and the matching free is a no-op.
     for &align in &[1_usize, 4, 8, 16] {
         let ptr = unsafe { hew_dyn_box_alloc(0, align) };
         assert!(
@@ -330,8 +285,6 @@ fn dyn_box_alloc_zero_size_returns_dangling_non_null() {
             ptr as usize, align,
             "ZST sentinel must equal the alignment per NonNull::dangling convention"
         );
-        // The matching free must be a no-op (does not call into the
-        // allocator with a null pointer or a zero-sized layout).
         unsafe { hew_dyn_box_free(ptr, 0, align) };
     }
 }
@@ -341,10 +294,7 @@ fn dyn_box_free_zero_size_with_null_ptr_is_noop() {
     // The codegen drop ritual sources `(ptr, size, align)` from the
     // fat pointer and the vtable. For a ZST concrete type, `size==0`,
     // and the matching free must be a no-op regardless of `ptr` —
-    // including the `null_mut()` carrier the codegen-emitted null-out
-    // pattern (Stage 7) would leave behind after a consuming dispatch.
-    // We accept either a null or a dangling sentinel here because the
-    // ZST branch never touches the pointer.
+    // including the null a consuming dispatch leaves behind.
     unsafe {
         hew_dyn_box_free(std::ptr::null_mut(), 0, 8);
     }
@@ -352,8 +302,7 @@ fn dyn_box_free_zero_size_with_null_ptr_is_noop() {
 
 #[test]
 fn dyn_box_alloc_function_pointer_is_addressable() {
-    // The cast pins the extern-C signature codegen will declare. If
-    // either entry's ABI drifted, this would fail to compile.
+    // The casts fail to compile if either entry's ABI drifts.
     let alloc_fn: unsafe extern "C" fn(usize, usize) -> *mut u8 = hew_dyn_box_alloc;
     let free_fn: unsafe extern "C" fn(*mut u8, usize, usize) = hew_dyn_box_free;
     let _ = alloc_fn;
@@ -375,17 +324,14 @@ unsafe extern "C" fn heap_box_drop(data: *mut u8) {
 
 #[test]
 fn heap_boxed_dyn_trait_drop_ritual_round_trip() {
-    // Model the full Stage 0 surface a Stage 5/6 codegen emission
-    // would compose:
+    // Model the codegen call sequence:
     //   1. callee: alloc(size, align)            -> data_ptr
     //              memcpy(value, data_ptr, size)
     //              return HewTraitObject { data, vtable }
     //   2. caller: at scope exit
     //              vt.drop_in_place(data_ptr)    -- slot 0
     //              hew_dyn_box_free(data_ptr, size, align)
-    //
-    // This pins all three of (alloc honours layout), (drop slot fires
-    // on heap storage), (free releases the same buffer).
+
     let vt = HewVtable {
         drop_in_place: heap_box_drop,
         size_of: mem::size_of::<u32>(),
@@ -398,7 +344,6 @@ fn heap_boxed_dyn_trait_drop_ritual_round_trip() {
     let data = unsafe { hew_dyn_box_alloc(size, align) };
     assert!(!data.is_null());
 
-    // memcpy the concrete value into the heap buffer.
     let concrete: u32 = 0xCAFE_F00D;
     unsafe {
         std::ptr::copy_nonoverlapping(

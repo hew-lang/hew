@@ -23,9 +23,7 @@
 //!   there is no value.
 //! - **Errors**: a JavaScript error value (see each export's `# Errors` doc).
 //!
-//! Exports never return an empty string `""` to indicate "no result"; that
-//! ambiguous encoding has been replaced with `"null"` / `"[]"` per the
-//! convention above.
+//! Exports never return an empty string `""` to indicate "no result".
 
 pub mod sandbox;
 
@@ -635,19 +633,9 @@ struct AnalyzedSource {
     parse_result: hew_parser::ParseResult,
     type_output: Option<hew_types::TypeCheckOutput>,
     /// Diagnostics from HIR lowering, run after type-checking so that a
-    /// `CheckerBoundaryViolation` — code the type checker accepts but HIR
-    /// lowering rejects — is surfaced in the browser editor instead of shown
-    /// as false-green.
-    ///
-    /// WHY: Without HIR lowering the browser checker would silently accept
-    /// constructs that `hew run` rejects at lowering time — a false-green.
-    /// Fail-closed per the checker-authority doctrine: the editor must never
-    /// show green for code that the native compiler rejects.
-    ///
-    /// Nested closure captures (a closure that captures another closure
-    /// binding) now lower cleanly, so well-formed closure code produces no
-    /// boundary-violation diagnostics; this gate remains for any construct the
-    /// checker still leaves unresolved at the HIR boundary.
+    /// `CheckerBoundaryViolation` (code the checker accepts but HIR lowering
+    /// rejects) fails closed in the browser editor instead of showing green
+    /// for code `hew run` rejects.
     hir_diagnostics: Vec<hew_hir::HirDiagnostic>,
     /// Findings from the shared semantic boundary at the browser target,
     /// converted via [`hew_compile::session_error_to_frontend`] so code,
@@ -710,9 +698,7 @@ fn parse_and_type_check_with_inputs(
         .typecheck_result
         .and_then(|result| result.tco.map(|tco| (tco, result.sources)))
     {
-        // Run HIR lowering after type-checking so that checker-boundary
-        // violations (e.g. closure captures without materialized metadata)
-        // are caught and reported rather than silently accepted.
+        // HIR lowering after type-checking catches checker-boundary violations.
         let mut semantic_diagnostics = driver_diagnostics;
         // A program the parser recovered was checked for its facts alone.
         let parse_recovered = parse_result
@@ -727,10 +713,9 @@ fn parse_and_type_check_with_inputs(
                 &hew_hir::ResolutionCtx,
                 session.target.hir_arch,
             );
-            // Run the HIR verifier to catch Unsupported placeholders and other
-            // structural invariant violations that lower_program may not diagnose
-            // directly. Dedup by (kind, span) so each problem is reported once.
-            // Mirrors the native `hew check` path in hew-cli/src/lib.rs.
+            // The HIR verifier catches Unsupported placeholders and structural
+            // violations lower_program may not diagnose. Dedup by (kind, span),
+            // as the native `hew check` path does.
             let mut diags = lower_output.diagnostics;
             let analysis = hew_hir::analyze_hir(&lower_output.module);
             for diag in analysis.diagnostics() {
@@ -1239,7 +1224,7 @@ mod tests {
 
     #[test]
     fn parse_source_encodes_every_integer_literal_as_a_decimal_string() {
-        // D421: JavaScript cannot read `u64::MAX` exactly as a JSON number, so
+        // JavaScript cannot read `u64::MAX` exactly as a JSON number, so
         // the integer payload is a decimal string for every integer literal --
         // one schema, no threshold for consumers to guess at.
         let result = ok(parse_source(
@@ -1436,8 +1421,7 @@ mod tests {
     fn hover_returns_type() {
         let source = "fn main() { let x: i64 = 42; }";
         let result = ok(hover(source, 25)); // offset within `42`
-                                            // hover may or may not return a type depending on checker output;
-                                            // just ensure it doesn't panic.
+                                            // Only checks that hover does not panic.
         let _ = result;
     }
 
@@ -1652,7 +1636,6 @@ mod tests {
     fn signature_help_no_panic() {
         let source = "fn add(a: i64, b: i64) -> i64 { a + b } fn main() { add(1, 2); }";
         let result = ok(signature_help(source, 58)); // inside add(1, ...)
-                                                     // May or may not produce help, but should not panic.
         let _ = result;
     }
 
@@ -1660,7 +1643,6 @@ mod tests {
     fn prepare_rename_no_panic() {
         let source = "fn foo() {} fn main() { foo(); }";
         let result = ok(prepare_rename(source, 3)); // on 'foo' definition
-                                                    // Should return a span or null.
         let _ = result;
     }
 
@@ -1671,11 +1653,10 @@ mod tests {
         let _ = result;
     }
 
-    // ── WasmDiagnostic notes/suggestions serialization contract ─────────────
+    // ── WasmDiagnostic notes/suggestions serialization contract ──
 
-    /// Every diagnostic in `analyze()` JSON must carry `notes` and `suggestions`
-    /// fields, even when they are empty.  This locks down the serialized shape
-    /// introduced by PR #967 for both the parse-error and type-error paths.
+    /// Every diagnostic in `analyze()` JSON carries `notes` and `suggestions`
+    /// fields, even when empty, on both the parse-error and type-error paths.
     #[test]
     fn diagnostic_always_has_notes_and_suggestions_fields() {
         // Parse error path — the checker never runs.
@@ -1702,14 +1683,11 @@ mod tests {
             );
         }
 
-        // Type-error path (clean parse, type error).
         let json = ok(analyze("fn main() { let x = 1; x = 2; }"));
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         let diags = v["diagnostics"].as_array().unwrap();
-        // There may be zero type errors on this program if the checker doesn't
-        // enforce immutability here; in that case only shape of a valid program
-        // matters, which is covered by analyze_valid_program.  If there are
-        // diagnostics, every one must carry both fields.
+        // The checker may report nothing here; any diagnostics it does report
+        // must carry both fields.
         for d in diags {
             assert!(
                 d.get("span").and_then(|span| span.get("start")).is_some(),
@@ -1816,13 +1794,8 @@ mod tests {
         }
     }
 
-    /// `parse_error_to_wasm` must emit the structured `ParseDiagnosticKind` variant
-    /// string in the `kind` field — not the old hardcoded `"parse_error"` sentinel.
-    ///
-    /// This population test uses `"fn {"`, which triggers a parse error and ensures
-    /// the serialized `kind` value is one of the known variant strings from
-    /// `ParseDiagnosticKind::as_kind_str()`.  Writing `kind != "parse_error"` also
-    /// directly proves the bug (hardcoded sentinel) is fixed.
+    /// `parse_error_to_wasm` emits the `ParseDiagnosticKind` variant string in
+    /// `kind`, not a generic `"parse_error"` sentinel.
     #[test]
     fn parse_error_to_wasm_emits_structured_kind() {
         let known_kinds = [
@@ -1877,7 +1850,6 @@ mod tests {
                 panic!("expected an UndefinedVariable diagnostic for `fooo`; got: {analyze_json}")
             });
 
-        // The diagnostic span must cover exactly the undefined identifier.
         let diag_start = usize::try_from(undef_diag["start_offset"].as_u64().unwrap()).unwrap();
         let diag_end = usize::try_from(undef_diag["end_offset"].as_u64().unwrap()).unwrap();
         assert_eq!(
@@ -1886,14 +1858,12 @@ mod tests {
             "diagnostic span must cover exactly the undefined identifier `fooo`"
         );
 
-        // The suggestion `foo` must be present (raw name, not backtick-wrapped).
         let suggestions = undef_diag["suggestions"].as_array().unwrap();
         assert!(
             suggestions.iter().any(|s| s.as_str() == Some("foo")),
             "expected `foo` in suggestions for `fooo`; got: {suggestions:?}"
         );
 
-        // The bridge forwards the producer payload unchanged.
         let diag_info_json = serde_json::json!([undef_diag]).to_string();
 
         let actions_json = ok(code_actions(source, &diag_info_json));
@@ -1905,8 +1875,6 @@ mod tests {
             "expected code action(s) from analyze() suggestions; got: {actions_json}"
         );
 
-        // The first action must be "Replace with `foo`" and its edit must cover
-        // the exact original diagnostic span with `foo` as the replacement text.
         let action = &actions_arr[0];
         assert_eq!(
             action["title"].as_str().unwrap(),
@@ -1934,7 +1902,6 @@ mod tests {
             "replacement text must be the suggested name"
         );
 
-        // Apply the edit and verify the corrected source replaces `fooo` with `foo`.
         let corrected = format!(
             "{}{}{}",
             &source[..edit_start],
@@ -1947,23 +1914,15 @@ mod tests {
         );
     }
 
-    /// Notes emitted by `analyze()` point at the intended previous-definition region.
-    ///
-    /// The browser uses `start_offset`/`end_offset` from `WasmNote` to render
-    /// secondary highlights.  This test verifies the offsets identify the first
-    /// `foo` definition in source and carry the canonical "previous definition here"
-    /// message.
+    /// Notes emitted by `analyze()` point at the first definition and carry the
+    /// canonical "previous definition here" message.
     #[test]
     fn analyze_notes_carry_display_ready_spans() {
-        // Two `foo` definitions.  The DuplicateDefinition error fires on the second;
-        // its note must point back into the *first* `fn foo() {}` and must not
-        // reach into the second definition.
+        // The note on the second definition must stay inside the first.
         let source = "fn foo() {} fn foo() {}";
         //            ^^^^^^^^^^^  ← first definition
         //                         ^^^^^^^^^^^  ← second definition triggers the error
 
-        // The second `fn foo` starts at this byte offset; the note must end here
-        // or earlier so it points only at the first definition.
         let second_def_start = source.rfind("fn foo").expect("second definition not found");
 
         let analyze_json = ok(analyze(source));
@@ -1998,7 +1957,6 @@ mod tests {
         )
         .expect("end_offset fits usize");
 
-        // Note span must not reach into the second definition.
         assert!(
             end <= second_def_start,
             "note end={end} must not reach into the second definition \
@@ -2009,15 +1967,12 @@ mod tests {
             "note span must be non-zero width (start={start}, end={end})"
         );
 
-        // The sliced text must contain the duplicated name, confirming the note
-        // points at the right region.
         let sliced = &source[start..end];
         assert!(
             sliced.contains("foo"),
             "note span must cover text containing the first `foo` definition; sliced: {sliced:?}"
         );
 
-        // The message must be exactly the canonical "previous definition here" label.
         assert_eq!(
             note["message"].as_str().unwrap_or(""),
             "previous definition here",
@@ -2048,7 +2003,7 @@ mod tests {
                 panic!("expected an UndefinedFunction diagnostic for `fooo()`; got: {analyze_json}")
             });
 
-        // Confirm the type checker spans the full call expression (known behaviour).
+        // The type checker spans the full call expression.
         let diag_start = usize::try_from(undef_diag["start_offset"].as_u64().unwrap()).unwrap();
         let diag_end = usize::try_from(undef_diag["end_offset"].as_u64().unwrap()).unwrap();
         assert_eq!(
@@ -2057,14 +2012,12 @@ mod tests {
             "UndefinedFunction diagnostic span must cover the full call expression"
         );
 
-        // `foo` must be present in suggestions.
         let suggestions = undef_diag["suggestions"].as_array().unwrap();
         assert!(
             suggestions.iter().any(|s| s.as_str() == Some("foo")),
             "expected `foo` in suggestions for `fooo()`; got: {suggestions:?}"
         );
 
-        // The bridge forwards the producer payload unchanged.
         let diag_info_json = serde_json::json!([undef_diag]).to_string();
 
         let actions_json = ok(code_actions(source, &diag_info_json));
@@ -2093,14 +2046,12 @@ mod tests {
             "replacement text must be the suggested callee name"
         );
 
-        // The edit span must cover only `fooo` (the callee), not the `()`.
         assert_eq!(
             &source[edit_start..edit_end],
             "fooo",
             "edit span must cover only the callee identifier, not the argument list"
         );
 
-        // Applying the edit must yield `foo()` — parentheses intact.
         let corrected = format!(
             "{}{}{}",
             &source[..edit_start],
@@ -2137,7 +2088,6 @@ mod tests {
                 )
             });
 
-        // The type checker spans the entire call expression including type args.
         let diag_start = usize::try_from(undef_diag["start_offset"].as_u64().unwrap()).unwrap();
         let diag_end = usize::try_from(undef_diag["end_offset"].as_u64().unwrap()).unwrap();
         let call_text = &source[diag_start..diag_end];
@@ -2147,14 +2097,12 @@ mod tests {
              `fooo` and contains `<`); got: {call_text:?}"
         );
 
-        // `foo` must be present in suggestions.
         let suggestions = undef_diag["suggestions"].as_array().unwrap();
         assert!(
             suggestions.iter().any(|s| s.as_str() == Some("foo")),
             "expected `foo` in suggestions for `fooo<i64>()`; got: {suggestions:?}"
         );
 
-        // The bridge forwards the producer payload unchanged.
         let diag_info_json = serde_json::json!([undef_diag]).to_string();
 
         let actions_json = ok(code_actions(source, &diag_info_json));
@@ -2183,20 +2131,17 @@ mod tests {
             "replacement text must be the suggested callee name"
         );
 
-        // The edit span must cover only `fooo` — not `fooo<i64>` or `fooo<i64>()`.
         assert_eq!(
             &source[edit_start..edit_end],
             "fooo",
             "edit span must cover only the callee identifier, not the type-argument list"
         );
-        // Confirmed: `<` is at edit_end, not inside the edit.
         assert_eq!(
             source.as_bytes().get(edit_end).copied(),
             Some(b'<'),
             "character immediately after edit must be `<` (start of type-arg list)"
         );
 
-        // Applying the edit must yield `foo<i64>()` — type arguments intact.
         let corrected = format!(
             "{}{}{}",
             &source[..edit_start],
@@ -2214,10 +2159,8 @@ mod tests {
     /// between the callee and the type-argument list.
     ///
     /// A diagnostic spanning `fooo /*keep*/ <i64>()` must produce an edit that
-    /// covers only the identifier token `fooo`, leaving the comment and type args
-    /// untouched.  Tested via direct `code_actions()` call because producing
-    /// interstitial-comment generic calls through `analyze()` requires Hew
-    /// concrete syntax that may not preserve such trivia in the AST span.
+    /// covers only `fooo`. Called directly through `code_actions()` because the
+    /// AST span may not preserve such trivia through `analyze()`.
     #[test]
     fn code_actions_preserves_trivia_between_callee_and_type_args() {
         let source = "fn foo() {} fn main() { fooo /*keep*/ <i64>(); }";
@@ -2242,14 +2185,12 @@ mod tests {
 
         assert_eq!(new_text, "foo", "replacement must be the suggested name");
 
-        // The edit must cover only `fooo` — the identifier token, not the comment.
         assert_eq!(
             &source[edit_start..edit_end],
             "fooo",
             "edit span must cover only the callee identifier, not the interstitial comment"
         );
 
-        // Applying the edit must preserve both the comment and the type-arg list.
         let corrected = format!(
             "{}{}{}",
             &source[..edit_start],
@@ -2307,10 +2248,8 @@ mod tests {
     fn hover_non_empty_result_is_json_object() {
         let source = "fn main() { let x: i64 = 42; }";
         let result = ok(hover(source, 25)); // on `42`
-                                            // Either null (type output absent) or a non-empty JSON object.
-                                            // Crucially it must not be an empty string.
+                                            // Either null or a non-empty JSON object, never an empty string.
         assert_ne!(result, "", "hover must never return an empty string");
-        // If type output is present, must be a JSON object, not null.
         if result != "null" {
             assert!(
                 result.starts_with('{'),

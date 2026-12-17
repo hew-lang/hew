@@ -1,4 +1,4 @@
-/// Per-continuation lifecycle tag the slice-4 executor CAS-transitions to
+/// Per-continuation lifecycle tag the executor CAS-transitions to
 /// serialize resume and destroy against a single parked `HewCont` handle.
 ///
 /// The continuation REPRESENTATION (`cont.rs`) is fail-closed on a NULL handle

@@ -129,7 +129,7 @@ impl Checker {
         // Dotted module-qualified unit constructor:
         // `module.Type.Variant`. The parser represents this as nested field
         // access, but neither `module` nor `module.Type` is a runtime value.
-        // Resolve the complete constructor before synthesising the inner
+        // Resolve the complete constructor before synthesizing the inner
         // projection so it shares the exact export and variant authority of
         // the existing `module.Type::Variant` surface.
         if let Expr::FieldAccess {
@@ -626,7 +626,7 @@ impl Checker {
         // body's exit must stay out of the join no matter what the body does.
         //
         // An arm whose value is a contextual variant (`.None`, `.Err(e)`) takes
-        // the match's type from the arms that have one (A448). Until a typed
+        // the match's type from the arms that have one. Until a typed
         // arm has been checked, such an arm's pattern and guard run in source
         // order but its body waits, with its scope suspended, and is checked
         // against the join of the typed arms after the loop.
@@ -1232,7 +1232,6 @@ impl Checker {
         // The callable payload and its guarantees come from the same resolved captures.
         let captures: Vec<Ty> = capture_facts.iter().map(|fact| fact.ty.clone()).collect();
 
-        // Restore outer capture tracking state
         self.lambda_captures = prev_captures;
         self.lambda_capture_facts = prev_capture_facts;
         if let Some(depth) = prev_capture_depth {
@@ -1496,7 +1495,7 @@ impl Checker {
         // refusal, then resolve a lexical module binding through the same
         // export table as annotation-position qualified types. The lexical
         // alias is never a nominal identity: carry the declaration's full
-        // source owner into the shared record-initialiser path.
+        // source owner into the shared record-initializer path.
         let module_record_name = if !resolved
             && dotted_struct_variant.is_none()
             && !name.contains("::")
@@ -1756,7 +1755,7 @@ impl Checker {
             // exactly as a field whose type IS the bare parameter (`val: T`)
             // already does. Without this the nested parameter stays the raw
             // type-def symbol `T` in the initializer's own type and never
-            // monomorphises (`E_MIR: unknown type T` at the MIR boundary). The
+            // monomorphizes (`E_MIR: unknown type T` at the MIR boundary). The
             // vars unify during field checking below and are resolved back to
             // concrete types before the result type is built.
             for tp in &td.type_params {
@@ -1842,7 +1841,6 @@ impl Checker {
                     }
                 }
             }
-            // Build type args from inferred bindings
             let type_args: Vec<Ty> = td
                 .type_params
                 .iter()
@@ -1853,7 +1851,7 @@ impl Checker {
                     )
                 })
                 .collect();
-            // Record the resolved type arguments for downstream monomorphisation
+            // Record the resolved type arguments for downstream monomorphization
             // (HIR registry, MIR per-instantiation RecordLayout).
             //
             // Emit unconditionally: a record-init's type args may only become
@@ -2072,7 +2070,7 @@ impl Checker {
                 self.enforce_actor_boundary_send(arg, as_, as_, &ty_raw);
                 continue;
             }
-            // A field init initializes has no spawn value (D447): one init
+            // A field init initializes has no spawn value: one init
             // body cannot be a first store at one spawn site and a
             // replacement at another.
             if self
@@ -2127,7 +2125,7 @@ impl Checker {
             // Substitute the spawn site's type arguments into the declared
             // type before checking, so a generic field/init param (`value: T`)
             // is compared against the instantiated type (`i64`) rather than
-            // the unbound generic `T` (#2447). Non-generic actors and
+            // the unbound generic `T`. Non-generic actors and
             // arity-mismatched spawns pass `None` and check against the raw
             // declared type unchanged.
             let declared_owned: Option<Ty> = match (declared, type_subst) {
@@ -2359,7 +2357,7 @@ impl Checker {
                         );
                         return Err(());
                     }
-                    // A name that resolves to nothing is unresolved (#3623).
+                    // A name that resolves to nothing is unresolved.
                     super::types::BareActorResolution::Unknown => {
                         let similar = crate::error::find_similar(
                             name.name.as_str(),

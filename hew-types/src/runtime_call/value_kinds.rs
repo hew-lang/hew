@@ -11,13 +11,11 @@ use strum::EnumIter;
 
 /// Three-valued consume/borrow verdict for one call argument.
 ///
-/// Refines the historical `bool` consume flag (`true` = consume, `false` =
-/// borrow) by splitting the consume case on WHY the value escapes:
+/// The consume case is split on WHY the value escapes:
 ///
 /// * [`ProvenBorrow`](Self::ProvenBorrow) — the argument never escapes the
 ///   callee (returned/stored/sent/captured nowhere, forwarded to no consuming
-///   sink). The caller keeps ownership and drops it at its own scope exit. This
-///   is exactly the old `false`.
+///   sink). The caller keeps ownership and drops it at its own scope exit.
 /// * [`ProvenConsume`](Self::ProvenConsume) — a POSITIVE proof of escape: the
 ///   argument is returned, stored (`let`/assign/struct/tuple), sent, or
 ///   captured. The callee owns it.
@@ -25,22 +23,19 @@ use strum::EnumIter;
 ///   ONLY because it was forwarded to an unproven or consuming parameter (or a
 ///   synthesized runtime edge whose per-arg contract is not individually
 ///   proven). No positive escape proof exists; the callee is ASSUMED to consume
-///   it. This is the fail-closed half of the old `true`.
+///   it.
 ///
 /// Safety invariant: [`ProvenConsume`](Self::ProvenConsume) and
-/// [`ConservativeConsume`](Self::ConservativeConsume) are byte-identical to the
-/// old `true` at every consumer — both mean "callee owns / drops, caller must
-/// not" (`boundary-fail-closed`, no double-free). Only the label is finer. The
-/// precision this unlocks lives entirely on [`ProvenBorrow`](Self::ProvenBorrow),
-/// which is unchanged from the old `false`.
+/// [`ConservativeConsume`](Self::ConservativeConsume) behave identically at
+/// every consumer — both mean "callee owns / drops, caller must not" (no
+/// double-free). Only the label differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConsumeVerdict {
-    /// Never escapes — caller keeps and drops (old `false`).
+    /// Never escapes — caller keeps and drops.
     ProvenBorrow,
-    /// Positively proven escape — callee owns (proven half of old `true`).
+    /// Positively proven escape — callee owns.
     ProvenConsume,
-    /// Assumed-consume fail-closed default — callee owns (fail-closed half of
-    /// old `true`).
+    /// Assumed-consume fail-closed default — callee owns.
     ConservativeConsume,
 }
 
@@ -899,7 +894,7 @@ fn runtime_receiver_builtin(ty: &ResolvedTy) -> Option<BuiltinType> {
 }
 
 /// The payload of a canonical `Rc<T>`/`Weak<T>` handle, and the one place a
-/// shared handle is recognised from its type.
+/// shared handle is recognized from its type.
 #[must_use]
 pub fn shared_handle_payload(ty: &ResolvedTy) -> Option<&ResolvedTy> {
     match ty {
@@ -1374,104 +1369,6 @@ impl ConsumeVerdict {
 // Element-type discriminators
 // =============================================================================
 
-/// Element-type discriminator for `Vec<T>::get` runtime entries
-/// (`hew_vec_get_*`). One variant per monomorphic-element C-ABI symbol
-/// emitted today by `hew-runtime/src/vec.rs`.
-///
-/// `Layout` covers the layout-descriptor path for `BitCopy` Named records
-/// and tuples; `Owned` is the W5.016 borrow-getter for non-Copy owned
-/// elements. The pending Vec genericisation work will collapse most of
-/// these onto a single `Generic` variant that reads the descriptor's
-/// `elem` field — out of scope here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
-pub enum VecGetElem {
-    #[default]
-    Bool,
-    F32,
-    F64,
-    I8,
-    I16,
-    I32,
-    I64,
-    /// Descriptor-backed deep clone into a caller-provided output slot.
-    ///
-    /// Unlike the scalar getters, this family rides the intercepted
-    /// `Terminator::Call` path because its concrete element layout determines
-    /// the hidden output-pointer ABI.
-    Clone,
-    /// Descriptor-backed move into a caller-provided output slot. Used by
-    /// consuming iteration over drop-only elements.
-    Take,
-    Layout,
-    Owned,
-    Ptr,
-    Str,
-    U8,
-    U16,
-}
-
-/// Scalar element ABI discriminator shared by the direct Vec operation
-/// matrix. `bool`, layout-managed, owned, and closure-pair paths remain
-/// distinct families because their ABI/ownership contracts differ.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
-pub enum VecScalarElem {
-    #[default]
-    F32,
-    F64,
-    I8,
-    I16,
-    I32,
-    I64,
-    Ptr,
-    Str,
-    U8,
-    U16,
-}
-
-/// The scalar Vec operations that share the same element discriminator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
-pub enum VecScalarOp {
-    #[default]
-    Push,
-    Pop,
-    Set,
-    RemoveAt,
-}
-
-/// Element discriminators for the scalar `Vec::contains` ABI entries that
-/// exist in the runtime. Other element representations use their dedicated
-/// layout/owned families.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
-pub enum VecContainsScalarElem {
-    F64,
-    #[default]
-    I32,
-    I64,
-    Str,
-}
-
-/// Element-type discriminator for `Vec<T>::slice_range` runtime entries
-/// (`hew_vec_slice_range_*`). Narrower than [`VecGetElem`] because slice
-/// does not have a bool path today; descriptor-backed record/tuple elements
-/// route through the `Layout`/`Owned` substrate variants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
-pub enum VecSliceElem {
-    #[default]
-    Bytesize,
-    F64,
-    I32,
-    I64,
-    Layout,
-    Owned,
-    Ptr,
-    Str,
-}
-
 /// Math-intrinsic family discriminator. HIR resolves the user-visible
 /// identifiers (`"sqrt"`, `"sin"`, …) onto
 /// `RuntimeCallFamily::MathIntrinsic(...)`; MIR carries that family on the
@@ -1528,11 +1425,8 @@ pub enum MathIntrinsic {
     Powi,
     /// `f64.from_bits(u64) -> f64`: reinterpret the bit pattern (`bitcast`,
     /// not a real LLVM intrinsic call — codegen special-cases it like the
-    /// libm symbols above). Spelled `math.from_bits`, not the primitive
-    /// type-path call `f64.from_bits` the brief for this looked for: the
-    /// checker does not admit a bare builtin type name (`f64`, `i32`, …) as
-    /// a call receiver today (`error: type f64 cannot be used as a value`),
-    /// and adding that surface is out of scope for one function.
+    /// libm symbols above). Spelled `math.from_bits` because the checker does
+    /// not admit a bare builtin type name (`f64`) as a call receiver.
     FromBits,
 }
 

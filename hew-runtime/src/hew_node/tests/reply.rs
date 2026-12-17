@@ -166,7 +166,6 @@ fn reply_table_fail_connection_with_partition_sets_partition_status() {
     );
 }
 
-/// `fail_all` wakes every pending reply with `Failed` status.
 #[test]
 fn reply_table_fail_all_wakes_all_pending() {
     let _guard = crate::runtime_test_guard();
@@ -327,7 +326,7 @@ fn remote_call_deadline_withdraws_and_takes_timeout() {
     }
 }
 
-/// Issue #2652 D12: a reply that arrives on a DIFFERENT `(conn_mgr, conn_id)`
+/// A reply that arrives on a DIFFERENT `(conn_mgr, conn_id)`
 /// than the ask was issued on must not resolve it — a peer cannot complete
 /// (or reject) another peer's ask. The pending entry survives the mismatched
 /// attempt and is resolvable only by the originating connection.

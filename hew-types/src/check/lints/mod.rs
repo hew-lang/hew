@@ -1,4 +1,4 @@
-//! Compiler lint pass infrastructure (milestone M1 core).
+//! Compiler lint pass infrastructure.
 //!
 //! This module hosts the *semantic* lint layer — idiom / code-smell findings
 //! that need more than syntax (def-use, types) and therefore live in the

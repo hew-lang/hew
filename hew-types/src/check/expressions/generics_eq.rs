@@ -655,7 +655,7 @@ impl Checker {
     /// Fail-closed diagnostic for an instantiation chain that outruns the hop
     /// budget.
     ///
-    /// Dropping the obligation here would hand the un-analysed instantiation to
+    /// Dropping the obligation here would hand the un-analyzed instantiation to
     /// codegen — the very thing this pass exists to prevent — so the budget
     /// refuses the program and names the chain that hit it.
     pub(super) fn generic_structural_eq_depth_error(

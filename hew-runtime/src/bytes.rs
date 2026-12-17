@@ -103,7 +103,7 @@ fn buffer_allocation_size(capacity: usize) -> Option<usize> {
 }
 
 /// Allocate a new buffer with the given capacity. Returns a pointer to `data[0]`.
-/// The refcount is initialised to 1.
+/// The refcount is initialized to 1.
 ///
 /// # Safety
 ///
@@ -140,7 +140,7 @@ unsafe fn alloc_buf(cap: u32) -> *mut u8 {
 /// The decrement on the fork path CONSUMES one owner of `ptr`: the caller is
 /// understood to be moving its own reference forward onto the returned buffer.
 /// A caller that keeps a separate live triple aimed at `ptr` must retain it
-/// again (hew-lang/hew#2833).
+/// again.
 ///
 /// # Safety
 ///
@@ -516,8 +516,7 @@ pub unsafe extern "C" fn hew_bytes_drop(data_ptr: *mut u8) {
 /// On the copy-on-write path this CONSUMES `triple`'s reference to the old
 /// buffer and leaves `triple` owning the fork instead — the ordinary move
 /// semantics of a Hew `bytes` value. A caller holding a second triple that
-/// still points at the old buffer must retain it before pushing
-/// (hew-lang/hew#2833).
+/// still points at the old buffer must retain it before pushing.
 ///
 /// # Safety
 ///
@@ -554,7 +553,6 @@ pub unsafe extern "C-unwind" fn hew_bytes_push(triple: &mut BytesTriple, byte: u
     let cap = unsafe { capacity(ptr) };
 
     if end >= cap {
-        // Need to grow.
         let needed = triple
             .len
             .checked_add(1)
@@ -747,7 +745,7 @@ pub unsafe extern "C-unwind" fn hew_bytes_pop(triple: &mut BytesTriple) -> i64 {
 /// Overwrite the byte at `index`, using copy-on-write if shared.
 ///
 /// Aborts via [`hew_bytes_abort_index_oob`] when `index < 0` or
-/// `index >= len` (boundary-fail-closed, matching `b[i]`). On a shared buffer
+/// `index >= len`, matching `b[i]`. On a shared buffer
 /// the active region is forked before the in-place write so co-owners are
 /// unaffected. The receiver keeps its single reference afterward.
 ///
@@ -791,7 +789,7 @@ pub unsafe extern "C-unwind" fn hew_bytes_set(triple: &mut BytesTriple, index: i
     let idx = index as u32;
     // Checked `offset + idx`: a triple derived from a slice near `u32::MAX`
     // capacity could overflow here; in release mode `+` wraps silently and
-    // would mis-point the write. Abort explicitly (boundary-fail-closed).
+    // would mis-point the write. Abort explicitly.
     let Some(byte_off) = triple.offset.checked_add(idx) else {
         // SAFETY: this is the terminal set offset-overflow path.
         unsafe { bytes_offset_overflow_trap("bytes.set()") };
@@ -886,7 +884,6 @@ pub unsafe extern "C-unwind" fn hew_bytes_append(
     }
 
     if dst.ptr.is_null() {
-        // Allocate fresh.
         let cap = if src_len < MIN_CAPACITY {
             MIN_CAPACITY
         } else {
@@ -1321,26 +1318,19 @@ pub unsafe extern "C" fn hew_bytes_len(triple: *const BytesTriple) -> i64 {
     i64::from(unsafe { (*triple).len })
 }
 
-// W4.039 — the wasm-gated Vec-backed `hew_bytes_to_string` was deleted
-// when `hew_bytes_to_string` was canonicalised onto the `BytesTriple`
-// ABI (single `#[repr(C)] BytesTriple` argument). The canonical
-// definition above is target-agnostic; no wasm-specific override is
-// needed.
-
 // ---------------------------------------------------------------------------
 // W3 collections-sugar S2 — fail-closed byte indexing / slicing
 // ---------------------------------------------------------------------------
 //
 // These two runtime entries back the compiler-emitted `b[i]` and `b[a..b]`
-// sugar (Q-CS2 locked semantics):
+// sugar:
 //
 // - `b[i]`    -> `u8` at byte offset, O(1), abort on OOB.
 // - `b[a..b]` -> `bytes` slice (refcount bump on shared buffer), O(1),
 //   abort on invalid bounds.
 //
-// LESSONS: boundary-fail-closed (P0) — no sentinel byte, no empty-slice
-// clamp. Codegen will pass the receiver as a `BytesTriple` (ptr/offset/len)
-// and the integer endpoints as i64.
+// There is no sentinel byte and no empty-slice clamp. Codegen passes the
+// receiver as a `BytesTriple` (ptr/offset/len) and the endpoints as i64.
 
 unsafe fn bytes_index_oob_trap(operation: &str, index: i64, len: u32) -> ! {
     // SAFETY: this is a terminal index bounds path.
@@ -1424,7 +1414,7 @@ pub unsafe extern "C-unwind" fn hew_bytes_index(
     // supplied triple) could overflow here. In `--release` Rust does
     // NOT panic on `+` overflow — it wraps — which would silently shift
     // the read pointer to a wrong place in the allocation. Abort
-    // explicitly (boundary-fail-closed, LESSONS P0:49).
+    // explicitly.
     let Some(byte_off) = offset.checked_add(idx) else {
         // SAFETY: this is the terminal index offset-overflow path.
         unsafe { bytes_offset_overflow_trap("bytes[i]") };
@@ -1492,8 +1482,7 @@ pub unsafe extern "C-unwind" fn hew_bytes_slice(
     // Compute the new offset FIRST so a checked-add failure aborts
     // BEFORE the refcount bump (no leak on the overflow path; release
     // mode would otherwise wrap silently and produce a triple pointing
-    // at the wrong place in the allocation — boundary-fail-closed
-    // LESSONS P0:49).
+    // at the wrong place in the allocation).
     let Some(new_offset) = offset.checked_add(s) else {
         // SAFETY: this is the terminal slice offset-overflow path.
         unsafe { bytes_offset_overflow_trap("bytes slice") };
@@ -2021,11 +2010,8 @@ mod tests {
     /// has no further use for the old buffer. A caller that keeps a separate
     /// triple aimed at the original must retain its own reference.
     ///
-    /// hew-lang/hew#2833: a sole-ownership probe in `hew-std` did exactly that
-    /// and lost a reference on every shared push, so the buffer reached zero
-    /// one release early and the next release wrote into freed memory. Pinned
-    /// here as an explicit fact about `hew_bytes_push`, not an inference from
-    /// its implementation.
+    /// Otherwise the buffer reaches zero one release early and the next
+    /// release writes into freed memory.
     #[test]
     fn cow_push_consumes_the_pushers_reference_to_the_original() {
         let data = b"original";

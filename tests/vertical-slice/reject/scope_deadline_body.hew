@@ -1,21 +1,21 @@
-// Reject fixture: scope_deadline_body — non-empty `after(duration) { ... }`
-// timeout body in a CONTEXTLESS caller (`fn main()`).
+// Reject fixture: scope_deadline_body — the retired `after(duration) { ... }`
+// deadline clause inside a `scope`.
 //
-// The HIR shape gate now admits a non-empty timeout body; MIR decides whether it
-// can be lowered. A non-empty body is only lowered from an execution-context
-// caller (actor handler / closure / task entry), which has a parkable
-// continuation to run the body on the deadline edge. A contextless `fn main()`
-// has no such continuation, so MIR lowering fails closed rather than silently
-// dropping the body.
+// Deadline clauses were replaced by a deadline on the scope itself
+// (`scope within duration { ... }`). The parser refuses the old clause with a
+// syntax error that names the replacement, rather than silently accepting a
+// body it no longer lowers.
 //
-// This fixture pins the fail-closed boundary at:
-//   hew-mir/src/lower.rs scope-deadline-body lowering (execution-context guard)
+// This fixture pins that refusal at the `after` keyword. The clause sits in
+// a contextless caller (`fn main()`) with a non-empty body, the shape that
+// once needed an execution-context continuation; the parser now refuses it
+// before any lowering runs.
 //
-// Harness verb: hew tool compile
+// Harness verb: hew check
 // Expected diagnostics:
-//   - E_NOT_YET_IMPLEMENTED
-//   - "MIR lowering for scope deadline body is not implemented yet"
-//   - "a contextless caller has no parkable continuation"
+//   - E_SYNTAX
+//   - "deadline clauses have been replaced by a deadline on the scope"
+//   - help: "use `scope within duration { ... }`"
 fn _cleanup() {}
 
 fn main() -> i64 {

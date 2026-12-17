@@ -1800,10 +1800,10 @@ fn find_binding_ref_in_arm<'a>(
 }
 
 /// Return the select expression from `main`'s first statement's let
-/// initialiser.
+/// initializer.
 fn main_select_expr(output: &LowerOutput) -> &HirExpr {
     let body = main_function_body(output);
-    // The select is the initialiser of the third let (`let _ = select{..}`).
+    // The select is the initializer of the third let (`let _ = select{..}`).
     // Statements: 0=let p, 1=let c, 2=let _ = select.
     let HirStmtKind::Let(_, Some(init)) = &body.statements[2].kind else {
         panic!(

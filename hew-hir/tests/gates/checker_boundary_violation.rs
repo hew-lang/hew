@@ -10,15 +10,8 @@
 //!   2. Fall back to `ResolvedTy::Unit` for the call's type so lowering can
 //!      continue (skeleton recovery).
 //!
-//! This test pins that fail-closed contract.  It constructs a
-//! `TypeCheckOutput` whose `expr_types` entry at the call-expression span
-//! holds a poisoned `Ty::Var(TypeVar(0))` — an unresolved inference variable —
-//! and verifies the diagnostic fires AND that `into_result()` returns `Err`.
-//!
-//! LESSONS: checker-output-boundary (P0) — the boundary conversion is
-//! fail-closed; a poisoned side-table must never silently resolve to `Unit`.
-//! This test pins the path through `lower.rs:1027-1045` and the
-//! `LowerOutput::into_result` boundary at the public API.
+//! The tests poison `expr_types` with an unresolved `Ty::Var(TypeVar(0))` and
+//! check that the diagnostic fires and `into_result()` returns `Err`.
 
 use hew_hir::{lower_program, HirDiagnosticKind, ResolutionCtx};
 use hew_parser::ast::{Expr, Item, Stmt};
@@ -67,7 +60,7 @@ fn poisoned_expr_types_emits_checker_boundary_violation() {
         end: call_span.end,
         module_idx: 0,
     };
-    // W4.015: behavior pin — hand-poison expr_types with an unresolved
+    // Behaviour pin: hand-poison expr_types with an unresolved
     // TypeVar to cover the permanent CheckerBoundaryViolation path.
     let mut tc = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
     assert!(tc.errors.is_empty(), "{:?}", tc.errors);

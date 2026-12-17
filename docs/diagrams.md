@@ -20,7 +20,8 @@ LLVM IR and re-derives no semantics.
 flowchart TD
     SRC["source.hew"] --> LEX["lexer<br/>(hew-lexer)"]
     LEX --> AST["AST<br/>(hew-parser)<br/><i>syntactic only; no resolution</i>"]
-    AST --> CHK["checker<br/>(hew-types)<br/><i>types, traits, effects</i>"]
+    AST --> EXP["macro expansion<br/>(hew-expand)<br/><i>declarative macros</i>"]
+    EXP --> CHK["checker<br/>(hew-types)<br/><i>types, traits, effects</i>"]
     CHK --> HIR["Typed HIR<br/>(hew-hir)<br/><i>names, scopes, imports, capabilities</i>"]
     HIR --> SIR["Ownership SIR<br/>(hew-sir, semantic SSA)<br/><b>ownership proven; fail-closed gate</b>"]
     SIR --> MIR["Checked physical MIR<br/>(hew-mir)<br/><i>CFG, places, explicit Drop edges; layout and ABI facts</i>"]
@@ -68,11 +69,11 @@ stateDiagram-v2
     Idle --> Runnable: message arrives / timer fires
     Runnable --> Running: scheduler picks actor<br/>(worker thread)
     Running --> Idle: budget exhausted /<br/>no more messages
-    Running --> Suspended: coro.suspend parked
+    Running --> Suspended: dispatch suspends
     Suspended --> Running: readiness source fires
-    Running --> Sleeping: WASM cooperative sleep
+    Running --> Sleeping: cooperative WASM sleep
     Sleeping --> Runnable: sleep timer fires
-    Running --> Stopping: stop(self) /<br/>stop(actor) / supervisor stop
+    Running --> Stopping: stop requested /<br/>supervisor shutdown
     Stopping --> Stopped: cleanup complete
 
     Running --> Crashing: unrecoverable trap
@@ -96,9 +97,12 @@ stateDiagram-v2
 **Actor dispatch signature** (`HewDispatchFn` in `hew-runtime/src/internal/types.rs`, §9.1.1):
 
 ```c
-void* (*dispatch)(HewExecutionContext* ctx, void* state, int32_t msg_type,
-                  void* data, size_t data_size, int32_t borrow_mode);
+void *(*dispatch)(HewExecutionContext *ctx, void *state, int32_t msg_type,
+                  void *data, size_t data_size, int32_t borrow_mode);
 ```
+
+`HewDispatchFn` in `hew-runtime/src/internal/types.rs` is the definition. The
+returned pointer is the continuation when the turn suspends.
 
 ---
 
@@ -177,7 +181,7 @@ block-beta
         columns 5
         wire["envelope.rs<br/>CBOR EnvelopeFrame<br/>ControlFrame"]
         transport["transport.rs<br/>HewTransportOps vtable<br/>Protected channels"]
-        connection["connection.rs<br/>Connection Manager<br/>MAX_CONNS=64"]
+        connection["connection/mod.rs<br/>Connection Manager<br/>MAX_CONNS=64"]
         hew_node["hew_node/mod.rs<br/>HewNode<br/>HewRegistry"]
         remote_sup["hew_node/monitor_link.rs<br/>Cross-node Monitor & Link"]
     end
@@ -187,14 +191,13 @@ block-beta
         task_scope["task_scope.rs<br/>HewTask / HewTaskScope<br/>Ready→Running→Suspended→Done"]
         timer_wheel["timer_wheel.rs<br/>2-level hierarchical wheel<br/>L0: 256×1ms, L1: 64×256ms"]
         cont["cont.rs<br/>HewCont frame + C ABI<br/>await / scope join / gen fn"]
-        coro_exec["coro_exec.rs<br/>Slice-4 poll/resume executor<br/>FG1-FG4 serialization"]
+        coro_exec["coro_exec.rs<br/>poll/resume executor<br/>resume/destroy serialization"]
     end
 
     block:L3["<b>L3: Actors & Supervision</b>"]
-        columns 3
+        columns 2
         actor["actor/mod.rs & internal/types.rs<br/>HewActor<br/>HewActorState (10 states)"]
-        actor_group["actor_group.rs<br/>Actor Groups"]
-        supervisor["supervisor/mod.rs<br/>HewChildSpec<br/>OneForOne/OneForAll/RestForOne/SimpleOneForOne"]
+        supervisor["supervisor/mod.rs<br/>HewChildSpec<br/>OneForOne/OneForAll/RestForOne"]
     end
 
     block:L2["<b>L2: Scheduling & Messaging</b>"]

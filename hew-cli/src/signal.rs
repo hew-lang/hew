@@ -157,23 +157,11 @@ impl Drop for RunSignals {
 /// instead of surfacing as a Rust I/O panic. Returns `false` if the reset
 /// failed.
 ///
-/// # Why this belongs at process start, not at child spawn
-///
 /// Rust installs `SIG_IGN` for SIGPIPE before `main`, so a write to a closed
-/// pipe returns `EPIPE` and `println!`/`eprintln!` PANIC on it
-/// (`failed printing to stderr`). The workspace builds with `panic = "abort"`,
-/// so that panic is a SIGABRT — the compiler dies with exit 134 and a core
-/// dump, having emitted nothing, on a run whose only unusual property is that
-/// its consumer stopped reading.
-///
-/// That is exactly what `scripts/corpus-ratchet.sh stdlib` does when it REPORTS an
-/// unexpected failure (`"$HEW_BIN" check "$path" 2>&1 | head -3`), and it is
-/// why a plain diagnosable rejection reached CI as `exit 134` while the same
-/// file run directly exited 1 with a full diagnostic. The reset used to be
-/// reachable only from the child signal-forwarding setup — i.e. only on the
-/// `hew run` child-spawn path — so every non-spawning subcommand (`check`,
-/// `compile`, `fmt`, `doc`, …) kept the inherited `SIG_IGN` and could abort
-/// this way.
+/// pipe returns `EPIPE` and `println!`/`eprintln!` panic on it. With
+/// `panic = "abort"` that is a SIGABRT (exit 134, core dump) for every
+/// subcommand, so the reset runs at process start, not only on the child-spawn
+/// path.
 ///
 /// This is deliberately the OPPOSITE of the compiled-program runtime, which
 /// IGNORES SIGPIPE (`hew-runtime`'s `ignore_sigpipe`, installed in
@@ -212,7 +200,7 @@ mod tests {
             "reset_sigpipe_to_default must succeed"
         );
 
-        // SAFETY: an all-zero `libc::sigaction` is a valid initialised value (a
+        // SAFETY: an all-zero `libc::sigaction` is a valid initialized value (a
         // plain C struct); it is immediately overwritten by the query below.
         let mut cur: libc::sigaction = unsafe { std::mem::zeroed() };
         // SAFETY: a null `act` makes `sigaction` a pure query into the valid

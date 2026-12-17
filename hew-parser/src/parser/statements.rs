@@ -227,7 +227,7 @@ impl Parser<'_> {
                 // `if let`, `match`), promote it to the block's trailing expression.
                 // These forms produce a value — the HIR/MIR pipeline reads
                 // `block.trailing_expr` as the return value of the block; a
-                // `Stmt::If`/`Stmt::Match` leaves the return slot uninitialised.
+                // `Stmt::If`/`Stmt::Match` leaves the return slot uninitialized.
                 let at_tail = self.peek() == Some(&Token::RightBrace);
                 let is_value_bearing = matches!(
                     stmt.0,
@@ -549,18 +549,7 @@ impl Parser<'_> {
     /// `Stmt::Match`) that appears in tail position into the equivalent
     /// expression form, so the block's `trailing_expr` slot can be populated.
     ///
-    /// Returns `None` for statement forms that are not value-bearing (i.e.
-    /// statements that never reach this function in practice because the caller
-    /// guards on `is_value_bearing` first).
-    ///
-    /// Span notes: `Stmt::If` does not store individual spans for `then_block`
-    /// and `else_block`.  We wrap their `Block` values inside `Expr::Block`
-    /// nodes and assign each one a span that starts at the end of the
-    /// preceding element and ends at the close of the outer statement.  This is
-    /// a conservative approximation; diagnostic positions within the blocks are
-    /// still anchored by the expressions and statements inside them, so the
-    /// wrapper span matters only for coarse messages like "this block has type
-    /// T" — where "the if statement" is equally informative.
+    /// Returns `None` for statement forms that are not value-bearing.
     pub(crate) fn promote_stmt_to_trailing_expr(stmt: Spanned<Stmt>) -> Option<Spanned<Expr>> {
         let (stmt_kind, stmt_span) = stmt;
         match stmt_kind {
@@ -569,29 +558,9 @@ impl Parser<'_> {
                 then_block,
                 else_block,
             } => {
-                // Wrap `then_block: Block` as `Expr::Block` with an empty
-                // (zero-length) span.
-                //
-                // WHY empty span: `Stmt::If` does not store individual block
-                // spans; they are consumed inside `parse_block` and not
-                // propagated.  Recovering them without modifying `Stmt::If`
-                // (which would cascade through HIR/MIR and serialisers) is out
-                // of scope for this slice.
-                //
-                // CONSERVATIVE CORRECTNESS: `span_contains_offset` in
-                // completions.rs returns `true` for any empty span, so LSP
-                // completions walk both branches unconditionally — matching the
-                // pre-promotion behaviour where `collect_locals_from_stmt` for
-                // `Stmt::If` also walks both branches without a span guard.
-                //
-                // WHEN obsolete: once `Stmt::If` carries `then_block_span` and
-                // `else_block_span` fields, thread them through here and drop
-                // the empty-span approximation.
-                //
-                // WHAT the real fix looks like: capture `self.peek_span()` at
-                // each `parse_block()` call site for `then_block` and `else_block`
-                // inside `parse_stmt`, store those ranges on `Stmt::If`, then
-                // use them here.
+                // `Stmt::If` stores no block spans, so the wrapper gets an empty
+                // one. LSP completion treats an empty span as containing every
+                // offset, so it still walks both branches.
                 let block_start = condition.1.end;
                 let then_expr = Box::new((Expr::Block(then_block), block_start..block_start));
                 let else_expr = else_block
@@ -758,16 +727,10 @@ impl Parser<'_> {
             Some(Token::Let) => {
                 self.advance();
 
-                // `let mut x = …` is the single most common Rust-shaped typo:
-                // Hew spells mutability `var`, not `mut`. Recognizing it here,
-                // before the pattern parse, lets the whole statement recover
-                // as `var name = …` behind one diagnostic. Left to fall
-                // through to `parse_pattern`, `mut` matches none of the
-                // pattern-start arms — it lands in `error_invalid_pattern`'s
-                // reserved-word branch (which tells the user to rename `mut`
-                // itself, nonsensically), aborts the `let` parse without
-                // consuming `mut`, and the block-statement loop then cascades
-                // two more errors resyncing token-by-token.
+                // `let mut x = …` is a common Rust-shaped typo for `var x = …`.
+                // Catching it before the pattern parse recovers the statement
+                // behind one diagnostic instead of a misleading reserved-word
+                // error and a cascade.
                 if self.peek() == Some(&Token::Mut) {
                     let mut_span = self.peek_span();
                     self.advance();
@@ -863,12 +826,12 @@ impl Parser<'_> {
                 // fallback clause, parsed AFTER the value and BEFORE the
                 // terminating `;`. The else block is carried structurally so
                 // the checker can enforce that it diverges; it is NOT desugared
-                // away here. An `else` with no initialiser (`let x else {…}`)
+                // away here. An `else` with no initializer (`let x else {…}`)
                 // has nothing to bind, so it is rejected.
                 let else_block = if self.eat(&Token::Else) {
                     if value.is_none() {
                         self.error(
-                            "`let … else { … }` requires an initialiser before the \
+                            "`let … else { … }` requires an initializer before the \
                              `else` clause"
                                 .to_string(),
                         );

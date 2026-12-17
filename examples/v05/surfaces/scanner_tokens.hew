@@ -1,4 +1,4 @@
-//! Scanner surface: line and word tokenisation through `std.io.scanner`.
+//! Scanner surface: line and word tokenization through `std.io.scanner`.
 //!
 //! `Scanner` is a value-state API: each call to `scan` returns the next scanner
 //! state, and `text` is meaningful only while `has_next` is true.

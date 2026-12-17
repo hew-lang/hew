@@ -477,7 +477,6 @@ mod tests {
 
     #[test]
     fn symbols_spans_are_set() {
-        // Verify that symbols are produced and have reasonable structure
         let source = "fn alpha() {}";
         let pr = parse(source);
         let symbols = build_document_symbols(source, &pr);

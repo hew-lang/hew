@@ -11,9 +11,8 @@
 //! the lazy chain.
 //!
 //! Inlines the wrapper surface locally rather than importing
-//! `std::iter` because the checker does not yet propagate the generic
-//! return-type substitution across module boundaries for these calls
-//! (separate lane). The wrapper shape is identical to `std/iter.hew`.
+//! `std::iter`, so the fixture pins same-module generic checking. The
+//! wrapper shape mirrors `std/iter.hew`.
 
 pub type Counter {
     n: i64;

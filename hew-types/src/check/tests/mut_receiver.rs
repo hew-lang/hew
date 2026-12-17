@@ -97,12 +97,8 @@ type Outer<T> {
 }
 
 // ---------------------------------------------------------------------------
-// Q297 Stage 1 — receiver-mutability flag plumbing.
-//
-// These tests replace the descoped accept fixtures
-// `iter_next_mut_receiver.hew` (S1-V2) and `iter_var_receiver_drop_once.hew`
-// (S1-V5). Check the receiver flag through the dispatch table, where calls
-// obtain the selected method declaration.
+// Receiver-mutability flag plumbing, checked through the dispatch table,
+// where calls obtain the selected method declaration.
 
 #[test]
 fn q297_user_iterator_impl_records_mut_receiver_on_selected_declaration() {
@@ -163,8 +159,8 @@ impl Counter {
 
 #[test]
 fn q297_trait_var_self_vs_impl_self_rejects_with_receiver_mutability_detail() {
-    // Trait declares `var self`; impl uses plain `self`. Q004's
-    // receiver-mutability axis (added in Stage 1) must reject this.
+    // Trait declares `var self`; impl uses plain `self`. The signature
+    // check's receiver-mutability axis must reject this.
     let output = check_source(
         r"trait Bump {
     fn step(var self) -> i64;
@@ -199,8 +195,7 @@ impl Bump for Box {
 fn q297_let_bound_receiver_rejects_var_self_method_call() {
     // Caller-side gate: a `let`-bound (immutable) receiver cannot dispatch
     // through a method that requires `var self`. Use a trait-impl shape —
-    // Stage 1 keeps the long-standing rejection of `var self` on inherent
-    // impls; the relaxation only applies to trait impls where the trait
+    // `var self` is still rejected on inherent impls; the relaxation only applies to trait impls where the trait
     // contract gives the mutation observable meaning.
     let output = check_source(
         r"trait Bump {
@@ -271,7 +266,7 @@ fn main() {
 #[test]
 fn concrete_specialised_builtin_var_self_preserves_vec_dispatch_authority() {
     // A receiver binding reconstructed from `current_self_type` must retain
-    // the builtin discriminator on parameterised builtins. Without
+    // the builtin discriminator on parameterized builtins. Without
     // `BuiltinType::Vec`, `self[0] = 99` type-checks as a generic Index
     // operation but publishes no resolved `Vec::set` call for HIR/MIR.
     let output = check_source(
@@ -348,7 +343,7 @@ impl Bump for Option<i64> {
 
 #[test]
 fn w3042_static_trait_dispatch_let_bound_receiver_rejects_var_self_method() {
-    // W3.042 S2-S4: receiver-mutability gate on the generic-bound
+    // Receiver-mutability gate on the generic-bound
     // StaticTraitDispatch sub-arm. A `let`-bound generic-typed receiver
     // dispatched through a trait method that declares `var self` must
     // emit a MutabilityError that names the dispatch kind so the
@@ -434,7 +429,7 @@ fn main() {
 
 #[test]
 fn w3042_dyn_trait_let_bound_receiver_rejects_var_self_method() {
-    // W3.042 S2-S4: receiver-mutability gate on the Ty::TraitObject /
+    // Receiver-mutability gate on the Ty::TraitObject /
     // DynMethodCall arm. A `let`-bound `Box<dyn Trait>` receiver
     // dispatched through a trait method that declares `var self` must
     // emit a MutabilityError that names `dyn <Trait>` so the diagnostic

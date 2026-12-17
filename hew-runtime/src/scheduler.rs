@@ -19,8 +19,7 @@ use std::ffi::c_int;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 // `AtomicPtr` is used only by test-only code: the `SCHED_TEST_DRAIN_PTR`
-// handshake and the in-module `HewActor` test literals. The default-runtime
-// slot itself now lives in `crate::runtime`.
+// handshake and the in-module `HewActor` test literals.
 #[cfg(test)]
 use std::sync::atomic::AtomicPtr;
 use std::sync::{Condvar, Mutex};
@@ -207,18 +206,12 @@ pub fn inject_null_lock_seat_once_for_test() {
 
 // ── Reply-channel readers (ctx-backed) ──────────────────────────────────
 //
-// R17 sole-authority: the reply channel for the currently-dispatched message
-// lives on [`HewExecutionContext::reply_channel`], and the "consumed" bit
-// lives in [`HewExecutionContext::flags`] under
-// [`HEW_CTX_FLAG_REPLY_CHANNEL_CONSUMED`]. Nested dispatch (worker A asks
-// worker B mid-select) restores the outer arm's reply channel via the
-// existing `prev_context` chain — no thread-local backing store survives.
-//
-// The reader/marker pair `hew_get_reply_channel` /
-// `mark_current_reply_channel_consumed` lives in [`crate::execution_context`]
-// because it is purely ctx-backed and target-neutral (native and WASM share
-// one definition). It is re-exported here so existing call sites that import
-// from `crate::scheduler::*` keep compiling.
+// The reply channel for the currently-dispatched message lives on
+// [`HewExecutionContext::reply_channel`], and the "consumed" bit in
+// [`HewExecutionContext::flags`] under [`HEW_CTX_FLAG_REPLY_CHANNEL_CONSUMED`].
+// Nested dispatch restores the outer reply channel via the `prev_context`
+// chain. The readers live in [`crate::execution_context`] so native and WASM
+// share one definition.
 pub use crate::execution_context::hew_get_reply_channel;
 
 // ── Global scheduler instance ───────────────────────────────────────────
@@ -751,13 +744,12 @@ pub extern "C" fn hew_sched_init() -> c_int {
     #[cfg(not(target_arch = "wasm32"))]
     crate::actor::install_hew_panic_hook();
 
-    // Install crash signal handlers for the entire process.
     crate::signal::init_crash_handling();
 
     crate::observe::register_reset_hooks();
 
-    // SIGTERM/SIGINT without a `shutdown_signal()` subscriber now start
-    // graceful shutdown.
+    // SIGTERM/SIGINT without a `shutdown_signal()` subscriber start graceful
+    // shutdown.
     if let Err(error) = crate::shutdown_signal::install_runtime_handlers() {
         set_last_error(format!("hew_sched_init: {error}"));
         eprintln!("hew: scheduler init failed — {error}");
@@ -766,7 +758,7 @@ pub extern "C" fn hew_sched_init() -> c_int {
     }
 
     // Phase 2: Spawn worker threads.
-    // If ANY worker fails to spawn, treat it as an initialisation failure:
+    // If ANY worker fails to spawn, treat it as an initialization failure:
     // clean up already-spawned workers and tear down the scheduler.
     let mut handles: Vec<Option<JoinHandle<()>>> = Vec::with_capacity(worker_count);
     let mut spawn_err: Option<std::io::Error> = None;
@@ -797,7 +789,6 @@ pub extern "C" fn hew_sched_init() -> c_int {
     }
 
     if let Some(e) = spawn_err {
-        // Worker spawn failed — tear down everything.
         let spawned = handles.len();
         set_last_error(format!(
             "hew_sched_init: failed to spawn worker {spawned}: {e}"
@@ -809,7 +800,6 @@ pub extern "C" fn hew_sched_init() -> c_int {
         std::process::exit(1);
     }
 
-    // We know `SCHEDULER` was just set by us.
     let Some(sched) = get_scheduler() else {
         eprintln!("hew: scheduler init failed — global pointer lost after CAS");
         std::process::exit(1);
@@ -984,7 +974,7 @@ fn finalize_scheduler_shutdown(sched: &Scheduler) {
     crate::session::session_reset();
 }
 
-/// Clean up after a worker spawn failure during initialisation.
+/// Clean up after a worker spawn failure during initialization.
 ///
 /// Signals shutdown, joins all successfully-spawned workers, then detaches and
 /// drops the default runtime (freeing its scheduler). If a worker misses the
@@ -1248,7 +1238,6 @@ pub extern "C" fn hew_runtime_cleanup() {
 
     crate::lifetime::local_handles::assert_current_supervisors_empty();
 
-    // Clear the name registry so no dangling pointers remain.
     crate::registry::hew_registry_clear();
 
     // Cleanup itself can print, including from a live session's last close.
@@ -1761,9 +1750,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
     // newly taken work, so neither can starve the other.
     let mut parked = ParkedTurns::new(sched, id);
     loop {
-        // Test-only drain handshake. In production the default-runtime pointer
-        // is never swapped during a worker's lifetime, so this entire block is
-        // compiled away with zero hot-path overhead.
+        // Test-only drain handshake; compiled out of production.
         #[cfg(test)]
         let _drain = {
             // Fast path: if the default-runtime pointer no longer matches the
@@ -1796,15 +1783,9 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
             }
         };
         // The shutdown read sits AFTER the test-only drain guard above so that
-        // EVERY scheduler-field access — including this loop-exit check — is
-        // inside the guarded region. With the old `while` form the condition
-        // read happened between iterations, after the previous guard had
-        // decremented the drain counter, leaving a window where
-        // NoWorkerSchedulerForTest::Drop could observe count==0 and free the
-        // transient while this thread was about to read `shutdown` (ASan
-        // heap-use-after-free, release-gate Sanitizers job). In production the
-        // reordering is semantics-neutral: shutdown is still checked at the
-        // top of every iteration before any work is taken.
+        // every scheduler-field access, this one included, is inside the
+        // guarded region; a read between iterations would let
+        // NoWorkerSchedulerForTest::Drop free the transient underneath it.
         if sched.shutdown.load(Ordering::Acquire) {
             #[cfg(test)]
             if let Some((entered, release)) = WORKER_SHUTDOWN_GATE.access(|gate| {
@@ -2558,8 +2539,6 @@ fn try_steal_from_peers(
     None
 }
 
-// ── Slice-4 suspend/resume executor edges ───────────────────────────────
-
 // ── Actor activation ────────────────────────────────────────────────────
 
 /// Execute the production activation-ownership release seam for a test actor
@@ -2589,7 +2568,7 @@ pub(crate) unsafe fn release_terminal_activation_ownership_for_test(actor: *mut 
     drop(guard);
 }
 
-/// Execute the pre-fix activation release that snapshots terminal state before
+/// Model a faulty activation release that snapshots terminal state before
 /// the trap rendezvous and does not recheck under the terminal-reclaim lock.
 ///
 /// # Safety
@@ -2616,7 +2595,7 @@ pub(crate) unsafe fn release_activation_ownership_omitting_terminal_recheck_for_
     a.dispatch_active.store(false, Ordering::Release);
 }
 
-/// Execute the pre-fix dequeue decision that discarded a queue entry whenever
+/// Model a faulty dequeue decision that discards a queue entry whenever
 /// the activation marker was busy, without recognizing the self-reenqueue
 /// handoff.
 ///
@@ -2680,7 +2659,7 @@ pub(crate) fn discard_queued_actor_for_test(actor: *mut HewActor) -> bool {
     removed
 }
 
-/// Serialises every test that reads or writes the module-level `SCHEDULER`
+/// Serializes every test that reads or writes the module-level `SCHEDULER`
 /// pointer or the `crate::activation::ACTIVE_ACTIVATIONS` counter. When `cargo test` runs these in
 /// parallel those globals race, producing intermittent SIGSEGV / SIGABRT.
 /// Both the in-module scheduler tests and the cross-module
@@ -2753,8 +2732,7 @@ impl Drop for SchedTestLock {
 ///
 /// Shared by the in-module free-path tests, [`NoWorkerSchedulerForTest`], and
 /// the crate-wide runtime test guard (`crate::runtime_test_guard`), which
-/// installs a default `RuntimeInner` so every de-globalized authority resolver
-/// (`rt_current`) has a runtime to read.
+/// installs a default `RuntimeInner` so `rt_current` has a runtime to read.
 #[cfg(test)]
 pub(crate) fn worker_less_scheduler() -> Scheduler {
     Scheduler::new(vec![Parker::new()], Vec::new(), 0)
@@ -2779,9 +2757,7 @@ pub(crate) fn init_real_scheduler_for_test() {
         // Detach the placeholder (so `hew_sched_init` installs a fresh runtime
         // rather than CAS-no-opping), install the worker-backed runtime, then
         // move the placeholder's distributed-node state onto it before dropping
-        // it. Before de-globalization the active node / known-node list / reply
-        // table were process statics that survived this swap; the transfer
-        // preserves that so a test may start a node before calling this helper.
+        // it, so a test may start a node before calling this helper.
         let placeholder = runtime::take_default();
         assert_eq!(hew_sched_init(), 0, "scheduler init");
         if let Some(placeholder) = placeholder {
@@ -2993,21 +2969,14 @@ impl Drop for NoWorkerSchedulerForTest {
             for parker in &installed.scheduler.parkers {
                 parker.notify_all();
             }
-            // Deterministic drain (replaces the old timing-based sleep): spin
-            // until every worker that entered the loop body bound to this
+            // Deterministic drain: spin until every worker that entered the loop body bound to this
             // transient has left it (counter == 0). The SeqCst swap above pairs
             // with each worker's post-increment runtime-pointer re-read, so any
             // worker still inside the body is already counted here. After the
             // swap no new worker can enter (they fail the pointer check at the
             // loop top), so the counter only decreases — the spin is bounded by
             // the longest single in-flight loop-body iteration, independent of
-            // system load.
-            //
-            // The drain is unconditional and cheap: with no late worker bound to
-            // this transient the counter is already zero and the spin exits
-            // immediately, so the common worker-less case pays nothing.
-            //
-            // A hard timeout converts a genuine hang (a worker wedged forever in
+            // system load. A hard timeout converts a genuine hang (a worker wedged forever in
             // the loop body) into a loud panic instead of a silent deadlock.
             let spin_start = std::time::Instant::now();
             while SCHED_TEST_DRAIN_COUNT.load(Ordering::SeqCst) != 0 {
@@ -3158,7 +3127,7 @@ mod tests {
     // cross-module `NoWorkerSchedulerForTest` guard serializes against these
     // tests too; `use super::*` brings it into scope here.
 
-    // Bounded worker join (#2508).
+    // Bounded worker join.
     //
     // `join_worker_handles` exercises the bounded join loop without touching
     // global scheduler state.
@@ -3191,8 +3160,7 @@ mod tests {
     }
 
     /// A worker that never returns must NOT hang teardown: its handle is returned
-    /// once the deadline expires. This is the #2508 defect -- without the bound
-    /// this test never terminates.
+    /// once the deadline expires.
     #[test]
     fn teardown_preserves_a_worker_that_misses_the_deadline() {
         let (release, h) = gated_worker();
@@ -3383,7 +3351,7 @@ mod tests {
         assert!(stopped.is_ok(), "the worker must follow its owning runtime");
     }
 
-    /// #2830: a queue publication and wake in the worker's final-probe ->
+    /// A queue publication and wake in the worker's final-probe ->
     /// wait-registration gap must not be lost. The hook pins that exact gap:
     /// it enqueues first, then `sched_try_wake` observes that no worker has
     /// published a park yet. The fixed final probe sees the work and never
@@ -3444,7 +3412,7 @@ mod tests {
         PRE_PARK_ACTOR.store(ptr::null_mut(), Ordering::Release);
     }
 
-    /// #2830 busy-target strand: round-robin may start at a worker that is
+    /// Busy-target strand: round-robin may start at a worker that is
     /// running user code while a peer is already parked. The old direct-index
     /// notify had no waiter and left the peer asleep until the old park timeout.
     ///
@@ -4564,14 +4532,11 @@ mod tests {
         );
     }
 
-    /// W6.010 caller-actor UAF guard (S1): `enqueue_resume` must NOT dereference
-    /// or wake a caller actor that has already been freed (untracked from
-    /// `LIVE_ACTORS`). This drives the exact teardown ordering the security gate
-    /// reproduced under `ASan`: a `Suspended` caller parked on a reply channel is
-    /// torn down (untracked) FIRST, and only then does the callee's
-    /// orphan-retire reply path fire `enqueue_resume` on the now-stale pointer.
-    /// With the registry-liveness guard the wake is dropped (no enqueue, no
-    /// deref); without it, the deref of the freed box is a heap-use-after-free.
+    /// `enqueue_resume` must not dereference or wake a caller actor that has
+    /// already been freed (untracked from `LIVE_ACTORS`). A `Suspended` caller
+    /// parked on a reply channel is torn down first, then the callee's
+    /// orphan-retire reply path fires `enqueue_resume` on the stale pointer;
+    /// the registry-liveness guard must drop the wake.
     #[test]
     fn enqueue_resume_drops_wake_for_freed_caller() {
         let sched = NoWorkerSchedulerForTest::install();
@@ -4875,14 +4840,14 @@ mod tests {
         );
     }
 
-    /// R4 wake-routing net: `enqueue_resume` resolves the scheduler it enqueues
+    /// Wake-routing net: `enqueue_resume` resolves the scheduler it enqueues
     /// on through `get_scheduler()` → `rt_default()`, which `enter()` does
     /// not reroute. A wake for an actor owned by a
     /// NON-default runtime would silently land on the default runtime's
     /// scheduler, so the net traps BEFORE the mis-routed enqueue. The DEFAULT
     /// control is the existing `enqueue_resume_wakes_suspended_actor` — a default
     /// actor enqueues without tripping the net — so single-runtime behaviour is
-    /// unchanged. Full rerouting of the wake to the owning runtime is M4.
+    /// unchanged.
     #[test]
     fn enqueue_resume_traps_on_foreign_runtime_wake() {
         let sched = NoWorkerSchedulerForTest::install();
@@ -4955,9 +4920,9 @@ mod tests {
     /// re-checks, sees `Suspended`, and wins the CAS — delivering directly with
     /// the marker unconsumed. The test enters `enqueue_resume` with that exact
     /// pre-state (parked + marker set) and asserts the delivery consumes the
-    /// marker. Before the fix the marker survived into the actor's next park,
-    /// whose drain re-enqueued a wake with no readiness behind it — a resumed
-    /// `select` scanned -1 and fabricated a timeout while its event sat queued.
+    /// marker. A surviving marker would re-enqueue a wake with no readiness
+    /// behind it at the next park, and a resumed `select` would fabricate a
+    /// timeout while its event sat queued.
     #[test]
     fn enqueue_resume_direct_delivery_consumes_pending_marker() {
         let sched = NoWorkerSchedulerForTest::install();
@@ -5177,7 +5142,7 @@ mod tests {
         assert!(!crate::coro_exec::take_pending_wake(&actor));
     }
 
-    /// W6.010 waiter-kind: a reply to a channel whose waiter is a PARKED
+    /// A reply to a channel whose waiter is a PARKED
     /// CONTINUATION wakes the caller actor via `enqueue_resume` (CAS
     /// Suspended -> Runnable + enqueue), NOT the condvar. The resumed
     /// continuation reads the now-ready value on its resume edge.
@@ -5240,10 +5205,9 @@ mod tests {
         }
     }
 
-    /// W6.010 waiter-kind (E6): a reply to a channel with NO parked waiter
-    /// (the default — a foreign/main-thread condvar ask) does NOT touch the
-    /// scheduler queue; the foreign thread is woken by the condvar. The
-    /// foreign-thread ask path must not regress.
+    /// A reply to a channel with NO parked waiter (a foreign/main-thread
+    /// condvar ask) does NOT touch the scheduler queue; the condvar wakes the
+    /// foreign thread.
     #[test]
     fn reply_to_condvar_waiter_does_not_enqueue() {
         // Serialize against the process-wide reply-channel counter (see the
@@ -5440,11 +5404,9 @@ mod tests {
             actor.suspended_cont.load(Ordering::Acquire).is_null(),
             "FG4: the slot is nulled in the Destroyed critical section"
         );
-        // P1-B: a completed resume re-arms the tag `Destroyed -> Empty` on the
-        // quiescent edge so the actor can park a NEW continuation on its next
-        // `await` (multi-await). The destroy still ran exactly once (asserted
-        // above via the scratch frame's `destroyed` counter); the tag is now
-        // back to the armed `Empty` steady state, not the terminal `Destroyed`.
+        // A completed resume re-arms the tag `Destroyed -> Empty` on the
+        // quiescent edge so the actor can park a new continuation on its next
+        // `await`.
         assert_eq!(
             actor.cont_tag.load(Ordering::Acquire),
             crate::internal::types::ContTag::Empty as i32,
@@ -5457,22 +5419,11 @@ mod tests {
         );
     }
 
-    /// R2 (P0) deadlock-avoidance: the suspend/resume executor edges hold NO
-    /// per-actor state lock, so a sender is never blocked by a suspended actor.
-    /// A message enqueued while the actor is parked in `Suspended` lands in the
-    /// mailbox without blocking, and the resume re-entry then settles to
-    /// `Runnable` (re-enqueued) so the queued message is served.
-    ///
-    /// The per-message lock RELEASE on the production suspend edge is LANDED
-    /// (NEW-3a): the dispatch loop releases the per-actor state lock on the
-    /// normal dispatch-return edge (`hew_actor_state_lock_release_for_context`,
-    /// the matching release of the acquire above the `dispatch` call) BEFORE the
-    /// suspend handle is captured and parked, so a suspended actor never holds
-    /// its lock against senders. The production edge is asserted by
-    /// `production_suspend_edge_releases_the_actor_lock` below (a real dispatch
-    /// fn returning a non-null handle, with a registered lock). This test pins
-    /// the complementary executor-edge invariant: the seed driver itself holds
-    /// no lock, and a send to a `Suspended` actor never blocks.
+    /// Deadlock avoidance: the suspend/resume executor edges hold no per-actor
+    /// state lock, so a message sent while the actor is `Suspended` lands in the
+    /// mailbox without blocking, and the resume re-entry settles to `Runnable`
+    /// so it is served. `production_suspend_edge_releases_the_actor_lock`
+    /// covers the lock release on the real dispatch edge.
     #[test]
     fn suspended_actor_accepts_sends_without_blocking() {
         // The worker-less scheduler holds SCHED_TEST_MUTEX for us AND lets the
@@ -5569,7 +5520,7 @@ mod tests {
         let _g = SCHED_TEST_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Also hold the tracing serialisation lock: this test calls
+        // Also hold the tracing serialization lock: this test calls
         // hew_trace_reset/enable/drain and must not race with tracing-module
         // tests that hold their own tracing lock.  Consistent lock order:
         // SCHED_TEST_MUTEX first, then TRACING_TEST_LOCK.
@@ -5819,10 +5770,8 @@ mod tests {
     /// external trap landing in the CAS->marker gap (the actor is `Running` and
     /// owned) keeps the flag set, and a concurrent `hew_actor_free` racing the
     /// worker's settle WAITS on the flag instead of reclaiming the box under the
-    /// worker. Regression guard (ASan/LSan teeth) for the residual
-    /// CAS->marker-gap use-after-free: pre-fix the flag was set only after the
-    /// CAS, leaving a window where a trap (`Running -> Crashed`) plus an async
-    /// free reclaimed the box under the still-running worker.
+    /// worker. ASan/LSan catch the use-after-free if the flag is set after the
+    /// CAS.
     #[test]
     fn activation_claims_ownership_before_running_cas_closes_gap() {
         // Unique ids across repeated runs so the process-wide `LIVE_ACTORS`
@@ -5831,7 +5780,7 @@ mod tests {
 
         // `runtime_test_guard` installs a worker-less default runtime (so
         // `track_actor` / `hew_actor_free` have runtime authority) and holds the
-        // shared scheduler-test lock for serialisation.
+        // shared scheduler-test lock for serialization.
         let _rt = crate::runtime_test_guard();
 
         GAP_TRAP_FIRED.store(false, Ordering::SeqCst);
@@ -5858,7 +5807,7 @@ mod tests {
         actor.actor_state = AtomicI32::new(HewActorState::Runnable as i32);
         actor.id = GAP_ID.fetch_add(1, Ordering::Relaxed);
         let actor_ptr: *mut HewActor = Box::into_raw(Box::new(actor));
-        // SAFETY: freshly-boxed, fully-initialised actor.
+        // SAFETY: freshly-boxed, fully-initialized actor.
         assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // Freer thread: wait for the gap trap, then race `hew_actor_free` against
@@ -5875,9 +5824,8 @@ mod tests {
         });
 
         // Worker: the post-CAS hook traps + signals the freer, then this returns
-        // through the settle (reading the actor box) while the freer races. With
-        // the fix the freer is blocked on `dispatch_active` so these reads are
-        // safe; without it ASan/LSan reports the use-after-free here.
+        // through the settle (reading the actor box) while the freer races; the
+        // freer must be blocked on `dispatch_active`.
         activate_actor(actor_ptr);
 
         freer.join().expect("freer thread panicked");
@@ -5939,7 +5887,7 @@ mod tests {
     }
 
     /// A dispatch handler that returns a non-null `coro.begin`-shaped handle:
-    /// the D-A.2 suspend outcome. Allocates a scratch coroutine frame (leaked as
+    /// the suspend outcome. Allocates a scratch coroutine frame (leaked as
     /// a raw pointer — the executor's `destroy_parked` reclaims it) and hands its
     /// handle back, modelling a handler that suspended at a non-final
     /// `coro.suspend`. Completes on the 1st resume.
@@ -5954,7 +5902,7 @@ mod tests {
         crate::coro_exec::test_support::ScratchFrame::into_executor_owned_handle(1)
     }
 
-    /// PRODUCTION SUSPEND EDGE (D-A.2, commit 4): a handler that returns a
+    /// A handler that returns a
     /// non-null handle from the dispatch trampoline drives the dispatch loop to
     /// PARK the activation — CAS `Running → Suspended`, store the handle, break
     /// the message loop without re-enqueue (the worker is freed). This proves the
@@ -5999,7 +5947,7 @@ mod tests {
         );
 
         // Teardown: destroy the parked scratch frame exactly once (the abandoned
-        // path the C1 free wiring formalises in the next layer) + free mailbox.
+        // path the C1 free wiring formalizes in the next layer) + free mailbox.
         // SAFETY: the parked handle is live and not yet destroyed.
         assert!(unsafe { crate::coro_exec::destroy_parked(&actor) }.is_ok());
         // SAFETY: single-threaded test; mailbox unused afterwards.
@@ -6012,7 +5960,7 @@ mod tests {
         }
     }
 
-    /// PRODUCTION SUSPEND-EDGE LOCK RELEASE (R2 P0, NEW-3a): a handler that
+    /// A handler that
     /// suspends (returns a non-null handle) must leave the actor's per-actor
     /// state lock RELEASED while it is parked, so a sender / another message is
     /// never blocked by a suspended actor holding its lock. Drives the FULL
@@ -6059,8 +6007,6 @@ mod tests {
             HewActorState::Suspended as i32,
             "the suspending handler parks the activation"
         );
-        // The P0: the per-actor lock is RELEASED across the suspend edge — a
-        // suspended actor holds no lock against senders.
         assert_eq!(
             crate::actor::actor_state_lock_is_held_for_test(actor_ptr),
             Some(false),
@@ -6107,7 +6053,7 @@ mod tests {
         crate::coro_exec::test_support::ScratchFrame::into_executor_owned_handle(2)
     }
 
-    /// FULL PRODUCTION ROUND-TRIP (D-4 Pending-then-resume): a suspendable
+    /// Full production round trip (pending, then resume): a suspendable
     /// handler's trampoline-produced handle is parked, woken via the production
     /// wake edge (`enqueue_resume`), resumed to completion, and destroyed exactly
     /// once — driving `dispatch → park → enqueue_resume → resume(Pending) →
@@ -6181,11 +6127,8 @@ mod tests {
             actor.suspended_cont.load(Ordering::Acquire).is_null(),
             "FG4: the slot is nulled when the Ready continuation is destroyed"
         );
-        // P1-B: the completed continuation is destroyed exactly once (the slot
-        // is null above) and the tag is RE-ARMED `Destroyed -> Empty` on the
-        // quiescent edge, so this actor can park a NEW continuation on its next
-        // `await` rather than being stuck terminal (the one-shot leak this fix
-        // closes).
+        // The tag is re-armed `Destroyed -> Empty` so this actor can park a
+        // new continuation on its next `await`.
         assert_eq!(
             actor.cont_tag.load(Ordering::Acquire),
             crate::internal::types::ContTag::Empty as i32,
@@ -6196,13 +6139,11 @@ mod tests {
         unsafe { mailbox::hew_mailbox_free(mailbox) };
     }
 
-    /// P1-B multi-await at the SCHEDULER layer: one actor parks, is woken,
-    /// resumes to completion, is destroyed and RE-ARMED, then services a SECOND
-    /// message that ALSO suspends — parking a NEW continuation. Without the
-    /// quiescent re-arm the second dispatch's `begin_park` would refuse from the
-    /// terminal `Destroyed` tag, leaking the second handle and dropping the
-    /// activation (the fail-OPEN this fix closes). Both continuations are
-    /// destroyed exactly once; the actor ends armed (`Empty`) for a third await.
+    /// Multi-await at the scheduler layer: one actor parks, is woken, resumes
+    /// to completion and is re-armed, then services a second message that also
+    /// suspends. Without the quiescent re-arm the second `begin_park` would
+    /// refuse from the terminal `Destroyed` tag and leak the handle. Both
+    /// continuations are destroyed exactly once.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn p1b_multi_await_parks_and_completes_twice_on_one_actor() {
@@ -6345,12 +6286,10 @@ mod tests {
     /// `activate_actor` returns immediately after `resume_suspended_activation`
     /// when a live parked continuation is present, so the loop-top stop-latch
     /// check is on the fresh-dispatch path only — a resumed activation never
-    /// reaches it. Before this fix, a continuation that was `Running` when
-    /// `hew_actor_terminate` latched and then returned `Pending` was CAS'd back to
-    /// `Suspended` with `stop_requested` still set: if the awaited operation
-    /// never woke again the actor never reached `Stopped` and never ran its
-    /// terminate callback, and every later wake took the same
-    /// resume-before-loop path.
+    /// reaches it. A continuation that was `Running` when `hew_actor_terminate`
+    /// latched and then returned `Pending` must not go back to `Suspended` with
+    /// `stop_requested` still set, or the actor never reaches `Stopped` if the
+    /// awaited operation never wakes again.
     ///
     /// Bite-proof: without the resume-path latch consult the actor ends
     /// `Suspended` with a live parked frame and `terminated == 0`, so all three
@@ -6445,10 +6384,8 @@ mod tests {
     /// `suspended_reply_channel` — the resumed coroutine body, not the unwound
     /// trampoline frame, deposits the reply — so once an out-of-band stop
     /// destroys the continuation that slot holds the ONLY reference to the
-    /// asking thread's channel. Before this fix the stop path stored null over
-    /// it without publishing anything, so the asker blocked forever in
-    /// `hew_reply_wait` and the channel leaked. The stop path now mirrors the
-    /// crash path: publish the orphaned failure, release exactly once.
+    /// asking thread's channel. The stop path mirrors the crash path: publish
+    /// the orphaned failure, release exactly once.
     ///
     /// Bite-proof, both halves:
     /// - Drop the retire from `cancel_parked_activation_for_stop` and the
@@ -6579,8 +6516,7 @@ mod tests {
     /// stop path performs, and it carries the same debt: the suspend edge MOVED
     /// the asking thread's reply-sender reference into `suspended_reply_channel`,
     /// and destroying the continuation means nothing will ever deposit a reply
-    /// through it. Fixing the stop path alone left this one open -- a direct free
-    /// still hung the asker and leaked the channel.
+    /// through it.
     ///
     /// Bite-proof, both halves:
     /// - Drop the retire from `hew_actor_free_inner`'s destroy branch AND from
@@ -6628,7 +6564,7 @@ mod tests {
         // Owned by `hew_actor_free` below, not by a `TrackedTestActor` guard --
         // the guard would free the box a second time.
         let actor_ptr: *mut HewActor = Box::into_raw(Box::new(stub));
-        // SAFETY: `actor_ptr` is a freshly-boxed, fully-initialised actor.
+        // SAFETY: `actor_ptr` is a freshly-boxed, fully-initialized actor.
         assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // A REAL blocking ask from another thread, split at the public
@@ -6734,11 +6670,9 @@ mod tests {
         );
     }
 
-    /// D-4 Ready-immediately: a run-to-completion dispatch (the trampoline drove
+    /// Ready immediately: a run-to-completion dispatch (the trampoline drove
     /// the coroutine to Ready in one step, deposited the reply, and returned a
-    /// null handle) does NOT park — the activation settles normally. This is the
-    /// other half of the D-4 shape pair: a suspendable handler that reaches its
-    /// final suspend on the first poll completes this dispatch with no park.
+    /// null handle) does NOT park — the activation settles normally.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn ready_immediately_dispatch_does_not_park() {
@@ -6835,7 +6769,7 @@ mod tests {
     fn reactor_stops_during_runtime_cleanup() {
         use crate::timer_periodic::TICKER_TEST_MUTEX;
 
-        // Serialise against the actor/monitor/link test family (all of which hold
+        // Serialize against the actor/monitor/link test family (all of which hold
         // the shared scheduler-test lock via `runtime_test_guard`):
         // `hew_runtime_cleanup` → `cleanup_all_actors` frees EVERY registered
         // actor, so it must not run while a parallel test still has a live actor
@@ -6873,12 +6807,10 @@ mod tests {
         super::worker_less_scheduler()
     }
 
-    /// Drop-order / release-count oracle for the M1 de-globalization: the
-    /// default runtime is detached from its slot *before* it is freed, and it
-    /// is freed exactly once on cleanup. A leak detector running green is
-    /// non-evidence for this (thread-backed handle leaks are invisible to it);
-    /// the honest oracle is the exact per-instance drop probe below (bound via
-    /// [`runtime::install_drop_probe_for_test`]).
+    /// The default runtime is detached from its slot *before* it is freed, and
+    /// freed exactly once on cleanup. A leak detector cannot see thread-backed
+    /// handle leaks, so this uses an exact per-instance drop probe
+    /// ([`runtime::install_drop_probe_for_test`]).
     #[test]
     fn default_runtime_detaches_before_free_and_drops_exactly_once() {
         let _g = SCHED_TEST_MUTEX
@@ -7034,8 +6966,7 @@ mod tests {
     /// `hew_sched_shutdown` must skip joining the calling thread's own
     /// handle to avoid self-join deadlock.  We insert the spawned
     /// thread's `JoinHandle` into `worker_handles` and then call
-    /// `hew_sched_shutdown` from that same thread — without the fix
-    /// this would deadlock.
+    /// `hew_sched_shutdown` from that same thread.
     #[test]
     fn shutdown_skips_self_join() {
         let _g = SCHED_TEST_MUTEX
@@ -7136,7 +7067,7 @@ mod tests {
     fn runtime_cleanup_joins_workers_and_drops_scheduler() {
         use std::sync::Arc;
 
-        // Serialise against the actor/monitor/link test family (all of which hold
+        // Serialize against the actor/monitor/link test family (all of which hold
         // the shared scheduler-test lock via `runtime_test_guard`): this test runs
         // the process-global `hew_runtime_cleanup` → `cleanup_all_actors`, which
         // frees EVERY actor in the registry. Without serialization it tears down
@@ -7242,7 +7173,7 @@ mod tests {
         );
     }
 
-    /// Drop-order oracle for the supervisor-roots de-globalization: a registered
+    /// Drop-order oracle for supervisor roots: a registered
     /// top-level supervisor root lives in the runtime-owned `supervisor_roots`
     /// list, and `hew_runtime_cleanup` frees it via `free_registered_supervisors`
     /// **while the runtime is still installed** — before the runtime is detached
@@ -7989,8 +7920,6 @@ mod tests {
         crate::activation::ACTIVE_ACTIVATIONS.store(0, Ordering::Release);
     }
 
-    /// Full production crash witness for #2831.
-    ///
     /// Two retained ask nodes enter the real mailbox. `activate_actor` dequeues
     /// the first (making it the frame-owned in-flight ask), then deterministic
     /// crash injection drives the production trap publisher while the second
@@ -8162,7 +8091,7 @@ mod tests {
         panic!("suspending-closure child Rust-unwound with the reply-channel swap open");
     }
 
-    /// SEC-2 SIBLING EDGE regression: a Rust unwind caught by the dispatcher's
+    /// A Rust unwind caught by the dispatcher's
     /// `catch_unwind` (`dispatch_result == Err`) that crossed a child
     /// suspending-closure ramp while the scoped reply-channel swap was still
     /// OPEN must be cleaned up on the `Err` teardown edge. Drives the FULL
@@ -8175,15 +8104,11 @@ mod tests {
     ///     ask still routes to its own channel (not the driver channel), and
     ///   * with no double-free: the outer channel is still a live, free-once
     ///     channel and the swap stack is fully drained.
-    ///
-    /// Pre-fix the `Err` edge skipped `reply_channel_swap_unwind`, so the driver
-    /// channel leaked and the teardown read/cleared the wrong (driver) channel
-    /// and nulled the real outer message reply.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn catch_unwind_err_edge_unwinds_open_swap_and_frees_driver_channel() {
         // This test measures `active_channel_count()` deltas, so it must hold
-        // the crate-wide serialisation guard for its entire body (the
+        // the crate-wide serialization guard for its entire body (the
         // documented convention in `reply_channel::tests`) — a concurrent
         // test allocating or freeing a reply channel corrupts the deltas.
         // Acquired outermost, before the scheduler install, matching the

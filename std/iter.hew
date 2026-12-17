@@ -146,9 +146,9 @@ impl<I, A> DoubleEndedIterator for Rev<I, A> where I: DoubleEndedIterator<Item =
 /// `A` is the inner `Item` type. It is carried as a direct type parameter
 /// (rather than left projection-only in the impl bound) so a concrete site
 /// — `Take<Countdown, i64>` — pins the item type in the record arguments, which
-/// is what the cross-module monomorphisation collector keys on. Map/Filter
+/// is what the cross-module monomorphization collector keys on. Map/Filter
 /// carry their item type the same way; without it a projection-only `A`
-/// stays free and terminals (`count`/`collect`/`fold`) fail to monomorphise
+/// stays free and terminals (`count`/`collect`/`fold`) fail to monomorphize
 /// (mir-gap-where-clause-proj-monomorph).
 pub type Take<I, A> {
     iter: I;
@@ -173,9 +173,9 @@ impl<I, A> Iterator for Take<I, A> where I: Iterator<Item = A> {
 /// the rest of the inner iterator unchanged.
 ///
 /// `A` is the inner `Item` type, carried as a direct type parameter for
-/// the same monomorphisation reason as `Take` (see above): a projection-
+/// the same monomorphization reason as `Take` (see above): a projection-
 /// only item param cannot be pinned by the collector, so terminals over
-/// `Skip` fail to monomorphise.
+/// `Skip` fail to monomorphize.
 pub type Skip<I, A> {
     iter: I;
     remaining: i64;

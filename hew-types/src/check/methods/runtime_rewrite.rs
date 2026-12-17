@@ -60,12 +60,10 @@ impl Checker {
             // Ask-shaped: the reply value crosses the actor boundary back to the
             // caller, so `R` must be `Send` — the same obligation the lambda
             // actor reply gate enforces (`E_DUPLEX_NON_SEND`, see
-            // `check_lambda_actor` in expressions.rs). Declared-actor asks
-            // previously gated only the message arguments
-            // (`enforce_actor_method_send_args`), so a non-Send reply type slipped
-            // past the checker and surfaced only later at codegen, where the
-            // #1739 reply-drop classifier fails closed on it with a far less
-            // actionable diagnostic. Gating it here — at the single
+            // `check_lambda_actor` in expressions.rs). Otherwise a non-Send
+            // reply type surfaces only at codegen, where the reply-drop
+            // classifier fails closed with a far less actionable diagnostic.
+            // Gating it here — at the single
             // dispatch-recording chokepoint shared by every declared-actor ask
             // site — turns it into a clean type error at the call.
             //
@@ -276,7 +274,7 @@ impl Checker {
             return false;
         };
         let owner_module = self.defs.module_path(module);
-        // rc1-F1 stage B: resolve through the extern table's declaration
+        // Resolve through the extern table's declaration
         // index — the receiver's canonical owner must ITSELF declare the
         // symbol, and the published identity is THAT declaration (its own
         // key, its own provenance), never whichever declaration happened to
@@ -858,8 +856,7 @@ impl Checker {
     ///
     /// Mirrors `record_module_qualified_stdlib_call_rewrite_if_any` but for
     /// user modules: the qualified `module.fn` key is the rewrite target, no
-    /// receiver is injected (per LESSONS `module-qualified-rewrite-authority`
-    /// — argument list preserved). HIR's `RewriteModuleQualifiedToFunction`
+    /// receiver is injected and the argument list is preserved. HIR's `RewriteModuleQualifiedToFunction`
     /// arm consumes the rewrite to emit a direct function call against the
     /// qualified symbol.
     pub(in crate::check) fn record_module_qualified_user_call_rewrite_if_any(

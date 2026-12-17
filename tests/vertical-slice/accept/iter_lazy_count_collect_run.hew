@@ -1,12 +1,12 @@
 //! Runnable end-to-end check for the terminal `count` and `collect` adapters
 //! driven over a lazy `Map` chain. Unlike `iter_lazy_wrappers.hew` (a
 //! type-check-only surface smoke), this fixture is *compiled and executed* —
-//! it asserts the runtime item count and the materialised `Vec` contents.
+//! it asserts the runtime item count and the materialized `Vec` contents.
 //!
 //! `count`/`collect` here carry a *fixed* `Item = i64` bound rather than the
 //! generic `where I: Iterator<Item = A>` of `std::iter`. The generic signature
 //! type-checks, but a type parameter that appears ONLY inside a where-clause
-//! projection cannot be pinned by the monomorphisation collector, so the
+//! projection cannot be pinned by the monomorphization collector, so the
 //! generic `std::iter::count`/`collect` do not yet lower through MIR (a
 //! separate backend lane). Fixing `Item` to `i64` pins every parameter at the
 //! call site and exercises the identical pump-loop body the generic helper
@@ -102,7 +102,7 @@ fn main() -> i64 {
     if c != 3 {
         return 101;
     }
-    // Same chain, materialised → [6, 4, 2].
+    // Same chain, materialized → [6, 4, 2].
     let v = collect_i64(mk_map(Countdown { n: 3 }, |x: i64| x * 2));
     if v.len() != 3 {
         return 102;

@@ -18,7 +18,7 @@
 // `hew_hashset_free_layout` / `hew_hashset_clone_layout` appear).
 //
 // The sets are built and populated in `main` and moved into the actor's
-// initial state, so the only context that touches them is the synthesised
+// initial state, so the only context that touches them is the synthesized
 // `state_drop_fn` on actor teardown — the corrected layout free path. (We
 // deliberately do not insert from inside a `receive`: in-receive collection
 // field access is a separate, pre-existing gap that faults for both HashMap

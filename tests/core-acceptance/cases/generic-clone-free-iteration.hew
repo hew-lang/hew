@@ -1,6 +1,6 @@
 // A generic template picks its element mode from the bound, not from an
 // instantiation it cannot see: an unbounded `T` is a resource at some
-// monomorphisation, so `for value in values` binds each element by borrow at
+// monomorphization, so `for value in values` binds each element by borrow at
 // every one. The same template runs over a clone-free `#[resource]` element
 // and over `i64`, and both vectors are whole afterwards.
 #[resource]

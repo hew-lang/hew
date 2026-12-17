@@ -127,7 +127,7 @@ fn graceful_stop_reaches_peer_as_left_using(
 /// load-immune — wall time is irrelevant.
 ///
 /// The detector is driven through its two transitions in order — SUSPECT
-/// first (synchronised on, not raced), then SUSPECT→DEAD — because a single
+/// first (synchronized on, not raced), then SUSPECT→DEAD — because a single
 /// sim-time advance only fires one tick and each tick applies at most one
 /// transition.  See the inline notes at the advance points.
 #[test]

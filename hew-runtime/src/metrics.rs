@@ -19,7 +19,7 @@
 //!   handle stable across registration, so a future revision can resolve a slot
 //!   under a short read lock (or a lock-free index→pointer map) and mutate the
 //!   atomic without holding the registration lock; that lock-free hot path is a
-//!   Phase B optimisation, not the current behaviour.
+//!   Phase B optimization, not the current behaviour.
 //! - **Atomic cap checks.** Structural changes happen under the same lock so the
 //!   caps are checked-and-committed atomically; two threads cannot both pass a
 //!   `len < CAP` check and overflow.
@@ -104,7 +104,7 @@ struct MetricEntry {
 
 /// The registry's locked interior: the name directory plus the boxed atomic
 /// slot arena. Held behind a single [`PoisonSafe`] so registration is
-/// serialised and cap checks are atomic.
+/// serialized and cap checks are atomic.
 #[derive(Debug, Default)]
 struct RegistryInner {
     /// Metric name → directory entry.
@@ -142,7 +142,7 @@ impl RegistryInner {
 ///
 /// The registry interior is stored as `Option<RegistryInner>` so the
 /// constructor stays `const` (a `HashMap::new()` is not const for the default
-/// hasher); the interior is materialised on first access. The self-metrics stay
+/// hasher); the interior is materialized on first access. The self-metrics stay
 /// lock-free `AtomicI64`s beside the registry lock so a rejection on an
 /// early-return validation path counts without taking the registry mutex.
 #[derive(Debug)]
@@ -163,7 +163,7 @@ pub(crate) struct MetricsState {
 
 impl MetricsState {
     /// The empty metric state for a fresh runtime. `const` so the WASM module
-    /// global and the `RuntimeInner` field initialiser share one constructor.
+    /// global and the `RuntimeInner` field initializer share one constructor.
     pub(crate) const fn new() -> Self {
         Self {
             registry: PoisonSafe::new(None),
@@ -192,7 +192,7 @@ fn metrics_state_opt() -> Option<crate::platform::executor::RuntimeSubRef<Metric
     crate::platform::executor::current_metrics_opt()
 }
 
-/// Run `f` with exclusive access to the (lazily-initialised) registry interior.
+/// Run `f` with exclusive access to the (lazily-initialized) registry interior.
 fn with_registry<R>(f: impl FnOnce(&mut RegistryInner) -> R) -> R {
     metrics_state()
         .registry
@@ -205,7 +205,7 @@ fn with_registry<R>(f: impl FnOnce(&mut RegistryInner) -> R) -> R {
 /// registry interior is still unmaterialised), in both of which cases there is
 /// nothing to read. Mirrors the no-runtime tolerance the old process-global
 /// registry had for `read_u64`: a read before any registration simply found no
-/// such name. Unlike [`with_registry`] this never materialises the registry, so
+/// such name. Unlike [`with_registry`] this never materializes the registry, so
 /// a bare read does not allocate one on a host scrape outside the runtime
 /// lifecycle.
 fn with_registry_opt<R>(f: impl FnOnce(&RegistryInner) -> R) -> Option<R> {
@@ -374,7 +374,7 @@ fn register_named(name: &str, kind: MetricKind, buckets: &[i64]) -> i64 {
 }
 
 /// Register a labelled metric and reserve its label keys. Returns the metric's
-/// base handle; concrete series are materialised lazily by [`series_slot`].
+/// base handle; concrete series are materialized lazily by [`series_slot`].
 fn register_vec(name: &str, kind: MetricKind, label_keys: &[String]) -> i64 {
     if !name_is_valid(name) {
         metrics_state()
@@ -382,8 +382,7 @@ fn register_vec(name: &str, kind: MetricKind, label_keys: &[String]) -> i64 {
             .fetch_add(1, Ordering::Relaxed);
         return REGISTER_INVALID_NAME;
     }
-    // Labelled histograms are deferred (the bucketed/labelled surface arrives in
-    // v0.5.3). `register_vec` reserves only the base slot, but a histogram needs
+    // Labelled histograms are not supported. `register_vec` reserves only the base slot, but a histogram needs
     // the `base_slot + 1` sum slot that `histogram_record` and the scrape render
     // assume; accepting one here would alias the sum into the next registered
     // metric's slot. Reject it until the labelled surface reserves the slots.
@@ -456,7 +455,7 @@ fn register_vec(name: &str, kind: MetricKind, label_keys: &[String]) -> i64 {
     })
 }
 
-/// Resolve (or materialise) the slot for one label-value series of a labelled
+/// Resolve (or materialize) the slot for one label-value series of a labelled
 /// metric identified by its base handle. Returns [`REGISTER_FAILED`] on a bad
 /// handle, label-arity mismatch, over-long label value, or series-cap breach.
 fn series_slot(base_handle: i64, label_values: &[String]) -> i64 {
@@ -565,7 +564,7 @@ fn with_slot<R>(handle: i64, f: impl FnOnce(&AtomicI64) -> R) -> Option<R> {
     })
 }
 
-// --- Public register-or-get entry points (called by the FFI ABI in slice 2). -
+// --- Public register-or-get entry points ----------------------------------
 
 /// Register (or get) an unlabelled counter. Idempotent on name+kind.
 #[must_use]
@@ -721,7 +720,7 @@ fn atomic_f64_load(slot: &AtomicI64) -> f64 {
     f64::from_bits(slot.load(Ordering::Relaxed).cast_unsigned())
 }
 
-// --- Scrape rendering (consumed by observe.rs in slice 4). ------------------
+// --- Scrape rendering (consumed by observe.rs). -----------------------------
 
 /// A rendered line: one metric series in Prometheus text form.
 #[derive(Debug, Clone, PartialEq)]
@@ -1122,7 +1121,7 @@ pub unsafe extern "C" fn hew_metric_vec_register(
     register_labelled(name, kind, &label_keys)
 }
 
-/// Resolve (or materialise) the per-series handle for a labelled metric. The
+/// Resolve (or materialize) the per-series handle for a labelled metric. The
 /// `vals` array must carry exactly the metric's declared label arity. Returns
 /// the series handle, or -1.
 ///
@@ -1153,8 +1152,8 @@ mod tests {
     // a *private* runtime and `enter`s it on its own thread; `rt_current()`
     // resolves that runtime through thread-local state. Two metrics tests on two
     // threads therefore touch independent registries — there is no
-    // process-global registry left to serialise, so the dedicated `TEST_LOCK`
-    // this commit deletes is gone. The observe scrape tests keep using
+    // process-global registry left to serialize, so they need no dedicated
+    // lock. The observe scrape tests keep using
     // `runtime_test_guard()` (the default slot under `SchedTestLock`); a
     // private-runtime metrics test cannot alias their registry, so the two
     // families no longer need a shared mutual-exclusion point over one global.
@@ -1194,7 +1193,7 @@ mod tests {
     struct SharedRuntime(*const crate::runtime::RuntimeInner);
     // SAFETY: deref is bounded by the owning guard's lifetime (workers are
     // joined before the guard drops), and `RuntimeInner`'s metric state is
-    // internally synchronised (a `PoisonSafe` lock plus atomics).
+    // internally synchronized (a `PoisonSafe` lock plus atomics).
     unsafe impl Send for SharedRuntime {}
 
     #[test]
@@ -1805,8 +1804,7 @@ mod tests {
     /// `read_u64` is a pure read and must tolerate a missing runtime, returning
     /// `None` rather than aborting "no runtime installed". `observe::read_u64`
     /// reaches it for any unknown name with no runtime guard installed (the
-    /// observe read tests), which is the path that aborted before the fix. With
-    /// no runtime there is no registry, so any name reads as absent.
+    /// observe read tests). With no runtime, any name reads as absent.
     #[test]
     fn read_u64_tolerates_no_runtime() {
         // Exclude every test that installs a runtime, and install none.

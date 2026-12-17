@@ -1,4 +1,4 @@
-//! `let-else` parsing (v0.6 error-prop ergonomics).
+//! `let-else` parsing.
 //!
 //! `let Pat = expr else { <diverging block> };` carries the else block
 //! structurally on `Stmt::Let { else_block }` so the type checker can enforce

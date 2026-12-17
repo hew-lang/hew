@@ -527,7 +527,7 @@ impl Checker {
             // param `I` is concrete here, so the projection `I::Item` is known;
             // unifying it into the still-unbound binding target resolves `A` so
             // the call's resolved type args become fully concrete and the
-            // monomorphisation registry can mint a key for it.
+            // monomorphization registry can mint a key for it.
             self.pin_projection_only_assoc_bindings(&param_bounds, &resolved_arg);
             // A literal's type can still settle on a narrower width, so its
             // bounds are decided with it.
@@ -790,7 +790,7 @@ impl Checker {
     /// and unify it into the target. This pins the otherwise free param in
     /// the substitution so the call's resolved type args are fully concrete at
     /// `record_concrete_call_type_args`, which is what lets the
-    /// monomorphisation registry observe the instantiation.
+    /// monomorphization registry observe the instantiation.
     ///
     /// Only the unbound case unifies; a binding with a concrete target is left
     /// to `report_unsatisfied_assoc_type_bindings` to validate. The unify is
@@ -870,7 +870,7 @@ impl Checker {
     /// types, trait-objects, or unknown traits).  Returns a single-element vec with
     /// an actionable hint when the failure mode can be identified:
     ///
-    /// * **E1 guard** — trait has associated types or generic methods; explicit impl needed.
+    /// * **Unsupported shape** — trait has associated types or generic methods; explicit impl needed.
     /// * **Missing methods** — type exists but is missing required trait methods.
     /// * **Arity mismatch** — method exists with the wrong number of parameters.
     /// * **Signature mismatch** — method exists with wrong return type or parameter types.
@@ -893,14 +893,14 @@ impl Checker {
         };
         let trait_display = self.defs.display(trait_id).to_string();
 
-        // E1 guard: associated types require an explicit impl alias scope.
+        // Associated types require an explicit impl alias scope.
         if !trait_info.associated_types.is_empty() {
             return vec![format!(
                 "trait `{trait_display}` requires an explicit `impl` declaration \
                  (it declares associated types)"
             )];
         }
-        // E1 guard: generic methods require per-call substitution (later slice).
+        // Generic methods would need per-call substitution.
         if trait_info
             .methods
             .iter()
@@ -912,7 +912,7 @@ impl Checker {
             )];
         }
 
-        // Collect required methods; also catches E1 guards deep in the super-trait chain.
+        // Collect required methods; also catches unsupported shapes deep in the super-trait chain.
         let Some(required) = self.collect_structural_required_methods(trait_id, &mut Vec::new())
         else {
             return vec![format!(
@@ -1001,7 +1001,7 @@ impl Checker {
     /// `trait_id` and its effective super-trait surface.
     ///
     /// Returns `None` if any trait in the chain has associated types or generic
-    /// methods (the E1 guards), which disqualifies the whole structural check.
+    /// methods, which disqualifies the whole structural check.
     ///
     /// A child trait declaration shadows inherited methods of the same name,
     /// including when the child provides a default implementation. In that case
@@ -1037,11 +1037,11 @@ impl Checker {
 
         let trait_info = self.trait_info(trait_id)?.clone();
 
-        // E1 guard: associated types require an explicit impl alias scope.
+        // Associated types require an explicit impl alias scope.
         if !trait_info.associated_types.is_empty() {
             return None;
         }
-        // E1 guard: generic methods require per-call substitution (later slice).
+        // Generic methods would need per-call substitution.
         if trait_info
             .methods
             .iter()
@@ -1092,20 +1092,20 @@ impl Checker {
         Some(surface)
     }
 
-    /// Structural-bounds check for compositional interfaces (Stage 1 / E2 + hardening).
+    /// Structural-bounds check for compositional interfaces.
     ///
     /// Returns `true` when **all** required (non-default) methods of the trait **and
     /// its super-trait chain** are present on the concrete type with compatible
-    /// signatures.  The following guards from E1 are preserved across the whole chain:
+    /// signatures. Across the whole chain:
     ///
     /// * **Associated-type guard** — traits that declare associated types (anywhere in
     ///   the super-trait chain) are not handled structurally; an explicit `impl` alias
     ///   scope is required.
     /// * **Generic-method guard** — traits with per-method type parameters (anywhere in
-    ///   the chain) are not handled structurally; per-call substitution belongs in a
-    ///   later slice.
+    ///   the chain) are not handled structurally; that would need per-call
+    ///   substitution.
     ///
-    /// Signature compatibility (E2 definition):
+    /// Signature compatibility:
     /// * Same number of non-receiver parameters.
     /// * Each non-receiver parameter type matches after substituting `Self` → concrete type.
     /// * Return type matches after the same substitution.
@@ -1138,7 +1138,7 @@ impl Checker {
         }
 
         // Collect required methods across the full super-trait chain.
-        // Returns None if any E1 guard triggers anywhere in the chain.
+        // Returns None if any unsupported shape appears anywhere in the chain.
         let Some(required) = self.collect_structural_required_methods(trait_id, &mut Vec::new())
         else {
             return false;
@@ -1548,7 +1548,7 @@ impl Checker {
     /// This is the supertrait-aware companion to
     /// `lookup_trait_method_with_origin`, which returns only the first
     /// declaring trait it encounters. Used by the static-dispatch path to
-    /// detect supertrait-redeclaration ambiguity (plan §4 V14): if the same
+    /// detect supertrait-redeclaration ambiguity: if the same
     /// method name is directly declared by both a trait and one of its
     /// supertraits, a bound `T: SubTrait` reaches the method via two
     /// distinct declaring traits and the call site is ambiguous.
@@ -1605,7 +1605,7 @@ impl Checker {
             } else {
                 0
             };
-            // Activate `Self::Bar` projection so the resolver materialises
+            // Activate `Self::Bar` projection so the resolver materializes
             // a `Ty::AssocType` carrier for the trait method's signature.
             let prev_trait_self = self.current_trait_for_self_projection.replace(trait_id);
             // The declaration's types and bounds name what its own module sees.
@@ -1639,7 +1639,7 @@ impl Checker {
                 .skip(skip)
                 .map(|p| p.name.to_string())
                 .collect();
-            // W3.042 S2-S4: propagate `requires_mutable_receiver` from the
+            // Propagate `requires_mutable_receiver` from the
             // trait declaration's receiver parameter so the dyn-trait and
             // static-dispatch gates, and any other consumer that reads the
             // substituted `FnSig`, see the flag.
@@ -1726,28 +1726,26 @@ fn substitute_trait_object_assoc_bindings(
     }
 }
 
-// ── W3.039 Stage 2/2.5: machine const-generic arg validation ────────────
+// ── machine const-generic arg validation ────────────────────────────────
 
 impl Checker {
     /// Validate a single const-generic argument at a machine
     /// instantiation site.
     ///
     /// Routes the argument expression through the constexpr sub-engine
-    /// (`super::const_eval::eval_const_expr`, R268=B). On success
+    /// (`super::const_eval::eval_const_expr`). On success
     /// returns `Some(MachineConstArgValue::Usize(n))`; on failure emits
     /// a typed diagnostic against `self.errors` and returns `None`.
     ///
     /// The `decl_param` argument carries the declaration-side parameter
-    /// shape so the function can reject width mismatches (R269=A: only
-    /// `usize` is supported in Phase 0; the parameter is retained so
-    /// widening can extend without re-threading callers).
+    /// shape so the function can reject width mismatches (only `usize` is
+    /// supported; the parameter lets widening extend without re-threading
+    /// callers).
     ///
-    /// Stage 3 (W3.039) wires this into the machine instantiation
-    /// resolution path; until then the function is callable from tests
-    /// and from any future call site without further plumbing.
+    /// Not yet wired into machine instantiation resolution; tests call it.
     #[allow(
         dead_code,
-        reason = "wired by Stage 3 of W3.039; exposed now so the sub-engine surface and side-table contract are testable"
+        reason = "not yet wired into machine instantiation; exercised by tests"
     )]
     pub(super) fn validate_const_param_arg(
         &mut self,

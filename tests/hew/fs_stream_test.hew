@@ -254,9 +254,6 @@ fn test_try_write_and_try_read_bytes_binary_roundtrip() {
     let file_path = "tests/hew/_fs_stream_binary_bytes.bin";
     cleanup_file(file_path);
 
-    // NOTE: bytes [0x00, ...] literal syntax is not yet supported; use a
-    // string-derived bytes value for the round-trip assertion instead.
-    // WHEN: bytes literal syntax lands, replace with bytes [0x00, 0x7f, ...].
     // try_write_bytes consumes its argument; store known byte values up front
     // so round-trip assertions don't need the original `expected` after the write.
     // "hello" encodes as ASCII: h=104, e=101, l=108, l=108, o=111.

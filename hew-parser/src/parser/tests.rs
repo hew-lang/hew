@@ -923,7 +923,7 @@ fn toplevel_fn_can_use_record_as_an_identifier() {
 /// A reserved word in a BINDING position must be named as reserved. The
 /// generic invalid-pattern message only echoes the raw token, which leaves a
 /// reserved word indistinguishable from a typo — the reader cannot tell "this
-/// word is off-limits" from "the parser did not recognise this token".
+/// word is off-limits" from "the parser did not recognize this token".
 #[test]
 fn let_binding_reserved_keyword_names_it_as_reserved() {
     let source = "fn f() { let match = 1 }";
@@ -1109,7 +1109,7 @@ fn parse_where_clause_trailing_commas() {
 /// with no semicolon) must become the function's `trailing_expr`, not a
 /// discarded `Stmt::If`.  The downstream HIR/MIR pipeline reads
 /// `trailing_expr` as the return value; a `Stmt::If` leaves the return
-/// slot uninitialised.
+/// slot uninitialized.
 #[test]
 fn if_in_tail_position_is_trailing_expr() {
     let source = "fn f(n: i64) -> i64 { if n <= 1 { n } else { n + 1 } }";
@@ -4271,7 +4271,7 @@ fn parses_parameterized_type_alias() {
     );
 }
 
-// ── ParseDiagnosticKind serialisation ──────────────────────────────────
+// ── ParseDiagnosticKind serialization ──────────────────────────────────
 
 #[test]
 fn parse_diagnostic_kind_serialises() {
@@ -5625,7 +5625,7 @@ fn attribute_placement_and_test_trio_rules() {
         assert!(
             result.errors.iter().any(|e| {
                 e.message
-                    .contains(&format!("unrecognised attribute `#[{attr}]`"))
+                    .contains(&format!("unrecognized attribute `#[{attr}]`"))
                     && e.message.contains("E_UNKNOWN_ATTRIBUTE")
             }),
             "{source}: {:?}",
@@ -5640,7 +5640,7 @@ fn attribute_placement_and_test_trio_rules() {
         assert!(
             without.errors.iter().any(|e| {
                 e.message
-                    .contains(&format!("unrecognised attribute `#[{attr}]`"))
+                    .contains(&format!("unrecognized attribute `#[{attr}]`"))
                     && e.message.contains("E_UNKNOWN_ATTRIBUTE")
             }),
             "without #[test] for #[{attr}]: {:?}",

@@ -114,7 +114,7 @@ impl DispatchTable {
             .find_map(|(owner, method)| (*owner == MethodOwner::Inherent).then_some(*method))
     }
 
-    /// Every method filed for any instance of `head`, specialisations
+    /// Every method filed for any instance of `head`, specializations
     /// included.
     pub fn methods_of(
         &self,
@@ -141,7 +141,7 @@ impl DispatchTable {
         generic.chain(specialized)
     }
 
-    /// Every filed method across all receiver heads, specialisations included.
+    /// Every filed method across all receiver heads, specializations included.
     pub fn all_methods(&self) -> impl Iterator<Item = (Symbol, MethodOwner, DefId)> + '_ {
         let generic = self.by_head.iter().flat_map(|((_, name), entries)| {
             entries

@@ -1,5 +1,5 @@
-//! Tests for FC-P1-B call-shape gates (HIR pre-pass for
-//! `CallableUnsupportedInMir` and `IndirectCallUnsupported`).
+//! Tests for the HIR call-shape gates (`CallableUnsupportedInMir` and
+//! `IndirectCallUnsupported`).
 //!
 //! Positive coverage: real source programs that exercise the dispatch
 //! shapes the gate must NOT reject — direct module-fn calls, stdlib runtime
@@ -9,14 +9,8 @@
 //!
 //! Negative coverage: synthetic `HirItem::Function` fixtures fed directly
 //! into `run_call_shape_gates_for_test`, the test-only hook on `hew-hir`'s
-//! gate dispatcher. The current v0.5 surface syntax cannot easily produce a
-//! `BindingRef { Item(_) }` to a name absent from the callable set — every
-//! `Item`-resolved callee is a registered source function or a catalogue row,
-//! the same sources the gate consults — so
-//! exercising the gate predicate from surface source would require waiting
-//! for a producer-bridge regression. The synthetic path keeps the fail-closed
-//! contract tested today and gives MIR-bridge regressions a deterministic
-//! failure site at HIR.
+//! gate dispatcher: source cannot produce an `Item` callee outside the
+//! callable set, since the gate consults the same registries.
 
 use hew_hir::{
     lower_program_host_target, run_call_shape_gates_for_test, HirBinding, HirBlock,
@@ -286,7 +280,7 @@ fn synth_fn_with_tail(name: &str, item_id: u32, tail: HirExpr) -> HirItem {
 fn item_callee_not_in_callable_set_emits_callable_unsupported_in_mir() {
     // Synthetic call to `phantom_callee` resolved as `Item(ItemId(42))` —
     // no `HirItem::Function` named `phantom_callee` exists in the module,
-    // no stdlib catalog entry by that name, no extern fn, no monomorphisation.
+    // no stdlib catalog entry by that name, no extern fn, no monomorphization.
     // The gate must surface `CallableUnsupportedInMir`.
     let main = synth_fn_with_tail("main", 0, synth_call_with_item_callee("phantom_callee", 42));
     let items = vec![main];

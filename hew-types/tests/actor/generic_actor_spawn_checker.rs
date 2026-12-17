@@ -8,9 +8,8 @@ use hew_types::Ty;
 // ── checker_generic_actor_spawn_substitutes_type_args ────────────────────────
 
 /// Spawning a generic actor with explicit type args produces a handle whose
-/// own `Named.args` vector carries the resolved type argument (D489: an actor
-/// is the type of its handle, so the actor's identity and type args ride the
-/// handle's `Named` carrier directly).
+/// own `Named.args` vector carries the resolved type argument: an actor is
+/// the type of its handle.
 #[test]
 fn checker_generic_actor_spawn_substitutes_type_args() {
     let source = r"
@@ -261,8 +260,7 @@ fn main() {
 
 /// `spawn Box<i64> { value: 5 }` must check the `value` constructor arg against
 /// the SUBSTITUTED field type (`i64`), not the unsubstituted declared generic
-/// `T`.  Regression for #2447: `check_spawn_constructor_args` compared the arg
-/// against the raw declared `T`, yielding a spurious
+/// `T`; comparing against the raw `T` gives a spurious
 ///   "type mismatch: expected `T`, found `i64`".
 #[test]
 fn checker_spawn_substitutes_type_args_into_generic_field_arg() {
@@ -285,7 +283,7 @@ fn main() {
 
 // ── checker_spawn_generic_field_arg_type_mismatch_still_reported ─────────────
 
-/// The #2447 substitution must not mask a genuine mismatch: `spawn Box<i64> {
+/// The substitution must not mask a genuine mismatch: `spawn Box<i64> {
 /// value: "x"}` supplies a `string` where the instantiated field type is
 /// `i64`, so a type-mismatch error must still fire (against the substituted
 /// `i64`, not the generic `T`).

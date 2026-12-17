@@ -1,4 +1,4 @@
-//! Compiler-recognised "lang item" registry.
+//! Compiler-recognized "lang item" registry.
 //!
 //! Trait declarations and trait methods can carry a `#[lang_item("key")]`
 //! attribute that names them for compiler-special handling. This registry
@@ -27,7 +27,7 @@ use crate::DefId;
 
 use strum::{EnumIter, IntoEnumIterator};
 
-/// Closed compiler-recognised lang-item key vocabulary.
+/// Closed compiler-recognized lang-item key vocabulary.
 ///
 /// The stdlib may move these attributes between declarations, but adding a new
 /// semantic hook requires a compiler change so misspelled keys fail closed.

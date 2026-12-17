@@ -1,10 +1,8 @@
 // native-only: reader thread model requires OS threads; not available on WASM
 //! Per-connection transport actors for the Hew runtime.
 //!
-//! Replaces the global-mutex-protected connection array in [`crate::node`]
-//! with individual actors per connection. Each connection actor owns a
-//! transport connection handle and runs a dedicated reader thread for
-//! inbound messages.
+//! Each connection actor owns a transport connection handle and runs a
+//! dedicated reader thread for inbound messages.
 //!
 //! # Architecture
 //!
@@ -94,7 +92,7 @@ pub const CONN_STATE_CONNECTING: i32 = 0;
 /// Connection is active and ready for I/O.
 pub const CONN_STATE_ACTIVE: i32 = 1;
 /// Connection is draining (no new sends, waiting for in-flight messages).
-/// Currently recognised by the state machine but not automatically entered
+/// Currently recognized by the state machine but not automatically entered
 /// during shutdown — callers must set this state explicitly.
 pub const CONN_STATE_DRAINING: i32 = 2;
 /// Connection is closed.
@@ -242,7 +240,7 @@ struct ConnectionActor {
     peer_session_incarnation: u32,
     /// Remote capability bitfield from handshake.
     peer_feature_flags: u32,
-    /// The authenticated credential this connection presented (issue #2652).
+    /// The authenticated credential this connection presented.
     /// `Some` once admission binds it to the claimed `NodeId`; `None` before
     /// then. Used as part of the exact-owner key
     /// `(credential, conn_id, publication_token)` for claim publish/retire.
@@ -259,7 +257,7 @@ struct ConnectionActor {
     /// Signal to stop the reader thread.
     reader_stop: Arc<AtomicI32>,
     /// The same-credential `Published` claim this admission superseded at
-    /// reserve time (issue #2652, D3), if any. Stashed here (in addition to
+    /// reserve time, if any. Stashed here (in addition to
     /// the admission thread's local copy) so `hew_connmgr_remove` can restore
     /// it when it aborts a still-`Reserved` reservation — the
     /// remove-before-publication path, where `publish_connection_established`
@@ -365,7 +363,7 @@ pub struct HewConnMgr {
     local_identity: Option<NodeId>,
     /// Durable local session incarnation advertised by the signed handshake.
     local_session_incarnation: Option<u32>,
-    /// Live `NodeId` claim table (issue #2652, D3). The single serializing guard
+    /// Live `NodeId` claim table. The single serializing guard
     /// for the reserve → publish → retire window: exactly one connection may own
     /// a `NodeId`'s route + cluster token at a time. The condvar coordinates the
     /// reserve/publish handoff so a concurrent admission for the same `NodeId`

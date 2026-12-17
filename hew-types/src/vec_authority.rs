@@ -1,23 +1,19 @@
-//! Authoritative `Vec<T>` method and runtime-symbol resolution.
+//! `Vec<T>` method surface and element classification.
 //!
-//! The method surface and symbol templates come from the real
-//! `impl<T> Vec<T>` declaration in `std/builtins.hew`. This module adds the
-//! compiler-owned element ABI classification and applies the ownership/layout
-//! rules needed to choose one concrete runtime export. Both the checker and MIR
-//! call [`resolve_runtime_symbol`]; neither keeps a parallel method/symbol table.
+//! The method surface comes from the real `impl<T> Vec<T>` declaration in
+//! `std/builtins.hew`. This module adds the compiler-owned element ABI
+//! classification shared by the checker and MIR monomorphization, and decides
+//! which elements `Vec.clone` can copy.
 
-use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use hew_parser::ast::{Item, TypeExpr};
 
 use crate::check::dispatch::{RuntimeAbi, VecMethod};
-use crate::extern_symbol::{ExternSymbolTemplate, TemplateSegment};
+use crate::extern_symbol::ExternSymbolTemplate;
 use crate::ty::Ty;
 
 const BUILTINS_HEW_SOURCE: &str = include_str!("../../std/builtins.hew");
-const RUNTIME_SYMBOL_CATALOG: &str =
-    include_str!("../../scripts/runtime-export-classification.toml");
 
 /// The runtime ABI class of one `Vec<T>` element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -34,26 +30,6 @@ pub enum VecElementToken {
     Str,
     Ptr,
     Layout,
-}
-
-impl VecElementToken {
-    #[must_use]
-    pub const fn canonical_token(self) -> &'static str {
-        match self {
-            Self::Bool => "bool",
-            Self::I8 => "i8",
-            Self::U8 => "u8",
-            Self::I16 => "i16",
-            Self::U16 => "u16",
-            Self::I32 => "i32",
-            Self::I64 => "i64",
-            Self::F32 => "f32",
-            Self::F64 => "f64",
-            Self::Str => "str",
-            Self::Ptr => "ptr",
-            Self::Layout => "layout",
-        }
-    }
 }
 
 /// Source-derived metadata for one runtime-backed Vec method.
@@ -135,24 +111,10 @@ impl VecMethod {
             }
         }
     }
-
-    #[must_use]
-    pub const fn can_defer_element_resolution(self) -> bool {
-        matches!(
-            self,
-            Self::Push
-                | Self::Pop
-                | Self::Get
-                | Self::Set
-                | Self::Remove
-                | Self::Contains
-                | Self::Clone
-        )
-    }
 }
 
 /// Classify a concrete Vec element using the same typed verdict for
-/// constructor selection, checker method resolution, and MIR monomorphisation.
+/// constructor selection, checker method resolution, and MIR monomorphization.
 #[must_use]
 pub fn classify_element(ty: &Ty, types: crate::check::TypeDefView<'_>) -> Option<VecElementToken> {
     classify_element_with(ty, &|head, _args| types.of(head).map(|td| td.is_indirect))
@@ -160,13 +122,13 @@ pub fn classify_element(ty: &Ty, types: crate::check::TypeDefView<'_>) -> Option
 
 /// Classify a concrete Vec element token over an abstract nominal-indirection
 /// lookup, so the checker (which resolves user nominals through its `TypeDef`
-/// table) and the MIR monomorphisation re-resolver (which resolves them through
+/// table) and the MIR monomorphization re-resolver (which resolves them through
 /// its record/enum layout registries) share ONE element-token classifier
 /// (`dedup-semantic-boundary`). `nominal_indirect(name)` returns `Some(true)`
 /// for a registered indirect enum, `Some(false)` for a registered inline
 /// record/enum, and `None` when the name resolves to no user layout in scope.
 /// The lookup receives the nominal's type ARGUMENTS as well as its name so a
-/// consumer keying its layout registry by the monomorphised mangle (`W$$i64`)
+/// consumer keying its layout registry by the monomorphized mangle (`W$$i64`)
 /// can form the concrete key; a consumer keying by base name (the checker's
 /// `TypeDef` table) ignores them.
 #[must_use]
@@ -203,7 +165,7 @@ pub fn classify_element_with(
         // heap-owning payload (`Option<string>`) stays fail-closed (no owned
         // thunk path for a builtin nominal). Without this arm `Vec<Option<T>>`
         // fell through to the user-nominal lookup, which has no `Option`
-        // `TypeDef`, and the element was rejected as unclassifiable (#2737).
+        // `TypeDef`, and the element was rejected as unclassifiable.
         Ty::Named {
             head:
                 crate::TypeHead::Builtin(
@@ -256,47 +218,6 @@ pub fn classify_element_with(
         },
         _ => return None,
     })
-}
-
-/// Element facts needed by the single runtime-symbol resolver.
-#[derive(Debug, Clone, Copy)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "orthogonal ABI, ownership, layout, function, and abstraction facts"
-)]
-pub struct VecElementProfile {
-    pub abi: Option<VecElementToken>,
-    pub is_owned: bool,
-    /// Layout-shaped copy fact for the vec runtime-symbol resolver: whether
-    /// `clone` and `contains` may use the bitwise layout routines. The §1.1
-    /// class table remains the one authority for whether a type is bit-copyable.
-    pub is_copy_layout: bool,
-    pub is_function_like: bool,
-    pub is_abstract: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VecResolutionContext {
-    CheckerConcrete,
-    MonomorphizedPlaceholder,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VecUnsupported {
-    FunctionGet,
-    FunctionSharedCopy,
-    Layout {
-        expected_symbol: String,
-        bitcopy_supported: bool,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VecSymbolResolution {
-    Resolved(String),
-    Deferred,
-    Unavailable,
-    Unsupported(VecUnsupported),
 }
 
 #[must_use]
@@ -392,156 +313,57 @@ fn load_method_specs() -> Vec<VecMethodSpec> {
     specs
 }
 
-fn expand_template(template: &ExternSymbolTemplate, token: &str) -> String {
-    let mut symbol = String::with_capacity(template.raw.len() + token.len());
-    for segment in &template.segments {
-        match segment {
-            TemplateSegment::Literal(literal) => symbol.push_str(literal),
-            TemplateSegment::Placeholder(_) => symbol.push_str(token),
-        }
-    }
-    symbol
+/// Element facts the checker needs to admit `Vec.clone`.
+#[derive(Debug, Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "orthogonal ABI, ownership, layout, function, and abstraction facts"
+)]
+pub struct VecElementProfile {
+    pub abi: Option<VecElementToken>,
+    pub is_owned: bool,
+    /// Whether a layout element is bit-copyable. The §1.1 class table remains
+    /// the one authority for whether a type is bit-copyable.
+    pub is_copy_layout: bool,
+    pub is_function_like: bool,
+    pub is_abstract: bool,
 }
 
-fn runtime_symbols() -> &'static HashSet<&'static str> {
-    static SYMBOLS: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    SYMBOLS.get_or_init(|| {
-        let mut symbols = HashSet::new();
-        for line in RUNTIME_SYMBOL_CATALOG.lines() {
-            let line = line.trim();
-            if let Some(rest) = line.strip_prefix('"') {
-                if let Some(symbol) = rest.split('"').next() {
-                    symbols.insert(symbol);
-                }
-            } else if let Some(rest) = line.strip_prefix("symbol = \"") {
-                if let Some(symbol) = rest.split('"').next() {
-                    symbols.insert(symbol);
-                }
-            }
-        }
-        symbols
-    })
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VecUnsupported {
+    /// The element owns a closure environment, so a shallow buffer copy would
+    /// leave two owners of one environment.
+    FunctionSharedCopy,
+    /// A layout element that neither owns a clone nor copies bitwise.
+    CloneWithoutCopy,
 }
 
-fn available(symbol: String) -> VecSymbolResolution {
-    if runtime_symbols().contains(symbol.as_str()) {
-        VecSymbolResolution::Resolved(symbol)
-    } else {
-        VecSymbolResolution::Unavailable
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VecCloneVerdict {
+    Admitted,
+    /// The element mentions a type parameter; monomorphization decides.
+    Deferred,
+    Unsupported(VecUnsupported),
 }
 
-/// Resolve one Vec method to its concrete runtime symbol.
-///
-/// `Deferred` is reserved for an abstract type parameter whose method can be
-/// re-resolved after monomorphisation. `Unavailable` means the template expands
-/// to an ABI family the runtime does not export. `Unsupported` carries the
-/// precise ownership/layout reason the checker turns into a diagnostic.
+/// Decide whether `Vec.clone` can copy every element of this profile.
 #[must_use]
-pub fn resolve_runtime_symbol(
-    method: VecMethod,
-    profile: VecElementProfile,
-    context: VecResolutionContext,
-) -> VecSymbolResolution {
-    let spec = method_spec(method);
-
-    // A `Ptr`-token element (a heap-boxed indirect enum node, an actor
-    // handle, a closure/function value, ...) never selects the owned Vec
-    // family, even when the element's value class reports an ownership
-    // obligation. A recursive `indirect enum` element classes `CowValue` —
-    // the class rule reads the declaration's members, not its indirection —
-    // but its runtime representation is a bare
-    // pointer slot built by `hew_vec_new_ptr`, not the owned family's
-    // `HewValueLayout`-descriptor buffer. Honouring `is_owned` here would
-    // route `push`/`pop`/`get`/... to `hew_vec_*_owned` against a buffer the
-    // constructor built pointer-plain, corrupting the ABI the moment
-    // construction is ever admitted for that element. Pinning the exclusion
-    // at the authority (not as a codegen-side special case) keeps
-    // construction and every element op congruent by construction, mirroring
-    // the existing actor-handle precedent (the `TypeHead::Actor` arm of
-    // `classify_element_with`).
-    let is_owned = profile.is_owned && profile.abi != Some(VecElementToken::Ptr);
-
+pub fn clone_verdict(profile: VecElementProfile) -> VecCloneVerdict {
     if profile.is_function_like {
-        if method == VecMethod::Get {
-            return VecSymbolResolution::Unsupported(VecUnsupported::FunctionGet);
-        }
-        if matches!(method, VecMethod::Clone | VecMethod::Append) {
-            return VecSymbolResolution::Unsupported(VecUnsupported::FunctionSharedCopy);
-        }
+        return VecCloneVerdict::Unsupported(VecUnsupported::FunctionSharedCopy);
     }
-
-    if profile.is_abstract && method.can_defer_element_resolution() {
-        return VecSymbolResolution::Deferred;
+    if profile.is_abstract {
+        return VecCloneVerdict::Deferred;
     }
-
-    if matches!(
-        method,
-        VecMethod::Len | VecMethod::IsEmpty | VecMethod::Join | VecMethod::Swap
-    ) {
-        return available(spec.template.raw.clone());
+    // A `Ptr`-token element (an indirect enum node, an actor handle) clones
+    // its pointer slot, even when its value class reports an ownership
+    // obligation: the class rule reads the declaration's members, not its
+    // indirection.
+    let is_owned = profile.is_owned && profile.abi != Some(VecElementToken::Ptr);
+    if !is_owned && profile.abi == Some(VecElementToken::Layout) && !profile.is_copy_layout {
+        return VecCloneVerdict::Unsupported(VecUnsupported::CloneWithoutCopy);
     }
-
-    if matches!(
-        method,
-        VecMethod::Clear | VecMethod::Clone | VecMethod::Append
-    ) {
-        if is_owned && method == VecMethod::Clone {
-            return available(format!("{}_owned", spec.template.raw));
-        }
-        if profile.abi == Some(VecElementToken::Layout) {
-            let expected_symbol = format!("{}_layout", spec.template.raw);
-            if method == VecMethod::Clone && profile.is_copy_layout {
-                if context == VecResolutionContext::MonomorphizedPlaceholder {
-                    return VecSymbolResolution::Unavailable;
-                }
-                return available(expected_symbol);
-            }
-            return VecSymbolResolution::Unsupported(VecUnsupported::Layout {
-                expected_symbol,
-                bitcopy_supported: method == VecMethod::Clone,
-            });
-        }
-        return available(spec.template.raw.clone());
-    }
-
-    if is_owned {
-        let owned = expand_template(&spec.template, "owned");
-        if method == VecMethod::Get {
-            return available("hew_vec_get_clone".to_string());
-        }
-        return available(owned);
-    }
-
-    let Some(abi) = profile.abi else {
-        return VecSymbolResolution::Unavailable;
-    };
-
-    if abi == VecElementToken::Layout {
-        let expected_symbol = expand_template(&spec.template, "layout");
-        if method == VecMethod::Contains && profile.is_copy_layout {
-            return available("hew_vec_contains_thunk".to_string());
-        }
-        let bitcopy_supported = matches!(
-            method,
-            VecMethod::Push | VecMethod::Get | VecMethod::Set | VecMethod::Pop | VecMethod::Remove
-        );
-        if !bitcopy_supported || !profile.is_copy_layout {
-            return VecSymbolResolution::Unsupported(VecUnsupported::Layout {
-                expected_symbol,
-                bitcopy_supported,
-            });
-        }
-    }
-
-    let candidate = expand_template(&spec.template, abi.canonical_token());
-    if method == VecMethod::Get {
-        if runtime_symbols().contains(candidate.as_str()) {
-            return available("hew_vec_get_clone".to_string());
-        }
-        return VecSymbolResolution::Unavailable;
-    }
-    available(candidate)
+    VecCloneVerdict::Admitted
 }
 
 #[cfg(test)]
@@ -549,9 +371,9 @@ mod tests {
     use super::*;
     use crate::builtin_type::BuiltinType;
 
-    /// #2737 agreement pin: the SHARED element-token classifier
+    /// Agreement pin: the SHARED element-token classifier
     /// [`classify_element_with`] — the single seam the checker (over its
-    /// `TypeDef` table) and the MIR monomorphisation resolver (over its
+    /// `TypeDef` table) and the MIR monomorphization resolver (over its
     /// record/enum layout registries) both consult — classifies a composite
     /// type-parameter instantiation the SAME way regardless of which side's
     /// nominal lookup backs it. A record/enum nominal is `Layout` when inline,
@@ -580,7 +402,7 @@ mod tests {
         // `Option<T>` / `Result<T, E>` are inline tagged-union layout elements
         // independent of the nominal lookup (they carry a builtin tag and are
         // classified before the user-nominal arm). Was: `None` → the element
-        // rejected as unclassifiable, `Vec<Option<T>>` NYI (#2737 Bug B).
+        // rejected as unclassifiable, `Vec<Option<T>>` NYI.
         for builtin in [BuiltinType::Option, BuiltinType::Result] {
             let ty = Ty::Named {
                 head: crate::TypeHead::Builtin(builtin),
@@ -594,285 +416,73 @@ mod tests {
         }
     }
 
-    /// #2737: given the shared classifier's `Layout` verdict, a `Copy` composite
-    /// selects the plain `_layout` push while a heap-owning composite selects the
-    /// owned push — the two ABI families the constructor codegen stamps for the
-    /// all-scalar vs heap-owning monomorphisation. Pinning both off ONE resolver
-    /// is the congruence the constructor/push divergence broke.
-    #[test]
-    fn copy_composite_pushes_layout_owned_composite_pushes_owned() {
-        let copy_layout = VecElementProfile {
-            abi: Some(VecElementToken::Layout),
-            is_owned: false,
-            is_copy_layout: true,
-            is_function_like: false,
-            is_abstract: false,
-        };
-        assert_eq!(
-            resolve_runtime_symbol(
-                VecMethod::Push,
-                copy_layout,
-                VecResolutionContext::MonomorphizedPlaceholder
-            ),
-            VecSymbolResolution::Resolved("hew_vec_push_layout".to_string())
-        );
-
-        let owned_composite = VecElementProfile {
-            abi: Some(VecElementToken::Layout),
-            is_owned: true,
-            is_copy_layout: false,
-            is_function_like: false,
-            is_abstract: false,
-        };
-        assert_eq!(
-            resolve_runtime_symbol(
-                VecMethod::Push,
-                owned_composite,
-                VecResolutionContext::MonomorphizedPlaceholder
-            ),
-            VecSymbolResolution::Resolved("hew_vec_push_owned".to_string())
-        );
-    }
-
     #[test]
     fn source_declares_each_runtime_backed_vec_method_once() {
         assert_eq!(method_specs().len(), VecMethod::ALL.len());
     }
 
-    #[test]
-    fn runtime_catalog_filters_unsupported_contains_families() {
-        let plain = |abi| VecElementProfile {
-            abi: Some(abi),
-            is_owned: false,
-            is_copy_layout: abi == VecElementToken::Layout,
-            is_function_like: false,
-            is_abstract: false,
-        };
-        assert_eq!(
-            resolve_runtime_symbol(
-                VecMethod::Contains,
-                plain(VecElementToken::Bool),
-                VecResolutionContext::CheckerConcrete
-            ),
-            VecSymbolResolution::Unavailable
-        );
-        assert_eq!(
-            resolve_runtime_symbol(
-                VecMethod::Contains,
-                plain(VecElementToken::Ptr),
-                VecResolutionContext::CheckerConcrete
-            ),
-            VecSymbolResolution::Unavailable
-        );
-        assert_eq!(
-            resolve_runtime_symbol(
-                VecMethod::Contains,
-                plain(VecElementToken::I64),
-                VecResolutionContext::CheckerConcrete
-            ),
-            VecSymbolResolution::Resolved("hew_vec_contains_i64".to_string())
-        );
-    }
-
-    #[test]
-    fn source_templates_drive_scalar_symbol_matrix() {
-        let profile = |abi| VecElementProfile {
-            abi: Some(abi),
+    fn profile(abi: Option<VecElementToken>) -> VecElementProfile {
+        VecElementProfile {
+            abi,
             is_owned: false,
             is_copy_layout: false,
             is_function_like: false,
             is_abstract: false,
-        };
-        for (method, abi, expected) in [
-            (VecMethod::Push, VecElementToken::Bool, "hew_vec_push_bool"),
-            (VecMethod::Push, VecElementToken::I8, "hew_vec_push_i8"),
-            (VecMethod::Push, VecElementToken::U16, "hew_vec_push_u16"),
-            (VecMethod::Push, VecElementToken::F32, "hew_vec_push_f32"),
-            (VecMethod::Pop, VecElementToken::Str, "hew_vec_pop_str"),
-            (VecMethod::Set, VecElementToken::Ptr, "hew_vec_set_ptr"),
-            (
-                VecMethod::Remove,
-                VecElementToken::I64,
-                "hew_vec_remove_at_i64",
-            ),
-        ] {
-            assert_eq!(
-                resolve_runtime_symbol(method, profile(abi), VecResolutionContext::CheckerConcrete),
-                VecSymbolResolution::Resolved(expected.to_string()),
-                "{} / {abi:?}",
-                method.name()
-            );
         }
     }
 
     #[test]
-    fn layout_owned_and_get_overrides_share_one_resolver() {
+    fn clone_admits_scalar_owned_and_copy_layout_elements() {
+        for abi in [
+            Some(VecElementToken::I64),
+            Some(VecElementToken::Str),
+            Some(VecElementToken::Ptr),
+            None,
+        ] {
+            assert_eq!(clone_verdict(profile(abi)), VecCloneVerdict::Admitted);
+        }
         let copy_layout = VecElementProfile {
-            abi: Some(VecElementToken::Layout),
-            is_owned: false,
             is_copy_layout: true,
-            is_function_like: false,
-            is_abstract: false,
+            ..profile(Some(VecElementToken::Layout))
         };
-        assert_eq!(
-            resolve_runtime_symbol(
-                VecMethod::Push,
-                copy_layout,
-                VecResolutionContext::CheckerConcrete
-            ),
-            VecSymbolResolution::Resolved("hew_vec_push_layout".to_string())
-        );
-        assert_eq!(
-            resolve_runtime_symbol(
-                VecMethod::Contains,
-                copy_layout,
-                VecResolutionContext::CheckerConcrete
-            ),
-            VecSymbolResolution::Resolved("hew_vec_contains_thunk".to_string())
-        );
-        assert_eq!(
-            resolve_runtime_symbol(
-                VecMethod::Get,
-                copy_layout,
-                VecResolutionContext::CheckerConcrete
-            ),
-            VecSymbolResolution::Resolved("hew_vec_get_clone".to_string())
-        );
-
-        let owned = VecElementProfile {
-            abi: None,
+        assert_eq!(clone_verdict(copy_layout), VecCloneVerdict::Admitted);
+        let owned_layout = VecElementProfile {
             is_owned: true,
-            is_copy_layout: false,
-            is_function_like: false,
-            is_abstract: false,
+            ..profile(Some(VecElementToken::Layout))
         };
-        for (method, expected) in [
-            (VecMethod::Push, "hew_vec_push_owned"),
-            (VecMethod::Pop, "hew_vec_pop_owned"),
-            (VecMethod::Set, "hew_vec_set_owned"),
-            (VecMethod::Remove, "hew_vec_remove_at_owned"),
-            (VecMethod::Contains, "hew_vec_contains_owned"),
-            (VecMethod::Clone, "hew_vec_clone_owned"),
-            (VecMethod::Get, "hew_vec_get_clone"),
-        ] {
-            assert_eq!(
-                resolve_runtime_symbol(
-                    method,
-                    owned,
-                    VecResolutionContext::MonomorphizedPlaceholder
-                ),
-                VecSymbolResolution::Resolved(expected.to_string())
-            );
-        }
+        assert_eq!(clone_verdict(owned_layout), VecCloneVerdict::Admitted);
     }
 
     #[test]
-    fn ptr_token_element_never_selects_owned_family_even_if_reported_owned() {
-        // Pins the exact latent-bug shape from CAP-01: the value class is
-        // blind to indirection, so a recursive `indirect enum`
-        // element (e.g. `indirect enum RedisReply { Array(Vec<RedisReply>);
-        // ... }`) reports `is_owned: true` even though `classify_element`
-        // correctly tokens it `Ptr` — its Vec buffer is one heap-boxed
-        // pointer per slot, built by `hew_vec_new_ptr`, never the owned
-        // family's element-layout descriptor. `resolve_runtime_symbol` MUST
-        // ignore `is_owned` for a `Ptr`-token element and stay on the `_ptr`
-        // operation family, matching the constructor codegen already
-        // special-cases for indirect enums.
-        let recursive_indirect_enum_reported_owned = VecElementProfile {
-            abi: Some(VecElementToken::Ptr),
-            is_owned: true,
-            is_copy_layout: false,
-            is_function_like: false,
-            is_abstract: false,
-        };
-        for (method, expected) in [
-            (VecMethod::Push, "hew_vec_push_ptr"),
-            (VecMethod::Pop, "hew_vec_pop_ptr"),
-            (VecMethod::Set, "hew_vec_set_ptr"),
-            (VecMethod::Remove, "hew_vec_remove_at_ptr"),
-            (VecMethod::Get, "hew_vec_get_clone"),
-            (VecMethod::Clone, "hew_vec_clone"),
-        ] {
-            assert_eq!(
-                resolve_runtime_symbol(
-                    method,
-                    recursive_indirect_enum_reported_owned,
-                    VecResolutionContext::CheckerConcrete
-                ),
-                VecSymbolResolution::Resolved(expected.to_string()),
-                "{} must route to the _ptr/base family, never _owned, for a \
-                 Ptr-token element even when (incorrectly) reported owned",
-                method.name()
-            );
-        }
-        // `hew_vec_contains_ptr` has no runtime export (the same catalog gap
-        // every other Ptr-token element hits) — it must stay `Unavailable`,
-        // never silently accept `hew_vec_contains_owned`.
+    fn clone_refuses_layout_without_copy_even_for_owned_ptr_elements() {
         assert_eq!(
-            resolve_runtime_symbol(
-                VecMethod::Contains,
-                recursive_indirect_enum_reported_owned,
-                VecResolutionContext::CheckerConcrete
-            ),
-            VecSymbolResolution::Unavailable
+            clone_verdict(profile(Some(VecElementToken::Layout))),
+            VecCloneVerdict::Unsupported(VecUnsupported::CloneWithoutCopy)
         );
-
-        // Coverage retained: a genuine owned layout record (no `abi` token —
-        // e.g. a heap-owning record with a `string` field) still selects the
-        // owned family across the same method matrix. The `Ptr` exclusion
-        // above must not regress the W5.016 owned-element path it coexists
-        // with.
-        let owned_record = VecElementProfile {
-            abi: None,
+        // An indirect enum reports itself owned, but its slot is a pointer:
+        // it clones like any pointer element.
+        let owned_ptr = VecElementProfile {
             is_owned: true,
-            is_copy_layout: false,
-            is_function_like: false,
-            is_abstract: false,
+            ..profile(Some(VecElementToken::Ptr))
         };
-        for (method, expected) in [
-            (VecMethod::Push, "hew_vec_push_owned"),
-            (VecMethod::Pop, "hew_vec_pop_owned"),
-            (VecMethod::Set, "hew_vec_set_owned"),
-            (VecMethod::Remove, "hew_vec_remove_at_owned"),
-            (VecMethod::Contains, "hew_vec_contains_owned"),
-            (VecMethod::Clone, "hew_vec_clone_owned"),
-            (VecMethod::Get, "hew_vec_get_clone"),
-        ] {
-            assert_eq!(
-                resolve_runtime_symbol(method, owned_record, VecResolutionContext::CheckerConcrete),
-                VecSymbolResolution::Resolved(expected.to_string()),
-                "{} on a genuine owned layout record must stay on the _owned family",
-                method.name()
-            );
-        }
+        assert_eq!(clone_verdict(owned_ptr), VecCloneVerdict::Admitted);
     }
 
     #[test]
-    fn abstract_element_methods_defer_to_monomorphisation() {
-        let abstract_element = VecElementProfile {
-            abi: None,
-            is_owned: false,
-            is_copy_layout: false,
-            is_function_like: false,
+    fn clone_refuses_function_elements_before_deferring() {
+        let function = VecElementProfile {
+            is_function_like: true,
             is_abstract: true,
+            ..profile(Some(VecElementToken::Ptr))
         };
-        for method in [
-            VecMethod::Push,
-            VecMethod::Pop,
-            VecMethod::Get,
-            VecMethod::Set,
-            VecMethod::Remove,
-            VecMethod::Contains,
-            VecMethod::Clone,
-        ] {
-            assert_eq!(
-                resolve_runtime_symbol(
-                    method,
-                    abstract_element,
-                    VecResolutionContext::CheckerConcrete
-                ),
-                VecSymbolResolution::Deferred
-            );
-        }
+        assert_eq!(
+            clone_verdict(function),
+            VecCloneVerdict::Unsupported(VecUnsupported::FunctionSharedCopy)
+        );
+        let abstract_element = VecElementProfile {
+            is_abstract: true,
+            ..profile(None)
+        };
+        assert_eq!(clone_verdict(abstract_element), VecCloneVerdict::Deferred);
     }
 }

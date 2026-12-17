@@ -345,7 +345,6 @@ fn undefined_stream_methods_report_one_diagnostic() {
             "`Stream<string>.{method}` must emit exactly one UndefinedMethod \
              diagnostic; got errors: {errors:?}"
         );
-        // No leftover internal-shaped NYI noise from the old DeferToLowering path.
         assert!(
             !errors
                 .iter()

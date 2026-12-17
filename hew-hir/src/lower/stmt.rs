@@ -15,14 +15,8 @@ impl LowerCtx<'_> {
             .trailing_expr
             .as_ref()
             .map(|expr| Box::new(self.lower_expr(expr, IntentKind::Read)));
-        // A block's value type is its tail expression's type. With no tail it is
-        // `Unit` UNLESS the block diverges: a trailing `return`/`break`/
-        // `continue` (or a last statement that diverges in every branch, e.g. an
-        // `if` whose arms all `return`) makes control never fall off the end, so
-        // the block has type `Never`. This mirrors the checker's `check_block`
-        // `Ty::Never` result and is what lets `let x = if c { v } else { return … }`
-        // carry `v`'s type — without it the else block reads `Unit` and the
-        // construct mis-types, breaking a later `x + 1` at MIR lowering.
+        // A tail-less block is `Never` when it diverges, as in the checker's
+        // `check_block`; otherwise `Unit`.
         let ty = tail.as_ref().map_or_else(
             || {
                 if block_diverges(&statements) {
@@ -50,14 +44,11 @@ impl LowerCtx<'_> {
         }
     }
 
-    /// Lower a statement, returning zero or more `HirStmt`s.
-    ///
-    /// Most statements produce exactly one `HirStmt` (delegated to `lower_stmt`).
-    /// An irrefutable tuple or record pattern produces one typed destructure
-    /// group, followed by another group for each nested aggregate field.
+    /// Lower a statement. An irrefutable tuple or record pattern produces one
+    /// destructure group plus one per nested aggregate field.
     #[expect(
         clippy::too_many_lines,
-        reason = "aggregate let validation and checker-plan materialisation stay together so \
+        reason = "aggregate let validation and checker-plan materialization stay together so \
                   every canonical field is represented in the ordered destructure group"
     )]
     pub(super) fn lower_stmt_multi(
@@ -138,14 +129,7 @@ impl LowerCtx<'_> {
                 return stmts;
             }
 
-            // Record-let: `let Point { x, y } = value_expr;`
-            // and shorthand: `let { x, y } = value_expr;`
-            //
-            // Checker authority: the refutability gate (Stage 1) has already
-            // rejected non-product-type scrutinee patterns before HIR lowers.
-            // `bind_pattern` (called by the checker at check_stmt time) has
-            // already bound the field names in the checker's env; HIR mirrors
-            // those bindings via `self.bind(...)` below.
+            // `let Point { x, y } = value;` or `let { x, y } = value;`
             let source_fields_opt = match &pattern.0 {
                 Pattern::RecordShorthand { fields, .. }
                 | Pattern::NominalPath {
@@ -225,7 +209,7 @@ impl LowerCtx<'_> {
                                             .into(),
                                     },
                                     field.span.clone(),
-                                    "record pattern plan cannot be materialised",
+                                    "record pattern plan cannot be materialized",
                                 ));
                                 return vec![HirStmt {
                                     node: self.ids.node(),
@@ -264,13 +248,7 @@ impl LowerCtx<'_> {
         HirStmtKind::Expr(self.lower_expr(expr, IntentKind::Read))
     }
 
-    /// True when the `await`'s inner expression is a suspending typed-stream
-    /// `recv()` over a `Stream<T>` — i.e. the checker-resolved descriptor's
-    /// family classifies as `AsyncSuspendKind::StreamRecv` (the layout-witness
-    /// `hew_stream_next_layout` entry). `await stream.recv()` is
-    /// a bindable, value-producing await (NEW-7): it lowers to the inner
-    /// recv call whose `Option<T>` result the MIR `SuspendingStreamNext`
-    /// resume edge binds.
+    /// Whether the awaited expression is a suspending `Stream<T>.recv()`.
     pub(super) fn is_stream_recv_await(&self, inner_key: &SpanKey) -> bool {
         matches!(
             self.method_call_rewrites.get(inner_key),
@@ -280,16 +258,7 @@ impl LowerCtx<'_> {
         )
     }
 
-    /// True when the `await`'s inner expression is a suspending typed-stream
-    /// `send()` over any describable `Sink<T>` — i.e. the checker-resolved
-    /// descriptor's family classifies as [`AsyncSuspendKind::SinkSend`]
-    /// (`hew_sink_write_bytes`, `hew_sink_write_string`, or the layout-witness
-    /// `hew_stream_send_layout`). `await sink.send(x)` is a unit-returning
-    /// statement-position await (NEW-7): it lowers to the inner send call
-    /// whose MIR `SuspendingStreamSend` suspends on a full ring. The element
-    /// type rides the checker-resolved value type, never the symbol name.
-    ///
-    /// [`AsyncSuspendKind::SinkSend`]: hew_types::runtime_call::AsyncSuspendKind
+    /// Whether the awaited expression is a suspending `Sink<T>.send(x)`.
     pub(super) fn is_stream_send_await(&self, inner_key: &SpanKey) -> bool {
         matches!(
             self.method_call_rewrites.get(inner_key),
@@ -316,11 +285,6 @@ impl LowerCtx<'_> {
                 value,
                 else_block,
             } => {
-                // let-else: `let Pat = scrutinee else { <divergent block> };`.
-                // Desugars through `lower_let_else` to a match on Pat plus a
-                // destructure of its bindings into the enclosing scope — return
-                // early, since the ordinary-let machinery below does not apply
-                // (it binds a single name; let-else binds payload fields).
                 if let Some(else_blk) = else_block {
                     if let Some(value_expr) = value {
                         if let Some(stmt) =
@@ -329,7 +293,7 @@ impl LowerCtx<'_> {
                             return stmt;
                         }
                     }
-                    // Fail-closed: a let-else with no initialiser, or whose
+                    // Fail-closed: a let-else with no initializer, or whose
                     // pattern could not be resolved, lowers to an unsupported
                     // marker (diagnostics already pushed by lower_let_else).
                     return HirStmt {
@@ -347,17 +311,9 @@ impl LowerCtx<'_> {
                         span,
                     };
                 }
-                // Forward-bind for actor-lambda RHS. When the value is
-                // `actor |params| { body }` and the let-pattern is a bare
-                // identifier, the body may reference its own let-name for
-                // recursive self-dispatch (HEW-SPEC §5.9 ratification 2).
-                // Pre-bind the name BEFORE lowering the body so the body's
-                // identifier reference resolves to a
-                // `ResolvedRef::Binding(let_id)` rather than `Unresolved`.
-                // The capture-strength classifier in `lower_expr`'s
-                // `Expr::SpawnLambdaActor` arm checks the resolved id
-                // against this let's id to discriminate Weak (self) from
-                // Strong (every other free-variable capture).
+                // `let f = actor |..| { .. }` may name `f` inside its body for
+                // recursive self-dispatch (HEW-SPEC §5.9), so the name is bound
+                // before the body is lowered; that capture becomes weak.
                 //
                 if let (
                     Pattern::Identifier(name),
@@ -493,8 +449,8 @@ impl LowerCtx<'_> {
             } => {
                 // Lower a statement-position `if` to `HirStmtKind::Expr` so
                 // that sub-expression walkers (e.g. emit-cycle detection) can
-                // descend into the branches.  `else if` chains are not yet
-                // wired; they fall through to Unsupported to stay fail-closed.
+                // descend into the branches.  An `else if` chain lowers the
+                // nested `if` recursively.
                 let lowered_condition = self.lower_expr(condition, IntentKind::Read);
                 let then_hir_block = self.lower_block(then_block, &ResolvedTy::Unit);
                 let then_ty = then_hir_block.ty.clone();
@@ -508,11 +464,7 @@ impl LowerCtx<'_> {
                 };
                 let else_expr = else_block.as_ref().and_then(|eb| {
                     if eb.is_if {
-                        // `else if` chain: lower the nested Stmt::If recursively
-                        // so the walker can descend into it. The inner stmt always
-                        // lowers to HirStmtKind::Expr; any other outcome means the
-                        // inner if hit an unsupported path and already emitted a
-                        // diagnostic, so we fall back to an unsupported placeholder.
+                        // Any outcome other than `Expr` was already diagnosed.
                         if let Some(inner) = &eb.if_stmt {
                             let inner_hir =
                                 self.lower_stmt(&inner.0, inner.1.clone(), ResolvedTy::Unit);
@@ -649,12 +601,6 @@ impl LowerCtx<'_> {
                 HirStmtKind::Expr(for_expr)
             }
             Stmt::Match { scrutinee, arms } => {
-                // `match scrut { ... }` in statement position. The parser
-                // produces `Stmt::Match` distinct from `Stmt::Expression(Expr::Match)`,
-                // so we route through the same `lower_match_expr` builder used by
-                // expression-position match and wrap the result as a Unit-typed
-                // statement-expression. The match's result type is discarded —
-                // a statement-position match's value is unused.
                 let (kind, ty) = self.lower_match_expr(scrutinee, arms, &span);
                 let match_expr = HirExpr {
                     node: self.ids.node(),
@@ -680,17 +626,8 @@ impl LowerCtx<'_> {
                 }
             }
             Stmt::Loop { label, body } => {
-                // Bare `loop { body }` — lowered to a HIR `Loop` expression so
-                // MIR can build the body/exit CFG shape with an unconditional
-                // back-edge and a `break`-targeted exit block.
-                //
-                // Type rule: if no `break` statement can reach this loop's exit
-                // (break-less infinite loop), the expression never produces a
-                // value — its type is `Never`.  If at least one `break` exists,
-                // control can exit normally and the type is `Unit`.  This allows
-                // a break-less loop in if/match branch position to unify with
-                // the other branch's type instead of forcing the whole
-                // expression to `Unit`.
+                // A loop with no reachable `break` is `Never`, so it unifies
+                // with the other branch of an `if` or `match`.
                 let loop_ty = if hew_parser::loop_body_has_break(body, *label) {
                     ResolvedTy::Unit
                 } else {
@@ -766,21 +703,11 @@ impl LowerCtx<'_> {
         }
     }
 
-    /// Lower `let PAT = scrutinee else { <divergent block> };` through the
-    /// same pattern authority as `match`/`if let`/`while let`: desugar to
-    /// `let tmp = match scrutinee { PAT => <bindings>, _ => <else block> };`
-    /// then destructure `tmp` into fresh bindings that escape into the
-    /// enclosing scope. `<bindings>` is `PAT`'s bound names packed by
-    /// [`Self::pack_arm_bindings`] — `Unit` for none, the value directly for
-    /// one, a name-ordered tuple for more — and the destructure step (a plain
-    /// `Let` or `Destructure` statement) unpacks that shape back into the
-    /// escaping names. The checker has already proven the else block
-    /// diverges (`Ty::Never`), so `pattern_conditional_match`'s wildcard arm
-    /// never falls through to a continuation that could see an unbound
-    /// binder.
-    ///
-    /// Returns `Some(HirStmt)` on success, `None` on a fail-closed error
-    /// (diagnostics already pushed by `lower_pattern_arms`).
+    /// Lower `let PAT = scrutinee else { .. };` as
+    /// `let tmp = match scrutinee { PAT => <bindings>, _ => <else> };`, then
+    /// destructure `tmp` into bindings in the enclosing scope. `<bindings>`
+    /// is packed by [`Self::pack_arm_bindings`]. The checker has proven the
+    /// else block diverges.
     pub(super) fn lower_let_else(
         &mut self,
         pattern: &Spanned<Pattern>,

@@ -6,7 +6,7 @@
 // no-tail-expression branch unconditionally re-ran `emit_pending_defers` even
 // when the last statement was an explicit `return` that already sealed a dead
 // cursor and already ran `emit_defers_for_return` (which CLONES rather than
-// drains). That second, spurious lowering re-materialised the deferred
+// drains). That second, spurious lowering re-materialized the deferred
 // `exit(42)` onto the already-dead trailing cursor; because `exit` is
 // `Never`-typed its continuation opens via `start_dead_block`, is never
 // sealed, and gets dropped by `finalize_blocks`' empty-dead-cursor cleanup --

@@ -490,20 +490,11 @@ pub unsafe extern "C" fn hew_msgpack_free(ptr: *mut u8) {
 // ---------------------------------------------------------------------------
 // BytesTriple-ABI wrappers (used by std/encoding/msgpack/msgpack.hew)
 //
-// All `_hew` entry points follow the v0.5 BytesTriple ABI (mirrors
-// std/encoding/compress):
+// All `_hew` entry points follow the BytesTriple ABI (see compress.rs):
 //   - `bytes` input args are passed as `*const BytesTriple` (by-pointer consumer).
 //   - `bytes` return values are returned as `BytesTriple` by value, with a
 //     matching `_raw` sibling that writes through a caller-supplied
 //     `*mut BytesTriple` for the compiler's call-site out-pointer path.
-//
-// The previous HewVec-returning shape silently misread as a `BytesTriple` at
-// the codegen boundary (a `*mut HewVec` pointer reinterpreted as
-// `{ptr, offset, len}`), so `bytes.len()` on a from_json result read garbage —
-// passing the `len() > 0` round-trip assertions but failing the `len() == 0`
-// invalid-input assertion. Codegen now classifies every `-> bytes` return and
-// passes every `bytes` argument by pointer unconditionally — no per-symbol
-// allowlist — so these symbols are handled by that uniform rule.
 // ---------------------------------------------------------------------------
 
 /// Extract a byte slice from a `BytesTriple` by-pointer consumer argument.
@@ -629,10 +620,6 @@ pub unsafe extern "C" fn hew_msgpack_to_json_hew(v: *const BytesTriple) -> *mut 
     unsafe { hew_cabi::cabi::free_cstring(json_ptr) }; // CSTRING-FREE: str-open (bridges hew_msgpack_to_json's header-aware C-string output into a managed string)
     string_from_str(&json)
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -993,12 +980,9 @@ mod tests {
         }
     }
 
-    // ----- malloc_bytes migration: sentinel and large-buffer coverage -----
-    // These tests confirm that malloc_bytes (from hew-cabi) is used correctly
-    // at the four migrated call sites. The canonical helper always returns a
-    // non-null sentinel even when the encoded byte slice is empty; in practice
-    // rmp_serde never produces a zero-length encoding, so these tests focus on
-    // the smallest-possible (single-byte) encoding and a 4 KiB payload.
+    // ----- malloc_bytes: smallest and large-buffer coverage -----
+    // rmp_serde never produces a zero-length encoding, so these cover the
+    // single-byte encoding and a 4 KiB payload.
 
     #[test]
     fn from_json_large_payload_produces_nonnull_buffer() {

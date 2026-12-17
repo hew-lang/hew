@@ -356,7 +356,7 @@ impl TypeParamId {
 /// The compiler predicates: marker traits the compiler decides structurally.
 /// None has a source declaration; each is one sourceless row minted when the
 /// table is created and bound in the prelude by its spelling, so a user trait
-/// spelled like a predicate is a different identity (D554 rule 2).
+/// spelled like a predicate is a different identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Predicate {
     Send,
@@ -715,9 +715,9 @@ pub struct DefTable {
     root: Option<ModuleId>,
     defs: Vec<DefRow>,
     by_occurrence: HashMap<DeclarationOccurrence, DefId>,
-    /// TRANSITION(P2): WHY legacy string-keyed lookups still query by rendered
-    /// path. WHEN A1 commit 3 finishes migrating consumers to `Scope::resolve`
-    /// IDs. WHAT delete `by_path` and key every consumer by `DefId`.
+    /// TRANSITION: WHY string-keyed lookups still query by rendered path.
+    /// WHEN every consumer resolves through `Scope::resolve` IDs. WHAT delete
+    /// `by_path` and key every consumer by `DefId`.
     by_path: HashMap<String, DefId>,
     builtin_callables: HashMap<Symbol, DefId>,
     /// The compiler callable each `std.builtins` declaration documents.
@@ -1722,9 +1722,9 @@ impl DefTable {
     /// Resolve a canonical declaration path established by the checker.
     /// This is a name-resolution index into the same authority, not a mint.
     ///
-    /// TRANSITION(P2): WHY legacy callers still resolve declarations by
-    /// canonical path. WHEN A1 commit 3 migrates all callers to `DefId`. WHAT
-    /// delete `lookup_path` with `by_path`.
+    /// TRANSITION: WHY some callers still resolve declarations by canonical
+    /// path. WHEN all callers use `DefId`. WHAT delete `lookup_path` with
+    /// `by_path`.
     #[must_use]
     pub fn lookup_path(&self, canonical_path: &str) -> Option<DefId> {
         self.by_path.get(canonical_path).copied()

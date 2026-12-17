@@ -883,11 +883,8 @@ supervisor Pool {
             panic!("expected a MissingActorSpawnArgument diagnostic; got: {diagnostics:#?}")
         });
 
-    // `child w1: Worker;` is on source line 11 (1-based). The unrelated
-    // `receive fn work(x: i64)` parameter that a SiteId collision previously
-    // rendered a caret on lives on line 3 — asserting an exact match (not
-    // merely "not line 3") pins the fix to the real declaration rather than
-    // any other incidentally-different line.
+    // `child w1: Worker;` is on source line 11 (1-based); a SiteId collision
+    // would put the caret on the `receive fn work` parameter on line 3.
     assert_eq!(
         missing["span"]["start_line"], 11,
         "MissingActorSpawnArgument must carry the child declaration's real \

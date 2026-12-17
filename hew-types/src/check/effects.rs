@@ -275,7 +275,7 @@ struct SuspensionObligation {
 enum ObligationSlot {
     /// A callable type that never suspends, as the user wrote it.
     Callable(String),
-    /// A trait-object slot whose trait method is not `fn[suspends]` (A421):
+    /// A trait-object slot whose trait method is not `fn[suspends]`:
     /// the trait method and the trait object, as the user wrote them.
     Dyn {
         method: String,
@@ -721,7 +721,7 @@ impl Checker {
     ///
     /// An erasure into a trait object supplies each impl method to a slot;
     /// a slot whose trait method is not `fn[suspends]` obliges that method's
-    /// body not to suspend (A421).
+    /// body not to suspend.
     pub(super) fn record_dyn_slot_obligations(
         &mut self,
         traits: &[crate::ty::TraitObjectBound],

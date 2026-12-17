@@ -85,7 +85,6 @@ test("nested runtime identities reject unknown operations and malformed payloads
 test("known unavailable runtime operations retain their declared capability identities", async () => {
   for (const [identity, capability] of [
     [{ family: "Semaphore", detail: "Acquire" }, "Semaphore::Acquire"],
-    [{ family: "VecGet", detail: "I32" }, "VecGet::I32"],
   ]) {
     const bytecode = structuredClone(external);
     bytecode.runtime_families.push({

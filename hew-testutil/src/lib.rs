@@ -386,15 +386,10 @@ fn format_duration(duration: Duration) -> String {
 /// Registers a `pre_exec` hook that moves the spawned child into a fresh,
 /// independent process group (`setpgid(0, 0)`) before it execs.
 ///
-/// [`run_command_bounded`] applies this internally. Exists as its own public
-/// step for callers that must spawn now and reap later -- e.g. a
-/// barrier-synchronized test harness that spawns several long-lived
-/// children, releases them together, and only then waits -- rather than
-/// `run_command_bounded`'s single spawn-poll-capture-return call. Without
-/// this, killing only the direct child on a later timeout leaves any
-/// grandchild it forked (a `cargo`/linker invocation, say) running and free
-/// to keep mutating a shared artifact after the caller believes the
-/// process is gone.
+/// [`run_command_bounded`] applies this internally; it is public for callers
+/// that spawn now and reap later. Without it, killing only the direct child
+/// on timeout leaves any grandchild it forked (a `cargo` or linker, say)
+/// still mutating shared artifacts.
 ///
 /// Must be called before [`Command::spawn`].
 #[cfg(unix)]
@@ -824,14 +819,10 @@ pub fn test_run_no_build() -> bool {
 
 /// Return the resolved `hew` binary path, building it only outside a test run.
 ///
-/// This mirrors [`ensure_hew_lib_built`] for the compiler-driver binary that the
-/// `*_exec` integration tests invoke. Without it, a cold `target/` lets the
-/// per-test `hew_command` fall back to a `cargo run` INSIDE the bounded
-/// deadline; if a concurrent `cargo`/`nextest` invocation holds the build-lock,
-/// that fallback blocks on `Blocking waiting for file lock on build directory`
-/// and burns the whole budget, producing a false timeout (hew-lang/hew#1887).
-/// The enclosing test gate builds the binary before starting the runner. The
-/// serialized bootstrap remains available to standalone callers.
+/// Without it, a cold `target/` makes the per-test `hew_command` fall back to
+/// `cargo run` inside the bounded deadline, where a concurrent build lock
+/// burns the whole budget and produces a false timeout. The test gate builds
+/// the binary first; the serialized bootstrap remains for standalone callers.
 ///
 /// # Errors
 ///
@@ -1251,11 +1242,9 @@ fn run_cargo_build_hew_bin(
 /// `extra_fresh` lets callers apply an artifact-specific currency check.
 ///
 /// The stamp read, the build, the artifact presence check, and the stamp
-/// write all happen while the file is exclusively locked — no TOCTOU window
-/// between "stamp matches" and "build" and "artifact present". The lock is
-/// intentionally held across `build_fn` (that IS the serialization); the
-/// only hazard would be re-entrancy, which is absent here because `build_fn`
-/// either shells `cargo` as a subprocess or (in tests) only touches files.
+/// write all happen under the exclusive file lock, so there is no TOCTOU
+/// window. Holding the lock across `build_fn` is the serialization; it is not
+/// re-entrant because `build_fn` only shells out to `cargo` or touches files.
 fn ensure_built_serialized(
     target_dir: &Path,
     profile: &str,
@@ -1300,10 +1289,8 @@ fn ensure_built_serialized_inner(
     // participant found missing, it serializes against all the others, so no
     // two `cargo` invocations can overlap in this target directory.
     let lock_path = target_dir.join("hew-lib-bootstrap.lock");
-    // The stamp is per ARTIFACT, not per target directory. A single
-    // `hew-lib-bootstrap-{profile}.stamp` shared by every caller let the first
-    // bootstrap of a run mark artifacts it never built as current. Each
-    // artifact therefore records its own build.
+    // The stamp is per artifact, so bootstrapping one artifact cannot mark
+    // another current.
     let stamp_path = target_dir.join(format!(".hew-bootstrap-{key}-{profile}.stamp"));
     let fresh = || {
         fs::read_to_string(&stamp_path).is_ok_and(|s| s == run_id)
@@ -1634,13 +1621,9 @@ mod hew_lib_bootstrap_tests {
         assert!(artifact.is_file(), "stub artifact should be present");
     }
 
-    /// The `hew` binary bootstrap (hew-lang/hew#1887) shares the exact
-    /// serialization spine as the library bootstrap: concurrent callers racing
-    /// a bin-named artifact must still build exactly once, and every later
-    /// caller must take the stamped fast path rather than re-running the build
-    /// inside a per-test deadline. Guarding this with its own artifact name
-    /// keeps the bin path from silently regressing to a per-call rebuild if the
-    /// stamp/lock wiring is ever changed.
+    /// The `hew` binary bootstrap shares the library's serialization: racing
+    /// callers build once and later callers take the stamped fast path rather
+    /// than rebuilding inside a per-test deadline.
     #[test]
     fn concurrent_bin_callers_build_exactly_once() {
         let dir = tempfile::tempdir().expect("create tempdir");
@@ -1707,10 +1690,7 @@ mod hew_lib_bootstrap_tests {
         );
     }
 
-    /// Bootstrapping one artifact must not mark a different one current. A single
-    /// per-target-directory stamp meant `hew`'s bootstrap stamped the run and a
-    /// stale-but-present `libhew.a` then read as fresh, so the archive under
-    /// test was never rebuilt. Each artifact proves its own build.
+    /// Bootstrapping one artifact must not mark a different one current.
     #[test]
     fn one_artifact_bootstrap_does_not_mark_another_current() {
         let dir = tempfile::tempdir().expect("create tempdir");
@@ -1974,13 +1954,9 @@ mod tests {
     /// settled baseline exactly, not that it merely stayed below some
     /// threshold -- so any genuine straggler write still fails it.
     const POST_KILL_STABILITY_WINDOW: Duration = Duration::from_millis(300);
-    /// Bounds the negative control's wait for the *specific event* of
-    /// further heartbeat growth -- a hang backstop for a deterministic
-    /// bounded poll, not a fixed sleep-then-single-check window: a
-    /// genuinely surviving grandchild grows past the pre-kill count well
-    /// within this bound regardless of scheduler jitter, while a broken
-    /// negative control (grandchild actually died too) hangs until the
-    /// deadline and fails for a structural reason, not timing luck.
+    /// Bounds the negative control's wait for further heartbeat growth: a
+    /// hang backstop for a bounded poll, so a broken control (grandchild
+    /// died too) fails structurally rather than on timing.
     const POST_KILL_GROWTH_DEADLINE: Duration = Duration::from_secs(5);
 
     /// Lifecycle state for [`HeartbeatProbe`]'s direct child and process

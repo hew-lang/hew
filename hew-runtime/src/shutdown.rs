@@ -606,7 +606,6 @@ mod tests {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
 
-        // Create a mock supervisor that was never registered.
         // SAFETY: hew_supervisor_new is safe to call with valid parameters.
         let mock_supervisor = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) };
 
@@ -614,7 +613,6 @@ mod tests {
         // SAFETY: mock_supervisor is a valid pointer, unregistering is safe.
         unsafe { hew_shutdown_unregister_supervisor(mock_supervisor) };
 
-        // Clean up the mock supervisor.
         // SAFETY: mock_supervisor is a valid pointer that we own.
         unsafe { crate::supervisor::hew_supervisor_stop(mock_supervisor) };
     }

@@ -145,7 +145,7 @@ fn handle_registry_gossip(
         set_last_error("connection reader rejected registry gossip from non-gossip peer");
         return;
     }
-    // D9/D12: only an authenticated (`Strict`) peer may inject registry gossip.
+    // Only an authenticated (`Strict`) peer may inject registry gossip.
     // An `Unverified` (delivery-only) connection carries no control-plane
     // authority — drop its gossip with a diagnostic and apply no registry
     // mutation (fail-closed).
@@ -827,8 +827,8 @@ pub(super) fn handle_link_down_frame(
             return;
         }
     };
-    // issue #2652: a link DOWN crashes the LOCAL linked actor, so it must be
-    // authorised by the exact handshake-authenticated owner of the peer's
+    // A link DOWN crashes the LOCAL linked actor, so it must be
+    // authorized by the exact handshake-authenticated owner of the peer's
     // published claim — NOT the posture-agnostic delivery id. Using
     // `peer_node_id_for_conn` here was a bypass: it returns the *self-declared*
     // node id even for an `Unverified` (delivery-only) or a superseded

@@ -425,18 +425,9 @@ fn payload_aggregate_subpattern(pattern: &Pattern) -> bool {
     ) || matches!(pattern, Pattern::Tuple(items) if !items.is_empty())
 }
 
-/// True when an enum struct-variant arm pattern (`Variant { field: (a, b) }`)
-/// has at least one field whose sub-pattern is an aggregate (a non-empty tuple
-/// or a nested struct/record) that needs recursive destructure lowering.
-///
-/// The checker accepts these field sub-patterns (see
-/// `unsupported_payload_subpattern_label`, which returns `None` for
-/// `Pattern::Tuple`), but the payload-binding side-table only records a
-/// `PayloadBinding` for plain-identifier field binders. Aggregate field
-/// sub-patterns therefore produce no arm binding on their own and must be
-/// materialised the same way the tuple-variant path is
-/// (`lower_struct_variant_payload_aggregates`). Mirrors
-/// `constructor_payload_aggregate_subpatterns` for the struct-variant shape.
+/// Whether a struct-variant arm pattern (`Variant { field: (a, b) }`) has an
+/// aggregate field subpattern. The checker records payload bindings only for
+/// plain identifiers, so these need `lower_struct_variant_payload_aggregates`.
 pub(super) fn struct_variant_payload_aggregate_subpatterns(pattern: &Pattern) -> bool {
     let Some((_, fields)) = struct_variant_pattern_parts(pattern) else {
         return false;
@@ -687,15 +678,10 @@ impl LowerCtx<'_> {
         stmts: &mut Vec<HirStmt>,
         span: Span,
     ) {
-        // Consume the checker's canonical `PatternPlan` — the SAME field-list
-        // source the top-level record-let desugar reads — so a nested rest
-        // (`Outer { inner: Inner { a, .. } }`) materialises a wildcard
-        // projection for every omitted field, byte-identical to the explicit
-        // `Inner { a, b: _ }`. Without this the loop iterated the AST field
-        // list and omitted-field projections silently disappeared: a second
-        // field-list source and the erasure-ordering hazard the plan forbids.
-        // A record-shaped pattern with no plan FAILS CLOSED, same as the
-        // top-level path.
+        // The field list comes from the checker's `PatternPlan`, as for a
+        // top-level record `let`, so a nested `..` projects every omitted
+        // field exactly as an explicit `b: _` would. A record pattern with no
+        // plan fails closed.
         let key = self.mk_key(&span);
         let Some(plan) = self.pattern_plans.get(&key).cloned() else {
             self.diagnostics.push(HirDiagnostic::new(
@@ -757,7 +743,7 @@ impl LowerCtx<'_> {
                                 reason: "nested PatternPlan field has no source subpattern".into(),
                             },
                             field.span.clone(),
-                            "nested record pattern plan cannot be materialised",
+                            "nested record pattern plan cannot be materialized",
                         ));
                         let name = format!("__unsupported_{}", stmts.len());
                         self.push_pattern_binding_stmt(
@@ -850,22 +836,11 @@ impl LowerCtx<'_> {
         }
     }
 
-    /// Destructure a constructor pattern's AGGREGATE payload subpatterns
-    /// (non-empty tuples and structs, e.g. the `(n, s)` in `Ok((n, s))`) into
-    /// their leaf binders.
-    ///
-    /// For each aggregate field the variant carries, this binds the whole
-    /// payload field to a synthetic temp (appended to `bindings` so MIR moves
-    /// the field out of the scrutinee) and then recursively lowers the nested
-    /// pattern against a reference to that temp via
-    /// `lower_pattern_value_into_stmts`, collecting the destructure `Let`
-    /// statements into the returned prelude. The caller runs the prelude on the
-    /// success path so the leaf binders (`n`, `s`) are live afterwards.
-    ///
-    /// Shared by `match` arm lowering and `let-else` lowering so both paths
-    /// reach an identical set of leaf bindings for the same pattern shape.
-    /// Returns `(prelude_stmts, had_error)`; on error the diagnostics are
-    /// already pushed and the caller fails closed.
+    /// Destructure a constructor pattern's aggregate payload subpatterns (the
+    /// `(n, s)` in `Ok((n, s))`): each aggregate field is bound to a synthetic
+    /// temp, and the returned prelude destructures the temp into the leaf
+    /// binders. Shared by `match` and `let`-`else`. Returns
+    /// `(prelude, had_error)`.
     pub(super) fn lower_constructor_payload_aggregates(
         &mut self,
         ctor_name: &str,
@@ -943,23 +918,10 @@ impl LowerCtx<'_> {
         (prelude, had_error)
     }
 
-    /// Materialise aggregate field sub-patterns of an enum struct-variant match
-    /// arm (`Variant { field: (a, b) }`, `Variant { field: Inner { x } }`).
-    ///
-    /// The struct-variant sibling of `lower_constructor_payload_aggregates`.
-    /// The checker accepts a tuple/struct sub-pattern in struct-variant field
-    /// position but records no `PayloadBinding` for it (only plain-identifier
-    /// field binders get one), so the inner binders (`a`, `b`) are never
-    /// materialised and later fail closed with `E_HIR: identifier has no
-    /// binding`. This mirrors the tuple-variant path: for each aggregate field
-    /// it binds a synthetic `__payload_*` temp to the field slot (so MIR
-    /// projects the field into it) and then reuses the `let`-binding destructure
-    /// (`lower_pattern_value_into_stmts`) to bind the inner names off that temp.
-    ///
-    /// Fields are matched to their declared type by NAME (struct-variant field
-    /// order in the pattern need not match declaration order), and generic
-    /// enum type params are substituted from the scrutinee's type args, exactly
-    /// as the constructor path does positionally.
+    /// The struct-variant counterpart of
+    /// `lower_constructor_payload_aggregates`
+    /// (`Variant { field: (a, b) }`). Fields are matched by name, since
+    /// pattern order need not follow declaration order.
     pub(super) fn lower_struct_variant_payload_aggregates(
         &mut self,
         variant_name: &str,
@@ -1049,32 +1011,8 @@ impl LowerCtx<'_> {
         (prelude, had_error)
     }
 
-    /// Lower a surface `match` expression to `HirExprKind::Match`.
-    ///
-    /// **Substrate scope (v0.5 match-expression slice)**: this change lowers
-    /// variant constructor arms (unit, tuple-payload, and struct-payload with
-    /// plain binding / wildcard subpatterns), wildcard arms (`_`), plain
-    /// binding arms (`x => ...`), literal arms (`0`, `"hello"`), or-pattern
-    /// arms (`A | B => ...`), and arms with pattern guards (`x if cond => ...`).
-    ///
-    /// The type checker has already enforced exhaustiveness for enum
-    /// scrutinees (`hew-types/src/check/diagnostics.rs::check_exhaustiveness`).
-    /// MIR adds a runtime `Terminator::Trap { ExhaustivenessFallthrough }`
-    /// as belt-and-braces; this HIR producer assumes the checker pre-gate
-    /// holds.
-    ///
-    /// **Or-patterns**: HIR flattens each or-tree into leaf alternatives (each
-    /// leaf becomes a separate `HirMatchArm` sharing the body), then reads the
-    /// checker-authored resolution keyed by that leaf's span.
-    ///
-    /// **Guards**: a guard expression is lowered and attached to the `HirMatchArm`
-    /// via the `guard` field. MIR lowering evaluates the guard after pattern
-    /// matching succeeds and falls through to the next arm when the guard is
-    /// false.
-    ///
-    /// Returns `(HirExprKind, ResolvedTy)`. The expression type is the
-    /// first-arm body type (all arms must share a type — the type checker
-    /// has already verified this; a mismatch would be a checker bug).
+    /// Lower a `match`. Each or-pattern leaf becomes its own arm sharing the
+    /// body. The result type is the first non-diverging arm's type.
     #[allow(
         clippy::too_many_lines,
         reason = "one reject branch per unsupported pattern shape; splitting would scatter the fail-closed audit"
@@ -1247,11 +1185,6 @@ impl LowerCtx<'_> {
                         rejected = true;
                         continue;
                     };
-                    // Resolve variant_idx via `machine_ctor_registry`
-                    // (qualified key) — the HIR-side registry populated
-                    // from `Item::TypeDecl` body order. The index matches
-                    // `EnumLayout.variants` ordering so MIR/codegen don't
-                    // re-derive it.
                     let Some((registered_type, idx_usize, _)) =
                         self.lookup_variant_ctor(&vm.variant_name, Some(&scrutinee_hir.ty))
                     else {
@@ -1487,11 +1420,7 @@ impl LowerCtx<'_> {
                 constructor_payload_aggregate_subpatterns(&arm.pattern.0)
                     || struct_variant_payload_aggregate_subpatterns(&arm.pattern.0);
 
-            // Nested constructor subpatterns occupy a slot of a variant
-            // payload, a record field or a tuple element; any other predicate
-            // has no slot to nest into, so a non-empty vector there is a
-            // checker contract violation — fail closed rather than silently
-            // dropping the nested checks.
+            // Only a variant payload, record or tuple has slots to nest into.
             if !resolution.payload_variant_patterns.is_empty()
                 && !matches!(
                     predicate,
@@ -1514,7 +1443,7 @@ impl LowerCtx<'_> {
             // Open scope for payload bindings + guard + body.
             // Binding patterns also need a scope (the scrutinee is bound
             // there), as do nested constructor subpatterns (their inner
-            // bindings are materialised below).
+            // bindings are materialized below).
             let needs_scope = !binding_specs.is_empty()
                 || !resolution.payload_variant_patterns.is_empty()
                 || has_payload_aggregate_subpatterns
@@ -1544,7 +1473,7 @@ impl LowerCtx<'_> {
                 );
             }
 
-            // Materialise payload bindings (constructor payload fields).
+            // Materialize payload bindings (constructor payload fields).
             let mut bindings = Vec::with_capacity(binding_specs.len());
             for (field_idx, name, ty, binding_span) in binding_specs {
                 let bound = self.bind_checked(name.clone(), ty.clone(), false, binding_span);
@@ -1570,11 +1499,8 @@ impl LowerCtx<'_> {
                 body_prelude = prelude;
                 binding_error |= had_error;
             } else if let Some((name, fields)) = struct_variant_pattern_parts(&arm.pattern.0) {
-                // Enum struct-variant arm with aggregate field sub-patterns
-                // (`Variant { field: (a, b) }`). Plain record-project arms
-                // (`Point { x, y }`) and plain field binders route through the
-                // payload-binding side-table above and produce no aggregate
-                // fields, so this is a no-op for them.
+                // A no-op unless a struct-variant field has an aggregate
+                // subpattern.
                 let (prelude, had_error) = self.lower_struct_variant_payload_aggregates(
                     name,
                     fields,
@@ -1596,7 +1522,7 @@ impl LowerCtx<'_> {
                 rejected = true;
                 continue;
             }
-            // Materialise nested constructor predicate trees. Their inner
+            // Materialize nested constructor predicate trees. Their inner
             // bindings are registered in the same arm scope as the payload
             // bindings above, so guard/body references resolve through them.
             let mut payload_variant_predicates =
@@ -1644,12 +1570,8 @@ impl LowerCtx<'_> {
                 self.pop_scope();
             }
 
-            // Skip diverging arms (Unit = no trailing expr / return-only block;
-            // Never = explicit bottom type) when inferring the match result type,
-            // mirroring `check_match_expr`'s `Ty::Never | Ty::Error` skip.  A
-            // diverging arm body typed as `Unit` by `lower_block` (because it has
-            // no tail expression, e.g. `{ return X; }`) must not constrain the
-            // match result type — only non-diverging arms should set it.
+            // As in `check_match_expr`, a diverging arm does not decide the
+            // type; `{ return X; }` lowers as `Unit`, so skip that too.
             if result_ty.is_none() && !matches!(body_hir.ty, ResolvedTy::Unit | ResolvedTy::Never) {
                 result_ty = Some(body_hir.ty.clone());
             }
@@ -1873,15 +1795,8 @@ impl LowerCtx<'_> {
         let _ = self.lower_pattern_arm_body(body, &ResolvedTy::Unit, &[], &[], &[]);
     }
 
-    /// Convert one checker-resolved [`hew_types::PayloadVariantPattern`] into
-    /// its HIR form: resolve the nested variant's declaration-order index via
-    /// `machine_ctor_registry` (the same qualified-key lookup the outer arm
-    /// uses), preserve the checked payload type, and allocate binding ids
-    /// for the inner payload bindings.
-    ///
-    /// Must be called inside the arm's scope (`push_scope`) so the inner
-    /// bindings resolve in the guard and body. Returns `None` after pushing a
-    /// fail-closed diagnostic.
+    /// Convert one [`hew_types::PayloadVariantPattern`]. Call inside the arm's
+    /// scope so the inner bindings are visible to the guard and body.
     #[expect(
         clippy::too_many_lines,
         reason = "one recursive checker boundary converts binding and literal types with diagnostics"

@@ -43,10 +43,6 @@ pub unsafe extern "C" fn hew_markdown_to_html_safe(md: *const HewString) -> *mut
     string_from_str(&hew_codec::markdown::to_html_safe(md_str))
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;

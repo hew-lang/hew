@@ -1,5 +1,3 @@
-//! Q004 / LESSONS row `diagnostic-trust` (P1):
-//!
 //! Pin the local-authority property that an `impl Trait for X` block's method
 //! signatures must structurally match the trait's declared method signatures
 //! after substituting `Self` for `X`, projecting `Self::Assoc` through the

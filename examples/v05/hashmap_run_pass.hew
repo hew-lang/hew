@@ -12,7 +12,7 @@
 // pinned in `hew-cli/tests/wasi_run_e2e.rs`.
 //
 // What the checker does on this file:
-//   * Recognises `Point` as a Copy plain record with hash-eligible i64
+//   * Recognizes `Point` as a Copy plain record with hash-eligible i64
 //     fields → admitted as a layout key / set element.
 //   * For each method call below on the layout-keyed handles, the
 //     checker records a runtime method-call rewrite to the matching

@@ -326,7 +326,7 @@ fn main() {
 /// Dead-code findings are collected from `fn_def_spans`, a `HashMap` whose
 /// iteration order is unspecified. Emission must sort by `(span, fn_name)`
 /// before pushing warnings so the diagnostic order a user sees is
-/// deterministic and matches source order, not hash-bucket order (#3169).
+/// deterministic and matches source order, not hash-bucket order.
 #[test]
 fn dead_code_warnings_are_emitted_in_source_span_order() {
     const SOURCE: &str = r"
@@ -1254,7 +1254,7 @@ fn lint_warnings_have_warning_severity() {
     }
 }
 
-// ---- needless_range_loop lint (M1 core) ----
+// ---- needless_range_loop lint ----
 
 /// Count `needless_range_loop` findings in one diagnostic channel.
 fn count_needless_range_loop(diags: &[TypeError]) -> usize {
@@ -1710,11 +1710,10 @@ fn needless_range_loop_not_flagged_for_non_vec_collection() {
     );
 }
 
-// ---- M2 checker-stage lints ----
+// ---- checker-stage lints ----
 
 /// Parse `source`, install it as the root lint source (so `// hew:allow(...)`
-/// resolves) and as the level for `id`, then type-check. A single helper serves
-/// every M2 lint because they all route through the shared registry.
+/// resolves) and as the level for `id`, then type-check.
 fn check_with_lint_level(source: &str, id: LintId, level: LintLevel) -> TypeCheckOutput {
     let parsed = hew_parser::parse(source);
     assert!(
@@ -2655,14 +2654,9 @@ fn test_actor_fn_method_field_shadowing_is_error() {
 
 #[test]
 fn warn_nested_scope_shadowing_of_free_fn_param() {
-    // Regression for PR #240 review finding: a nested local shadowing a
-    // *user-visible parameter* must be downgraded to a warning, the same
-    // treatment given to shadowing a `let`-declared local (see
-    // `warn_nested_scope_shadowing`). Before the fix, function/receive-fn/
-    // init/hook parameters were bound via `env.define` (no source span),
-    // which is indistinguishable from the actor-field synthetic-binding case
-    // that intentionally stays a hard error, so this shadowing was wrongly
-    // rejected.
+    // A nested local shadowing a *user-visible parameter* is a warning, as
+    // for a `let`-declared local, not the hard error kept for shadowing a
+    // synthetic actor-field binding.
     let source = "fn f(x: i64) -> i64 { if true { let x = 2; return x; } return x; }";
     let (errors, warnings) = parse_and_check(source);
     assert!(
@@ -2680,9 +2674,8 @@ fn warn_nested_scope_shadowing_of_free_fn_param() {
 
 #[test]
 fn warn_nested_scope_shadowing_of_receive_fn_param() {
-    // Same regression as `warn_nested_scope_shadowing_of_free_fn_param`, for
-    // the actor `receive fn` parameter surface the review finding also named
-    // explicitly (hew-types/src/check/items.rs, receive-fn param binding).
+    // As `warn_nested_scope_shadowing_of_free_fn_param`, for a `receive fn`
+    // parameter.
     let source = r#"
         actor Greeter {
             receive fn greet(name: string) {
@@ -2798,8 +2791,8 @@ fn unused_lambda_param_is_not_warned() {
 fn unused_free_fn_param_is_not_warned() {
     // Parameters keep `def_span: None` (see `define_param_with_span`) even
     // though they now carry a `shadow_span` for the shadowing fix above, so
-    // they must stay exempt from the `UnusedVariable` scope-exit lint exactly
-    // as before this change — only the shadowing *classification* changed.
+    // they must stay exempt from the `UnusedVariable` scope-exit lint; only
+    // the shadowing *classification* reads `shadow_span`.
     let source = "fn f(unused: i64) -> i64 { return 5; }";
     let (errors, warnings) = parse_and_check(source);
     assert!(
@@ -2853,7 +2846,7 @@ fn warn_dead_code_unused_function() {
 
 #[test]
 fn dead_code_pub_fn_suggests_allow_not_underscore() {
-    // D11: `pub fn` is public API — a leading underscore would rename it,
+    // `pub fn` is public API — a leading underscore would rename it,
     // a breaking surface change just to silence an advisory lint. The
     // suggestion must point at the suppression mechanisms instead.
     let source = "pub fn reason_unused(x: i64) -> i64 { x + 1 } fn main() { println(1); }";
@@ -2911,7 +2904,7 @@ fn dead_code_private_fn_still_suggests_underscore() {
 
 #[test]
 fn dead_code_library_unit_exempts_pub_fn() {
-    // #3273: a compilation unit whose root module declares no `fn main`
+    // A compilation unit whose root module declares no `fn main`
     // cannot link as a binary, so it is a library unit — its `pub fn`s
     // are public API, not dead code from this unit's point of view.
     // Only the private `b` should still be reported.
@@ -3281,7 +3274,7 @@ pub fn describe<T: Describable>(item: T) -> string {
 
 #[test]
 fn impl_for_primitive_int_populates_primitive_trait_impl_table() {
-    // Stage A1: `impl Display for i64` registers under the canonical `i64`
+    // `impl Display for i64` registers under the canonical `i64`
     // key (the lowering name for `Ty::I64`) so receiver-keyed dispatch can
     // find it later.  The literal AST string `i64` must round-trip through
     // `Ty::from_name` → `canonical_lowering_name` to agree with the
@@ -3415,7 +3408,7 @@ impl Display for MyType {
     );
 }
 
-/// Stage A2: receiver-kind dispatch matrix.
+/// Receiver-kind dispatch matrix.
 ///
 /// Each row exercises one canonical receiver kind (primitive or
 /// compiler-builtin generic) plus a user `impl Display for <kind>` and
@@ -3423,8 +3416,7 @@ impl Display for MyType {
 /// `MethodCallReceiverKind::PrimitiveTraitImpl` metadata entry.  The
 /// metadata is the checker→codegen output-boundary contract; if a
 /// receiver kind dispatches via the new path but the metadata is not
-/// recorded, downstream codegen has no way to find the resolved impl
-/// (per the `checker-output-boundary` P0 lesson).
+/// recorded, downstream codegen has no way to find the resolved impl.
 fn assert_primitive_trait_dispatch_records_metadata(
     source: &str,
     expected_canonical: &str,
@@ -3531,7 +3523,7 @@ fn primitive_impl_dispatch_preserves_builtin_numeric_conversion() {
 
 #[test]
 fn primitive_impl_dispatch_resolves_ufcs_form_for_int_receiver() {
-    // Stage A3: `Display::fmt(x)` on a primitive receiver must resolve
+    // `Display::fmt(x)` on a primitive receiver must resolve
     // identically to `x.fmt()`.  Today the trait method registers in
     // `fn_sigs` with the receiver param stripped, so the existing
     // `fn_sigs` lookup mis-arities the call (0 expected vs 1 supplied).
@@ -3576,7 +3568,7 @@ fn primitive_impl_dispatch_resolves_ufcs_form_with_extra_args() {
 
 #[test]
 fn pub_type_receiver_with_user_trait_impl_still_dispatches_via_existing_path() {
-    // Stage A4 regression sentinel: `pub type Foo` with `impl Display for
+    // `pub type Foo` with `impl Display for
     // Foo` must continue to dispatch through the existing `type_defs`
     // method registry — it must NOT be hijacked into the primitive
     // side table (the primitive table only houses receivers that
@@ -3643,23 +3635,10 @@ fn main() {
 
 #[test]
 fn ufcs_on_pub_type_receiver_does_not_record_primitive_trait_impl_metadata() {
-    // Regression for the synthesize-before-short-circuit ordering bug.
-    //
     // When `Display::fmt(f)` is called and `f` is a `pub type` (non-primitive)
-    // receiver, the UFCS helper must return `None` without recording
-    // `PrimitiveTraitImpl` metadata.  Before the fix, the helper could
-    // still synthesise the first arg and — on a route that should belong
-    // entirely to the existing type-def path — leave stale side-effects.
-    //
-    // The short-circuit added by this fix ensures that when `Display` has
-    // no primitive impls registered (the trait is purely user-defined here),
-    // the helper exits before synthesising `first_arg`, preventing any
-    // double-processing of the receiver expression.
-    //
-    // `UserDisplay` is declared without any primitive blanket impls, so
-    // the helper returns `None` immediately.  The test asserts no
-    // `PrimitiveTraitImpl` metadata is recorded — the call is handled
-    // entirely by the receiver-form dispatch path.
+    // receiver, the UFCS helper must return `None` before synthesizing the
+    // first arg and record no `PrimitiveTraitImpl` metadata: the call belongs
+    // entirely to the receiver-form dispatch path.
     let source = r#"pub trait UserDisplay {
     fn show(self) -> string;
 }
@@ -3706,16 +3685,8 @@ fn main() {
 
 #[test]
 fn ufcs_over_applied_call_emits_exactly_one_arity_diagnostic() {
-    // Regression for the double-arity-diagnostic bug.
-    //
-    // `Display::fmt(x, extra)` should produce exactly one arity error.
-    // The old code ran both an explicit outer `check_arity(args, params+1)`
-    // and then `apply_instantiated_call_signature` which internally calls
-    // `check_arity(trailing_args, params)` via PositionalOnly — two
-    // different checks for the same call, two different messages.
-    //
-    // The fix removes the redundant outer check_arity, leaving only the
-    // inner one, matching the receiver-form path's behaviour.
+    // `Display::fmt(x, extra)` should produce exactly one arity error,
+    // matching the receiver-form path's behaviour.
     let source = r#"
         pub trait Display { fn fmt(self) -> string; }
         impl Display for i64 {
@@ -3784,16 +3755,14 @@ fn primitive_impl_dispatch_unknown_method_still_emits_error() {
 }
 
 // ---------------------------------------------------------------------------
-// Slice 1 (#1668, #1669): literal-form receivers and builtins blanket impls
+// Literal-form receivers and builtins blanket impls
 // ---------------------------------------------------------------------------
 
 #[test]
 fn primitive_trait_dispatch_int_literal_receiver() {
-    // #1668 reproducer: an open literal receiver (no enclosing typed binding)
-    // must default to `i64` before the side-table lookup so `(42).fmt()`
-    // resolves the same way `let x: i64 = 42; x.fmt()` does.  Pre-fix this
-    // emitted `no method `fmt` on i64` because
-    // `canonical_primitive_or_builtin_key` short-circuited on the literal.
+    // An open literal receiver (no enclosing typed binding) must default to
+    // `i64` before the side-table lookup so `(42).fmt()` resolves the same
+    // way `let x: i64 = 42; x.fmt()` does.
     assert_primitive_trait_dispatch_records_metadata(
         r#"
             impl Display for i64 {
@@ -3828,9 +3797,8 @@ fn primitive_trait_dispatch_float_literal_receiver() {
 
 #[test]
 fn primitive_trait_dispatch_ufcs_int_literal() {
-    // Stage A3 (UFCS) sentinel: `Display::fmt(42)` must default the
-    // open synthesized receiver the same way Stage A2 does for
-    // method-form.  Without UFCS-side defaulting the helper returns None
+    // UFCS `Display::fmt(42)` must default the open synthesized receiver
+    // the same way the method form does.  Without UFCS-side defaulting the helper returns None
     // and the trait-qualified path mis-arities (sig.params=[] vs args=[42]).
     assert_primitive_trait_dispatch_records_metadata(
         r#"
@@ -3849,10 +3817,9 @@ fn primitive_trait_dispatch_ufcs_int_literal() {
 
 #[test]
 fn primitive_trait_dispatch_builtins_blanket_no_redeclare() {
-    // #1669 reproducer: with no in-file `trait Display` declaration, the
-    // ten `std/builtins.hew` blanket impls must already be reachable so
-    // `let x: i64 = 42; x.fmt()` typechecks.  This is the "registration
-    // boundary" fix — `register_builtins_hew_impls` populates
+    // With no in-file `trait Display` declaration, the `std/builtins.hew`
+    // blanket impls must already be reachable so `let x: i64 = 42; x.fmt()`
+    // typechecks: `register_builtins_hew_impls` populates
     // `primitive_trait_impls` from the compiled-in stdlib source.
     assert_primitive_trait_dispatch_records_metadata(
         r"
@@ -4064,7 +4031,7 @@ fn primitive_trait_dispatch_negative_non_display_method_still_diagnoses() {
 
 #[test]
 fn print_user_struct_without_display_impl_is_rejected_by_checker() {
-    // #1670 sentinel: user structs must not reach codegen's print lowering
+    // User structs must not reach codegen's print lowering
     // unless the checker has resolved a Display impl for the printed type.
     // Without that bound, `print(Foo { ... })` should fail here rather than
     // relying on PrintOpLowering's unsupported-aggregate terminal.

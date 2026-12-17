@@ -37,22 +37,17 @@ pub(super) fn open_document_uri(uri: &Url, documents: &DashMap<Url, DocumentStat
         .unwrap_or_else(|| uri.clone())
 }
 
-/// Return the source text for a file, preferring open editor buffers over disk.
-///
-/// Checks the LSP document store first so that unsaved edits to an imported
-/// module are immediately visible to type-checking in the importing file.
-/// Falls back to `std::fs::read_to_string` for files that are not open.
+/// Return the source text for a file, preferring open editor buffers over disk
+/// so unsaved edits to an imported module are visible to its importers.
 pub(super) fn source_for_path(
     path: &std::path::Path,
     documents: &DashMap<Url, DocumentState>,
 ) -> Option<String> {
-    // Prefer in-memory content if the file is currently open in the editor.
     if let Some(url) = Url::from_checked_file_path(path) {
         if let Some(doc) = documents.get(&open_document_uri(&url, documents)) {
             return Some(doc.source.clone());
         }
     }
-    // Fall back to on-disk content.
     std::fs::read_to_string(path).ok()
 }
 
@@ -352,10 +347,9 @@ pub(super) fn refresh_open_importers(
     publish_uris: &mut HashSet<Url>,
     extra_pkg_paths: &[std::path::PathBuf],
 ) {
-    // BFS over the open-document importer graph so that transitive importers
-    // (e.g. A -> B -> C when C changes) are also re-analysed.
-    // `visited` tracks every URI we have already queued or processed so that
-    // diamond imports and import cycles don't cause infinite loops.
+    // BFS over the open-document importer graph so transitive importers
+    // (A -> B -> C when C changes) are re-analyzed; `visited` guards against
+    // diamonds and cycles.
     let reverse_importer_index = build_reverse_importer_index(documents);
     // Sources stay fixed throughout this refresh wave: replacing analysis below
     // changes checker facts, never authored text. Reuse only the shared
@@ -430,7 +424,6 @@ pub(super) fn refresh_open_importers(
                 batch.as_mut(),
             );
             documents.insert(importer_uri.clone(), document);
-            // Enqueue this importer so its own importers are refreshed too.
             queue.push_back(importer_uri);
         }
     }
@@ -893,11 +886,8 @@ fn zero_range() -> tower_lsp_server::ls_types::Range {
     )
 }
 
-/// Convert a type-checker `Severity` to the corresponding LSP `DiagnosticSeverity`.
-///
-/// This is the authoritative severity mapping: the `TypeError` struct carries the
-/// severity that was decided at emit time, so the LSP should honour it directly
-/// rather than re-deriving it from the `TypeErrorKind`.
+/// Convert a type-checker `Severity` to an LSP `DiagnosticSeverity`. The
+/// severity was decided at emit time, so it is not re-derived from the kind.
 pub(super) fn severity_to_lsp(severity: Severity) -> DiagnosticSeverity {
     match severity {
         Severity::Error => DiagnosticSeverity::ERROR,
@@ -1357,7 +1347,7 @@ pub(super) mod tests {
     /// belong to (HEW-SPEC-2026 §3.5.1).
     const PACKAGE: &str = "[package]\nname = \"app\"\n";
 
-    /// An open peer of a directory module is analysed with its entry and
+    /// An open peer of a directory module is analyzed with its entry and
     /// siblings, so names they declare resolve, and an error in the open
     /// buffer still reaches that buffer. Outside a package the same file is a
     /// module of its own, exactly as `hew check` sees it.
@@ -1409,7 +1399,7 @@ pub(super) mod tests {
     }
 
     /// Position queries on an open module entry still read that file's own
-    /// checker facts once the module is analysed as a whole.
+    /// checker facts once the module is analyzed as a whole.
     #[test]
     fn hover_on_a_directory_module_entry_reads_its_own_facts() {
         const ENTRY: &str = "pub type Config {\n    timeout: i64;\n}\n\npub fn describe(config: Config) -> i64 {\n    let limit = config.timeout;\n    limit + doubled(config)\n}\n";
@@ -1680,8 +1670,6 @@ pub(super) mod tests {
 
     #[test]
     fn type_diagnostic_code_is_set_to_kind_string() {
-        // A type error (UndefinedVariable) should produce a diagnostic whose
-        // `code` field is `Some(NumberOrString::String("E_UNDEFINED_VARIABLE"))`.
         let diagnostics = analyzed_diagnostics("fn main() { missing_name }\n");
         let type_diag = diagnostics
             .iter()
@@ -1701,9 +1689,7 @@ pub(super) mod tests {
 
     #[test]
     fn parse_diagnostic_code_is_set_to_kind_string() {
-        // A parse error should produce a diagnostic whose `code` field is
-        // `Some(NumberOrString::String(<kind-string>))`.
-        // missing expression after `=`
+        // Missing expression after `=`.
         let diagnostics = analyzed_diagnostics("fn main() { let x = ; }\n");
         let parse_diag = diagnostics
             .iter()
@@ -1722,8 +1708,6 @@ pub(super) mod tests {
 
     #[test]
     fn hir_diagnostic_code_is_set_to_kind_string() {
-        // An HIR diagnostic should produce a Diagnostic whose `code` field
-        // is `Some(NumberOrString::String("TaskCannotEscape"))`.
         let source = "fn main() {}\n";
         let lo = compute_line_offsets(source);
         let uri = Url::parse("file:///test.hew").unwrap();
@@ -1749,17 +1733,11 @@ pub(super) mod tests {
         }
     }
 
-    // ── New v0.5 surface coverage (imported-stdlib method tooling) ───────
+    // ── Imported-stdlib method tooling ──────────────────────────────────
     //
-    // These tests exercise the LSP coverage that depends on std-module
-    // inlining in `populate_user_module_imports`: hover, inlay hints,
-    // signature help, completion, and the absence of false "no method"
-    // diagnostics for method surfaces on imported stdlib types. Before the
-    // inlining fix, imported stdlib types (regex.Pattern, net.Listener, …)
-    // were never registered in `type_defs`/`fn_sigs`, so completion and
-    // signature help silently returned nothing and the checker's narrower
-    // `ModuleRegistry` handle-method table even raised false diagnostics for
-    // valid method calls (e.g. `regex.Pattern.captures`).
+    // Hover, inlay hints, signature help, completion and the absence of false
+    // "no method" diagnostics for methods on imported stdlib types, which
+    // depend on std-module inlining in `populate_user_module_imports`.
 
     /// Anchor a synthetic document at the repository root so tier-2 module
     /// search resolves the in-worktree `std/` tree (no env mutation, so the
@@ -1836,8 +1814,7 @@ pub(super) mod tests {
     #[test]
     fn coverage_regex_captures_surface() {
         // `captures` returns the stdlib `CaptureMatches` type and lives only in
-        // the impl block (NOT the ModuleRegistry handle table), so it is the
-        // sharpest regression guard for the inlining fix.
+        // the impl block, not the ModuleRegistry handle table.
         let source = "import std.text.regex;\n\
                       fn probe(s: string) {\n\
                       \x20   let one = regex.new(\"a\").expect(\"valid pattern\");\n\
@@ -1884,8 +1861,7 @@ pub(super) mod tests {
 
     #[test]
     fn coverage_http_accept_surface() {
-        // The HTTP async server's `listener.accept()` carrier surface
-        // (NEW-2): receiver type is the imported `net.Listener`.
+        // `listener.accept()` on the imported `net.Listener`.
         let source = "import std.net;\n\
                       fn probe(addr: string) {\n\
                       \x20   let ln = match net.listen(addr) { .Ok(value) => value, .Err(_) => panic(\"network setup failed\"), };\n\
@@ -1992,10 +1968,8 @@ pub(super) mod tests {
 
     #[test]
     fn coverage_typed_stream_recv_surface() {
-        // NEW-7 typed streams: `stream.recv()` over Stream<bytes>. The
-        // Stream/Sink surface is builtin, so it needs no std inlining — this
-        // test pins the suspending primitive coverage alongside the
-        // imported surfaces.
+        // `stream.recv()` over Stream<bytes>: the Stream/Sink surface is
+        // builtin and needs no std inlining.
         let source = "fn probe(s: Stream<bytes>) {\n\
                       \x20   let item = s.recv();\n\
                       }\n";
@@ -2163,8 +2137,7 @@ pub(super) mod tests {
     // ── LSP-vs-compiler resolver agreement (fail-closed on ambiguity) ────
 
     /// Build a uniquely-named temporary workspace from (relative-path,
-    /// content) pairs and return its root. Mirrors the env-mutation-free,
-    /// parallel-safe pattern used by the navigation tests.
+    /// content) pairs and return its root.
     pub(in crate::server) fn make_temp_workspace_dir(files: &[(&str, &str)]) -> std::path::PathBuf {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let (secs, nanos) = std::time::SystemTime::now()

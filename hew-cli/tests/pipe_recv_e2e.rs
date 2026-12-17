@@ -1,4 +1,4 @@
-//! Executed regression for NEW-4: worker-free `Stream<T>.recv()` (no `await`
+//! Executed regression for worker-free `Stream<T>.recv()` (no `await`
 //! needed for a local stream) and the `select { pat from rx.recv() }` arm.
 //!
 //! The programs are embedded here so the oracle does not move with

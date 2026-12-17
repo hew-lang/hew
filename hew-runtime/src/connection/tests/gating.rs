@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// Issue #2652 D9/D12: an active connection whose claim was never published
+/// An active connection whose claim was never published
 /// carries no control-plane authority. A SWIM frame it sends — even one
 /// honestly attributed to its own declared `NodeId` — is dropped with no ACK.
 #[test]
@@ -85,10 +85,9 @@ fn unpublished_connection_has_no_control_authority() {
     drop(ops);
 }
 
-/// Issue #2652 D9 exact-owner authority: a published peer carries
-/// control-plane authority, and a **superseded** owner loses it the instant
-/// the claim map is overwritten — even though its actor is not yet closed
-/// (D3 point 2).
+/// A published peer carries control-plane authority, and a **superseded**
+/// owner loses it the instant the claim map is overwritten — even though its
+/// actor is not yet closed.
 #[test]
 fn superseding_a_claim_revokes_authority() {
     let ops = Box::new(crate::transport::HewTransportOps {
@@ -153,7 +152,7 @@ fn superseding_a_claim_revokes_authority() {
     drop(ops);
 }
 
-/// Issue #2652 (item 1, outbound authority): the predicate the outbound ask
+/// The predicate the outbound ask
 /// gate in `setup_remote_ask` applies — `authenticated_peer_node_id_for_conn(
 /// mgr, conn) == target_node_id` — must hold ONLY for the exact authenticated
 /// owner of `target_node_id`. An unpublished or a **superseded** connection routed to the target both resolve to `0`
@@ -244,16 +243,15 @@ fn outbound_ask_gate_authorizes_only_exact_owner() {
     drop(ops);
 }
 
-/// Issue #2652 (item 1): a `CTRL_LINK_DOWN` frame is authorised by the exact
+/// A `CTRL_LINK_DOWN` frame is authorized by the exact
 /// handshake-authenticated owner of the peer's published claim, NOT the
 /// self-declared delivery id. An unpublished peer and a **superseded** owner both resolve to `0`
 /// authenticated identity, so their link-DOWN is dropped with a diagnostic
 /// BEFORE any cross-node link-exit cascade can crash a locally-linked actor.
 ///
-/// Regression guard: the pre-fix handler read `peer_node_id_for_conn` (which
-/// returns the nonzero self-declared id even for an unpublished/superseded
-/// connection), so `deliver_link_down_to_ref`'s `== 0` guard never fired and
-/// such a peer could crash an actor linked to the genuine owner. If the gate
+/// `peer_node_id_for_conn` returns the nonzero self-declared id even for an
+/// unpublished/superseded connection, so gating on it would let such a peer
+/// crash an actor linked to the genuine owner. If the gate
 /// is removed, the diagnostic below changes (the handler falls through to
 /// `handle_inbound_link_down`, which sets "no runtime installed").
 #[test]
@@ -356,7 +354,7 @@ fn link_down_from_unpublished_or_superseded_peer_is_gated() {
     drop(ops);
 }
 
-/// Issue #2652 (item 2): outbound registry gossip and SWIM traffic go ONLY
+/// Outbound registry gossip and SWIM traffic go ONLY
 /// to authenticated (published-owner) connections. An unpublished peer must not be selected as a gossip recipient, a SWIM
 /// relay, or a direct SWIM-send target — symmetric with the inbound gate —
 /// User-message sends also require an authenticated manager claim.

@@ -1,7 +1,7 @@
-// Cross-module chained generic-adapter monomorphisation: `Take` + `collect`.
+// Cross-module chained generic-adapter monomorphization: `Take` + `collect`.
 //
 // `iter::take` builds a `Take<Countdown, i64>` adapter over the imported
-// iterator and `iter::collect` materialises it into a fresh owned `Vec<i64>`.
+// iterator and `iter::collect` materializes it into a fresh owned `Vec<i64>`.
 // This drives the `collect` terminal through the same cross-module chain as the
 // take/count fixture; the collected element is a non-owned `i64`, so the owned
 // heap-element drop is a separate pre-existing concern, not certified here.

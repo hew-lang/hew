@@ -171,7 +171,7 @@ fn manifest_undeclared_import_rejected_identically() {
 /// should accept the source at the frontend layer on both paths (the implicit
 /// import is resolved via `std.`, which is always builtin).
 ///
-/// Stage 2 routes `hew check` through HIR/MIR too, so both commands may then
+/// `hew check` runs HIR/MIR too, so both commands may then
 /// fail after the frontend on regex-literal MIR support. The invariant here is
 /// only that neither path emits frontend-layer diagnostics for the implicit
 /// import.
@@ -193,9 +193,8 @@ fn regex_literal_implicit_import_same_frontend_verdict() {
 
     let check_out = run_check(path);
 
-    // The frontend diagnostics emitted by `hew check` must be empty. Stage 2
-    // may reject later at HIR/MIR, and those later gates now use source
-    // attribution too, so filter them out by diagnostic code.
+    // `hew check` may reject later at HIR/MIR with source-attributed
+    // diagnostics; filter those out by code.
     let check_stderr = strip_ansi(&String::from_utf8_lossy(&check_out.stderr));
     let check_diag_lines: Vec<&str> = check_stderr
         .lines()
@@ -224,11 +223,9 @@ fn regex_literal_implicit_import_same_frontend_verdict() {
             (l.contains(": error") || l.contains(": warning"))
                 // A genuine frontend diagnostic always references the source file
                 && compile_stderr.contains(path)
-                // The compile path now routes HIR/MIR gate diagnostics through
-                // the source-attributed renderer (no more raw Debug payloads),
-                // so they read as `<path>:L:C: error: E_...`. Those are not
-                // frontend-layer diagnostics — exclude them by code, mirroring
-                // the `hew check` filter above.
+                // HIR/MIR gate diagnostics also render as
+                // `<path>:L:C: error: E_...` but are not frontend-layer;
+                // exclude them by code, mirroring the `hew check` filter.
                 && !l.contains("E_MIR")
                 && !l.contains("E_NOT_YET_IMPLEMENTED")
         })

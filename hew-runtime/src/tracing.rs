@@ -87,7 +87,7 @@ pub const SPAN_STREAM_CLOSED: i32 = 12;
 
 // ── Supervisor lifecycle spans ─────────────────────────────────────────
 //
-// Emitted by `hew-runtime/src/supervisor.rs` at the core supervision
+// Emitted by `hew-runtime/src/supervisor/` at the core supervision
 // decision points so that restart/escalate/circuit/backoff policy is
 // self-describing on the export surface without any programmer-written
 // observability. `actor_id` carries the supervisor's own actor id; the
@@ -161,7 +161,7 @@ pub(crate) const fn event_carries_handler(event_type: i32) -> bool {
 /// string exported on `/api/traces` and [`drain_events_json`].
 ///
 /// This array is the **producer-side source of truth** for the names the
-/// `hew-observe` consumer recognises. Adding a new `SPAN_*` constant without
+/// `hew-observe` consumer recognizes. Adding a new `SPAN_*` constant without
 /// extending this list is caught by `event_type_name_mapping_is_total`, and
 /// `hew-observe` asserts 1:1 coverage of every entry here.
 pub const EVENT_TYPE_NAMES: &[(i32, &str)] = &[
@@ -210,7 +210,7 @@ pub const EVENT_TYPE_NAMES: &[(i32, &str)] = &[
 
 /// Resolve a span code to its canonical taxonomy name. Returns `None` for
 /// any value outside [`EVENT_TYPE_NAMES`]; callers that need a fallback
-/// (e.g. JSON serialisation) should map `None` to `"unknown"` explicitly so
+/// (e.g. JSON serialization) should map `None` to `"unknown"` explicitly so
 /// invalid codes cannot silently masquerade as a known event type.
 #[must_use]
 pub fn event_type_name(event_type: i32) -> Option<&'static str> {
@@ -741,7 +741,7 @@ pub fn trace_now_ns() -> u64 {
 pub fn unix_epoch_offset_ns() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    // Ensure the monotonic EPOCH is initialised before we sample system time,
+    // Ensure the monotonic EPOCH is initialized before we sample system time,
     // so the first `monotonic_ns()` call doesn't skew the offset.
     let _ = monotonic_ns();
 
@@ -1371,7 +1371,7 @@ pub(crate) fn current_context() -> HewTraceContext {
     // is installed, so this `msg_node_alloc` is an external send originating
     // OUTSIDE any actor dispatch (e.g. `hew_actor_send` from `main`). Returning
     // the all-zero default here would sever the causal chain: the receiving
-    // dispatch would synthesise a fresh, UNSAMPLED trace from a zero parent,
+    // dispatch would synthesize a fresh, UNSAMPLED trace from a zero parent,
     // and the message node would carry an orphan zero-id context.
     //
     // Instead mint a fresh SAMPLED root (same id source + flags convention as
@@ -1420,7 +1420,7 @@ pub(crate) fn system_context() -> HewTraceContext {
 /// established HERE — on the supervisor-dispatch side, which runs in normal
 /// context — NOT inside the trap. The supervisor's restart/escalate spans (S2)
 /// then parent under a real, sampled trace id instead of the unsampled
-/// zero-parent fallback that `hew_trace_begin` would otherwise synthesise from
+/// zero-parent fallback that `hew_trace_begin` would otherwise synthesize from
 /// the trap's zero-context sys-message.
 ///
 /// Read-only side effect: no-op when tracing is disabled or no context slot is
@@ -1830,6 +1830,21 @@ pub extern "C" fn hew_trace_reset() {
 
 // ── Profiler snapshot ───────────────────────────────────────────────────
 
+/// Resolve the drained `event_type` string, FAIL-CLOSED for codes outside the
+/// closed [`EVENT_TYPE_NAMES`] taxonomy.
+///
+/// For a mapped code this returns the canonical taxonomy name. For an *unmapped*
+/// code it returns a distinguishable `invalid:<code>` token — never the
+/// `"unknown"` sentinel, which `hew-observe` reserves for valid-but-future event
+/// names, so corruption cannot masquerade as a known event type.
+#[cfg(feature = "profiler")]
+fn drain_event_type_label(event_type: i32) -> std::borrow::Cow<'static, str> {
+    match event_type_name(event_type) {
+        Some(name) => std::borrow::Cow::Borrowed(name),
+        None => std::borrow::Cow::Owned(format!("invalid:{event_type}")),
+    }
+}
+
 /// Drain up to 256 trace events and return them as a JSON array.
 ///
 /// Each element:
@@ -1858,25 +1873,8 @@ pub extern "C" fn hew_trace_reset() {
 /// the event.
 ///
 /// `handler_name` is non-null on native builds when `hew_register_handler_name`
-/// has been called for the `(dispatch_fn, msg_type)` pair (requires codegen
-/// emission — see #1259).  On WASM builds the bridge metadata registry is used.
-/// Resolve the drained `event_type` string, FAIL-CLOSED for codes outside the
-/// closed [`EVENT_TYPE_NAMES`] taxonomy.
-///
-/// For a mapped code this returns the canonical taxonomy name. For an *unmapped*
-/// code it returns a distinguishable `invalid:<code>` token — never the
-/// `"unknown"` sentinel, which `hew-observe` reserves for valid-but-future event
-/// names. This is the producer-side fail-closed guarantee: an out-of-taxonomy
-/// integer surfaces as detectable corruption rather than masquerading as a known
-/// event type. See the `event_type_name` contract for the caller obligation.
-#[cfg(feature = "profiler")]
-fn drain_event_type_label(event_type: i32) -> std::borrow::Cow<'static, str> {
-    match event_type_name(event_type) {
-        Some(name) => std::borrow::Cow::Borrowed(name),
-        None => std::borrow::Cow::Owned(format!("invalid:{event_type}")),
-    }
-}
-
+/// has been called for the `(dispatch_fn, msg_type)` pair. On WASM builds the
+/// bridge metadata registry is used.
 #[cfg(feature = "profiler")]
 #[must_use]
 pub fn drain_events_json() -> String {
@@ -1889,16 +1887,8 @@ pub fn drain_events_json() -> String {
         if i > 0 {
             json.push(',');
         }
-        // FAIL-CLOSED: an `event_type` integer outside the closed
-        // `EVENT_TYPE_NAMES` taxonomy is a producer bug (a `SPAN_*`
-        // constant emitted without its taxonomy row). It must NOT be
-        // laundered into the valid-looking `"unknown"` sentinel that
-        // `hew-observe` reserves for genuinely-future-but-valid names —
-        // doing so would let trace corruption masquerade as a known
-        // event type, contradicting the `event_type_name` contract
-        // documented at its definition. `drain_event_type_label` returns a
-        // distinguishable `invalid:<code>` token instead; the `debug_assert`
-        // is a dev-time tripwire so the offending producer surfaces loudly.
+        // An out-of-taxonomy `event_type` is a producer bug; see
+        // `drain_event_type_label`. The `debug_assert` makes it loud in dev.
         let event_type_label = drain_event_type_label(ev.event_type);
         debug_assert!(
             !event_type_label.starts_with("invalid:"),
@@ -1973,7 +1963,7 @@ pub fn drain_events_json() -> String {
     json
 }
 
-// ── Test serialisation ─────────────────────────────────────────────────
+// ── Test serialization ─────────────────────────────────────────────────
 //
 // `TRACING_ENABLED` and `TRACE_EVENTS` are process-level statics shared by
 // every test thread in the binary.  Any test that reads or writes them must
@@ -1982,7 +1972,7 @@ pub fn drain_events_json() -> String {
 // — which is why the lock and guard constructor are `pub(crate)` rather than
 // confined to `mod tests`.
 
-/// Single serialisation mutex for all tests that touch tracing global state.
+/// Single serialization mutex for all tests that touch tracing global state.
 ///
 /// Hold this for the **entire** duration of any test that calls
 /// `hew_trace_enable`, `hew_trace_reset`, `hew_trace_begin`, `hew_trace_end`,
@@ -1992,7 +1982,7 @@ pub fn drain_events_json() -> String {
 #[cfg(test)]
 pub(crate) static TRACING_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-/// Acquire the tracing serialisation lock.
+/// Acquire the tracing serialization lock.
 ///
 /// Returns a guard that releases the lock on drop.  Recovers from a poisoned
 /// lock (a panicking test left it poisoned) so subsequent tests are not
@@ -2200,7 +2190,7 @@ mod tests {
         assert!(event_type_name(SPAN_PARTITION_DETECTED + 1).is_none());
     }
 
-    /// S1 fail-closed: the producer drain must NEVER serialise an `event_type`
+    /// S1 fail-closed: the producer drain must NEVER serialize an `event_type`
     /// integer outside the closed taxonomy as the valid-looking `"unknown"`
     /// sentinel. An out-of-range code must surface as a distinguishable
     /// `invalid:<code>` corruption token so consumers can DETECT it rather than
@@ -2558,7 +2548,7 @@ mod tests {
         hew_trace_reset();
     }
 
-    /// Regression test for #1260: `drain_events_json` must always emit
+    /// `drain_events_json` must always emit
     /// `"actor_type_id"` and `"actor_type"` fields on every event, even when
     /// the actor registry has not been populated (they emit 0 / null in that
     /// case).  This verifies the JSON schema shape is present regardless of
@@ -2887,7 +2877,6 @@ mod tests {
         }
     }
 
-    /// `record_channel_event` is a no-op when tracing is disabled.
     #[test]
     fn channel_event_skipped_when_tracing_disabled() {
         let _guard = tracing_test_guard();

@@ -473,21 +473,13 @@ pub enum Expr {
         op: UnaryOp,
         operand: Box<Spanned<Expr>>,
     },
-    /// Explicit duplication prefix: `clone <operand>`.
+    /// `clone <operand>`: an independent owned copy, checked and lowered
+    /// exactly as `<operand>.clone()`.
     ///
-    /// The canonical surface for producing an independent owned copy of a
-    /// value. `clone` is a contextual prefix, not a reserved word — it is
-    /// still usable as a method name (`x.clone()`) and a free/impl function
-    /// name (`fn clone(s: string) -> string`). The parser only reads it as
-    /// this prefix when it sits in operator position immediately followed by
-    /// an operand token (see `token_begins_clone_operand`).
-    ///
-    /// The operand is read non-consumingly; the result is an owned value that
-    /// drops normally. The checker resolves cloneability via the same method
-    /// resolution that backs `<operand>.clone()`, and HIR lowering reuses the
-    /// `.clone()` lowering path, so `clone x` and `x.clone()` share one
-    /// substrate. Types without a clone path fail closed with the existing
-    /// clone diagnostic rather than silently aliasing.
+    /// `clone` is a contextual prefix, not a reserved word, so it remains
+    /// usable as a method or function name. The parser reads it as this prefix
+    /// only in operator position directly before an operand token (see
+    /// `token_begins_clone_operand`).
     Clone(Box<Spanned<Expr>>),
     Literal(Literal),
     Ident(Ident),
@@ -625,17 +617,9 @@ pub enum Expr {
     Race(Vec<Spanned<Expr>>),
     UnsafeBlock(Box<Block>),
     Yield(Option<Box<Spanned<Expr>>>),
-    /// `return [expr]` in expression position — a divergent (`!`-typed) early
-    /// exit usable anywhere an expression is expected (match arms, `let`
-    /// initialisers, `&&`/`||` operands, `if`-as-expression branches), not just
-    /// at statement position. The operand is the value returned from the
-    /// enclosing function; `None` means `return` with no value (unit return).
-    ///
-    /// Mirrors `Stmt::Return`'s value-or-`None` shape but with no trailing `;`:
-    /// in expression position the operand ends where the surrounding expression
-    /// ends (before a `,`/`}`/`)`/`;` or any token that cannot begin an
-    /// expression). The checker synthesizes `Ty::Never`; HIR lowers it to
-    /// `HirExprKind::Return` (sibling of `HirExprKind::Break`).
+    /// `return [expr]` in expression position (match arms, `let`
+    /// initializers, `&&`/`||` operands), typed `!`. The operand ends where
+    /// the surrounding expression ends, at any token that cannot continue it.
     Return(Option<Box<Spanned<Expr>>>),
     /// Explicit failure return from the current `fails` function.
     ReturnError(Box<Spanned<Expr>>),
@@ -690,12 +674,8 @@ pub enum Expr {
     /// Byte array literal, e.g. `bytes [0x48, 0x65]`.
     ByteArrayLiteral(Vec<u8>),
 
-    /// Identity comparison: `lhs is rhs`.
-    ///
-    /// Parsed at equality precedence (same as `==`/`!=`). The checker (slice D-2)
-    /// enforces that both operands carry identity (machines, actors, heap-backed
-    /// collections, user named types) and rejects scalars, `String`, and records.
-    /// Parser admits any expression on either side.
+    /// Identity comparison `lhs is rhs`, at equality precedence. The checker
+    /// decides which operand types carry identity.
     Is {
         lhs: Box<Spanned<Expr>>,
         rhs: Box<Spanned<Expr>>,
@@ -803,13 +783,9 @@ pub enum Stmt {
         pattern: Spanned<Pattern>,
         ty: Option<Spanned<TypeExpr>>,
         value: Option<Spanned<Expr>>,
-        /// `let Pat = expr else { <diverging block> };` — the let-else
-        /// fallback. `None` for an ordinary `let`. When `Some`, a refutable
-        /// pattern is admitted: the Ok-path binders escape into the enclosing
-        /// scope and the else block runs (and must diverge) on a failed match.
-        /// The block is carried structurally through the checker because the
-        /// divergence obligation is enforced in the type checker — it cannot be
-        /// desugared away in the parser.
+        /// The `else` block of `let Pat = expr else { .. };`, which admits a
+        /// refutable pattern. Kept as a block because the checker enforces
+        /// that it diverges.
         else_block: Option<Block>,
     },
     Var {
@@ -1011,7 +987,7 @@ pub enum Pattern {
     Or(Vec<Spanned<Pattern>>),
     /// A regex literal pattern in a match arm: `re"^Bearer\s+(.+)$"`.
     ///
-    /// `pattern` is the normalised regex string (delimiter escapes decoded,
+    /// `pattern` is the normalized regex string (delimiter escapes decoded,
     /// regex backslashes preserved verbatim — see `normalize_regex_literal`).
     /// Named groups retain their source occurrences for lexical binding and editor navigation.
     Regex {
@@ -1200,13 +1176,8 @@ pub enum UnaryOp {
     Not,
     Negate,
     BitNot,
-    /// Raw pointer dereference (`*expr`).
-    ///
-    /// The parser recognizes this only far enough to reject it
-    /// deterministically in the type checker. Outside
-    /// `unsafe { ... }` the diagnostic is `UnsafeOperationRequiresBlock`;
-    /// inside `unsafe { ... }` the operation is rejected as "not lowered"
-    /// before HIR. No HIR/MIR/codegen path is reached.
+    /// Raw pointer dereference (`*expr`), parsed only so the checker can
+    /// reject it with a precise diagnostic, inside `unsafe` or not.
     RawDeref,
 }
 
@@ -1389,15 +1360,10 @@ pub struct Param {
     pub name_span: Span,
     pub ty: Spanned<TypeExpr>,
     pub is_mutable: bool,
-    /// `true` when this value parameter was declared with the `consume`
-    /// modifier (`fn sink(consume c: Conn)`), pinning by-move ownership: the
-    /// caller's binding is consumed at the call site and the callee owns the
-    /// value (auto-dropped at callee scope-exit unless moved out). Only
-    /// meaningful for affine `#[resource]`/`#[linear]`-typed params; `CoW` value
-    /// types are unaffected. The modifier is the explicit override of the
-    /// inferred borrow/consume disposition — MANDATORY where the body is not
-    /// visible to inference (extern fns, trait method signatures,
-    /// cross-module `pub` fns), optional elsewhere.
+    /// `consume c: Conn`: the callee takes ownership of the argument. Only
+    /// meaningful for `#[resource]`/`#[linear]` types. Required where no body
+    /// is visible to infer it from (extern functions, trait method signatures,
+    /// cross-module `pub` functions).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_consume: bool,
     /// `true` when this parameter is the method receiver, written with the
@@ -1417,23 +1383,16 @@ pub struct TypeParam {
     pub bounds: Vec<TraitBound>,
 }
 
-/// Const-parameter element type. Phase 0 (R269=A) admits `usize` only;
-/// other widths are deferred to a follow-on widening change.
+/// Const-parameter element type; only `usize` is admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConstParamTy {
-    /// `const N: usize` — the only width supported in Phase 0.
+    /// `const N: usize`.
     Usize,
 }
 
 /// Const-generic parameter on a machine declaration:
-/// `machine M<const N: usize>` or `machine M<const N: usize = 16>`.
-///
-/// Default values are evaluated by the constexpr sub-engine
-/// (`hew-types/src/check/const_eval.rs`) at parse-time and stored
-/// here as a resolved `u64`. R270=A permits defaults.
-///
-/// Const parameters live alongside `TypeParam`s on `MachineDecl`; this
-/// is purely additive — existing `type_params` consumers see no change.
+/// `machine M<const N: usize>` or `machine M<const N: usize = 16>`. A default
+/// is evaluated by `hew-types/src/check/const_eval.rs` and stored as a `u64`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConstParam {
     pub name: Ident,
@@ -1472,13 +1431,12 @@ pub struct WherePredicate {
 
 /// Item visibility level.
 ///
-/// Three tiers (D18 — standalone keyword design):
-/// - `fn foo()`          → `Private`  (no keyword; module-private)
+/// - `fn foo()`          → `Private`  (module-private)
 /// - `package fn foo()`  → `Package`  (visible within the package)
 /// - `pub fn foo()`      → `Pub`      (globally public)
 ///
-/// Enforcement of `Package` vs `Pub` is deferred to a future edition; both
-/// currently resolve identically at all call sites that inspect `is_pub()`.
+/// The package boundary is not enforced yet: `Package` and `Pub` behave
+/// identically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Visibility {
     /// Not visible outside the defining module.
@@ -1491,12 +1449,7 @@ pub enum Visibility {
 }
 
 impl Visibility {
-    /// Returns `true` when the item has any public visibility (`pub` or `package`).
-    ///
-    /// `Package` and `Pub` are treated identically here — enforcement of the
-    /// package boundary is deferred to a future edition.  Code written with
-    /// `package` visibility today will keep compiling after the restriction is
-    /// applied, because callers within the package are unaffected.
+    /// `pub` or `package`.
     #[must_use]
     pub fn is_pub(self) -> bool {
         self != Self::Private
@@ -1551,21 +1504,12 @@ pub struct FnDecl {
     /// Byte span from the `fn` keyword through the byte after the closing `}`.
     #[serde(default)]
     pub fn_span: Span,
-    /// Intrinsic key from `#[intrinsic("name")]`, if present.
-    ///
-    /// When `Some`, this function is a compiler-intrinsic declaration: the body
-    /// is a stub (empty block or semicolon) and the named intrinsic key is the
-    /// dispatch authority used by HIR/MIR/codegen. The checker validates the key
-    /// against the known intrinsic catalog at registration time so the stdlib
-    /// intrinsic surface remains typed, opt-in, and fail-closed.
+    /// `#[intrinsic("name")]`: the body is a stub and the key selects the
+    /// compiler's implementation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intrinsic: Option<String>,
-    /// `true` when this method declares a `consume self` receiver — the
-    /// terminal single-consume surface (`fn build(consume self) -> T`, a
-    /// `#[linear]` type's consuming method). The receiver is moved into the call
-    /// and a later use of the binding surfaces `UseAfterMove`; the checker
-    /// registers the method into its consume-receiver set so the move-checker
-    /// marks the receiver consumed. Only meaningful on inherent-impl methods.
+    /// `fn build(consume self) -> T`: the receiver is moved into the call.
+    /// Only meaningful on inherent-impl methods.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub consumes_self: bool,
 }
@@ -1895,12 +1839,8 @@ pub struct TraitDecl {
     pub doc_comment: Option<String>,
     /// Lang-item key from `#[lang_item("key")]`, if present.
     ///
-    /// Tags this trait as a compiler-recognised "lang item" — e.g.
-    /// `#[lang_item("display")]` marks the trait the f-string lowering
-    /// pass dispatches through. The checker populates a side registry
-    /// (`(key → trait name)`) from these tags; HIR lowering looks up
-    /// the trait/method names through the registry instead of hardcoding
-    /// the literal `"Display"` / `"fmt"` symbols.
+    /// Marks a trait the compiler looks up by role rather than by name, such
+    /// as `#[lang_item("display")]` for f-string formatting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang_item: Option<String>,
 }
@@ -1935,7 +1875,7 @@ pub struct TraitMethod {
     pub doc_comment: Option<String>,
     /// Lang-item key from `#[lang_item("key")]`, if present.
     ///
-    /// Tags this method as a compiler-recognised "lang item" — e.g.
+    /// Tags this method as a compiler-recognized "lang item" — e.g.
     /// `#[lang_item("display_fmt")]` marks the method the f-string
     /// lowering pass dispatches through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2071,11 +2011,8 @@ pub struct ExternFnDecl {
     pub params: Vec<Param>,
     pub return_type: Option<Spanned<TypeExpr>>,
     pub is_variadic: bool,
-    /// Source byte range covering this declaration. Spans from the `fn`
-    /// keyword (after any doc-comment trivia) through the position
-    /// immediately after the trailing `;`. The formatter uses this to
-    /// flush inline comments around each extern fn. Defaults to `0..0`
-    /// for synthetic decls (e.g. wire enrichment, test fixtures).
+    /// From the `fn` keyword through the trailing `;`, for the formatter's
+    /// comment placement. `0..0` for synthetic declarations.
     #[serde(skip)]
     pub span: Span,
 }
@@ -2103,13 +2040,8 @@ pub struct ActorDecl {
     #[serde(default)]
     pub visibility: Visibility,
     pub name: Ident,
-    /// Optional generic type parameters declared as `actor Name<T, U> { ... }`
-    /// or `actor Name<T: Trait> { ... }`.
-    ///
-    /// Matches the `MachineDecl` shape; bound enforcement is handled by the
-    /// type-checker via `enforce_actor_instantiation_bounds`. Where-clause
-    /// syntax on actors is deferred (actors have no matching `where_clause`
-    /// field today); inline bounds suffice for v0.5.
+    /// `actor Name<T, U>` or `actor Name<T: Trait>`. Actors take inline bounds
+    /// only, no `where` clause.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_params: Vec<TypeParam>,
     pub super_traits: Option<Vec<TraitBound>>,
@@ -2137,7 +2069,7 @@ pub struct ActorDecl {
     /// of `N` bytes; `Some(0)` admits no managed payload.
     ///
     /// Parse-time byte conversion: bare integer = bytes; `N kb` = N × 1024;
-    /// `N mb` = N × 1024²; `N b` = N. `gb` and larger are rejected in v0.5.
+    /// `N mb` = N × 1024²; `N b` = N. `gb` and larger are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_heap_bytes: Option<u64>,
 }
@@ -2216,12 +2148,8 @@ pub struct SupervisorDecl {
     pub name: Ident,
     #[serde(default)]
     pub type_params: Vec<TypeParam>,
-    /// Construction-time config parameters, written `supervisor App(config: T)`.
-    /// In scope throughout the body (the child init-arg exprs reference them, so
-    /// a child's init value can derive from runtime config). Empty when the
-    /// declaration omits the `(...)` clause. Mirrors the actor `init(params)` /
-    /// `spawn Actor { args }` shape — the dynamic-data source for the v0.6
-    /// init-closure restart model.
+    /// Construction-time config parameters, written `supervisor App(config: T)`,
+    /// in scope throughout the body so child init values can use them.
     #[serde(default)]
     pub params: Vec<Param>,
     pub strategy: Option<SupervisorStrategy>,
@@ -2306,11 +2234,8 @@ pub struct ChildSpec {
     /// parser on a `child` declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<Spanned<Expr>>,
-    /// Byte span of the whole child declaration, from the `child`/`pool`
-    /// keyword through the clause's terminating `;`/`,`. HIR lowering mints a
-    /// real `SiteId` registered against this span so MIR diagnostics that have
-    /// no specific argument expression to point at (a missing required field)
-    /// still carry a caret at the child declaration rather than a sentinel.
+    /// From the `child`/`pool` keyword through the clause's terminating
+    /// `;`/`,`, so a diagnostic about the whole child can point at it.
     #[serde(default)]
     pub span: Span,
 }
@@ -2374,33 +2299,18 @@ pub struct MachineDecl {
     pub name: Ident,
     /// Context of the implicit `state` and `event` bindings inside the body.
     pub body_context: SyntaxContext,
-    /// Optional generic type parameters declared as `machine Name<T, U> { ... }`
-    /// or `machine Name<T: Trait> { ... }`.
-    ///
-    /// Trait bounds are parsed and stored verbatim. Bound enforcement is
-    /// handled by downstream passes (type-checker / HIR); the parser only
-    /// accepts the syntax. Variance markers, defaults, and
-    /// machine-over-machine generics are not yet supported (see
-    /// `docs/specs/HEW-SPEC-2026.md` §3.11.8).
+    /// `machine Name<T, U>` or `machine Name<T: Trait>`, bounds stored as
+    /// written. Variance markers, defaults and machine-over-machine generics
+    /// are not supported (HEW-SPEC-2026 §3.11.8).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_params: Vec<TypeParam>,
-    /// Const-generic parameters declared on the machine, e.g.
-    /// `machine M<const N: usize>` or `machine M<T, const N: usize = 16>`.
-    ///
-    /// Stored in a separate vector from `type_params` (purely additive —
-    /// no existing `type_params` consumer needs to change) and admits
-    /// `usize` only in Phase 0 (R269=A). Per the source-position
-    /// convention enforced by `parse_machine_generic_params`, all type
-    /// parameters appear before any const parameters in `<...>`.
+    /// Const-generic parameters (`machine M<T, const N: usize = 16>`). Only
+    /// `usize` is admitted, and type parameters must precede them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub const_params: Vec<ConstParam>,
-    /// Optional `where T: Trait, U: Trait + Trait, …` clause appearing
-    /// between the `<…>` type-parameter list and the opening `{` of the
-    /// machine body. Inline bounds on `type_params` and where-clause
-    /// predicates are stored separately so downstream lowering can
-    /// preserve per-entry provenance (inline vs where-clause source
-    /// span); the type checker folds both forms into a single
-    /// per-machine bound table consulted at instantiation sites.
+    /// `where T: Trait, …` between the type parameters and the body. Kept
+    /// apart from inline bounds so diagnostics can point at either; the
+    /// checker folds both into one bound table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub where_clause: Option<WhereClause>,
     pub states: Vec<MachineState>,
@@ -2632,17 +2542,9 @@ pub struct MachineTransition {
     /// describes; a contextual target's span excludes its `.`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_spans: Vec<Span>,
-    /// True when the target state was authored in the contextual form
-    /// (`=> .Variant`) rather than bare (`=> Variant`). `target_state` holds
-    /// the final path component either way, so the authored spelling would otherwise
-    /// be lost and the formatter would have to guess it from the body
-    /// expression — which is not the authority for it and is wrong for every
-    /// non-implicit body form. Source states have no contextual form (see
-    /// `StatePatternPosition`), so one flag covers the head.
-    ///
-    /// Additive and serde-defaulted, like `body_form` / `reenter` /
-    /// qualified paths: bare targets keep the field out of the wire
-    /// form entirely.
+    /// The target was written `=> .Variant` rather than `=> Variant`.
+    /// `target_state` is the same either way, so this keeps the spelling for
+    /// the formatter. Source states have no contextual form.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub target_is_contextual: bool,
     /// Event-payload field names bound in the transition head

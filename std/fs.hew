@@ -74,9 +74,9 @@ pub enum IoError {
 ///
 /// This is a raw-integer helper. The runtime classifies the integer against
 /// the errno space of the target the program runs on (`hew_errno_kind`): a
-/// native build recognises the POSIX codes of Linux, macOS and FreeBSD plus the
+/// native build recognizes the POSIX codes of Linux, macOS and FreeBSD plus the
 /// Windows Win32 codes that do not collide with a POSIX errno, while a
-/// `wasm32-wasi` build recognises only the WASI preview1 codes (`ENOENT` = 44,
+/// `wasm32-wasi` build recognizes only the WASI preview1 codes (`ENOENT` = 44,
 /// `EEXIST` = 20, ...). Codes that mean *different* things on each platform —
 /// for example 5 (`EIO` on POSIX, `ERROR_ACCESS_DENIED` on Windows) — cannot be
 /// disambiguated from the integer alone; the Result-returning operations

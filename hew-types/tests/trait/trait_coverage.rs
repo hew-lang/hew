@@ -624,7 +624,7 @@ fn actor_handle_is_copy_clone_debug() {
 }
 
 // ===========================================================================
-// Stream @resource marker (design contract D3 — slice 2 codification)
+// Stream @resource marker
 // ===========================================================================
 
 #[test]

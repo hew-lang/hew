@@ -68,7 +68,7 @@ impl Checker {
     /// unknown nominal and derives conservatively false for every marker
     /// (`cannot send AppConfig to actor: type is not Send` even when `Label`
     /// is `string`). `type_def.fields` itself stays unexpanded: alias
-    /// identity is still needed at annotation/impl-lookup sites (A316); only
+    /// identity is still needed at annotation/impl-lookup sites; only
     /// this admission-facing copy is normalized.
     pub(super) fn expand_for_marker_registration(&self, types: &[Ty]) -> Vec<Ty> {
         types.iter().map(|ty| self.normalize_for_use(ty)).collect()
@@ -1133,7 +1133,7 @@ impl Checker {
         close_methods: &[crate::DefId],
         decl_source: Option<&str>,
     ) {
-        // D442: an `#[opaque]` type's inherent `close` must also consume its receiver.
+        // An `#[opaque]` type's inherent `close` must also consume its receiver.
         for &close_id in close_methods {
             let Some(sig) = self.fn_sigs.get(&close_id) else {
                 continue;
@@ -1242,7 +1242,7 @@ impl Checker {
         if self.type_defs.contains_key(&declaration) {
             return;
         }
-        // #1295: record `#[resource]` types from pre-registered (imported)
+        // Record `#[resource]` types from pre-registered (imported)
         // modules too, so an imported handle type's inherent `close(self)`
         // consumes its receiver at the call site (mirrors `register_type_decl`).
         if td.resource_marker == hew_parser::ast::ResourceMarker::Resource {
@@ -1450,7 +1450,7 @@ impl Checker {
     /// `{module}.{name}` key inserted by `register_canonical_type_def`. The bare
     /// `type_def_spans` entry is still populated for the span-lookup consumers
     /// (cycle / actor-ref diagnostics); it is last-write-wins across modules and
-    /// is no longer the uniqueness authority.
+    /// is not the uniqueness authority.
     pub(in crate::check) fn register_type_namespace_name(
         &mut self,
         module_owner: Option<&str>,
@@ -1647,7 +1647,6 @@ impl Checker {
                                 VariantDef::Tuple(variant_tys.clone()),
                             );
 
-                            // Register variant constructor as function
                             self.insert_member_sig(
                                 declaration.declaration(),
                                 variant.name.name,
@@ -1712,9 +1711,8 @@ impl Checker {
         // derivation walks them with `all(...)` (vacuously true on an empty
         // list), so an enum registered with only its (empty) `fields` would be
         // spuriously Copy/Frozen. Register the variant-inclusive member set for
-        // enums so the marker derivation is correct (W5.016: the spurious-Copy
-        // bug routed owned-payload enum Vecs down the BitCopy path → runtime
-        // stride panic).
+        // enums; a spurious Copy routes owned-payload enum Vecs down the
+        // BitCopy path, which panics at run time on the stride.
         let field_types: Vec<_> = if kind == TypeDefKind::Enum {
             Self::structural_member_types_for_type(&type_def)
         } else {
@@ -1997,9 +1995,9 @@ impl Checker {
             md.where_clause.as_ref(),
             &mut Vec::new(),
         );
-        // W3.039 Stage 2: register const-generic parameter declarations
+        // Register const-generic parameter declarations
         // into the side table so instantiation-site validation
-        // (Stage 3 — gated on W3.033c) can recover arity, types, and
+        // can recover arity, types, and
         // defaults without re-walking the parser AST. We also enforce
         // here that const-param names do not shadow type-param names.
         if !md.const_params.is_empty() {
@@ -2076,7 +2074,6 @@ impl Checker {
         let event_head = self.head_of_declaration(event);
         let event_ty = Ty::named_head(event_head, machine_generic_args.clone());
 
-        // Build state variants
         let mut variants = HashMap::new();
         let mut machine_hole_vars = Vec::new();
         for state in &md.states {
@@ -2145,7 +2142,6 @@ impl Checker {
         self.known_types.insert(md.name.to_string());
         self.known_types.insert(machine_identity.clone());
 
-        // Register the generated event companion enum
         let mut event_variants = HashMap::new();
         let mut event_hole_vars = Vec::new();
         for event in &md.events {
@@ -2184,8 +2180,8 @@ impl Checker {
         // companion enum has no `type_fields` entry, so `TraitRegistry`
         // treats it as an unknown type and conservatively derives every
         // marker false — including `Send` — even when every event payload
-        // is itself Send (#3122: the spec's actor example, which sends the
-        // companion enum to a `receive fn`, could not compile).
+        // is itself Send (the spec's actor example sends the companion enum
+        // to a `receive fn`).
         let event_field_types = Self::structural_member_types_for_type(&event_type_def);
         let event_field_types = self.expand_for_marker_registration(&event_field_types);
         self.registry.register_type(event_head, event_field_types);

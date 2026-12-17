@@ -413,7 +413,7 @@ pub struct Binding {
     /// "shadows a synthetic binding" (hard error) — see `define_param_with_span`.
     pub shadow_span: Option<Span>,
     /// Where this binding came from: a parameter, a user-written local, or a
-    /// compiler-synthesised binding.
+    /// compiler-synthesized binding.
     ///
     /// Receiver parameters retain their distinct caller-visible write-back
     /// contract; ordinary mutable value parameters use private storage.
@@ -442,13 +442,9 @@ pub enum MutationState {
 }
 
 /// What produced a [`Binding`].
-///
-/// Previously inferred from the `def_span` / `shadow_span` combination each
-/// constructor happened to leave behind; that encoded two unrelated lint
-/// exemptions rather than the binding's provenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingOrigin {
-    /// A compiler-synthesised binding with no source declaration.
+    /// A compiler-synthesized binding with no source declaration.
     Synthetic,
     /// A user-written `let` / `var` local, or a pattern-bound name.
     Local,
@@ -468,7 +464,7 @@ pub enum InitState {
 }
 
 impl Binding {
-    /// Whether this binding is a deferred actor init field (D447).
+    /// Whether this binding is a deferred actor init field.
     #[must_use]
     pub fn deferred_init(&self) -> bool {
         matches!(self.origin, BindingOrigin::DeferredField)
@@ -1348,7 +1344,7 @@ impl TypeEnv {
         );
     }
 
-    /// Bind an actor state field that `init` must initialize (D447). It is
+    /// Bind an actor state field that `init` must initialize. It is
     /// mutable, uninitialized on entry and exempt from the unused lint.
     pub fn define_deferred_field(&mut self, name: hew_parser::ast::Ident, ty: Ty) {
         self.define(name, ty, true);

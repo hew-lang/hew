@@ -175,7 +175,7 @@ extern "C" {
     #[offload]
     fn open(path: string) -> Db;
     #[offload]
-    fn log_all(format: string ..);
+    fn log_all(format: string, ...);
     #[offload]
     fn copy_out(text: string, data: bytes, names: Vec<string>) -> Vec<string>;
 }

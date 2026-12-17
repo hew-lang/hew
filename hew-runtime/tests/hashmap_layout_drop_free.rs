@@ -1,8 +1,5 @@
-//! W4.001 Stage C0a — drop-on-free contract test.
-//!
-//! Plan rev6 §4 "Acquisition / ownership contract" (free row) +
-//! invariant 4: "Free drops every occupied K+V. Tombstoned slots already
-//! dropped at remove-time and must not be re-dropped."
+//! Drop-on-free contract: free drops every occupied K+V. Tombstoned slots
+//! were already dropped at remove time and must not be dropped again.
 
 #![expect(
     clippy::undocumented_unsafe_blocks,
@@ -34,7 +31,7 @@ use hew_runtime::hashmap::{
     hew_hashmap_remove_layout,
 };
 
-// Serialise tests within this binary — shared `extern "C"` thunk counters.
+// Serialize tests within this binary — shared `extern "C"` thunk counters.
 static TEST_MUTEX: Mutex<()> = Mutex::new(());
 
 static K_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -195,8 +192,7 @@ fn free_plain_descriptor_invokes_no_drops() {
     let _g = TEST_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
     // Plain ownership + drop_fn=None: the per-slot drop loop is the
     // expected fast-path skip (validated indirectly by `hashmap_run_pass.hew`
-    // staying exit 0 across this change; here we add an explicit counter
-    // baseline).
+    // exiting 0; here we add an explicit counter baseline).
     K_DROP_COUNT.store(0, Ordering::SeqCst);
     V_DROP_COUNT.store(0, Ordering::SeqCst);
     let kl = HewMapKeyLayout {

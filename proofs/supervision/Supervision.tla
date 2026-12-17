@@ -763,7 +763,7 @@ RoleStop(r) ==
 \* stop(R.N) while N restarts a child after a crash: the crash's pending mark
 \* on N's role holds the request (role_book.rs requested), which applies once
 \* that restart settles (role_book.rs settled), so the crash counts as
-\* recovered (spec 5.3, 5.5; D650).
+\* recovered (spec 5.3, 5.5).
 RoleStopHeld ==
     /\ Nested /\ st.roleStops < MaxRoleStop /\ ~st.heldStop
     /\ st.occ["N"] /\ st.rul["N"] = "Live" /\ st.pend["N"] # {}
@@ -796,7 +796,7 @@ StopRootNow(w) == [StartTeardown(w, "R", "stopped") EXCEPT !.stopReq = TRUE, !.r
 
 \* stop(root): lifecycle.rs hew_supervisor_stop_native.  A stop that meets a
 \* restart answering a crash is held until it settles (hold_stop_for_restart,
-\* apply_held_stop; spec 5.3, D651).  The mutation cuts the restart at once.
+\* apply_held_stop; spec 5.3).  The mutation cuts the restart at once.
 StopRoot ==
     /\ RootStop /\ ~st.stopReq /\ ~st.rootHeld /\ st.sst["R"] = "run"
     /\ IF RootRestarting(st)
@@ -808,7 +808,7 @@ StopRoot ==
        ELSE st' = StopRootNow(st)
 
 \* terminate(root): lifecycle.rs hew_supervisor_terminate_native.  A
-\* terminate is never held (spec 5.3, D652): it drops a held stop and stops R
+\* terminate is never held (spec 5.3): it drops a held stop and stops R
 \* at once, which cuts a restart under way.  The mutation holds it as a stop.
 TerminateRoot ==
     /\ Terminate /\ ~st.termReq /\ ~st.stopReq /\ st.sst["R"] = "run"
@@ -818,7 +818,7 @@ TerminateRoot ==
 
 \* terminate(R.N) while N restarts a child after a crash (role_book.rs
 \* requested): never held, it ends N at once and cuts that restart (spec
-\* 5.3, 5.5; D652).  The mutation holds it as a stop.
+\* 5.3, 5.5).  The mutation holds it as a stop.
 RoleTerminateN ==
     /\ Terminate /\ Nested /\ st.roleStops < MaxRoleStop
     /\ st.occ["N"] /\ PassesDown(st, "N") = None /\ st.pend["N"] # {}
@@ -828,7 +828,7 @@ RoleTerminateN ==
                 ELSE ApplyStop([w EXCEPT !.heldStop = FALSE, !.heldRecs = {}], "N")
 
 \* A shutdown request or a termination signal arrives (program_end.rs request,
-\* end_arrived, supervisor cut_for_program_end; spec 5.3, D653).  A stop held
+\* end_arrived, supervisor cut_for_program_end; spec 5.3).  A stop held
 \* behind a restart applies at once, and a construction suspended in a
 \* replacement's `init` (parked, or stuck) is cancelled at its next poll; one
 \* running a step finishes it.  A restart that begins later runs.  The
@@ -853,7 +853,7 @@ EndArrives ==
              ELSE EndCuts(st)
 
 \* `main` returns (program_end.rs finish_root).  It is not an end that cuts a
-\* restart (spec 5.3, D653): a restart under way is ordinary work, so it
+\* restart (spec 5.3): a restart under way is ordinary work, so it
 \* finishes and a held stop applies once it settles.  The mutation cuts as
 \* the program's end does.
 MainReturns ==
@@ -1065,7 +1065,7 @@ StoppedRoleStaysStopped ==
     \A r \in Roles : st.declined[r] # 0 => st.inc[r] = st.declined[r]
 
 \* A role whose crash hook answered GiveUp keeps that incarnation, also when a
-\* group took its slot while the hook ran (spec 5.3, D649).
+\* group took its slot while the hook ran (spec 5.3).
 GiveUpStaysDown ==
     \A r \in ActorRoles : st.gaveup[r] # 0 => st.inc[r] = st.gaveup[r]
 
@@ -1105,7 +1105,7 @@ EveryOpenRecordHasAnOwner ==
     \A k \in Recs : st.rec[k] \in {"open", "escalated"} => Holds(k)
 
 \* A stop of the root that meets a restart answering a crash takes the tree
-\* only once every crash that restart answers has settled (spec 5.3, D651):
+\* only once every crash that restart answers has settled (spec 5.3):
 \* the stop cuts none of them.  A terminate of R or of R.N and the program's
 \* end do cut the restart they meet, and a held stop of R then applies.
 RootStopWaits ==
@@ -1153,13 +1153,13 @@ StoppedNestedIsRuled ==
     (st.occ["N"] /\ st.sst["N"] = "ended" /\ st.req["N"]) ~>
         (~(st.occ["N"] /\ st.sst["N"] = "ended") \/ st.sst["R"] # "run")
 
-\* A terminate takes effect at once (spec 5.3, D652): the supervisor it names
+\* A terminate takes effect at once (spec 5.3): the supervisor it names
 \* has begun to stop, whatever restart it met.
 TerminateCuts ==
     /\ st.termReq => st.sst["R"] # "run"
     /\ (st.termN # 0 /\ st.inc["N"] = st.termN) => st.sst["N"] # "run"
 
-\* The program's end does not wait for a restart (spec 5.3, D653): a
+\* The program's end does not wait for a restart (spec 5.3): a
 \* replacement whose init never finishes is cancelled and the stops held
 \* behind it apply, or the tree's stop takes N's over.
 EndDoesNotWait ==
@@ -1167,8 +1167,8 @@ EndDoesNotWait ==
                  /\ ~st.rootHeld
                  /\ ~st.heldStop \/ st.stopReq)
 
-\* The program's end applies the stops held before it at once (spec 5.3,
-\* D653): in the step it arrives, no stop is still held over a running
+\* The program's end applies the stops held before it at once (spec 5.3):
+\* in the step it arrives, no stop is still held over a running
 \* supervisor, unless another stop, its own or the tree's, already ends it.
 \* A stop held over N's own construction applies when the cut construction
 \* ends (EndDoesNotWait).
@@ -1178,7 +1178,7 @@ EndAppliesHeldStops ==
          /\ st'.heldStop => \/ st'.req["N"] \/ st'.rul["N"] = "Gone" \/ st'.stopReq
                             \/ ~(st'.occ["N"] /\ st'.rul["N"] = "Live" /\ st'.sst["N"] = "run")]_vars
 
-\* `main` returning cuts no restart (spec 5.3, D653): until a shutdown or a
+\* `main` returning cuts no restart (spec 5.3): until a shutdown or a
 \* signal arrives, no construction is cut.
 MainReturnCutsNothing == ~st.ended => \A s \in Sups : ~st.grp[s].cut
 

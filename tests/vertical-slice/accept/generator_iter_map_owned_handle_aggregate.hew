@@ -1,7 +1,7 @@
 // A `Generator` handle passed into a `std.iter` adapter: the adapter stores
 // the owned handle in its own record (`Map { iter: I, f: fn(A) -> B }`) and
 // the collected vector is released once. This was a fail-closed refusal while
-// a generator instance could not be monomorphised over its `()` return; it is
+// a generator instance could not be monomorphized over its `()` return; it is
 // ordinary owning iteration now.
 import std.iter;
 

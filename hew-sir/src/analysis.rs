@@ -20,7 +20,7 @@ pub struct EdgeRef {
 /// `predecessors` and `successors` retain one [`EdgeRef`] per semantic edge,
 /// including duplicate edges. Their vectors are sorted by stable edge identity
 /// rather than relying on incidental allocation order. `edge_targets` records
-/// the target observed while indexing, so analyses can consume a coherent CFG
+/// the target observed while indexing, so analyzes can consume a coherent CFG
 /// snapshot without re-inspecting mutable terminators.
 ///
 /// Reachability and reverse postorder contain only blocks that exist in the

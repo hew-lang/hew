@@ -870,14 +870,11 @@ fn compile_generic_vec_for_in_resource_instantiation_fails_closed() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    // `for item in items` binds the element as a borrow, so counting no longer
-    // makes a shallow clone and there is nothing to refuse there. The
-    // fail-closed property moved to the escape: a borrowed element whose type
-    // has no copy operation cannot be transferred out of the loop. Lowering
-    // stops at the first refusing instantiation, so the per-instantiation count
-    // the old wording asserted is no longer observable. The refusal still
-    // arrives wrapped in the semantic-lowering limitation channel rather than as
-    // a source diagnostic; that is #3377.
+    // `for item in items` binds the element as a borrow, so the fail-closed
+    // point is the escape: a borrowed element whose type has no copy
+    // operation cannot be transferred out of the loop. The refusal arrives
+    // through the semantic-lowering limitation channel rather than as a
+    // source diagnostic (#3377).
     assert!(
         combined.contains("E_OWN_CONSUME_BORROWED")
             && combined.contains("`item` is borrowed here")
@@ -1289,7 +1286,7 @@ fn check_gen_block_borrowed_resource_capture_fails_closed() {
 /// modules failed to register in HIR's `fn_registry`, so any program that did
 /// `import std::io; io.read_line()` errored at HIR with `UnresolvedSymbol`.
 /// The fix wired the imported-module pre-pass and fourth pass to lower
-/// `Item::ExternBlock` entries (`hew-hir/src/lower.rs`); this test compiles
+/// `Item::ExternBlock` entries (`hew-hir/src/lower/`); this test compiles
 /// AND RUNS a program that exercises both `read_line` and `write`, asserting
 /// the byte-level round-trip, not just that the IR contains the declarations.
 #[test]
@@ -1334,7 +1331,7 @@ fn run_imports_std_io_and_round_trips_stdin_to_stdout() {
 /// the `Display` lang-item substrate added in this slice.  This is the gate
 /// program from the L3 brief — it must compile-and-run, not just type-check.
 /// Regression anchor for the `string_concat` catalog entry plus the
-/// `Expr::InterpolatedString` HIR lowering arm (`hew-hir/src/lower.rs`).
+/// `Expr::InterpolatedString` HIR lowering arm (`hew-hir/src/lower/`).
 #[test]
 fn run_fstring_interpolates_primitives_via_display() {
     require_codegen();
@@ -1370,7 +1367,7 @@ fn run_fstring_interpolates_primitives_via_display() {
 /// Companion to the primitive gate: an interpolated string that mixes
 /// `bool` and `i64` interpolants exercises a second pair of built-in
 /// `impl Display for <primitive>` entries (`to_string_bool`,
-/// `to_string_i64`) so the catalog routing isn't silently specialised to
+/// `to_string_i64`) so the catalog routing isn't silently specialized to
 /// the gate case.  Asserts exact stdout to lock in `bool` rendering as
 /// `true`/`false` (not `1`/`0`).
 #[test]
@@ -1408,7 +1405,7 @@ fn run_fstring_interpolates_bool_and_int() {
 /// Negative gate: interpolating a value whose type has no `impl Display`
 /// must fail at *check time* with a clear diagnostic, not as an opaque
 /// HIR/MIR unresolved-symbol error.  Regression anchor for
-/// `Checker::require_display_impl` (`hew-types/src/check/expressions.rs`).
+/// `Checker::require_display_impl` (`hew-types/src/check/expressions/variants_forms.rs`).
 #[test]
 fn run_fstring_rejects_type_without_display_impl() {
     require_codegen();
@@ -1576,10 +1573,9 @@ fn check_closure_ownership_rejects_fail_closed() {
     }
 }
 
-/// Value-class capstone (RC-6) — a user record carrying an owned `string` field
-/// is constructed, returned by value across the MIR boundary, round-tripped
-/// through a `let` binding, field-read, and dropped at scope exit. Before this
-/// lane MIR rejected it with `UnsupportedUserRecordValueClass` (W3.029).
+/// A user record carrying an owned `string` field is constructed, returned by
+/// value across the MIR boundary, round-tripped through a `let` binding,
+/// field-read, and dropped at scope exit.
 #[test]
 fn owned_record_string_field_by_value_round_trips() {
     require_codegen();
@@ -1748,7 +1744,7 @@ fn run_imports_json_opaque_handle_round_trips() {
 /// never carry). Across the import boundary they surfaced as
 /// `IndirectCallUnsupported` / `CallableUnsupportedInMir`. The fix drops the
 /// `pub` gate so HIR matches the checker-authoritative `fn_sigs`
-/// (`hew-hir/src/lower.rs`). Exercises an object builder + array builder +
+/// (`hew-hir/src/lower/`). Exercises an object builder + array builder +
 /// serialize + reparse, asserting the runtime byte-level output.
 #[test]
 fn run_imports_json_fluent_builders_round_trip() {
@@ -1776,10 +1772,9 @@ fn run_imports_json_fluent_builders_round_trip() {
     );
 }
 
-/// W5.021 — a function returning a `(Sink<string>, Stream<string>)` tuple of
-/// owned handles compiles, links, and runs with exactly-once teardown. This is
-/// the exact `std::stream::pipe` / `Connection::into_stream_sink` shape that was
-/// fail-closed before the tuple/record-of-owned-handles drop spine.
+/// A function returning a `(Sink<string>, Stream<string>)` tuple of owned
+/// handles (the `std::stream::pipe` / `Connection::into_stream_sink` shape)
+/// compiles, links, and runs with exactly-once teardown.
 ///
 /// Exercises the full spine end-to-end through link + exec:
 /// - the callee (`make_pair` and `pipe`) returns a tuple literal of handle
@@ -1828,7 +1823,7 @@ fn run_tuple_of_owned_handles_returns_and_drops_exactly_once() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "pair-ok\n");
 }
 
-/// W5.021 — a `(Sink<string>, Stream<string>)` tuple bound WHOLE (not
+/// A `(Sink<string>, Stream<string>)` tuple bound WHOLE (not
 /// destructured) and dropped at scope exit exercises the `DropKind::TupleInPlace`
 /// per-element drop helper (`__hew_tuple_drop_inplace_<key>`), the genuine
 /// tuple-in-place path the destructure case bypasses. The helper must close both
@@ -1861,8 +1856,8 @@ fn run_whole_tuple_of_handles_drops_each_member_once() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "whole-ok\n");
 }
 
-/// Runtime negative-control: the let-bound-return shape (p7) must RUN to a clean
-/// exit. Before the fix this SIGSEGV'd (exit 139) on the callee's double-free.
+/// Runtime negative-control: the let-bound-return shape must RUN to a clean
+/// exit without a double-free in the callee.
 /// The caller destructures and explicitly closes both handles (the success
 /// path), so there is no leak either.
 #[test]
@@ -1897,8 +1892,8 @@ fn run_let_bound_tuple_return_no_double_free() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "bound-ok\n");
 }
 
-/// Runtime negative-control for the `if`-tail return shape (p7b). Before the fix
-/// this SIGSEGV'd; the `If` arm was never walked by the syntactic move-out.
+/// Runtime negative-control for the `if`-tail return shape: the syntactic
+/// move-out must walk the `If` arm.
 #[test]
 fn run_if_tail_tuple_return_no_double_free() {
     require_codegen();
@@ -1933,8 +1928,7 @@ fn run_if_tail_tuple_return_no_double_free() {
 /// Runtime: a RECORD of owned handles returned and run end-to-end, with the
 /// caller explicitly closing both fields (the record success path). Confirms the
 /// `RecordInit` return spine closes each handle exactly once — no double-free,
-/// no leak. (The `is_heap_owning_record_composite_return` + `RecordInPlace` path
-/// that the boundary admits but the lane never executed.)
+/// no leak.
 #[test]
 fn run_record_of_handles_return_drops_each_field_once() {
     require_codegen();
@@ -1993,10 +1987,6 @@ fn run_record_of_handles_return_without_explicit_close_exits_clean() {
 /// source slots in the pattern; projecting the field straight into the close
 /// took the borrow path and left the tuple's `TupleInPlace` walk closing the
 /// same handles again.
-///
-/// KNOWN FAILURE (#3070): on the current lowerer this prints
-/// `tuple-field-ok` and then exits non-zero (a double close during scope-exit
-/// teardown). See `scripts/nextest-expected-failures.tsv`.
 #[test]
 fn run_bound_tuple_field_close_drops_each_handle_once() {
     require_codegen();
@@ -2081,9 +2071,6 @@ fn run_resource_field_program(name: &str, body: &str) -> std::process::Output {
 /// Both fields closed by the program. Each close must retire the root at most
 /// once: a second transfer of an already-ended generation is reported as an
 /// ownership-generation ICE, so this also pins the compile side.
-///
-/// KNOWN FAILURE (#3070): on the current lowerer this double-frees. See
-/// `scripts/nextest-expected-failures.tsv`.
 #[test]
 fn run_record_resource_fields_both_closed_close_once_each() {
     require_codegen();
@@ -2203,9 +2190,6 @@ fn run_resource_payload_program(name: &str, body: &str) -> std::process::Output 
 /// binder. The binder owns the close; the shell must not close the payload it
 /// handed over. Pre-fix this printed `close 7` and then `close 0` — the shell's
 /// walk running the user close over the zeroed variant slot.
-///
-/// KNOWN FAILURE (#3070): on the current lowerer this prints an extra
-/// `close 0` line. See `scripts/nextest-expected-failures.tsv`.
 #[test]
 fn run_result_resource_payload_field_read_closes_once() {
     require_codegen();
@@ -2227,9 +2211,6 @@ fn run_result_resource_payload_field_read_closes_once() {
 
 /// The same arm with the binder untouched. Reading the field is not what
 /// discharges the shell, so the untouched binder must close exactly once too.
-///
-/// KNOWN FAILURE (#3070): on the current lowerer this prints an extra
-/// `close 0` line. See `scripts/nextest-expected-failures.tsv`.
 #[test]
 fn run_result_resource_payload_untouched_binder_closes_once() {
     require_codegen();
@@ -2268,9 +2249,6 @@ fn run_result_resource_payload_explicit_close_stays_once() {
 /// Leak control: an arm that binds NOTHING leaves the payload with the shell,
 /// whose in-place walk is the only close. A fix that retired the shell's
 /// generation unconditionally would print nothing here.
-///
-/// KNOWN FAILURE (#3070): on the current lowerer this prints an extra
-/// `close 0` line. See `scripts/nextest-expected-failures.tsv`.
 #[test]
 fn run_result_resource_payload_wildcard_arm_closes_once() {
     require_codegen();

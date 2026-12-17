@@ -239,7 +239,7 @@ fn fstring_without_display_fmt_lang_item_is_fail_closed() {
         panic!("expected f-string");
     };
 
-    // W4.015: behavior pin — empty lang-item registry must make display
+    // Behaviour pin: empty lang-item registry must make display
     // dispatch fail closed instead of fabricating a Display::fmt symbol.
     let mut tc = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
     tc.lang_items = hew_types::LangItemRegistry::default();

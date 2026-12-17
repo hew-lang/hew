@@ -504,15 +504,6 @@ fn the_pipe_handles_are_affine_resources_with_no_clone() {
 /// at its own instantiation, so the recursive occurrence is an owning edge and
 /// `Nest<i64>` keeps its payload class behind the heap box - `CowValue` with a
 /// `FieldWise` clone, never `BitCopy`, which the ownership-kind mapping would give no owner.
-///
-/// The program is inline rather than a `hew-types/tests/fixtures/value-class/` fixture because the
-/// corpus sweep's `hew check` runs codegen-front validation, which refuses a
-/// generic `indirect enum` today: the instantiation classifies
-/// `DropClass::IndirectEnum` in `hew-mir/src/ownership.rs` and still reaches
-/// codegen as `DropKind::Resource` with no drop function (#3298). The class
-/// verdict this test asserts is the checker's and is unaffected by that defect;
-/// the sweep has no exclusion for a checker-level accept fixture, and inventing
-/// one would be a second expected-failures list.
 #[test]
 fn a_generic_indirect_enum_publishes_over_the_owning_edge() {
     let output = typecheck(
@@ -547,12 +538,12 @@ fn main() -> i64 {
     );
 }
 
-/// #3239: an imported declaration's recursive member occurrence is spelled
+/// An imported declaration's recursive member occurrence is spelled
 /// bare inside its own source (`Tree`), while an importer reaches the
 /// declaration through its qualified key (`probe_mod.deep.rec.Tree`). The
 /// class rule's recursion cut (`walk.on_path`) keys by whatever spelling
-/// reached it, so the two spellings for the SAME declaration used to miss
-/// each other and the walk never terminated. `hew-types/tests/fixtures/
+/// reached it, so the two spellings for the SAME declaration must meet or
+/// the walk never terminates. `hew-types/tests/fixtures/
 /// probe_mod/deep/rec.hew` is the module fixture; every case here type-checks
 /// an importer of it and asserts a published row rather than a hang or an
 /// unclassified type.

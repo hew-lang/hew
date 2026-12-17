@@ -150,7 +150,7 @@ fn int_literal(expr: &Expr) -> Option<i128> {
 
 /// Interpret a `len`-versus-literal comparison.
 ///
-/// Canonicalises to `len <op> value` (flipping the operator when `len` is the
+/// Canonicalizes to `len <op> value` (flipping the operator when `len` is the
 /// right operand) and returns `Some(true)` when the predicate is an emptiness
 /// test (`is_empty()`), `Some(false)` when it is a non-emptiness test
 /// (`!is_empty()`), and `None` for any operator/literal pairing that is not a
@@ -189,8 +189,7 @@ fn flip(op: BinaryOp) -> Option<BinaryOp> {
 ///   variant and the `HashMap` method registry has no `is_empty` entry.  The
 ///   descriptor table accepts the call for type-checking purposes, but
 ///   `HashMap::is_empty` fails at MIR lowering because no runtime shim exists.
-///   Tracked as a stdlib gap (rc1 candidate); lint suppressed until the method
-///   is fully registered.
+///   Lint suppressed until the method is fully registered.
 fn type_has_is_empty(ty: &Ty) -> bool {
     matches!(ty, Ty::String)
         || matches!(

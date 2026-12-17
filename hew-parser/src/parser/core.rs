@@ -834,7 +834,7 @@ impl<'src> Parser<'src> {
     /// a reserved word (`let record = 1`, `match x { record => … }`) is
     /// indistinguishable from a typo: the generic form only echoes the raw
     /// token, so the reader has no way to tell "this word is off-limits" from
-    /// "the parser did not recognise this token".
+    /// "the parser did not recognize this token".
     ///
     /// The structured [`ParseDiagnosticKind::InvalidPattern`] classification is
     /// unchanged in both arms — a pattern really was required here — so LSP

@@ -258,7 +258,6 @@ pub fn render_results(summary: &TestSummary, use_color: bool) -> String {
         let _ = writeln!(out, "file {} ... {}FAILED{}", failure.file, c.red, c.reset);
     }
 
-    // Print failure details.
     let failures: Vec<_> = summary
         .results
         .iter()
@@ -289,7 +288,6 @@ pub fn render_results(summary: &TestSummary, use_color: bool) -> String {
         }
     }
 
-    // Summary line.
     let result_word = if summary.failed > 0 {
         format!("{}{}FAILED{}", c.bold, c.red, c.reset)
     } else {
@@ -478,7 +476,6 @@ fn junit_classname(file: &str, invocation_root: &std::path::Path) -> String {
         .replace('\\', "/")
 }
 
-/// Strip ANSI escape sequences from a string.
 fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();

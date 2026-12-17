@@ -1,4 +1,4 @@
-//! E2E probe for the v0.5 concurrency trace taxonomy (#277).
+//! E2E probe for the v0.5 concurrency trace taxonomy.
 //!
 //! Producer: `hew_runtime::tracing` (the trace ring buffer drained as JSON
 //! via [`drain_events_json`]).
@@ -229,7 +229,7 @@ fn v05_concurrency_program_has_no_unknown_trace_events() {
     // on a current trace context (`trace_context()`), which is installed
     // only inside actor dispatch / scheduler frames. External
     // `hew_actor_send` and crash-recovery unwind paths intentionally do
-    // not synthesise one. Their emission sites are still wired to the
+    // not synthesize one. Their emission sites are still wired to the
     // closed taxonomy (see `EVENT_TYPE_NAMES`) and round-tripped by the
     // tracing-module unit tests; this probe asserts the no-unknown
     // closure for the events that do drain.

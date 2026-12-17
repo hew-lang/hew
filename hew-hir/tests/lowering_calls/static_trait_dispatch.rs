@@ -1,4 +1,4 @@
-//! V1–V14 validation for static trait dispatch (W3.022).
+//! Static trait dispatch.
 //!
 //! Tests cover:
 //! - V1: Basic `T: Trait` method call emits `CallTraitMethodStatic`
@@ -816,8 +816,7 @@ fn example() -> string {
 fn v7b_generic_impl_preserves_impl_level_type_params() {
     // The impl-level type param `U` must survive into the lowered HirFn
     // `Wrapper::show.type_params` so that monomorphization can specialize
-    // per concrete instantiation. Prior to the W3.022 fix this dropped
-    // `U` and emitted an unsubstituted bare symbol.
+    // per concrete instantiation rather than emitting a bare symbol.
     let src = r#"trait Show {
     fn show(self) -> string;
 }

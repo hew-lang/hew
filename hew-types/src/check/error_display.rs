@@ -1,4 +1,4 @@
-//! `impl Error for X {}` supplies `X`'s `Display` (D577).
+//! `impl Error for X {}` supplies `X`'s `Display`.
 //!
 //! An `Error` type must render, and the specification fixes how: the variant
 //! name, then `: ` and the payloads, each payload through its own `Display`

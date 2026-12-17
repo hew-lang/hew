@@ -105,9 +105,9 @@ impl Checker {
         relate(&mut sig.return_type, &declared.return_type);
     }
 
-    /// Stage A2: dispatch a method call on a primitive or compiler-builtin
+    /// Dispatch a method call on a primitive or compiler-builtin
     /// generic receiver to a user `impl Trait for <kind>` body via the
-    /// `primitive_trait_impls` side table populated in Stage A1.
+    /// `primitive_trait_impls` side table.
     ///
     /// Receiver-keyed (NOT trait-name-keyed): the lookup goes through
     /// `lookup_primitive_trait_method`, which keys on the canonical receiver
@@ -501,7 +501,7 @@ impl Checker {
         }
     }
 
-    /// Stage A3: UFCS form of [`Self::try_dispatch_primitive_trait_method`].
+    /// UFCS form of [`Self::try_dispatch_primitive_trait_method`].
     ///
     /// `Display::fmt(x)` registers `Display::fmt` in `fn_sigs` with the
     /// receiver param stripped (the `Trait::method` key triggers the
@@ -526,9 +526,9 @@ impl Checker {
         span: &Span,
     ) -> Option<Ty> {
         let first_arg = args.first()?;
-        // Short-circuit before synthesising first_arg: if trait_name has no
+        // Short-circuit before synthesizing first_arg: if trait_name has no
         // primitive impls registered at all, return immediately.  This
-        // prevents the fallback trait-qualified path from synthesising
+        // prevents the fallback trait-qualified path from synthesizing
         // first_arg a second time when the helper was never going to handle
         // the dispatch.  Synthesis of first_arg is deferred to after this
         // guard so it only happens when there is a real chance we will own

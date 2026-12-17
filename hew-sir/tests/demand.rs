@@ -187,7 +187,7 @@ fn the_same_body_reached_from_the_entry_is_reported_unsupported() {
 #[test]
 fn the_dump_reports_every_failed_body_with_a_reason() {
     // Seven is deliberately past the six-entry detail limit the CLI used to
-    // truncate at, so a regression to summarising would drop at least one.
+    // truncate at, so a regression to summarizing would drop at least one.
     let mut helpers = String::new();
     for index in 0..7 {
         write!(

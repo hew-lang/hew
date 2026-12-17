@@ -12,7 +12,7 @@
 # (absence is the fail-closed "no mint" default), and a handful of
 # runtime-call families look up rows by C symbol (see hew-sir/src/resource.rs,
 # hew-types/src/runtime_call.rs, hew-types/src/runtime_call/file_resources.rs,
-# hew-types/src/check/registration.rs). Do not add a row just to lower a count.
+# hew-types/src/check/registration/). Do not add a row just to lower a count.
 #
 #   result = "fresh" | "owned" | "retained" | "borrowed" | "none"
 #   params = ["borrow" | "consume" | "retain", ...]
@@ -72,10 +72,7 @@
 # identity_format_result_retention,os_io_string_result_retention}.rs,
 # hew-std/src/{last_error_retention,string_result_retention,
 # os_io_string_retention,websocket_string_result_retention}.rs, and
-# hew-std/src/http/string_result_retention.rs (hew-lang/hew#2828), and
-# hew-runtime/tests/stream_sink_result_retention.rs for the file-backed sink
-# handle, where the sole-owner reading is that releasing one result leaves a
-# concurrently live one fully usable rather than a refcount header read.
+# hew-std/src/http/string_result_retention.rs (hew-lang/hew#2828).
 #
 # Those criteria do not catch one shape: a callee that allocates fresh, hands
 # the caller a genuinely sole-owned buffer, and separately stashes a raw
@@ -562,133 +559,42 @@ stable = [
   "hew_u8_to_string",
   "hew_uint_to_string",
   "hew_variant_free_walk",
-  "hew_vec_append",
   "hew_vec_borrow_owned",
   "hew_vec_clear",
   "hew_vec_clone",
-  "hew_vec_clone_layout",
   "hew_vec_clone_owned",
-  "hew_vec_contains_f64",
-  "hew_vec_contains_i32",
-  "hew_vec_contains_i64",
-  "hew_vec_contains_layout",
-  "hew_vec_contains_owned",
   "hew_vec_contains_str",
-  "hew_vec_contains_thunk",
-  "hew_vec_equals_thunk",
   "hew_vec_free",
   "hew_vec_free_owned",
   "hew_vec_free_owned_walk",
-  "hew_vec_get_bool",
-  "hew_vec_get_clone",
-  "hew_vec_get_f32",
-  "hew_vec_get_f64",
-  "hew_vec_get_generic",
-  "hew_vec_get_i16",
-  "hew_vec_get_i32",
   "hew_vec_get_i64",
-  "hew_vec_get_i8",
-  "hew_vec_get_layout",
   "hew_vec_get_owned",
-  "hew_vec_get_ptr",
   "hew_vec_get_str",
-  "hew_vec_get_u16",
-  "hew_vec_get_u8",
-  "hew_vec_is_empty",
   "hew_vec_join_str",
   "hew_vec_len",
   "hew_vec_new",
-  "hew_vec_new_bool",
-  "hew_vec_new_f32",
   "hew_vec_new_f64",
-  "hew_vec_new_generic",
-  "hew_vec_new_i16",
   "hew_vec_new_i64",
-  "hew_vec_new_i8",
-  "hew_vec_new_ptr",
   "hew_vec_new_str",
-  "hew_vec_new_u16",
-  "hew_vec_new_u8",
   "hew_vec_new_with_elem_layout",
   "hew_vec_new_with_elem_layout_capacity",
   "hew_vec_new_with_elem_size",
   "hew_vec_new_with_layout",
-  "hew_vec_pop_bool",
-  "hew_vec_pop_f32",
-  "hew_vec_pop_f64",
-  "hew_vec_pop_generic",
-  "hew_vec_pop_i16",
-  "hew_vec_pop_i32",
-  "hew_vec_pop_i64",
-  "hew_vec_pop_i8",
-  "hew_vec_pop_layout",
   "hew_vec_pop_owned",
-  "hew_vec_pop_ptr",
   "hew_vec_pop_str",
-  "hew_vec_pop_u16",
-  "hew_vec_pop_u8",
-  "hew_vec_push_bool",
-  "hew_vec_push_f32",
   "hew_vec_push_f64",
-  "hew_vec_push_generic",
-  "hew_vec_push_i16",
   "hew_vec_push_i32",
   "hew_vec_push_i64",
-  "hew_vec_push_i8",
   "hew_vec_push_layout",
   "hew_vec_push_owned",
   "hew_vec_push_owned_move",
-  "hew_vec_push_ptr",
   "hew_vec_push_str",
-  "hew_vec_push_u16",
-  "hew_vec_push_u8",
-  "hew_vec_remove_at_bool",
-  "hew_vec_remove_at_f32",
-  "hew_vec_remove_at_f64",
-  "hew_vec_remove_at_i16",
-  "hew_vec_remove_at_i32",
-  "hew_vec_remove_at_i64",
-  "hew_vec_remove_at_i8",
-  "hew_vec_remove_at_layout",
   "hew_vec_remove_at_owned",
-  "hew_vec_remove_at_ptr",
-  "hew_vec_remove_at_str",
-  "hew_vec_remove_at_u16",
-  "hew_vec_remove_at_u8",
-  "hew_vec_remove_f64",
-  "hew_vec_remove_i32",
-  "hew_vec_remove_i64",
-  "hew_vec_remove_ptr",
-  "hew_vec_reverse_i32",
-  "hew_vec_set_bool",
-  "hew_vec_set_f32",
-  "hew_vec_set_f64",
-  "hew_vec_set_generic",
-  "hew_vec_set_i16",
-  "hew_vec_set_i32",
-  "hew_vec_set_i64",
-  "hew_vec_set_i8",
-  "hew_vec_set_layout",
   "hew_vec_set_owned",
   "hew_vec_set_owned_move",
-  "hew_vec_set_ptr",
   "hew_vec_set_str",
-  "hew_vec_set_u16",
-  "hew_vec_set_u8",
-  "hew_vec_slice_range_bytesize",
-  "hew_vec_slice_range_f64",
-  "hew_vec_slice_range_i32",
-  "hew_vec_slice_range_i64",
-  "hew_vec_slice_range_layout",
   "hew_vec_slice_range_owned",
-  "hew_vec_slice_range_ptr",
-  "hew_vec_slice_range_str",
-  "hew_vec_sort_f64",
-  "hew_vec_sort_i32",
-  "hew_vec_sort_i64",
   "hew_vec_swap",
-  "hew_vec_take_owned",
-  "hew_vec_truncate",
   "hew_vtable_dispatch_panic_on_oob",
   "hew_weak_clone_rc",
   "hew_weak_drop_rc",
@@ -1715,29 +1621,12 @@ params = ["borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-
-# Vec accessors reached as `#[extern_symbol]` methods on `Vec<T>` --
-# hew-runtime/src/vec.rs and hew-runtime/src/string.rs. hew_vec_append retains
-# the source's elements into the destination and leaves the source with its
-# caller; hew_vec_clear releases the elements and keeps the vector. join
-# borrows both arguments and builds a new string, whose retention axis stays
-# unanswered so no caller-side release is minted for it.
-[[ownership.contracts]]
-symbol = "hew_vec_append"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
+# Vec accessors in hew-runtime/src/vec.rs and hew-runtime/src/string.rs.
+# hew_vec_clear releases the elements and keeps the vector. join borrows both
+# arguments and builds a new string, whose retention axis stays unanswered so
+# no caller-side release is minted for it.
 [[ownership.contracts]]
 symbol = "hew_vec_clear"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_vec_is_empty"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
@@ -1888,22 +1777,6 @@ params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# hew-runtime/src/vec.rs:2796-2865 writes a fresh logical owner to `out`.
-[[ownership.contracts]]
-symbol = "hew_vec_get_clone"
-result = "fresh"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = "HewTypeLayout.drop_fn"
-discharge-depth = "deep"
-
-# Moves one descriptor-owned slot into `out` and zeros the source slot.
-[[ownership.contracts]]
-symbol = "hew_vec_take_owned"
-result = "fresh"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = "HewTypeLayout.drop_fn"
-discharge-depth = "deep"
-
 # hew-runtime/src/trait_object.rs:426-447 consumes the trait object stored in
 # the pointed-to two-word slot: vtable slot 0 (`drop_in_place`) runs on the
 # concrete value, `hew_dyn_box_free` releases the box with the vtable's exact
@@ -1951,46 +1824,6 @@ params = []
 release-symbol = "hew_vec_free"
 discharge-depth = "shallow"
 
-# hew-runtime/src/vec.rs:369-383 allocates a bool vector.
-[[ownership.contracts]]
-symbol = "hew_vec_new_bool"
-result = "fresh"
-params = []
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:386-394 allocates an i8 vector.
-[[ownership.contracts]]
-symbol = "hew_vec_new_i8"
-result = "fresh"
-params = []
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:397-405 allocates a u8 vector.
-[[ownership.contracts]]
-symbol = "hew_vec_new_u8"
-result = "fresh"
-params = []
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:408-416 allocates an i16 vector.
-[[ownership.contracts]]
-symbol = "hew_vec_new_i16"
-result = "fresh"
-params = []
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:419-427 allocates a u16 vector.
-[[ownership.contracts]]
-symbol = "hew_vec_new_u16"
-result = "fresh"
-params = []
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
 # hew-runtime/src/vec.rs:430-445 allocates a string-owning vector.
 [[ownership.contracts]]
 symbol = "hew_vec_new_str"
@@ -2010,22 +1843,6 @@ discharge-depth = "shallow"
 # hew-runtime/src/vec.rs:465-479 allocates an f64 vector.
 [[ownership.contracts]]
 symbol = "hew_vec_new_f64"
-result = "fresh"
-params = []
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:482-490 allocates an f32 vector.
-[[ownership.contracts]]
-symbol = "hew_vec_new_f32"
-result = "fresh"
-params = []
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:493-507 allocates a pointer-element vector.
-[[ownership.contracts]]
-symbol = "hew_vec_new_ptr"
 result = "fresh"
 params = []
 release-symbol = "hew_vec_free"
@@ -2096,14 +1913,6 @@ params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# hew-runtime/src/vec.rs:2320-2341 allocates a plain generic vector.
-[[ownership.contracts]]
-symbol = "hew_vec_new_generic"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
 # hew-runtime/src/vec.rs:2636-2650 allocates an owned-element vector.
 [[ownership.contracts]]
 symbol = "hew_vec_new_with_elem_layout"
@@ -2111,62 +1920,6 @@ result = "fresh"
 params = ["borrow"]
 release-symbol = "hew_vec_free_owned"
 discharge-depth = "deep"
-
-# hew-runtime/src/vec.rs:929-954 allocates an i32 slice.
-[[ownership.contracts]]
-symbol = "hew_vec_slice_range_i32"
-result = "fresh"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:958-983 allocates an i64 slice.
-[[ownership.contracts]]
-symbol = "hew_vec_slice_range_i64"
-result = "fresh"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:987-1012 allocates an f64 slice.
-[[ownership.contracts]]
-symbol = "hew_vec_slice_range_f64"
-result = "fresh"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:1016-1063 allocates a plain byte-stride slice.
-[[ownership.contracts]]
-symbol = "hew_vec_slice_range_bytesize"
-result = "fresh"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:1067-1094 allocates a pointer-element slice.
-[[ownership.contracts]]
-symbol = "hew_vec_slice_range_ptr"
-result = "fresh"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:1098-1130 allocates a string-retaining slice.
-[[ownership.contracts]]
-symbol = "hew_vec_slice_range_str"
-result = "fresh"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "deep"
-
-# hew-runtime/src/vec.rs:1134-1179 allocates a BitCopy layout slice.
-[[ownership.contracts]]
-symbol = "hew_vec_slice_range_layout"
-result = "fresh"
-params = ["borrow", "borrow", "borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
 
 # hew-runtime/src/vec.rs:1183-1224 allocates a deep-cloned owned slice.
 [[ownership.contracts]]
@@ -2184,14 +1937,6 @@ params = ["borrow"]
 release-symbol = "hew_vec_free"
 discharge-depth = "deep"
 result-retention = "transferred"
-
-# hew-runtime/src/vec.rs:1743-1779 allocates a BitCopy layout clone.
-[[ownership.contracts]]
-symbol = "hew_vec_clone_layout"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
 
 # Allocates an independent vector header; plain callback-free buffers use CoW,
 # while owning elements follow their immediate descriptor clone protocol.
@@ -6036,7 +5781,7 @@ params = ["borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# hew-runtime/src/supervisor.rs: maps a stable pool index to a static child
+# hew-runtime/src/supervisor/pool.rs: maps a stable pool index to a static child
 # slot. The aggregate result carries only scalar words and owns no resource.
 [[ownership.contracts]]
 symbol = "hew_local_pid_supervisor_pool_child_ref_get"
@@ -6045,8 +5790,6 @@ params = ["borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# hew-runtime/src/supervisor.rs: owner-scoped stable-role tell. The payload is
-# deep-copied by the mailbox before this call returns.
 [[ownership.contracts]]
 symbol = "hew_http_last_listen_errno"
 result = "none"

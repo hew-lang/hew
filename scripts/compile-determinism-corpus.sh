@@ -15,9 +15,6 @@
 # with a committed output, so a compiler that emits a different-but-plausible
 # order on every invocation can still pass it. This gate fails closed on that.
 #
-# This assertion set was previously carried by scripts/sir-shadow-corpus.sh and
-# outlived the shadow lane it was bolted to; nothing here depends on SIR.
-#
 # The default corpus is tests/ll-oracle/corpus, whose fixtures are standalone
 # complete programs and library modules intended to reach the native backend.
 # Additional files and directories may be supplied to exercise a focused
@@ -45,14 +42,9 @@ DEFAULT_CORPUS="$ROOT/tests/ll-oracle/corpus"
 VERIFIED_FLOOR=15
 MIN_VERIFIED="${COMPILE_DETERMINISM_MIN_VERIFIED:-$VERIFIED_FLOOR}"
 
-# SHORTCUT: a fixed repeat count is a sampling approximation of "this compile is
-# deterministic", not a proof of it.  Six runs is what the retired shadow
-# harness used and what the corpus can afford in a CI shard; a genuine proof
-# would be a hash-seed-perturbing run (deterministic iteration order enforced by
-# construction, e.g. ordered maps on every fact stream), which is the direction
-# the ordered `BTreeMap` fact tables in SIR are already taking.  Raise this, or
-# retire it for the by-construction proof, when the ownership fact streams stop
-# passing through hashed containers.
+# A fixed repeat count samples determinism rather than proving it; the proof
+# would be ordered containers on every fact stream. Raise or retire this when
+# the ownership fact streams stop passing through hashed containers.
 DETERMINISM_RUNS=6
 
 detect_default_jobs() {

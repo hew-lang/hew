@@ -332,7 +332,7 @@ fn main() {
 
     #[test]
     fn construction_wrong_type_rejected() {
-        // A field initialised with the wrong type must produce a type-mismatch
+        // A field initialized with the wrong type must produce a type-mismatch
         // error.
         let output = check_source(
             r#"type Point {
@@ -450,7 +450,7 @@ fn main() {
     fn tuple_record_dot_zero_access_rejected() {
         // `.0` index-style access on a tuple record must be rejected (A-D2).
         // Fields map is empty; `check_field_access` will report an undefined-field
-        // error for the synthesised field name `"0"`.
+        // error for the synthesized field name `"0"`.
         let output = check_source(
             r"
             type UserId(i64);
@@ -469,7 +469,6 @@ fn main() {
 }
 
 /// Tests for functional-update syntax `R { field: v, ..base }`.
-/// Slice A-5 of the primitives surface plan.
 #[cfg(test)]
 mod record {
     mod functional_update {
@@ -626,7 +625,7 @@ fn f(other: Color) {
 }
 
 /// Tests for numeric opt-out arithmetic: `.wrapping_*`, `.checked_*`, `.saturating_*`
-/// on every integer width. Slice B-3 of the primitives surface plan.
+/// on every integer width.
 #[cfg(test)]
 mod methods {
     use super::*;
@@ -715,7 +714,7 @@ mod methods {
     }
 }
 
-// ── Associated-types — slice 1 (bounds + defaults end-to-end) ──────────────
+// ── Associated types: bounds and defaults ──────────────────────────────────
 //
 // Trait-side `type Bar [: Bound] [= default]` declarations flow through
 // `trait_info_from_decl_with_diagnostics` into `TraitInfo.associated_types`.
@@ -723,7 +722,7 @@ mod methods {
 // bound-checked by `check_assoc_type_bounds` in `enter_impl_scope` when
 // `enforce = true`.
 //
-// These tests pin the user-visible behaviour of slice 1:
+// These tests pin:
 //   1. defaults fill missing impl bindings;
 //   2. trait-side bounds on assoc types reject violating impls;
 //   3. impl-side type params satisfy assoc-type bounds via the impl's own
@@ -983,13 +982,10 @@ impl Iterator for Counter {
     fn assoc_type_composite_generic_binding_fails_closed() {
         // `impl<T: Display> Show for Container<T> { type Out = Option<T>; }`
         // — the RHS is a composite generic (`Option<T>`), not a bare impl
-        // type-param. Slice 1 deliberately does *not* yet propagate bounds
-        // through composite shapes, so `Option<T>` falls through to
-        // `type_satisfies_trait_bound`, which (correctly) reports that
-        // `Option<T>` does not implement `Display`. This test pins the
-        // fail-closed behaviour: we'd rather reject a maybe-valid impl than
-        // silently accept an unverified bound. Slice 2 (composite bound
-        // propagation) is the proper home for the relaxation.
+        // type-param. Bounds are not propagated through composite shapes,
+        // so `Option<T>` falls through to `type_satisfies_trait_bound`, which
+        // reports that `Option<T>` does not implement `Display`. Fail closed:
+        // reject a maybe-valid impl rather than accept an unverified bound.
         let (errors, _warnings) = parse_and_check_with_stdlib(
             r"trait Show {
     type Out: Display;
@@ -1022,14 +1018,13 @@ impl<T: Display> Show for Container<T> {
     }
 }
 
-// ── Associated-types — slice 2 (T::Bar projection in generic signatures) ──
+// ── Associated types: `T::Bar` projection in generic signatures ───────────
 //
-// Slice 1 closed `Self::Bar` end-to-end. Slice 2 adds the load-bearing piece:
 // `T::Bar` projections where `T` is a generic type parameter with a trait
-// bound that declares `Bar`. The parser already stringifies `T::Bar` into
-// `TypeExpr::Named { name: "T::Bar" }`; this slice teaches the resolver to
-// (a) materialise a deferred `Ty::AssocType` carrier, (b) collapse it at
-// call-site monomorphisation when `T` becomes concrete, and (c) reject
+// bound that declares `Bar`. The parser stringifies `T::Bar` into
+// `TypeExpr::Named { name: "T::Bar" }`; the resolver must
+// (a) materialize a deferred `Ty::AssocType` carrier, (b) collapse it at
+// call-site monomorphization when `T` becomes concrete, and (c) reject
 // surfaces where `T` has no bound declaring `Bar`.
 mod assoc_types_slice2 {
     use super::*;
@@ -1070,7 +1065,7 @@ mod assoc_types_slice2 {
     #[test]
     fn tbar_substitutes_at_call_site() {
         // Calling `make(counter)` where `Counter: Iterator<Item = i32>`
-        // must materialise the return type as `i32` (the impl's binding).
+        // must materialize the return type as `i32` (the impl's binding).
         let output = check_source(
             r"trait Iterator {
     type Item;
@@ -1098,7 +1093,7 @@ fn caller() -> Option<i64> {
 ",
         );
         // No type-mismatch error: caller's `Option<i64>` annotation must
-        // unify with `make`'s monomorphised return `Option<I::Item>` →
+        // unify with `make`'s monomorphized return `Option<I::Item>` →
         // `Option<i64>` once `I = Counter` collapses via the impl's
         // `type Item = i64` binding.
         let mismatches: Vec<_> = output
@@ -1145,7 +1140,7 @@ fn caller() -> Option<i64> {
     #[test]
     fn tbar_in_generic_position_collect() {
         // The canonical motivating example: `Vec<I::Item>` in a return type.
-        // The carrier nests inside Vec, and at call-site monomorphisation
+        // The carrier nests inside Vec, and at call-site monomorphization
         // the projection collapses to the impl's binding.
         let output = check_source(
             r"
@@ -1469,7 +1464,7 @@ fn caller() -> Option<i64> {
         );
     }
 
-    // ── gen{} / await in machine transition bodies (Machine Lane B S6) ─────
+    // ── gen{} / await in machine transition bodies ─────
 
     #[test]
     fn genblock_inside_machine_transition_is_rejected() {

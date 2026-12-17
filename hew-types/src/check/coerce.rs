@@ -252,7 +252,7 @@ impl Checker {
     /// no method-receiver, no vtable, and no `impl` — so neither
     /// `type_implements_trait` (keyed on `trait_impls_set`) nor
     /// `type_structurally_satisfies` (keyed on receiver-method `fn_sigs`)
-    /// recognises the relationship. This predicate closes that gap, which is
+    /// recognizes the relationship. This predicate closes that gap, which is
     /// exactly why the pre-existing `WebSocketHandler` attach pattern had no
     /// working caller.
     ///
@@ -658,7 +658,7 @@ impl Checker {
         // in the type system only. Unlike `dyn Trait`, dispatch into the
         // handler does NOT go through a vtable: the reactor delivers
         // `on_data`/`on_close` as ordinary mailbox messages keyed by the
-        // concrete actor's hash-derived `msg_id`s (synthesised at the
+        // concrete actor's hash-derived `msg_id`s (synthesized at the
         // `attach` call site), so the trait erasure carries no runtime
         // payload here.
         if let (Some(expected_inner), Some(actual_inner)) = (
@@ -690,7 +690,7 @@ impl Checker {
                 //    receiver, satisfied structurally by an actor's
                 //    `receive fn`s): the ONLY lowerable path is
                 //    `actor_satisfies_handler_trait`. `attach` codegen
-                //    synthesises the `on_data`/`on_close` `msg_id`s from the
+                //    synthesizes the `on_data`/`on_close` `msg_id`s from the
                 //    actor's receive-fn protocol descriptor; an explicit
                 //    `impl TlsHandler for X {}` with no matching
                 //    `receive fn`s carries nothing codegen can lower, so
@@ -961,7 +961,7 @@ impl Checker {
     }
 }
 
-/// The two places an error leaves a function (D547).
+/// The two places an error leaves a function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum FailureEdge {
     /// A postfix `?` on a `Result`.
@@ -1311,7 +1311,7 @@ impl Checker {
         ]
     }
 
-    /// A failure exit in a body with no failure edge (D578). The fix-it
+    /// A failure exit in a body with no failure edge. The fix-it
     /// declares the edge the body needs: a `-> Result<T, E>` value return
     /// becomes `-> T fails E`, any other return `T` gains `fails E` with the
     /// exit's own error type. A `gen {}` block has no edge to declare.

@@ -4,7 +4,7 @@
 //! field. The clone-into-state path drives the per-mono clone thunk for the
 //! `Pair$$i64$string` instantiation; the actor's shutdown (and each overwrite
 //! of the field) releases the prior value through the MATCHING per-mono drop
-//! thunk. A clone synthesised without its paired drop would leak / double-free
+//! thunk. A clone synthesized without its paired drop would leak / double-free
 //! on this path — the lifecycle path the sync fixtures cannot reach.
 //!
 //! A generic record is not yet `Send`, so the `Pair` never crosses the actor

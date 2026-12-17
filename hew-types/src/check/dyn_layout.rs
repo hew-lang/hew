@@ -1,8 +1,8 @@
-//! The checker-published layout of every trait object the program names
-//! (D540). One [`TraitObjectLayout`] per canonical `dyn` type is the only
+//! The checker-published layout of every trait object the program names.
+//! One [`TraitObjectLayout`] per canonical `dyn` type is the only
 //! slot list in the compiler: a dispatch names a slot by its 0-based
 //! position here, and the slot carries the boundary signature and the
-//! suspension effect its trait method declares (A421).
+//! suspension effect its trait method declares.
 
 use super::generics::DynLayoutSlot;
 #[allow(
@@ -26,7 +26,7 @@ pub enum DynReceiver {
 
 /// Whether a dispatch through a slot may suspend its caller. A trait method
 /// declaration is a written boundary: it suspends only when declared
-/// `fn[suspends]` (A421).
+/// `fn[suspends]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotEffect {
     Plain,

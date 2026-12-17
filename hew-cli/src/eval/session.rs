@@ -142,14 +142,8 @@ impl Session {
 
         match &kind {
             InputKind::Item => {
-                // The new item goes at the top level; we still need a main —
-                // unless the combined source (remembered items plus this
-                // input) already defines one. That covers both a whole file
-                // evaluated in one shot (e.g. `hew tool playground-verify`, whose
-                // sole item is its own `fn main`) and a `main` remembered
-                // from an earlier REPL item: checking `input` alone missed
-                // the latter, so a later item eval always got the synthetic
-                // `fn main() {}` appended and collided with the real one.
+                // Check the combined source, not just `input`: `main` may be
+                // a remembered earlier item.
                 source.push_str(input);
                 source.push('\n');
                 if !source_defines_main(&source) {
@@ -531,14 +525,6 @@ mod tests {
 
     #[test]
     fn remembered_main_item_is_not_duplicated_by_a_later_item() {
-        // Regression for the REPL replay case: typing `fn main() { ... }`
-        // succeeds and is remembered as a session item (unlike before this
-        // fix, when it always failed the duplicate-main check and was never
-        // recorded). The *next* item eval replays that remembered `main`
-        // ahead of the new item — checking only the new input for `main`
-        // missed the remembered one and always appended a second synthetic
-        // `fn main() {}`, so every item typed after a REPL-defined `main`
-        // failed with "main is defined multiple times".
         let mut session = Session::new();
         session.add_item("fn main() { println(\"hi\"); }");
         let prog = session.build_program("fn foo() -> i32 { 42 }");

@@ -148,7 +148,7 @@ fn curated_playground_examples_run_under_wasi() {
     // entry silently fall into the wrong bucket. A dynamic count derived
     // from the manifest itself would be tautological against `manifest.len()`
     // and lose that review trigger, so the literal is intentional; bump it
-    // alongside manifest.json (currently 45, +1 for types/field_shorthand).
+    // alongside manifest.json.
     assert_eq!(
         manifest.len(),
         45,
@@ -1320,12 +1320,6 @@ fn main() {
         "stderr:\n{stderr}"
     );
 }
-
-// `wasm_channel_send_full_traps_instead_of_dropping` was deleted with the old
-// `std.channel` surface: the one pipe family (`stream.pipe`/`Sink`/`Stream`)
-// that replaced it is native-only and is rejected before code generation on
-// wasm32 (`wasm-capability-manifest.toml`, id `streams`), so there is no
-// wasm-runnable pipe program left to pin a full-send trap against.
 
 // The layout-keyed `HashMap<Record, V>` / `HashSet<string>` runtime ABI
 // (`hew_hashmap_*_layout` / `hew_hashset_*_layout`) is target-agnostic: the

@@ -1,9 +1,7 @@
 //! Checker resolution for module-qualified value-constructor references.
 //!
-//! Slice I-b lands the semantic-resolution side of the
-//! `module.Type::Variant` substrate (parser side I-a landed at 24c951f5).
 //! These tests verify:
-//!   - positive: struct-variant initialiser (`m.E::V { fields }`)
+//!   - positive: struct-variant initializer (`m.E::V { fields }`)
 //!   - positive: unit-variant reference (`m.E::V`)
 //!   - positive: tuple-variant call form (`m.E::V(args)`, parsed as `MethodCall`)
 //!   - negative ×4 fail-closed diagnostics (unknown module, no exported type,
@@ -194,7 +192,7 @@ fn qualified_record_initialiser_does_not_use_a_same_leaf_foreign_type() {
     );
 }
 
-// ── positive: struct-variant initialiser ─────────────────────────────────────
+// ── positive: struct-variant initializer ─────────────────────────────────────
 
 #[test]
 fn module_qualified_struct_variant_initialiser_resolves() {

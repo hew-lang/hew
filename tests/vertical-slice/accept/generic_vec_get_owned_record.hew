@@ -2,7 +2,7 @@
 // model: `get` now returns `Option<T>` whose `Some` payload is an INDEPENDENT
 // drop-safe clone of the element (the `hew_vec_get_clone` choke point), not a
 // borrow into the live slot. `Name` owns a heap `string`, so `Vec<Name>` is
-// built through the owned descriptor ABI; the generic per-monomorphisation
+// built through the owned descriptor ABI; the generic per-monomorphization
 // re-resolution must reach the element-agnostic clone getter so the returned
 // `Some(elem)` owns a fresh copy. Because the returned value is a clone, the
 // caller and the Vec own disjoint heaps: the scope-exit `hew_vec_free_owned`

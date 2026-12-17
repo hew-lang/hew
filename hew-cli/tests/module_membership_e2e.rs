@@ -57,8 +57,8 @@ fn write_flat_program(root: &Path) {
 fn a_file_means_the_same_module_whatever_its_directory_is_called() {
     require_codegen();
     let workspace = support::tempdir();
-    // `app/app.hew` used to make every file in `app/` one module, so the two
-    // `pub fn run` declarations collided only in a directory named `app`.
+    // The directory name must not change module membership: `app/app.hew`
+    // must not make every file in `app/` one module.
     for name in ["app", "zz"] {
         let root = workspace.path().join(name);
         write_flat_program(&root);

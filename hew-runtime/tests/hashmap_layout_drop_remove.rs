@@ -1,8 +1,5 @@
-//! W4.001 Stage C0a — drop-on-remove contract test.
-//!
-//! Plan rev6 §4 "Acquisition / ownership contract" (remove row) +
-//! invariant 3: "Remove uses borrowed K to find the slot, drops stored
-//! K+V." Caller's lookup K is untouched.
+//! Drop-on-remove contract: remove uses the borrowed K to find the slot and
+//! drops the stored K+V. The caller's lookup K is untouched.
 
 #![expect(
     clippy::undocumented_unsafe_blocks,
@@ -32,7 +29,7 @@ use hew_runtime::hashmap::{
     hew_hashmap_remove_layout,
 };
 
-// Serialise tests within this binary — shared `extern "C"` thunk counters.
+// Serialize tests within this binary — shared `extern "C"` thunk counters.
 static TEST_MUTEX: Mutex<()> = Mutex::new(());
 
 static K_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);

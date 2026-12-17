@@ -1,4 +1,4 @@
-//! Shared stub actors for the wake-edge incarnation tests (#3069).
+//! Shared stub actors for the wake-edge incarnation tests.
 //!
 //! Every readiness source records its wake target while the target actor is
 //! alive and fires it later, when the target may already be gone. The hazard
@@ -93,7 +93,7 @@ impl TrackedTestActor {
         // `into_raw` pointer keeps valid provenance across the struct move and
         // `Drop` reconstitutes the `Box` to free it exactly once.
         let ptr: *mut HewActor = Box::into_raw(Box::new(actor));
-        // SAFETY: `ptr` is a freshly-boxed, fully-initialised actor.
+        // SAFETY: `ptr` is a freshly-boxed, fully-initialized actor.
         assert!(unsafe { live_actors::track_test_actor(ptr) });
         Self { ptr }
     }
@@ -157,7 +157,7 @@ impl TrackedTestActor {
 ///
 /// # Safety
 ///
-/// `actor` must be a tracked, fully initialised actor allocation the caller
+/// `actor` must be a tracked, fully initialized actor allocation the caller
 /// owns exclusively (no other thread may be inside a pin on it).
 pub(crate) unsafe fn reincarnate_parked_in_place(actor: *mut HewActor) -> ActorIncarnation {
     assert!(
@@ -179,12 +179,12 @@ pub(crate) unsafe fn reincarnate_parked_in_place(actor: *mut HewActor) -> ActorI
 
     // SAFETY: the old incarnation is untracked and exclusively owned by the
     // caller. Destroying it in place leaves the allocation owned and
-    // uninitialised; the write immediately reinitialises it.
+    // uninitialized; the write immediately reinitializes it.
     unsafe {
         actor.drop_in_place();
         actor.write(replacement);
     }
-    // SAFETY: the replacement is fully initialised at `actor` and takes a
+    // SAFETY: the replacement is fully initialized at `actor` and takes a
     // fresh identity from the registry the destroyed incarnation just left.
     assert!(unsafe { live_actors::track_test_actor(actor) });
     // SAFETY: as above — the replacement is live and tracked.

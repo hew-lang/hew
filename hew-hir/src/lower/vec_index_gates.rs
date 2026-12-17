@@ -2,25 +2,10 @@
 
 use super::*;
 
-// ── FC-P1-E: Vec<T> index/slice element-type gates ──────────────────────────
-//
-// MIR `lower_vec_index` (sites :7265) and `lower_vec_slice` (site :7384)
-// already reject unsupported element types via `MirDiagnosticKind::NotYetImplemented`,
-// but the diagnostic surfaces deep in MIR and codegen has historically been
-// liable to drop downstream expressions when a sub-expression fails to lower.
-// Fail-closed per slepp A222 ("compile-time diagnostic, not runtime surprise")
-// and A228 ("no silent no-op stubs"): catch the unsupported case at the HIR
-// boundary so the user sees a clean diagnostic before any lowering work runs.
-//
-// Walker shape mirrors `check_wasm_blocking_recv_gate` (above), with the
-// difference that we walk `Spanned<Expr>` instead of bare `Expr` because the
-// gate needs the object's span (to query the checker's `expr_types`
-// side-table) and the surrounding `Expr::Index` span (for the diagnostic
-// location).
-//
-// The gate is target-independent: the runtime ABI lacks
-// `hew_vec_get_T` / `hew_vec_slice_range_T` for the rejected element types
-// on every target.
+// Reject `Vec<T>` index and slice element types the runtime has no
+// operations for, before lowering, so the user gets one clean diagnostic.
+// The walk is over `Spanned<Expr>` because the gate needs the object's span
+// for its checked type and the index span for the diagnostic.
 
 pub(super) fn check_vec_index_element_type_gates(ctx: &mut LowerCtx, program: &Program) {
     // This whole-program gate runs before trait-default body specialization.
@@ -495,11 +480,8 @@ pub(super) fn check_vec_index_element_type(
 
     let is_range_slice = matches!(&index.0, Expr::Range { .. });
 
-    // Allowlists track the runtime ABI dispatch arms in
-    // `hew-mir/src/lower.rs::lower_vec_index` (scalar) and
-    // `lower_vec_slice` (range). Keep these in sync with any new
-    // `hew_vec_get_T` / `hew_vec_slice_range_T` symbol added to the
-    // runtime.
+    // Allowlists of the element types Vec index (scalar) and slice (range)
+    // lowering supports.
     let is_supported = if is_range_slice {
         matches!(
             elem_ty,
@@ -554,7 +536,7 @@ pub(super) fn check_vec_index_element_type(
                 | ResolvedTy::Array(_, _)
                 | ResolvedTy::TypeParam { .. }
                 // Closure-pair elements: `xs[i]` loads the pair out of the
-                // slot's heap box (`hew_vec_get_ptr` + codegen unbox). The
+                // slot's heap box. The
                 // range-slice form stays unsupported — a sliced vec would
                 // shallow-share the element boxes with the source.
                 | ResolvedTy::Function { .. }
@@ -585,7 +567,7 @@ pub(super) fn check_vec_index_element_type(
 /// element type. Trait-object elements get a dedicated message naming the
 /// supported alternative (`into_iter()` / pop / remove), matching the
 /// quality of the reachable checker-level trait-object refusals
-/// (`hew-types/src/check/methods.rs`); every other unsupported element type
+/// (`hew-types/src/check/methods/`); every other unsupported element type
 /// gets the generic supported-set listing.
 pub(super) fn vec_index_unsupported_note(
     rendered: &str,

@@ -1149,7 +1149,7 @@ pub enum TypeErrorKind {
     /// traits after supertrait expansion and dedup, so static dispatch
     /// cannot pick one without qualification. Distinct from
     /// `UndefinedMethod`: the method is found in multiple traits, not
-    /// missing. See W3.022 §4 V6 / V14.
+    /// missing.
     AmbiguousTraitMethod,
     /// An unqualified type name is exported by more than one imported module
     /// (e.g. both `std::net::smtp` and `std::net::websocket` export `Conn`),
@@ -1279,7 +1279,7 @@ pub enum TypeErrorKind {
     /// expected.
     OwnLinearErasure,
     /// A `#[resource]` / `#[opaque]` type's `close` method borrows its
-    /// receiver instead of consuming it (D442). A borrowing `close` runs the
+    /// receiver instead of consuming it. A borrowing `close` runs the
     /// implicit scope-exit release a second time when called explicitly.
     ResourceCloseMustConsume,
     /// A `#[resource]` type declares no inherent `close` method.
@@ -1320,7 +1320,7 @@ pub enum TypeErrorKind {
     ErrorNoConversion,
     /// A failure exit (`return error`, or `?` on a `Result`) in a body with
     /// no failure edge. A failure leaves only through a declared `fails E`;
-    /// a `-> Result<T, E>` return is a value its body produces (D578).
+    /// a `-> Result<T, E>` return is a value its body produces.
     NoFailureEdge,
     /// An `impl From<S> for T` that the failure-edge rule cannot use: the
     /// identity conversion, a `dyn` target, or a bare type-parameter source.
@@ -1384,6 +1384,9 @@ pub enum TypeErrorKind {
     },
     /// An immutable foreign boundary view appeared outside an extern signature.
     BorrowTypeOutsideExternSignature,
+    /// A value passed through the `...` of a C variadic extern has no C
+    /// variadic representation.
+    VariadicArgument,
     /// Branches of an or-pattern bind different names.
     OrPatternBindingMismatch,
     /// User wrote `Task<T>` in a source type position (annotation, return type,
@@ -1401,7 +1404,7 @@ pub enum TypeErrorKind {
     /// outside of one.  The `operation` field names the specific unsafe
     /// construct (e.g. `"raw pointer dereference"`, `"extern fn call"`).
     ///
-    /// Envelope code: `E_M5_UNSAFE_BLOCK_REQUIRED`.
+    /// Envelope code: `E_UNSAFE_REQUIRED`.
     UnsafeOperationRequiresBlock {
         /// Short identifier for the unsafe operation, e.g. `"raw pointer dereference"`.
         operation: String,
@@ -1411,7 +1414,7 @@ pub enum TypeErrorKind {
     /// users get a deterministic, source-located rejection instead of a
     /// later "unsupported expression" failure deep in lowering.
     ///
-    /// Envelope code: `E_M5_RAW_POINTER_OP_NOT_LOWERED`.
+    /// Envelope code: `E_RAW_POINTER_OP`.
     RawPointerOpNotLowered {
         /// Short identifier for the raw-pointer operation, e.g.
         /// `"raw pointer dereference"`.
@@ -1471,7 +1474,7 @@ pub enum TypeErrorKind {
     },
     /// A dyn associated-type binding could not be projected from the concrete impl.
     ///
-    /// Envelope code: `E_ASSOC_TYPE_PROJECTION_FAILED`.
+    /// Envelope code: `E_ASSOC_TYPE_PROJECTION`.
     AssocTypeProjectionFailed {
         /// Concrete type being coerced into a dyn trait object.
         type_name: String,
@@ -1488,7 +1491,7 @@ pub enum TypeErrorKind {
     /// classification are legal `extern "rt"` targets; `non-declarable` symbols are
     /// scheduler/lifecycle-only and must not be named in user code.
     ///
-    /// Envelope code: `E_EXTERN_RT_SYMBOL_UNCLASSIFIED`.
+    /// Envelope code: `E_EXTERN_RT_SYMBOL`.
     ExternRtSymbolUnclassified {
         /// The symbol name from the `extern "rt"` declaration.
         symbol_name: String,
@@ -1498,7 +1501,7 @@ pub enum TypeErrorKind {
     /// Two source extern declarations bind the same concrete C symbol with
     /// different parameter/result types, variadic shape, or ownership modes.
     ///
-    /// Envelope code: `E_CONFLICTING_EXTERN_DECLARATION`.
+    /// Envelope code: `E_CONFLICTING_EXTERN`.
     ConflictingExternDeclaration {
         /// The concrete linker symbol named by both declarations.
         symbol_name: String,
@@ -1529,10 +1532,9 @@ pub enum TypeErrorKind {
     /// tests (`Shape::Line(1)`), nested constructors (`Shape::Line(Other::Foo)`),
     /// tuple/struct destructures inside a payload, and or-patterns inside a
     /// payload are not yet lowered.  Accepting them silently would produce an
-    /// incorrect wildcard match; the checker rejects them with this diagnostic
-    /// until the substrate lane adds full nested-predicate support.
+    /// incorrect wildcard match, so the checker rejects them.
     ///
-    /// Envelope code: `E_UNSUPPORTED_PAYLOAD_SUBPATTERN`.
+    /// Envelope code: `E_PAYLOAD_SUBPATTERN`.
     UnsupportedPayloadSubpattern {
         /// Variant constructor whose payload subpattern was rejected.
         variant_name: String,
@@ -1548,10 +1550,10 @@ pub enum TypeErrorKind {
     /// same engine the runtime uses, so syntactically invalid patterns are
     /// a hard error before any code is emitted.
     ///
-    /// Envelope code: `E_INVALID_REGEX_LITERAL`.
+    /// Envelope code: `E_INVALID_REGEX`.
     InvalidRegexLiteral {
         /// The offending pattern string (as it appears in source, after
-        /// delimiter normalisation).
+        /// delimiter normalization).
         pattern: String,
         /// The error message from `regex::Regex::new`.
         error: String,
@@ -1559,7 +1561,7 @@ pub enum TypeErrorKind {
     /// A regex pattern in a match arm is used against a non-`string`
     /// scrutinee.  Regex matching is defined only over `string` values.
     ///
-    /// Envelope code: `E_REGEX_PATTERN_NOT_STRING`.
+    /// Envelope code: `E_REGEX_NOT_STRING`.
     RegexPatternNotString {
         /// User-facing representation of the actual scrutinee type.
         actual_ty: String,
@@ -1575,7 +1577,7 @@ pub enum TypeErrorKind {
     /// `TemplateError::reason()` — Stage-5 diagnostic-precision tests
     /// pin against these exact spellings.
     ///
-    /// Envelope code (planned, wired in Stage 3): `E_W3_001_INVALID_EXTERN_SYMBOL_TEMPLATE`.
+    /// Envelope code: `E_EXTERN_SYMBOL_TEMPLATE`.
     InvalidExternSymbolTemplate {
         /// Short deterministic reason; safe to pin in tests.
         reason: String,
@@ -1587,9 +1589,8 @@ pub enum TypeErrorKind {
     /// Emitted at the impl method's declaration span so the diagnostic fires
     /// locally where the user wrote the wrong shape, instead of cascading
     /// downstream as a confusing "type does not satisfy trait" at a call site.
-    /// See LESSONS row `diagnostic-trust` (P1).
     ///
-    /// Envelope code: `E_TRAIT_IMPL_SIGNATURE_MISMATCH`.
+    /// Envelope code: `E_TRAIT_IMPL_SIGNATURE`.
     TraitImplSignatureMismatch {
         /// Trait whose method declaration was violated.
         trait_name: String,
@@ -1606,7 +1607,7 @@ pub enum TypeErrorKind {
     /// a required method is rejected at the impl site rather than accepted and
     /// surfacing later as a confusing call-site failure.
     ///
-    /// Envelope code: `E_TRAIT_IMPL_MISSING_METHODS`.
+    /// Envelope code: `E_TRAIT_IMPL_MISSING_METHOD`.
     TraitImplMissingMethods {
         /// Trait whose required method(s) the impl failed to provide.
         trait_name: String,
@@ -1620,7 +1621,7 @@ pub enum TypeErrorKind {
     /// owner-qualified identity. Fail-closed: an extraneous method is a
     /// contract error rejected at the impl site.
     ///
-    /// Envelope code: `E_TRAIT_IMPL_EXTRA_METHODS`.
+    /// Envelope code: `E_TRAIT_IMPL_EXTRA_METHOD`.
     TraitImplExtraMethods {
         /// Trait the impl is for.
         trait_name: String,
@@ -1635,9 +1636,9 @@ pub enum TypeErrorKind {
     /// Builtin receivers additionally reject different `Self` shapes for one
     /// constructor and trait, because their dispatch side tables cannot
     /// represent multiple applicability proofs. This does not change the
-    /// accepted generic/concrete specialisations of user-record impls.
+    /// accepted generic/concrete specializations of user-record impls.
     ///
-    /// Envelope code: `E_CONFLICTING_TRAIT_IMPL`.
+    /// Envelope code: `E_CONFLICTING_IMPL`.
     ConflictingTraitImpl {
         /// Trait being implemented more than once for the same constructor.
         trait_name: String,
@@ -1683,27 +1684,23 @@ pub enum TypeErrorKind {
     /// A function carrying `#[intrinsic("…")]` was declared outside the
     /// designated stdlib-floor modules.
     ///
-    /// A605 (ratified): the `#[intrinsic]` surface is compiler-internal-only.
-    /// Memory/lifecycle intrinsics (`alloc`/`size_of`/typed-ptr/auto-`Drop`)
-    /// and the existing math intrinsics must never be user-declarable; doing so
-    /// would leak unsafe/aliasing primitives onto the surface, violating the
-    /// durable "Hew feels immutable at the surface" tenet. The gate is
-    /// fail-closed: any module not on the floor allowlist — including the
-    /// root/user module — is rejected, so a user program (or any non-floor
-    /// module) cannot wire itself to a compiler intrinsic.
+    /// The `#[intrinsic]` surface is compiler-internal-only: user-declarable
+    /// intrinsics would leak unsafe/aliasing primitives onto the surface. Any
+    /// module not on the floor allowlist, including the root module, is
+    /// rejected.
     ///
     /// Envelope code: `E_INTRINSIC_OUTSIDE_FLOOR`.
     IntrinsicOutsideFloor {
         /// The intrinsic catalog key from the `#[intrinsic("…")]` attribute.
         intrinsic_key: String,
         /// The module path where the declaration appeared (`"(root)"` for the
-        /// user's root module). Used by tests to pin diagnostic precision.
+        /// user's root module).
         module: String,
     },
     /// A `#[intrinsic("…")]` attribute was placed on an impl-block method
     /// rather than a top-level free function.
     ///
-    /// A605 (ratified): `#[intrinsic]` is valid **only** on top-level free
+    /// `#[intrinsic]` is valid **only** on top-level free
     /// functions inside a stdlib-floor module. Impl methods, trait-impl
     /// methods, and actor methods are never intrinsics — the compiler wires
     /// intrinsics to standalone catalog entries, not to method dispatch
@@ -1949,6 +1946,7 @@ impl TypeErrorKind {
             Self::UnresolvedImport => "E_UNRESOLVED_IMPORT",
             Self::ForkBorrowCapture { .. } => "E_FORK_BORROW_CAPTURE",
             Self::BorrowTypeOutsideExternSignature => "E_BORROW_OUTSIDE_EXTERN",
+            Self::VariadicArgument => "E_VARIADIC_ARGUMENT",
             Self::OrPatternBindingMismatch => "E_OR_PATTERN_BINDINGS",
             Self::TaskNotNameable => "E_TASK_TYPE",
             Self::ActorHandleTypeNotNameable => "E_ACTOR_HANDLE_TYPE",
@@ -2228,6 +2226,9 @@ impl TypeErrorKind {
             Self::BorrowTypeOutsideExternSignature => {
                 "Immutable foreign borrow view `&T` appeared outside an `extern` signature."
             }
+            Self::VariadicArgument => {
+                "A value passed through `...` of a variadic `extern` function is not a C scalar or pointer."
+            }
             Self::OrPatternBindingMismatch => {
                 "Alternatives in an or-pattern do not bind the same set of variable names."
             }
@@ -2469,6 +2470,7 @@ impl TypeErrorKind {
                 binding: "x".into(),
             },
             Self::BorrowTypeOutsideExternSignature,
+            Self::VariadicArgument,
             Self::OrPatternBindingMismatch,
             Self::TaskNotNameable,
             Self::ActorHandleTypeNotNameable,

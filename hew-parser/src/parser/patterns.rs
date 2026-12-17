@@ -497,18 +497,9 @@ impl Parser<'_> {
         } else {
             self.expect(&Token::FatArrow)?;
         }
-        // Decide block-ness from the tokens that open the arm body, not from
-        // the parsed AST: `break`/`continue` desugar to `Expr::Block` (a
-        // one-statement block wrapping `Stmt::Break`/`Stmt::Continue`) in
-        // expression position, which would otherwise satisfy
-        // `is_block_expr` on the *result* and silently make the trailing
-        // comma optional after a spelling that has no `{` in the source —
-        // opening a hole where a missing comma swallows the next arm's
-        // pattern as part of `break`'s value. The token check is local and
-        // cannot be fooled by a future desugar.
-        //
-        // `arm_body_opens_block` also covers brace-bodied constructs such as
-        // `if`, `match`, `unsafe`, `scope`, `select` and `fork { ... }`.
+        // Decide block-ness from the source tokens, not the parsed AST:
+        // `break`/`continue` desugar to `Expr::Block`, which would otherwise
+        // make the trailing comma optional after a spelling with no `{`.
         let body_looks_like_block = self.arm_body_opens_block();
         let body = if body_looks_like_block {
             // The arm needs no trailing comma, so the next arm's pattern may

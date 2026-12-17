@@ -1,5 +1,5 @@
 // Reject fixture: malformed regex literal in match-arm position.
-// The type checker validates regex syntax at check time (E_INVALID_REGEX_LITERAL).
+// The type checker validates regex syntax at check time (E_INVALID_REGEX).
 // `re"[unclosed"` contains an unclosed character class — rejected before HIR.
 fn classify(s: string) -> i64 {
     match s {

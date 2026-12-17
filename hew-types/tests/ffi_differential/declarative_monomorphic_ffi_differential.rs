@@ -1,4 +1,4 @@
-//! W3.002 Stage 1 — monomorphic stdlib FFI canaries.
+//! Monomorphic stdlib FFI canaries.
 //!
 //! The assertions pin checker-owned method rewrites to the
 //! `#[extern_symbol]` annotations declared in stdlib source for

@@ -1,15 +1,9 @@
 //! Hew runtime: `hashset` module.
 //!
-//! Layout-backed hash set (`HewLayoutHashSet`): a thin wrapper over the C-1b
+//! Layout-backed hash set (`HewLayoutHashSet`): a thin wrapper over
 //! `HewLayoutHashMap` that fixes the value layout to the ZST (`size=0, align=1`)
-//! marker. Element identity is entirely delegated to the caller-supplied
-//! `HewMapKeyLayout` thunks; no probe logic is duplicated here
-//! (LESSONS `collection-traversal-owner` P2).
-//!
-//! The legacy untyped `HewHashSet` (backed by `HewHashMap<string-key, ()>`) was
-//! retired once `collection_layout_witness` became the sole codegen authority for
-//! collection clone/drop (W5.001 / W5.003). All codegen paths now route
-//! exclusively through the `_layout` family.
+//! marker. Element identity is delegated to the caller-supplied
+//! `HewMapKeyLayout` thunks; no probe logic is duplicated here.
 
 use core::ffi::c_void;
 use core::ptr;
@@ -26,55 +20,11 @@ use crate::hashmap::{
 };
 use crate::vec::HewVec;
 
-// RETIRED: HewHashSet (untyped, string-key wrapper over HewHashMap) was deleted
-// in W5.003. The symbols hew_hashset_new / _insert_int / _insert_string /
-// _contains_int / _contains_string / _remove_int / _remove_string / _len /
-// _is_empty / _clear / _clone / _free are no longer exported. Use the
-// _layout family below for all new code.
-
-// ===========================================================================
-// Layout-backed HashSet (`HewLayoutHashSet`) — C-1c (W3.003 slice C-1c)
-// ===========================================================================
-//
-// Thin wrapper over `HewLayoutHashMap` (C-1b) that fixes the value layout to
-// the ZST (`size=0, align=1`) marker. All probe, resize, and hash/eq logic
-// is delegated entirely to the C-1b ABI — no duplication here
-// (LESSONS `collection-traversal-owner` P2).
-//
-// Ownership contract (LESSONS `ffi-ownership-contracts` P0):
-//   - `elem_layout` (`HewMapKeyLayout` pointer) is **caller-owned** and must
-//     remain valid for the entire lifetime of the set. The underlying
-//     `HewLayoutHashMap` stores a raw pointer to it and reads `hash_fn`,
-//     `eq_fn`, `size`, and `align` on every probe and on free. The caller
-//     must not free `elem_layout` before calling `hew_hashset_free_layout`.
-//   - `HewLayoutHashSet` itself is heap-allocated by
-//     `hew_hashset_new_with_layout` and must be freed with
-//     `hew_hashset_free_layout`. No other allocator is permissible.
-//   - The set is single-owner / single-threaded at the boundary; the type
-//     contains no internal synchronisation. Callers needing shared access
-//     must add external synchronisation above this surface.
-//
-// Fail-closed contract (LESSONS `boundary-fail-closed` P0):
-//   - `hew_hashset_new_with_layout`: null `elem_layout` → `abort()`.
-//   - `hew_hashset_insert_layout` / `_contains_layout` / `_remove_layout` /
-//     `_len_layout`: null `set` or null `elem` → `panic!()` (under the
-//     workspace `panic = "abort"` profile, every panic is a process abort;
-//     tests observe this via the `pub` validator helpers from `should_panic`
-//     tests, consistent with the C-1b pattern in `ffi_boundary_layout_hashmap.rs`).
-//   - `hew_hashset_free_layout`: null `set` → documented no-op.
+// Null `set` or `elem` aborts fail-closed; the `pub` validators below exist so
+// `should_panic` tests can observe the same gates. A null `set` passed to
+// `hew_hashset_free_layout` is a no-op.
 
 /// ZST value layout shared by all `HewLayoutHashSet` instances.
-///
-/// `size=0, align=1` is the canonical ZST marker accepted by the C-1b
-/// `validate_val_layout` gate for hash-set use.
-///
-/// # Why `static`
-///
-/// `hew_hashmap_new_with_layout` stores the raw `val_layout` pointer inside
-/// the `HewLayoutHashMap` and dereferences it on every probe and on free.
-/// The pointer must therefore remain valid for the entire lifetime of the map.
-/// A `static` binding provides program-lifetime validity without any
-/// heap allocation.
 static VALUE_LAYOUT: HewValueLayout = HewValueLayout {
     code_owner: core::ptr::null(),
     managed: &hew_cabi::managed::HewManagedValueDescriptor {
@@ -89,24 +39,13 @@ static VALUE_LAYOUT: HewValueLayout = HewValueLayout {
     clone_fn: None,
 };
 
-/// Layout-backed hash set: thin wrapper over [`HewLayoutHashMap`] that fixes
-/// the value layout to the ZST (`size=0, align=1`) marker understood by the
-/// C-1b ABI.
-///
-/// # Ownership contract (LESSONS `ffi-ownership-contracts` P0)
-///
-/// - **`elem_layout`** (the `HewMapKeyLayout` pointer passed to
-///   `hew_hashset_new_with_layout`) is **caller-owned** and must remain valid
-///   for the entire lifetime of the set. The underlying map stores a raw
-///   pointer to it and reads `hash_fn`, `eq_fn`, `size`, and `align` on
-///   every probe and on free.
-/// - **`HewLayoutHashSet`** is heap-allocated by
-///   `hew_hashset_new_with_layout` and must be freed with
-///   `hew_hashset_free_layout`. No other allocator is permissible.
+/// Layout-backed hash set over [`HewLayoutHashMap`] with a ZST value layout.
+/// Allocated by `hew_hashset_new_with_layout`; free with
+/// `hew_hashset_free_layout`.
 ///
 /// # Concurrency
 ///
-/// No internal synchronisation. All operations require exclusive access by the
+/// No internal synchronization. All operations require exclusive access by the
 /// caller for the duration of the call.
 #[repr(C)]
 #[derive(Debug)]
@@ -199,9 +138,7 @@ pub unsafe extern "C" fn hew_hashset_iter_free_layout(iter: *mut HewLayoutHashSe
 }
 
 // ---------------------------------------------------------------------------
-// Fail-closed validator helpers (pub so `should_panic` tests can drive them
-// directly — consistent with the `validate_op_inputs` / `validate_op_map`
-// pattern from C-1b in `hashmap.rs`).
+// Fail-closed validators (pub so `should_panic` tests can drive them)
 // ---------------------------------------------------------------------------
 
 fn require_set(set: *const HewLayoutHashSet, op: &str) {
@@ -255,14 +192,8 @@ pub fn validate_set_op_elem(set: *const HewLayoutHashSet, elem: *const c_void) {
 
 /// Create a new, empty `HewLayoutHashSet` with the given element layout.
 ///
-/// `elem_layout` must be non-null; a null pointer aborts fail-closed via
-/// `std::process::abort()`.  The caller must keep `elem_layout` alive for the
-/// entire lifetime of the returned set (LESSONS `ffi-ownership-contracts` P0).
-///
-/// Additional layout invariants validated by the underlying
-/// `hew_hashmap_new_with_layout` call (non-zero size, power-of-two align,
-/// non-`LayoutManaged` ownership, non-`None` thunks) also apply; violations
-/// abort fail-closed via the C-1b validator gate.
+/// A null `elem_layout` aborts. The layout is validated and snapshotted by
+/// `hew_hashmap_new_with_layout`, whose invariants also apply.
 ///
 /// # Returns
 ///
@@ -271,7 +202,7 @@ pub fn validate_set_op_elem(set: *const HewLayoutHashSet, elem: *const c_void) {
 /// # Safety
 ///
 /// `elem_layout` must be a valid, non-null pointer to a `HewMapKeyLayout`
-/// satisfying the C-1b validator invariants.
+/// satisfying the map constructor's validator invariants.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashset_new_with_layout(
     elem_layout: *const HewMapKeyLayout,
@@ -364,10 +295,9 @@ pub unsafe extern "C-unwind" fn hew_hashset_new_with_layout_checked(
 /// `hew_hashset_clone_layout` (retain via `hew_string_clone`) /
 /// `hew_hashset_free_layout` / `hew_hashset_remove_layout` (release via the
 /// descriptor `drop_fn`), preserving the clone-retains / drop-releases
-/// symmetry (LESSONS `alias-byte-copy-not-semantic-clone`).
+/// symmetry.
 ///
-/// `set` and `elem` must be non-null; either being null panics fail-closed
-/// (LESSONS `boundary-fail-closed` P0).
+/// `set` and `elem` must be non-null; either being null panics fail-closed.
 ///
 /// Status zero initializes `present_out` and clears `fault_out`. Nonzero status
 /// forwards the callback fault unchanged and leaves the result untouched. The
@@ -674,8 +604,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_clone_layout_checked(
 
 /// Free the set and its underlying storage.
 ///
-/// A null `set` is a documented no-op (LESSONS `boundary-fail-closed` P0:
-/// `free(null)` is the only permitted silent-return shape).
+/// A null `set` is a no-op.
 ///
 /// # Safety
 ///

@@ -1,7 +1,7 @@
 //! A bounded purity proof for the ordinary machine evaluator.
 //!
-//! Purity restricts what a transition does, not the types its state holds
-//! (D530): every reachable source helper is inspected through its checked
+//! Purity restricts what a transition does, not the types its state holds:
+//! every reachable source helper is inspected through its checked
 //! declaration identity, runtime calls use the selected typed family, and
 //! unknown calls, sends, spawns and I/O cannot acquire a purity promise by
 //! spelling. `Rc` and `#[resource]` payloads move through transitions as
@@ -761,7 +761,7 @@ impl EffectVisitor<'_> {
             // value purely, the same as it already may for `bytes` (see
             // `pure_runtime`). `insert` touches only the map's own local
             // value; the rest of `HashMapMethod` stays refused until each is
-            // reviewed the same way (D360: extend minimally, name the gap).
+            // reviewed the same way.
             CallTarget::RuntimeCollection(MethodTargetFamily::HashMap(HashMapMethod::Insert)) => {}
             // These closed compiler intrinsics raise an ordinary checked fault;
             // they do not perform externally visible work before unwinding.

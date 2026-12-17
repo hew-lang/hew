@@ -24,7 +24,7 @@ xtask = "run --package xtask --"
 
 # Windows uses the LLVM linker from the same provisioned LLVM toolchain that
 # supplies clang.exe for `hew build` and llvm-config for llvm-sys. Keep Cargo
-# pinned to lld-link, but still initialise the Visual Studio C++ Build Tools
+# pinned to lld-link, but still initialize the Visual Studio C++ Build Tools
 # environment before building: native dependencies need the MSVC/Windows SDK
 # INCLUDE and LIB paths. The release validator imports that environment first,
 # then prepends the selected LLVM bin directory and sets LLVM_PREFIX explicitly

@@ -1,4 +1,4 @@
-//! The spelling boundary (identity plan §3.2): the one place a source
+//! The spelling boundary: the one place a source
 //! identifier becomes an identity.
 //!
 //! A head identifier `Ident { name, ctx }` binds to the innermost lexical
@@ -1119,7 +1119,7 @@ mod tests {
         );
     }
 
-    /// Hygiene readiness (identity plan §3.8): an identifier written by an
+    /// Hygiene: an identifier written by an
     /// expansion context resolves in the template's defining module and never
     /// sees the caller's locals; the same spelling in the source context
     /// resolves in the caller's module and sees them.

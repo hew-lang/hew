@@ -30,13 +30,8 @@ fn write_main(dir: &Path) -> PathBuf {
 }
 
 fn foreign_native_target() -> &'static str {
-    // Must be a target on a different OS from the host — one that is never
-    // linkable with native host tools from any supported OS.
-    //
-    // Important: Linux same-OS cross-arch (aarch64 ↔ x86_64) is now
-    // supported by hew (issue #254 Phase 3), so Linux targets are no longer
-    // foreign on a Linux host.  A Windows target is foreign on all Unix hosts,
-    // and a Linux target is foreign on Windows hosts.
+    // A target on a different OS from the host: Linux cross-arch links with
+    // host tools, so a Linux target is not foreign on a Linux host.
     if cfg!(target_os = "windows") {
         "x86_64-unknown-linux-gnu"
     } else {
@@ -93,10 +88,7 @@ fn linux_cross_sysroot_path(cross_triple: &str) -> Option<std::path::PathBuf> {
 #[cfg(target_os = "linux")]
 fn bootstrap_cross_target_library(target: &str) -> Result<(), String> {
     // The cross-target archive lives in the shared workspace target directory,
-    // so the build must be serialized against every other nextest process. The
-    // local stamp this used to keep was read and written outside any lock, so
-    // concurrent processes all saw it absent and all launched `cargo build`
-    // over the archive their siblings were linking.
+    // so the build must be serialized against every other nextest process.
     //
     // Archive presence alone is not freshness here: a cached archive from a
     // toolchain that predates the runtime symbols still exists on disk. The
@@ -559,8 +551,8 @@ fn run_and_debug_reject_foreign_targets_before_execution() {
 ///   1. The build exits 0.
 ///   2. The output is a Mach-O arm64 binary.
 ///   3. The binary executes without error on this host.
-///   4. No deployment-target mismatch linker warning is emitted (completing
-///      the fix started in PR #771 for the debug/`hew build` code path).
+///   4. No deployment-target mismatch linker warning is emitted (as on the
+///      debug/`hew build` code path).
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn native_link_same_arch_explicit_target_produces_runnable_binary() {
@@ -637,7 +629,7 @@ fn bootstrap_linux_cross_target_library(target: &str) -> Result<(), String> {
     bootstrap_cross_target_library(target)
 }
 
-/// Linux same-OS cross-arch native link proof (issue #254 Phase 3).
+/// Linux same-OS cross-arch native link proof.
 ///
 /// On a Linux host, `hew build --target <cross-arch-linux>` must produce a
 /// native ELF binary for the cross arch rather than falling through to the
@@ -707,22 +699,13 @@ fn native_link_linux_cross_arch_produces_foreign_elf_binary() {
 /// `hew build --target <cross-arch-linux>` without a `-o` path must emit an
 /// ELF object with the cross-arch header, not a reject from the link gate.
 ///
-/// This verifies that the fail-closed rejection error is no longer triggered
-/// for Linux same-OS cross-arch builds after issue #254 Phase 3.
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_cross_arch_passes_link_gate_not_rejected() {
     let (cross_target, _) = linux_cross_target();
 
-    // Confirm the target is accepted by the link gate (can_link_with_host_tools).
-    // We don't need the cross sysroot for this check — the error under test
-    // happens before any sysroot is consulted.  We verify the *error message*
-    // from a failed link attempt does NOT contain "can emit objects" (the
-    // gate rejection text).
-    //
-    // If the cross sysroot or hew-lib is absent the link will fail later
-    // (e.g. "cannot find libhew.a") — but that is a different error than the
-    // pre-gate rejection we're proving against here.
+    // The gate runs before any sysroot is consulted, so a missing cross
+    // sysroot or libhew.a fails later with a different error.
     let dir = workspace();
     let source = write_main(dir.path());
     let output_path = dir.path().join("cross-link-gate-check");
@@ -742,8 +725,6 @@ fn linux_cross_arch_passes_link_gate_not_rejected() {
 
     let stderr = String::from_utf8_lossy(&result.stderr);
 
-    // The pre-gate rejection contains "can emit objects" and "--emit-obj".
-    // After Phase 3, this MUST NOT appear for same-OS cross-arch Linux targets.
     assert!(
         !stderr.contains("can emit objects"),
         "Linux cross-arch target {cross_target} still being rejected at the link gate:\n{stderr}",

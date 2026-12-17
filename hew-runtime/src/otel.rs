@@ -359,7 +359,7 @@ fn lifecycle_span(ev: &HewTraceEvent, name: &str) -> ReconstructedSpan {
     }
 }
 
-// ── OTLP JSON serialisation ────────────────────────────────────────────
+// ── OTLP JSON serialization ────────────────────────────────────────────
 
 /// Build an OTLP/HTTP JSON body for a batch of spans.
 ///

@@ -504,13 +504,9 @@ impl Checker {
                 witness,
                 ..
             }) => {
-                // W4.001 Stage C3 hard cutover: the resolver is now the
-                // sole admission authority for HashMap/HashSet dispatch.
                 // An unsatisfied where-bound (e.g. `K: Hash` failing on
                 // `f64`) becomes a user-facing `BoundsNotSatisfied`
                 // diagnostic with attribution to the witness type.
-                // `MethodCallNoRewrite` is permanently demoted to a
-                // boundary-violation-only diagnostic.
                 let witness_ty = Self::dispatch_pattern_to_ty(&witness);
                 let bound_summary = unsatisfied
                     .iter()
@@ -528,7 +524,7 @@ impl Checker {
                 );
             }
             Err(LookupError::NoImpl { .. } | LookupError::UnknownMethod { .. }) => {
-                // Unrecognised receiver shape or method — should not occur
+                // Unrecognized receiver shape or method — should not occur
                 // because callers gate by ctor/method names matching the
                 // registry. Emit a fail-closed `InvalidOperation` so any
                 // future drift surfaces loudly rather than silently
@@ -638,9 +634,9 @@ impl Checker {
         self.record_resolved_collection_call("Set", method, &receiver, span);
     }
 
-    /// Record one Vec resolved call, selecting its symbol through the shared
-    /// source-derived Vec authority. Abstract element methods retain the
-    /// registry's `_FAMILY` placeholder for MIR monomorphisation.
+    /// Record one Vec resolved call. A `clone` whose element mentions a type
+    /// parameter keeps the registry's `_FAMILY` placeholder until
+    /// monomorphization.
     pub(in crate::check) fn record_resolved_vec_call(
         &mut self,
         method: &str,
@@ -689,26 +685,25 @@ impl Checker {
             return Some(call);
         }
 
-        let is_abstract = Self::vec_element_contains_abstract_type_param(&elem_ty);
-        let is_copy_layout = self.vec_element_has_copy_layout(&elem_ty);
+        // `is_empty` composes from `len`; only `clone` remains.
+        if vec_method == VecMethod::IsEmpty {
+            call.method_target.symbol_name = "vec.value.is_empty".to_string();
+            return Some(call);
+        }
+        debug_assert_eq!(vec_method, VecMethod::Clone);
         let profile = crate::vec_authority::VecElementProfile {
             abi: crate::vec_authority::classify_element(&elem_ty, self.type_def_view()),
             is_owned: self.element_owns_heap(&elem_ty),
-            is_copy_layout,
+            is_copy_layout: self.vec_element_has_copy_layout(&elem_ty),
             is_function_like: elem_ty.callable_signature().is_some(),
-            is_abstract,
+            is_abstract: Self::vec_element_contains_abstract_type_param(&elem_ty),
         };
-        match crate::vec_authority::resolve_runtime_symbol(
-            vec_method,
-            profile,
-            crate::vec_authority::VecResolutionContext::CheckerConcrete,
-        ) {
-            crate::vec_authority::VecSymbolResolution::Resolved(symbol_name) => {
-                call.method_target.symbol_name = symbol_name;
+        match crate::vec_authority::clone_verdict(profile) {
+            crate::vec_authority::VecCloneVerdict::Admitted => {
+                call.method_target.symbol_name = "vec.value.clone".to_string();
             }
-            crate::vec_authority::VecSymbolResolution::Deferred => {}
-            crate::vec_authority::VecSymbolResolution::Unavailable => return None,
-            crate::vec_authority::VecSymbolResolution::Unsupported(reason) => {
+            crate::vec_authority::VecCloneVerdict::Deferred => {}
+            crate::vec_authority::VecCloneVerdict::Unsupported(reason) => {
                 self.report_vec_symbol_unsupported(vec_method, &elem_ty, reason, span);
                 return None;
             }
@@ -731,41 +726,18 @@ impl Checker {
             return;
         }
         let message = match reason {
-            crate::vec_authority::VecUnsupported::FunctionGet => {
-                "`Vec.get` on a function/closure element cannot return an independent \
-                 owner: the element owns a heap-boxed closure environment; use \
-                 `pop`, `remove`, or consuming iteration to move it out"
-                    .to_string()
-            }
             crate::vec_authority::VecUnsupported::FunctionSharedCopy => format!(
                 "`Vec.{}` is not supported for function-valued elements: each element \
                  owns its closure environment, and a shallow buffer copy would create \
                  two owners of one environment",
                 method.name()
             ),
-            crate::vec_authority::VecUnsupported::Layout {
-                expected_symbol,
-                bitcopy_supported,
-            } => {
-                if bitcopy_supported {
-                    format!(
-                        "`Vec.{}` on `{}` is not runtime-backed: its value class needs a copy \
-                         this operation has no symbol for (runtime symbol \
-                         `{expected_symbol}`)",
-                        method.name(),
-                        elem_ty.user_facing()
-                    )
-                } else {
-                    format!(
-                        "`Vec.{}` on layout-backed element type `{}` is not \
-                         runtime-backed yet (runtime symbol `{expected_symbol}`); supported \
-                         layout Vec methods are push/get/set/pop/remove/clone for Copy \
-                         record/tuple elements",
-                        method.name(),
-                        elem_ty.user_facing()
-                    )
-                }
-            }
+            crate::vec_authority::VecUnsupported::CloneWithoutCopy => format!(
+                "`Vec.{}` on `{}` needs a copy of each element, and its value class \
+                 has none",
+                method.name(),
+                elem_ty.user_facing()
+            ),
         };
         self.report_error(TypeErrorKind::InvalidOperation, span, message);
     }
@@ -774,11 +746,11 @@ impl Checker {
     /// a bare `T`, or a composite that *contains* one (`W<T>`, `Option<T>`,
     /// `(T, i64)`, `Vec<T>`). Such an element cannot be classified to a concrete
     /// runtime symbol at check time: its owned-vs-plain / Copy-vs-heap verdict
-    /// depends on the monomorphised argument, so eager resolution on the generic
+    /// depends on the monomorphized argument, so eager resolution on the generic
     /// spine can pick a different ABI than the constructor codegen stamps for the
-    /// concrete instantiation (the #2737 clone-thunk divergence — `W<T>`
+    /// concrete instantiation (a clone-thunk divergence — `W<T>`
     /// classified owned generically vs the plain all-scalar `W<i64>`). Marking it
-    /// abstract routes the method through the per-monomorphisation re-resolver
+    /// abstract routes the method through the per-monomorphization re-resolver
     /// (MIR `resolve_polymorphic_vec_element_symbol`), which classifies the
     /// substituted element and stays congruent with the constructor by
     /// construction (`dedup-semantic-boundary`).
@@ -950,7 +922,7 @@ impl Checker {
 
     /// Code-side hook dispatch for the genuinely divergent per-collection
     /// admission policy: element validation, the `HashSet` lowering fact, and
-    /// `ResolvedCall` recording.  This is the "do not centralise the decision"
+    /// `ResolvedCall` recording.  This is the "do not centralize the decision"
     /// half of the refactor — the validators/recorders stay as separate
     /// functions; this only selects which named hook each `(kind, method)` runs,
     /// in one place instead of three mirrored resolvers.
@@ -1149,10 +1121,7 @@ impl Checker {
     /// registry, populate `resolved_calls`, and surface user-facing
     /// diagnostics on resolver failure.
     ///
-    /// After W4.001 Stage C3 this is the sole admission authority for
-    /// HashMap/HashSet method dispatch — the per-V symbol-selection
-    /// helpers (`resolve_hashmap_runtime_symbol` / `_hashset_`) and the
-    /// dual-emit `MethodCallRewrite::RewriteToFunction` arms have retired.
+    /// The sole admission authority for HashMap/HashSet method dispatch.
     /// Unsatisfied `where`-bounds (e.g. `HashMap<f64, _>` failing
     /// `K: Hash`) emit `TypeErrorKind::BoundsNotSatisfied` with attribution
     /// to the witness type; missing impls emit `InvalidOperation`.
@@ -1178,7 +1147,7 @@ impl Checker {
         // `hew_hashmap_get_layout` resolved call, which codegen rewrites to
         // the SINGLE fresh-owner clone choke (`hew_hashmap_get_clone_layout`)
         // that writes a retained/cloned owner into the `Option` payload
-        // (drop-safe; `by-value-heap-params-are-borrows` P0). `get` is
+        // (drop-safe). `get` is
         // intentionally NOT in `collection_method_desc`: this explicit arm
         // keeps the accessor model uniform with `Vec`, while the trapping
         // `m[k]` read is the sibling `Index::at` (`-> V`).
@@ -1201,7 +1170,7 @@ impl Checker {
                     canonical_receiver: "HashMap".to_string(),
                 },
             );
-            // D432: a value with no clone is read as a loan of the slot the
+            // A value with no clone is read as a loan of the slot the
             // map still owns, so `Some` carries the loan and the owning
             // removal stays the way to move a value out.
             let resolved_val = self.subst.resolve(&val_ty);
@@ -1223,7 +1192,7 @@ impl Checker {
             }
             return Ty::option(val_ty);
         }
-        // `HashMap::remove(k) -> Option<V>` (A233): the removing twin of `get`.
+        // `HashMap::remove(k) -> Option<V>`: the removing twin of `get`.
         // Handled here (not in the descriptor table) for the same reason as
         // `get` — the `Option<V>` projection plus resolved-call recording is a
         // code hook. Records the `Map::remove` resolved call, which resolves to
@@ -1488,13 +1457,9 @@ impl Checker {
                 if crate::vec_authority::classify_element(&resolved_elem, self.type_def_view())
                     == Some(crate::vec_authority::VecElementToken::Layout)
                 {
-                    // W3.032 Slice 3e: lift the layout gate for equality-
-                    // eligible Copy records/tuples.  Authority chain: the
-                    // checker is the sole arbiter; HIR/MIR/codegen treat the
-                    // recorded `"hew_vec_contains_thunk"` symbol string as an
-                    // opaque eligibility certificate and do NOT re-derive
-                    // eligibility (see W3.032 plan §"Checker authority
-                    // carry").
+                    // Equality-eligible Copy records/tuples pass the layout
+                    // gate. The checker is the sole arbiter: HIR/MIR/codegen
+                    // do NOT re-derive eligibility.
                     let eligibility = crate::eq_eligibility::ty_is_eq_eligible(
                         &resolved_elem,
                         self.type_def_view(),

@@ -852,14 +852,14 @@ impl Checker {
     /// Validates `record_init_type_args` at the checker output boundary.
     ///
     /// Mirrors `validate_call_type_args_output_contract` for the record-init
-    /// monomorphisation surface:
+    /// monomorphization surface:
     ///
     /// 1. **Orphaned span** — the `SpanKey` is absent from the post-validation
-    ///    `expr_types` map (the initialiser expression was pruned for leaked
+    ///    `expr_types` map (the initializer expression was pruned for leaked
     ///    inference vars or cascading errors). The associated type arguments
     ///    must not cross into HIR / MIR.
     /// 2. **Leaked inference variable** — any type argument still contains an
-    ///    unresolved `Ty::Var`.  Downstream HIR monomorphisation requires
+    ///    unresolved `Ty::Var`.  Downstream HIR monomorphization requires
     ///    every arg to be fully concrete.
     fn validate_record_init_type_args_output_contract(
         record_init_type_args: &mut HashMap<SpanKey, Vec<Ty>>,
@@ -896,7 +896,7 @@ impl Checker {
                 // etc.) is rejected at record time by `record_actor_method_dispatch`
                 // (methods.rs, `E_DUPLEX_NON_SEND`), and any reply the codegen
                 // reply-drop classifier cannot prove safe to drop fails closed
-                // there (#1739). Do not add a Send/handle rejection here; this
+                // there. Do not add a Send/handle rejection here; this
                 // pass runs after type-checking and only graduates the
                 // side-table to a validated contract.
                 ActorMethodKind::Ask { reply_ty, .. } => {
@@ -978,10 +978,8 @@ impl Checker {
             } => {
                 // Retain only when the trait still exists and the canonical
                 // receiver key still matches one we'd produce today (i.e.
-                // the registration helper would still accept it).  This
-                // mirrors the producer discipline added in Stage A1 and
-                // prevents stale entries from leaking past the checker
-                // output boundary.
+                // the registration helper would still accept it), so stale
+                // entries do not leak past the checker output boundary.
                 let trait_known = known_trait_names.contains(trait_name);
                 let receiver_known =
                     Self::is_known_primitive_or_builtin_canonical_key(canonical_receiver);
@@ -1119,7 +1117,7 @@ impl Checker {
 
     /// Opaque declarations are nominal. Imported uses must carry the exact
     /// owner, so a same-leaf foreign type cannot inherit opacity.
-    fn is_user_opaque_type(&self, head: crate::TypeHead) -> bool {
+    pub(super) fn is_user_opaque_type(&self, head: crate::TypeHead) -> bool {
         head.nominal()
             .is_some_and(|id| self.opaque_type_ids.contains(&id))
     }
@@ -1289,7 +1287,7 @@ impl Checker {
         );
     }
 
-    /// How `for value in vec` binds each element (D432).
+    /// How `for value in vec` binds each element.
     ///
     /// An element with a semantic clone is copied out per iteration.
     /// An element without one — a
@@ -1301,7 +1299,7 @@ impl Checker {
     ///
     /// Inside a generic template the element is not a concrete layout yet, so
     /// the copy mode must be *proven from the bound*: an unbounded parameter is
-    /// a resource at some monomorphisation, and the borrowed form is the one
+    /// a resource at some monomorphization, and the borrowed form is the one
     /// that is sound at every instantiation.
     ///
     /// `None` means the element is not iterable at all and a diagnostic was
@@ -2326,7 +2324,7 @@ mod tests {
         ));
     }
 
-    /// Regression guard for issue #789: `validate_checker_output_contract` must
+    /// `validate_checker_output_contract` must
     /// remove `fn_sigs` entries whose parameter or return types contain
     /// `Ty::Error` so they cannot propagate into serialization/codegen.
     #[test]
@@ -2873,6 +2871,7 @@ mod tests {
                 receiver_update: crate::ReceiverUpdate::Replace,
                 consumes_receiver: false,
                 is_builtin_variant: false,
+                variadic: false,
             },
         )]);
         let mut type_defs = HashMap::new(); // "T" is not a user-defined type
@@ -3015,8 +3014,6 @@ mod tests {
     /// AND has non-empty `TypeDef.fields` must be rejected and pruned from
     /// `type_defs` so the incompatible representations (opaque-handle path
     /// vs struct-layout path) can never both reach codegen.
-    ///
-    /// Regression guard for hew-lang/hew#1252.
     #[test]
     fn validate_handle_types_no_field_overlap_rejects_overlap() {
         let mut module_registry = ModuleRegistry::new(vec![]);
@@ -3072,8 +3069,6 @@ mod tests {
     /// (e.g. `"TlsStream"`).
     ///
     /// A fieldless qualified entry for the same type must survive as well.
-    ///
-    /// Regression guard for hew-lang/hew#1252 false-positive risk.
     #[test]
     fn validate_handle_types_no_field_overlap_survives_unqualified_user_type() {
         let mut module_registry = ModuleRegistry::new(vec![]);

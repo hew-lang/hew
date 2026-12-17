@@ -733,9 +733,8 @@ impl Checker {
                 // holds a definition for is a class-rule/registration
                 // disagreement over a real declaration, not a legitimate
                 // absence - `declared_type` found no answer for a name the
-                // checker itself registered. D369 makes that never silent;
-                // it fires loudly in debug/test/CI and is compiled out of
-                // release, mirroring the W4.047 totality net above.
+                // checker itself registered, so it must never be silent; it
+                // fires in debug/test builds and is compiled out of release.
                 Err(crate::value_class::ClassError::UnknownDeclaration { name })
                     if self.is_registered_nominal_path(&name) =>
                 {
@@ -875,7 +874,7 @@ impl Checker {
     }
 
     /// The canonical module identity that owns items registered/checked in the
-    /// current context (rc1-F1 stage A): the current graph module, or the ROOT
+    /// current context: the current graph module, or the ROOT
     /// unit's minted identity. This is the fn-sig mint chokepoint — root free
     /// functions key `{root_module}.{name}` exactly as they would when their
     /// module is imported (`scoped_module_item_name`'s bare-for-root behaviour
@@ -1095,7 +1094,7 @@ impl Checker {
             }
         }
         // Second pass — per-file identities for directory modules' peer
-        // files (rc1-F1 stage C): a peer file's declarations carry the
+        // files: a peer file's declarations carry the
         // FILE's identity, so one declaration reached through peer assembly
         // and through a direct submodule import mints one owner. This runs
         // AFTER every graph module minted its primary source, so a peer
@@ -3293,6 +3292,7 @@ impl Checker {
             error_conversions: self.error_conversions.clone(),
             from_impls: self.from_impls.clone(),
             deferred_literal_conversions: self.deferred_literal_conversions.clone(),
+            deferred_variadic_arguments: self.deferred_variadic_arguments.clone(),
             dyn_trait_method_calls: self.dyn_trait_method_calls.clone(),
             closure_capture_facts: self.closure_capture_facts.clone(),
             generator_capture_facts: self.generator_capture_facts.clone(),
@@ -3423,7 +3423,7 @@ impl Checker {
 
     fn prepare_program(&mut self, program: &Program, dependency_bootstrap: bool) {
         self.admit_file_span_indices(program);
-        // Mint the compile's module identities FIRST (rc1-F1 stage A): every
+        // Mint the compile's module identities FIRST: every
         // registration pass below resolves declaration identity through this
         // table, so it must be complete before any key is minted.
         self.mint_module_identities(program);
@@ -3440,12 +3440,12 @@ impl Checker {
             *self.scopes.contexts_mut() = contexts;
         }
         self.assign_module_packages();
-        // Fresh extern authority per compile (rc1-F1 stage B): contracts are
+        // Fresh extern authority per compile: contracts are
         // minted by the registration passes below; a stale table would leak
         // symbol ownership across `check_program` runs.
         self.extern_table = crate::extern_table::ExternTable::new();
         // Record concrete stdlib source provenance once, before registration
-        // manufactures any compiler-recognised carrier signatures. Module
+        // manufactures any compiler-recognized carrier signatures. Module
         // spelling is not authority: only the source selected by the stdlib
         // search-path resolver may receive Stream/Sink runtime identity.
         self.canonical_std_module_sources.clear();
@@ -3514,7 +3514,7 @@ impl Checker {
             .insert("std.builtins".to_string());
         // Compute the precise cross-module record-name collision set before any
         // registration runs, so the imported-actor registration can owner-qualify
-        // a colliding receive-fn return record to its declaring module (#2208).
+        // a colliding receive-fn return record to its declaring module.
         self.cross_module_colliding_record_names =
             Self::compute_cross_module_colliding_record_names(program);
         self.collect_declarations(program);
@@ -3749,6 +3749,7 @@ impl Checker {
 
         self.prepare_associated_schema_parameters();
         self.finish_literal_conversions();
+        self.finish_variadic_arguments();
         self.finish_deferred_constants();
         self.finish_supervisor_pool_counts();
         self.check_supervisor_child_cycles();
@@ -4085,48 +4086,23 @@ impl Checker {
         self.report_unresolved_inference_holes(program);
         self.report_unresolved_monomorphic_sites();
 
-        // Q87 slice 1: the actor protocol descriptor side-table is the only
-        // msg_id authority downstream. Collisions (two `receive fn`s hashing
-        // to the same msg_id) emit `ActorProtocolCollision` diagnostics and
-        // the offending actor is **absent** from the map — MIR/codegen treat a
-        // missing entry for an actor with handlers as fail-closed. There is no
-        // fallback `enumerate()` path.
-        //
-        // The map was built once before body checking (so the active-mode
-        // `conn.attach(this)` coercion could read it) and cached in
-        // `self.actor_protocol_descriptors`. Take it for the typed output here
-        // rather than rebuilding: a rebuild would re-run collision detection
-        // and double-emit the diagnostics.
+        // The actor protocol descriptor map is the only msg_id authority
+        // downstream; a colliding actor is absent from it, which MIR/codegen
+        // treat as fail-closed. It was built before body checking (so
+        // `conn.attach(this)` could read it); take it rather than rebuild, which
+        // would double-emit the collision diagnostics.
         self.select_wire_actor_codecs();
         let actor_protocol_descriptors = std::mem::take(&mut self.actor_protocol_descriptors);
 
-        // W4.047 P1.1 — build the typed `resolved_expr_types` handoff map.
-        //
-        // Run the single authorised `Ty -> ResolvedTy` conversion over every
-        // surviving (post-contract, post-prune) `expr_types` entry. A
-        // successful conversion proves the type is concrete and admissible;
-        // the entry is stored in the typed map. A conversion *failure* is only
-        // legitimate for a *covered* generic inference var — a pre-monomorphi-
-        // zation type-parameter position that `validate_expr_output_contract`
-        // deliberately retained (its unresolved vars are a subset of the
-        // tracked holes) and that monomorphization resolves downstream. Those
-        // spans are legitimately absent from the typed map.
-        //
-        // ANY OTHER conversion failure (a leaked `Ty::Error`, an unmaterialized
-        // numeric literal, or a var-free unresolved associated projection) is a
-        // fail-open totality gap: an inadmissible type the output contract
-        // should already have pruned + diagnosed *before* the checker→HIR
-        // handoff. The `debug_assert!` below is the totality net — it fires
-        // loudly in debug/test/CI if such a type survives, and is compiled out
-        // of release so this remains a pure, zero-behaviour-change substrate
-        // add (HIR still drives lowering off `expr_types` in Phase 1).
+        // Build the typed `resolved_expr_types` handoff map. A conversion
+        // failure is legitimate only for a covered generic position that
+        // monomorphization resolves later; the `debug_assert!` below catches
+        // any other inadmissible type that survived the output contract.
         let resolved_expr_types_typed: HashMap<SpanKey, ResolvedTy> = {
             // The totality invariant holds for *accepted* programs only: "every
             // accepted expression span has a concrete ResolvedTy, OR the program
-            // was rejected." A program that emitted hard errors is rejected and
-            // hands off no CheckedProgram, so error-recovery placeholders
-            // legitimately survive in its `expr_types`. (Errors are still in
-            // `self.errors` here — they are moved into the output below.)
+            // was rejected." A rejected program hands off no CheckedProgram, so
+            // error-recovery placeholders legitimately survive in it.
             let program_accepted = self.errors.is_empty();
             let mut typed = HashMap::with_capacity(resolved_expr_types.len());
             for (key, ty) in &resolved_expr_types {
@@ -4135,36 +4111,20 @@ impl Checker {
                         typed.insert(key.clone(), resolved);
                     }
                     Err(boundary_err) => {
-                        // `ResolvedTy` cannot represent the four checker-internal
-                        // states, so a conversion failure means the span is not
-                        // concrete and is (correctly) omitted from the typed map.
-                        // We classify the omission to keep the totality net honest:
+                        // The span is not concrete, so it is omitted.
                         //
                         //  - `UnresolvedInference` / `UnresolvedAssocProjection`:
-                        //    a *covered* generic position (a type-parameter var or
-                        //    an associated-type projection over one) in a
-                        //    pre-monomorphization body. `validate_expr_output_
-                        //    contract` deliberately retains these (their unresolved
-                        //    vars are a subset of the tracked holes); monomorphi-
-                        //    zation resolves them. Legitimately absent — no gap.
+                        //    a covered generic position monomorphization resolves.
                         //
-                        //  - `TaintedError`: an error-recovery placeholder. In a
-                        //    *rejected* program this is expected. In an *accepted*
-                        //    program it is an upstream checker bug (the contract
-                        //    gate prunes leaked inference vars but not `Ty::Error`):
-                        //    a span typed `Ty::Error` with no diagnostic, masked
-                        //    downstream by the fail-open `.unwrap_or(Unit)`. The
-                        //    typed map omits it (fail-closed absence, not a Unit
-                        //    guess); the finding is reported for a dedicated lane
-                        //    and Phase 3 converts the downstream miss to a hard
-                        //    `CheckerBoundaryViolation`. KNOWN INSTANCE (W4.047):
-                        //    `ScopeError<i64>.cancelled_count` resolves to
-                        //    `Ty::Error` though `cancelled_count: i64` is declared.
+                        //  - `TaintedError`: expected in a rejected program. In an
+                        //    accepted one it is an upstream checker bug (the
+                        //    contract gate prunes leaked inference vars but not
+                        //    `Ty::Error`); omitting it is fail-closed. Known
+                        //    instance: `ScopeError<i64>.cancelled_count` resolves
+                        //    to `Ty::Error` though it is declared `i64`.
                         //
-                        //  - `UnmaterializedLiteral`: must NEVER survive —
+                        //  - `UnmaterializedLiteral`: must never survive, because
                         //    `materialize_literal_defaults` ran at the boundary.
-                        //    A leak here is a genuine literal-defaulting totality
-                        //    hole, so it stays a hard (debug-only) assert.
                         debug_assert!(
                             !program_accepted
                                 || !matches!(
@@ -5613,11 +5573,9 @@ fn actor_handler_specs(
             .collect::<Result<Vec<_>, _>>()
             .ok()?;
         let return_ty = crate::ResolvedTy::from_ty(&normalize(&sig.return_type)).ok()?;
-        // Symbol mangling is owned by MIR/codegen; for slice 1 we record
-        // a stable surface-derived symbol string so the descriptor row
-        // is self-describing. Downstream consumers may continue to
-        // derive their own emit name today; subsequent Q87 slices route
-        // codegen through this `symbol` field.
+        // Symbol mangling is owned by MIR/codegen; this stable
+        // surface-derived string only makes the descriptor row
+        // self-describing.
         let symbol = format!("{actor_identity}__{}", rf.name);
         specs.push(crate::actor_protocol::ActorHandlerSpec {
             declaration,

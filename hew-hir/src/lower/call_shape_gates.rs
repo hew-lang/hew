@@ -3,38 +3,18 @@
 use super::*;
 use crate::HirInterpolationSegment;
 
-// ── FC-P1-B: Call-shape gates (HIR-level) ───────────────────────────────────
+// Two call-shape diagnostics, checked on the lowered HIR because they need
+// `ResolvedRef` and `ResolvedTy`:
+//   - `CallableUnsupportedInMir`: an `Item(_)` callee not in the callable set.
+//   - `IndirectCallUnsupported`: an `Unresolved` callee of function or
+//     closure type. Closure bindings (`let f = |x| x + 1; f(2)`) resolve to
+//     `Binding(_)` and are not affected.
 //
-// Hoists MIR's two call-shape fail-closed diagnostics into HIR:
-//   - `CallableUnsupportedInMir` (lifted from MIR):
-//     `BindingRef { Item(_) }` callees whose name is not in the module's
-//     callable set.
-//   - `IndirectCallUnsupported` (lifted from MIR):
-//     `BindingRef { Unresolved }` callees with callable static type
-//     (`Function` / `Closure`) — narrowed deliberately so closure-binding
-//     calls (`let f = |x| x + 1; f(2)` → `Binding(_)`) and direct module-fn
-//     calls are not false-positively rejected.
-//
-// Walks the LOWERED HIR (not the parser AST) because the predicates depend
-// on `ResolvedRef` and `ResolvedTy`, which only exist post-lowering. The
-// walker shape mirrors `scan_*_for_blocking_recv`: per-item bucket, then a
-// per-`HirBlock` / `HirStmt` / `HirExpr` recursion exhaustive over the HIR
-// expression tree.
-//
-// The runtime ABI allowlist (`is_known_runtime_symbol`) lives in `hew-mir`;
-// `hew-hir` cannot depend on `hew-mir`. Instead the gate recomputes the same
-// callable set from `stdlib_catalog::entries()`, the runtime allowlist that
-// already exists in `hew-hir`. A typed runtime family resolves to
-// `ResolvedRef::Builtin` and is accepted unconditionally.
+// The callable set is rebuilt from `stdlib_catalog::entries()` because
+// `hew-hir` cannot depend on `hew-mir`'s runtime allowlist.
 
-/// Test-only entrypoint that runs the FC-P1-B call-shape gates against a
-/// synthetic HIR module slice. Exposed so integration tests in
-/// `hew-hir/tests/call_shape_gates.rs` can exercise the negative-test cases
-/// directly without having to drive a real surface program through every
-/// path that produces a `BindingRef { Item(_) }` to a name absent from the
-/// callable set (which is hard to reach from current v0.5 surface syntax
-/// because `lower_identifier` only emits `Item(_)` after a successful
-/// `fn_registry` lookup).
+/// Runs the call-shape gates on a synthetic module, for tests: an `Item(_)`
+/// callee outside the callable set is hard to produce from source.
 #[doc(hidden)]
 #[must_use]
 #[cfg(any(test, feature = "internal-test-hooks"))]
@@ -109,12 +89,7 @@ pub(super) fn build_callable_set(items: &[HirItem]) -> CallShapeTargets {
     }
     let mut set: std::collections::HashSet<String> = std::collections::HashSet::new();
     for entry in stdlib_catalog::entries() {
-        // W4.001 Stage C0b: LayoutDescriptorSymbol rows declare runtime
-        // statics, not callables. Excluding them here keeps the HIR
-        // verifier's callable-set in sync with MIR's `module_fn_names`
-        // (which already skips this linkage) and with `fn_registry`
-        // (which now also skips it). A user-written call to a descriptor
-        // symbol fails closed at HIR resolution with no callable found.
+        // Layout descriptors are statics, not callables.
         if matches!(
             entry.linkage,
             stdlib_catalog::BuiltinLinkage::LayoutDescriptorSymbol { .. }

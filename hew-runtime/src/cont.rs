@@ -518,7 +518,7 @@ unsafe fn free_dispatch_state_snapshot(registry: &mut CrashCleanupRegistry, run:
             registry.state_run_state = CrashCleanupRunState::Running;
             // This catch remains defensive for a callback that can genuinely
             // cross C-unwind. Current generated state-drop thunks call plain-C
-            // runtime symbols and therefore have process-fatal panic behavior.
+            // runtime symbols and therefore have process-fatal panic behaviour.
             faulted = run_quarantined_crash_cleanup(|| match drop {
                 // SAFETY: the state snapshot and generated descriptor remain
                 // live for this detached registry's exclusive drain.
@@ -1341,12 +1341,8 @@ pub unsafe extern "C" fn hew_cont_done(handle: *mut c_void) -> bool {
 ///     the body's out-pointer is the freshly yielded value. Resume to advance.
 ///   - [`ResumePoll::Ready`] — the continuation is complete.
 ///
-/// `out_value`, when non-null, is unused by the primitive itself: the body
-/// writes its payload directly to its own threaded out-pointer, so this verb is
-/// the done-state read the executor pairs with that out-pointer. The parameter
-/// is reserved for the slice-4 executor to pass the slot it wants the published
-/// value mirrored into once value-routing is wired; today it is accepted and
-/// ignored so the ABI is stable across the slice boundary.
+/// `out_value` is accepted and ignored: the body writes its payload directly
+/// to its own threaded out-pointer. The parameter keeps the ABI stable.
 ///
 /// # Safety
 ///
@@ -1354,8 +1350,8 @@ pub unsafe extern "C" fn hew_cont_done(handle: *mut c_void) -> bool {
 /// if non-null, must point to writable storage of the continuation's value type
 /// (reserved; not written today).
 pub unsafe extern "C" fn hew_cont_poll(handle: *mut c_void, out_value: *mut c_void) -> ResumePoll {
-    let _ = out_value; // reserved for slice-4 value routing; see doc comment.
-                       // SAFETY: handle is a live coroutine frame per the fn contract.
+    let _ = out_value;
+    // SAFETY: handle is a live coroutine frame per the fn contract.
     if unsafe { hew_cont_done(handle) } {
         ResumePoll::Ready
     } else {
@@ -1397,31 +1393,20 @@ pub unsafe extern "C-unwind" fn hew_cont_destroy(handle: *mut c_void) {
 /// This is the SOLE teardown owner of a generator value, called exactly once at
 /// the generator's scope-exit drop (or early drop while suspended). It:
 ///   1. reads the coro handle at offset 0 and [`hew_cont_destroy`]s it — the
-///      coro `cleanup` funclet (codegen's yield abandon edge, #2395) drops every
-///      value the body still owns in its frame (a cross-yield-live owned local),
-///      then frees the coro frame. Exactly the single-owner destroy discipline.
-///      The just-yielded value in `out` is NOT among them (it is a MOVE into
-///      `out`, `Consumed` at the yield, so excluded from that plan); it is
-///      dropped by step 3 below, keeping the companion its sole owner.
+///      coro `cleanup` funclet drops every value the body still owns in its
+///      frame, then frees the coro frame. The just-yielded value in `out` is
+///      not among them (the yield moved it into `out`); step 3 drops it.
 ///   2. reads the heap env and env-drop thunk. When the thunk is non-null it
 ///      typed-drops the env payload fields, then frees the env allocation via
 ///      [`hew_cont_frame_free`] (null for a capture-free generator → no-op).
-///   3. **typed-drops the `out` value IFF it is a live, UN-consumed owned value.**
-///      A `yield` is lowered as a MOVE: the body publishes the value into the
-///      companion `out` slot and never drops it, so until a `.next()` reads it
-///      out (moving it into the consumer's `Option<Y>` payload) the companion is
-///      the SOLE owner of that value. Codegen sets the `pending` flag to 1 when
-///      such a value is live in `out`, and clears it to 0 the moment a `.next()`
-///      consumes it. A generator constructed and dropped before its first
-///      `.next()` (or otherwise dropped while a yielded value is pending) would
-///      LEAK that owned `out` value if we did nothing — destroy must drop it.
-///      When `pending != 0` and the codegen planted a non-null `out_drop_thunk`
-///      (null when `Y` is `BitCopy` — nothing to drop), this calls
-///      `out_drop_thunk(companion)`; the per-`Y` thunk GEPs to the `out` field
-///      and runs the typed drop for `Y` exactly once. When `pending == 0` the
-///      `out` slot is either a stale BIT-COPY of an already-consumed value (the
-///      consumer owns the moved-out copy) or never-written, so it is NOT dropped
-///      — doing so would double-free the consumer's value.
+///   3. **typed-drops the `out` value iff it is live and unconsumed.** Until a
+///      `.next()` moves it out, the companion is the sole owner of a yielded
+///      value; codegen sets `pending` while one is live and clears it when
+///      `.next()` consumes it. When `pending != 0` and `out_drop_thunk` is
+///      non-null (null when `Y` is `BitCopy`), this calls
+///      `out_drop_thunk(companion)`. When `pending == 0` the slot is a stale
+///      bit-copy of a consumed value or never written, and dropping it would
+///      double-free the consumer's value.
 ///   4. frees the companion block via [`hew_cont_frame_free`] (the symmetric
 ///      partner of the `hew_cont_frame_alloc` codegen used).
 ///
@@ -2826,21 +2811,11 @@ mod tests {
         }
     }
 
-    // ── Generator companion typed out-drop dispatch (the leak fix) ─────────────
+    // ── Generator companion typed out-drop dispatch ────────────────────────────
     //
-    // The companion the codegen emits is laid out
-    // `{ ptr handle, ptr env, ptr env_drop_thunk, ptr out_drop_thunk,
-    //    i8 started, i8 pending, Y out }`.
-    // `hew_gen_coro_destroy` reads the four leading pointers + the two flag
-    // bytes at fixed (pointer-width-derived) offsets and, when `pending != 0`
-    // and the thunk is non-null, calls `thunk(companion)` to typed-drop the
-    // un-consumed owned `out` value exactly once. These tests model that block
-    // directly (no LLVM) and assert the dispatch fires exactly when pending,
-    // never when consumed, and exactly once.
-    //
-    // `hew_gen_coro_destroy` is not emitted for wasm32 (teardown is handled by
-    // the synthesized IR on that target), so the helpers and tests in this block
-    // are gated off wasm32.
+    // These tests model the companion block directly (no LLVM) and assert the
+    // out-drop thunk fires exactly once when pending, never when consumed.
+    // `hew_gen_coro_destroy` is not emitted for wasm32, so they are gated off it.
 
     use std::sync::atomic::AtomicU32;
 

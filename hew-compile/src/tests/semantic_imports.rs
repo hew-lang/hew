@@ -934,9 +934,9 @@ fn same_leaf_package_functions_publish_distinct_direct_body_symbols() {
     assert_ne!(projected[0], projected[1]);
     assert_ne!(projected[2], projected[3]);
 
-    // Each trait's `provided` body is materialised for a generic `Box<T>`
+    // Each trait's `provided` body is materialized for a generic `Box<T>`
     // impl. Its trait-method ID is the static lookup key, but its concrete
-    // default-body declaration must drive the monomorphisation and remain
+    // default-body declaration must drive the monomorphization and remain
     // distinct for these same-leaf packages.
     let lowered = hew_sir::lower_module(&hir.module, tco);
     assert!(

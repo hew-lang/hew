@@ -182,12 +182,11 @@ impl Checker {
     ///
     /// The place is the root binding plus the projection steps taken from it,
     /// so a field transfer (`await a.take(h.sock)`) records that `h.sock`
-    /// specifically is gone while `h`'s siblings stay usable. Consuming a
-    /// projection used to no-op here, which is how a transferred field could be
-    /// detached a second time through the same projection.
+    /// specifically is gone while `h`'s siblings stay usable, so the field
+    /// cannot be detached a second time through the same projection.
     ///
     /// Deliberately reports nothing: every site that consumes an expression
-    /// also SYNTHESISES it first, and the read paths ([`Self::check_field_access`]
+    /// also SYNTHESIZES it first, and the read paths ([`Self::check_field_access`]
     /// and [`Self::synthesize_identifier`]) own the use-after-move diagnostic.
     /// Reporting here as well would double-diagnose one consuming use.
     pub(in crate::check) fn mark_expr_moved(&mut self, expr: &Expr, span: &Span) {
@@ -508,7 +507,7 @@ impl Checker {
     /// inside an actor body, with no `self` binding in scope to mean something
     /// else. The projected name may still not be a state field — that case
     /// belongs to [`Self::check_field_access`], which reports it against the
-    /// actor rather than letting the receiver be synthesised as a value.
+    /// actor rather than letting the receiver be synthesized as a value.
     pub(in crate::check) fn is_actor_self_receiver(&self, object: &Expr) -> bool {
         matches!(object, Expr::Ident(name) if name.name.as_str() == "self" && self.env.lookup_ref(*name).is_none())
             && self.current_actor_type.is_some()
@@ -857,7 +856,7 @@ impl Checker {
         }
     }
 
-    /// D524: an `#[on(crash)]` hook runs on the crashing incarnation's state,
+    /// An `#[on(crash)]` hook runs on the crashing incarnation's state,
     /// and a handler that faulted between consuming a copy-less field and
     /// storing its replacement left that seat empty. The hook may not read a
     /// field any body of the actor consumes.

@@ -664,7 +664,6 @@ fn draw_message_swimlanes(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    // Collect unique node IDs
     let mut node_ids: Vec<String> = events
         .iter()
         .map(|e| trace_event_lane_label(&e.endpoint, &e.producer_instance_id, &e.event))
@@ -685,7 +684,6 @@ fn draw_message_swimlanes(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
-    // Determine visible events slice
     let visible_events = if app.trace_paused {
         let start = app
             .trace_scroll
@@ -697,9 +695,7 @@ fn draw_message_swimlanes(f: &mut Frame, app: &App, area: Rect) {
         &events[start..]
     };
 
-    // Compute lane x positions
     let lane_width = inner.width / num_lanes as u16;
-    // Build lines: header first
     let mut lines: Vec<Line> = Vec::new();
 
     // Header line with node labels
@@ -719,7 +715,6 @@ fn draw_message_swimlanes(f: &mut Frame, app: &App, area: Rect) {
     let sep = "\u{2500}".repeat(inner.width as usize);
     lines.push(Line::from(Span::styled(sep, theme::dim_style())));
 
-    // Get base timestamp for relative display
     let base_ns = events.first().map_or(0, |e| e.correlated_unix_ns);
 
     // Event rows
@@ -923,7 +918,6 @@ fn draw_timeline_chart(f: &mut Frame, app: &App, area: Rect) {
         let label = format!("{nid} \u{2502}");
         let padded_label = format!("{label:>width$}", width = label_width as usize);
 
-        // Build the chart row
         let mut row_chars: Vec<(char, ratatui::style::Color)> =
             vec![(' ', theme::TEXT_DIM); chart_width];
 
@@ -1721,7 +1715,7 @@ fn draw_help_popup(f: &mut Frame) {
 
 /// Render a vertically centered, single-line muted empty-state message.
 ///
-/// Uses a 40%/1-line/60% vertical split so the text sits slightly above center.
+/// Uses a 40%/1-line/60% vertical split so the text sits slightly above centre.
 fn draw_empty_state(f: &mut Frame, area: Rect, msg: &str) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)

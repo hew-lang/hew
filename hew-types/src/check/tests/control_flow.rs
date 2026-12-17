@@ -1159,9 +1159,7 @@ fn main() {
     // Verifies that the deliberate checker wall (`TypeErrorKind::ClosureCapturesDuplexHandle`)
     // fires for every known source shape that attempts to capture a lambda-actor
     // Duplex handle in a regular fn-closure. The authoritative site is
-    // `check_call` in `calls.rs`; HIR's `CheckerBoundaryViolation` used to be
-    // the incidental (and unintentional) rejection wall — these tests pin the
-    // deliberate error.
+    // `check_call` in `calls.rs`.
 
     #[test]
     fn closure_captures_duplex_handle_direct_call_rejected() {
@@ -1511,7 +1509,7 @@ fn main() {
 }
 
 /// A diverging `if` arm contributes nothing to the join, in any position and
-/// on either side (#3390). Under a generic argument the expected type is an
+/// on either side. Under a generic argument the expected type is an
 /// unresolved variable, so the arms must be joined before it is bound.
 #[test]
 fn diverging_if_arm_leaves_the_value_arm_type_in_argument_position() {

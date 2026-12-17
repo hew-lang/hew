@@ -98,7 +98,7 @@ unsafe extern "C-unwind" fn noop_dispatch(
 
 static SEND_RECV_SIGNAL: DispatchLog = DispatchLog::new();
 
-/// Serialisation lock for tests that share `SEND_RECV_SIGNAL`.
+/// Serialization lock for tests that share `SEND_RECV_SIGNAL`.
 static SEND_RECV_LOCK: Mutex<()> = Mutex::new(());
 
 unsafe extern "C-unwind" fn send_recv_dispatch(
@@ -139,7 +139,6 @@ fn actor_send_triggers_dispatch() {
 // 3. Actor terminate / stop lifecycle
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Closing an idle actor transitions it directly to Stopped.
 #[test]
 fn actor_terminate_idle_transitions_to_stopped() {
     ensure_scheduler();
@@ -183,7 +182,6 @@ fn send_to_closed_actor_is_rejected() {
     );
 }
 
-/// Full lifecycle: spawn → send → terminate → free.
 #[test]
 fn actor_full_lifecycle_spawn_send_terminate_free() {
     static LIFECYCLE_SIGNAL: DispatchLog = DispatchLog::new();
@@ -270,7 +268,6 @@ fn mailbox_fifo_ordering() {
 fn mailbox_interleaved_send_recv_preserves_order() {
     let mb = TestMailbox::new();
 
-    // Send two messages.
     let mut v0: i32 = 100;
     let mut v1: i32 = 200;
     mb.send(0, &mut v0);
@@ -301,7 +298,6 @@ fn mailbox_interleaved_send_recv_preserves_order() {
     assert_eq!(unsafe { node2.payload::<i32>() }, 300);
 }
 
-/// Verify that `try_recv` returns null on an empty mailbox.
 #[test]
 fn mailbox_try_recv_empty_returns_null() {
     let mb = TestMailbox::new();
@@ -332,10 +328,8 @@ unsafe extern "C-unwind" fn echo_double_dispatch(
     }
 
     unsafe {
-        // Read the original i32 payload.
         let payload = *(data.cast::<i32>());
 
-        // Get reply channel from scheduler thread-local.
         let ch = hew_runtime::scheduler::hew_get_reply_channel();
         if ch.is_null() {
             return std::ptr::null_mut();
@@ -810,7 +804,6 @@ unsafe extern "C-unwind" fn state_observing_dispatch(
     std::ptr::null_mut()
 }
 
-/// During dispatch, the actor should be in the Running state.
 #[test]
 fn actor_is_running_during_dispatch() {
     let _guard = STATE_LOCK.lock().unwrap();
@@ -871,11 +864,9 @@ fn mailbox_deep_copy_isolates_sender_and_receiver() {
 fn actor_budget_and_priority_roundtrip() {
     let actor = TestActor::spawn(noop_dispatch);
 
-    // Set custom budget.
     actor.set_budget(128);
     assert_eq!(actor.budget(), 128, "budget should round-trip");
 
-    // Set priority.
     actor.set_priority(2); // low
     assert_eq!(actor.priority(), 2, "priority should round-trip");
 

@@ -1,5 +1,5 @@
 //! Deterministic in-process `SimTransport` for the Hew distributed test
-//! harness (`HEW-DIST-SPEC` v0 §14).
+//! harness (`HEW-DIST-SPEC` §14).
 //!
 //! `SimTransport` implements the existing [`HewTransportOps`] vtable in pure
 //! memory — there are no sockets, no I/O syscalls, and no real clocks. Frames
@@ -9,19 +9,9 @@
 //! `cfg(not(target_family = "wasm"))`; it never compiles into a release
 //! runtime and is invisible to the public C-ABI / `Node::*` surface.
 //!
-//! ## Why this exists
-//!
-//! `HEW-DIST-SPEC` §14 mandates a deterministic transport for property tests
-//! of the seven distributed-runtime invariants. This slice ships only the
-//! scaffold plus the two invariants that survive any future ratification of
-//! the `RATIFIED-PENDING` distributed-handle ownership clauses
-//! (`HEW-DIST-SPEC` §3 / §8 / §12):
-//!
-//! 1. typed-failure on partition (`HEW-DIST-SPEC` §14.1)
-//! 2. live-session FIFO inside one negotiated session (`HEW-DIST-SPEC` §14.3)
-//!
-//! Invariants 2 / 4 / 5 / 6 / 7 are explicitly out of scope for this slice
-//! and remain tracked as follow-up distributed-runtime property tests.
+//! `HEW-DIST-SPEC` §14 requires a deterministic transport for property tests
+//! of the distributed-runtime invariants. It currently backs typed failure on
+//! partition (§14.1) and live-session FIFO (§14.3).
 //!
 //! ## Surface contract
 //!
@@ -33,26 +23,19 @@
 //!   [`SimTransportState`] held behind an `Arc` inside a per-instance
 //!   leaked handle shell. Two `SimTransport` instances are wholly
 //!   independent.
-//! - **[`sim_transport_free`] is the only canonical release path**
-//!   (`ffi-ownership-contracts`). The vtable's `destroy` op is a
-//!   sub-step that tombstones the inner heavy state; it does **not**
-//!   permit the historical "vtable destroy + `Box::from_raw` outer"
-//!   pattern (the outer is not a `Box` you can reclaim — see below).
+//! - **[`sim_transport_free`] is the only canonical release path.** The
+//!   vtable's `destroy` op only tombstones the inner heavy state; the outer
+//!   is not a `Box` you can reclaim (see below).
 //! - **Stale-handle / address-reuse safety by design.** Both the outer
 //!   `*mut HewTransport` and the inner impl pointer are addresses of
 //!   permanently-leaked fixed-size handle shells (see
 //!   [`TransportShell`] / [`ImplShell`]). Because we never return those
 //!   addresses to the allocator, no later `sim_transport_new` (or any
 //!   other allocation in the process) can produce a pointer that
-//!   aliases a stale one. A stale reentry therefore reads a
-//!   tombstoned (state-`None`) shell and fails closed via
-//!   `set_last_error` rather than authenticating a different live
-//!   allocation. The bounded leak (a few dozen bytes per construction)
-//!   is acceptable because this entire module is dev/test-only and
-//!   never compiled into release/WASM. Heavy resources — bounded
-//!   queues, listener tables, RNG — still release on `destroy` /
-//!   `sim_transport_free` because they live behind an `Arc` inside the
-//!   shell, not inside the leaked shell itself.
+//!   aliases a stale one; a stale reentry reads a tombstoned shell and
+//!   fails closed. The few dozen bytes leaked per construction are
+//!   acceptable in this test-only module. Heavy resources live behind an
+//!   `Arc` and still release on `destroy` / `sim_transport_free`.
 //! - **Cleanup-all-exits.** `destroy` (and `Drop` on
 //!   `SimTransportState`) clears partition / closes every conn and
 //!   calls `cv.notify_all()`, so any blocked `recv` wakes and exits
@@ -78,8 +61,8 @@
 //!   virtual clock (`0` polls without blocking, `> 0` waits until a peer
 //!   connects or virtual time reaches `start_ms + timeout_ms`, `< 0` waits
 //!   until a peer connects or the transport shuts down).
-//! - Duplicate, clock-skew, and bandwidth knobs are intentionally absent from
-//!   `SimConfig`. They will arrive with the §14 invariants that need them.
+//! - There are no duplicate, clock-skew or bandwidth knobs yet; no invariant
+//!   under test needs them.
 
 #![cfg(all(any(test, feature = "sim-transport"), not(target_family = "wasm")))]
 #![allow(
@@ -106,7 +89,7 @@ const HEW_ERR_TRANSPORT: c_int = -14;
 // distinct typed outcomes through the `c_int` return channel without
 // conflating them under the single `HEW_ERR_TRANSPORT` bucket. Production
 // transports never return these codes; only the classifier helpers below
-// inspect them, and any unrecognised negative collapses to `InvalidConn`.
+// inspect them, and any unrecognized negative collapses to `InvalidConn`.
 //
 // Values are chosen to be far from any code already used by `transport.rs`
 // (`-1`, `-14`, `HEW_CONN_INVALID`) and from each other so a future raw
@@ -125,9 +108,7 @@ const MAX_FRAME_SIZE: usize = crate::transport::MAX_FRAME_SIZE;
 
 /// Configuration knobs for [`sim_transport_new`].
 ///
-/// Duplicate, clock-skew, and bandwidth controls are deliberately absent; new
-/// fields land alongside the §14 invariants that need them. Tests should
-/// construct `SimConfig` via `SimConfig { seed, ..SimConfig::default() }` so
+/// Tests should construct `SimConfig` via `SimConfig { seed, ..SimConfig::default() }` so
 /// future fields gain a default without churning every call site.
 #[derive(Debug, Clone, Copy)]
 pub struct SimConfig {
@@ -1810,12 +1791,6 @@ mod tests {
     /// liveness registry in place, the second call is a typed
     /// `set_last_error` no-op — the registry says "not live" before
     /// any dereference happens.
-    ///
-    /// Without the fix, the second `sim_transport_free` would call
-    /// `Box::from_raw(transport)` on a freed allocation and read
-    /// `transport_ref.ops` / `transport_ref.r#impl` from reclaimed
-    /// memory before any liveness check could fire. Miri / `ASan` would
-    /// flag the original code; this test exists to prevent regression.
     #[test]
     fn double_free_is_safe_noop() {
         // SAFETY: registry-mediated; the second free deliberately
@@ -1918,19 +1893,10 @@ mod tests {
         }
     }
 
-    /// Security regression (ABA / stale-handle after address reuse —
-    /// security review r2 finding 1, local review r3 blocker).
+    /// ABA / stale handle after address reuse: the outer `TransportShell` and
+    /// inner `ImplShell` are leaked permanently, so the allocator can never
+    /// hand a stale pointer's address to a new live transport.
     ///
-    /// The previous design kept a `HashSet<usize>` of live pointer
-    /// addresses; if the system allocator reused an old transport's
-    /// address for a new live transport, the stale pointer could
-    /// authenticate against the registry and free/destroy the new
-    /// allocation. The new design defeats this by leaking the outer
-    /// `TransportShell` and inner `ImplShell` permanently — the
-    /// allocator can never hand out the same address for any other
-    /// allocation while we still own it.
-    ///
-    /// This test pins both halves of the invariant deterministically:
     ///
     ///   1. After `sim_transport_free(t1)`, no subsequent
     ///      `sim_transport_new` call may produce a `*mut HewTransport`
@@ -1943,11 +1909,7 @@ mod tests {
     ///   3. Reentry on the stale outer/impl pointers must be a typed
     ///      no-op (no UB) regardless of the new allocations.
     ///
-    /// "Many" here is `64`. That is overkill for the address-reuse
-    /// invariant (a single new alloc would be enough proof if the
-    /// design is sound) but it makes the test robust against
-    /// allocator-pool warmup quirks and gives the property a wide
-    /// margin.
+    /// 64 allocations give margin against allocator-pool warmup quirks.
     #[test]
     fn stale_handle_cannot_authenticate_after_address_reuse() {
         // SAFETY: stale-pointer reentry exercises the leaked-shell
@@ -2014,15 +1976,8 @@ mod tests {
         }
     }
 
-    /// Security regression (release-contract symmetry — security
-    /// review r2 finding 2). Previously the docs allowed a caller to
-    /// call the vtable's `destroy` and then `Box::from_raw` the outer
-    /// pointer themselves; only `sim_transport_free` removed the
-    /// outer pointer from the registry, so the registry kept a stale
-    /// entry for freed memory.
-    ///
-    /// The new design closes this: the outer is not a `Box` to
-    /// reclaim; it is a leaked `TransportShell`. After a direct
+    /// Release-contract symmetry: the outer is a leaked `TransportShell`, not
+    /// a `Box` to reclaim. After a direct
     /// vtable destroy, every later vtable op on the same outer
     /// pointer fails closed (the inner `ImplShell.state` is `None`),
     /// and a follow-on `sim_transport_free` is harmless (the inner
@@ -2037,10 +1992,8 @@ mod tests {
             let t = sim_transport_new(SimConfig::default());
             let (client, _server) = make_pair(t, "sim://vtable-destroy:0");
 
-            // Call the vtable's destroy directly — the historical
-            // "alternate" release path. With the new design this
-            // tombstones the inner state but does NOT release the
-            // outer shell.
+            // Calling the vtable's destroy directly tombstones the inner
+            // state but does NOT release the outer shell.
             let transport_ref = &*t;
             let ops = &*transport_ref.ops;
             ops.destroy.unwrap()(transport_ref.r#impl);

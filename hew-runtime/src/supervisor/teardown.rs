@@ -893,7 +893,7 @@ impl SupervisorTeardown {
             if let Some(drop_fn) = config_drop_fn {
                 // SAFETY: drop_fn is the codegen-emitted
                 // `__hew_record_drop_inplace_<ConfigTy>` for this buffer's
-                // config struct; config_buf points at a fully-initialised
+                // config struct; config_buf points at a fully-initialized
                 // instance of it. Runs exactly once (config_buf is freed below).
                 unsafe { drop_fn(config_buf) };
             }
@@ -1290,15 +1290,14 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
         && state_clone_fn.is_none()
         && (template.borrows_typed_fields || (opts.state_size != 0 && !opts.init_state.is_null()));
 
-    // ── v0.6 init-closure restart model — the leading branch ────────────
+    // ── Init-closure restart model ────────────────────────────────────
     //
     // When the spec carries an `init_fn`, the thunk PRODUCES the child's state
     // (initial spawn AND every restart) by re-running every init-arg
     // expression against the supervisor's config. This REPLACES the byte-copy
     // template / clone-fn template paths below: there is no captured template
-    // to clone, so each incarnation gets fresh, unaliased owned values — the
-    // structural fix for the byte-copy-template-replay aliasing hazard that
-    // the retired init-arg bit-copy refusal used to wall off in the checker.
+    // to clone, so each incarnation gets fresh, unaliased owned values rather
+    // than replaying an aliased byte-copy template.
     //
     // Ownership/drop contract (the memory-safety crux):
     //  - The thunk returns a fresh, fully-owned state wrapper (`res.state`).
@@ -1310,26 +1309,18 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
     //    `state_drop_fn` (registered below) frees its owned fields on the NEXT
     //    crash/teardown. The config buffer is only READ; it is freed once at
     //    supervisor teardown.
-    //  - Adopt-failure free-path: `hew_actor_spawn_opts_adopt` `buf_free`s the
-    //    wrapper on failure (it cannot run `state_drop_fn`, so inner owned
-    //    fields leak — OOM-only, identical to the existing clone path, tolerated
-    //    because spawn-failure here implies system-wide OOM and the supervisor
-    //    escalates). The restart still fails closed (null new_child below).
-    //    Re-confirmed for the owned config-init thunk (the per-field deep-clone
-    //    path): the thunk-produced wrapper now genuinely carries inner owned
-    //    heap fields (a cloned `string`/`bytes`), so this leg leaks them on an
-    //    adopt OOM — strictly OOM-only, the same bounded leak as the clone
-    //    path. Do NOT add a speculative `state_drop_fn` call on this leg: the
-    //    wrapper layout the drop fn expects is only guaranteed once adopt has
-    //    fully initialised the actor, so dropping a half-adopted wrapper could
-    //    double-free. The bounded OOM leak is the correct fail-closed posture.
+    //  - Adopt failure: `hew_actor_spawn_opts_adopt` `buf_free`s the wrapper
+    //    but cannot run `state_drop_fn`, so inner owned fields leak. This is
+    //    OOM-only and the restart still fails closed. Do NOT call
+    //    `state_drop_fn` here: its expected layout is only guaranteed once
+    //    adopt has initialized the actor, so a half-adopted wrapper could
+    //    double-free.
     let new_child = if let Some(init_fn) = init_fn {
         // SAFETY: `init_fn` is a codegen-emitted thunk matching the
         // `HewChildInitFn` contract; `config` is either null or the
         // supervisor-owned config buffer (alive for the supervisor's lifetime).
         let res = unsafe { init_fn(config.cast_const()) };
         if res.state.is_null() {
-            // Thunk OOM: fail closed (mirror the clone-OOM policy exactly).
             fail_restart_snapshot(sup, index, spec_identity, spec_revision, &template);
             return ptr::null_mut();
         }
@@ -1351,38 +1342,27 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
         // SAFETY: thunk_opts is valid; ownership of `res.state` transfers.
         unsafe { actor::hew_actor_spawn_opts_adopt(&raw const thunk_opts, res.state) }
     } else {
-        // ── Legacy template paths (no init_fn) ──────────────────────────
+        // ── Template paths (no init_fn) ─────────────────────────────────
         //
-        // Kept for the degenerate stateless/legacy case and out-of-tree C ABI
-        // callers. Pick the spawn shape based on whether the actor has a
-        // registered deep-clone function.
+        // For stateless children and C ABI callers. The spawn shape depends on
+        // whether the actor has a registered deep-clone function.
         //
         // **state_clone_fn registered**: call the codegen-emitted clone fn to
         // produce a fresh, independently-owned wrapper from the spec's template,
-        // then hand ownership to `hew_actor_spawn_opts_adopt`. This bypasses the
-        // legacy `deep_copy_state` byte-copy that aliased owned heap pointers
-        // between `spec.init_state` and `actor.state` (audit C1 UAF).
+        // then hand ownership to `hew_actor_spawn_opts_adopt`, so the spec and
+        // the actor never alias owned heap pointers.
         //
         // **Null-clone-return policy**: when `clone_fn` itself returns null
-        // (OOM allocating the new wrapper), we return early **without** calling
-        // `circuit_breaker_record_success`. This is critical: a successful
-        // restart's clone has to land before the breaker counts the restart as
-        // healed, otherwise repeated null-clones would silently close the
-        // breaker and mask OOM. The outer `restart_with_budget_and_strategy`
-        // already counted this attempt via `record_restart`, so max-restarts /
-        // escalation still fire on persistent failure. A declared backoff also
-        // advances; nothing re-drives the failed spawn, so no delay is needed
-        // to prevent a retry loop.
+        // (OOM), return early **without** `circuit_breaker_record_success`, or
+        // repeated null-clones would silently close the breaker and mask OOM.
+        // `record_restart` already counted the attempt, so max-restarts and
+        // escalation still fire on persistent failure.
         //
-        // **state_clone_fn NOT registered**: fall back to the legacy byte-copy
-        // path via `hew_actor_spawn_opts`. The Q185(c) checker remains in
-        // defence-in-depth so codegen-emitted actors that should have a clone
-        // fn don't silently land on this path.
+        // **state_clone_fn NOT registered**: byte-copy via
+        // `hew_actor_spawn_opts`.
         if let Some(clone_fn) = state_clone_fn {
             if opts.state_size == 0 || opts.init_state.is_null() {
-                // Zero-sized or null template: clone is a no-op; nothing to adopt.
-                // Use the legacy path (which also produces a null state for the
-                // zero-sized case).
+                // Zero-sized or null template: nothing to clone or adopt.
                 // SAFETY: opts is valid.
                 unsafe { actor::hew_actor_spawn_opts(&raw const opts) }
             } else {
@@ -1412,7 +1392,7 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
             // this path: they carry an `init_fn` thunk that produces fresh
             // owned values per incarnation. A C-ABI caller that registers
             // `state_drop_fn` without `state_clone_fn` gets a refused restart
-            // here instead of a silent alias (#1893).
+            // here instead of a silent alias.
             set_last_error(format!(
                 "hew_supervisor_set_child_state_drop: child {index} registered a state-drop \
                  function without a matching state-clone function; restart refused rather than \
@@ -1433,7 +1413,6 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
         }
     };
 
-    // Set supervisor back-pointer on the new child.
     if !new_child.is_null() {
         // SAFETY: new_child was just spawned and is valid.
         unsafe {
@@ -1494,24 +1473,14 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
 
         // Fire the actor's lifecycle wrapper (`init()` / `#[on(start)]`).
         //
-        // THE single supervised-lifecycle firing site: both the initial
-        // supervised spawn (entered here via `add_child_spec` →
-        // `restart_child_from_spec(index == child_count)`) and every
-        // supervisor-triggered restart (entered via
-        // `restart_with_budget_and_strategy`) flow through this one call, so a
-        // supervised actor runs its init/on_start exactly once per incarnation
-        // — behaviourally identical to a directly-spawned actor at birth.
+        // The single supervised-lifecycle firing site: the initial spawn and
+        // every restart flow through here, so init/on_start run exactly once
+        // per incarnation.
         //
-        // Fired AFTER state_drop/clone registration and BEFORE
-        // `store_child_slot`: the slot store is the visibility edge that makes
-        // the child reachable via `sup.<name>`, so init/on_start complete
-        // before any external code can message the child (matching the
-        // direct-spawn invariant that lifecycle runs before the spawn
-        // destination pointer is stored).
-        //
-        // The wrapper itself acquires the actor's state lock; no lock on
-        // `new_child` is held here (the clone path operates on the spec
-        // template, not the new actor's lock), so there is no re-entrancy.
+        // Fired BEFORE `store_child_slot`, the visibility edge that makes the
+        // child reachable via `sup.<name>`, so lifecycle completes before any
+        // external code can message it. The wrapper takes the actor's state
+        // lock; none is held here.
         if let Some(lifecycle_fn) = lifecycle_fn {
             // SAFETY: new_child was just spawned and is valid; lifecycle_fn is a
             // codegen-emitted C-ABI wrapper matching the HewLifecycleFn contract.

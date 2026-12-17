@@ -524,13 +524,13 @@ pub fn authority() -> &'static StdlibAuthority {
 
 /// Parse and validate a set of authority sources.
 ///
-/// Recognised authority attributes on an [`AuthoritySource::external`] input
+/// Recognized authority attributes on an [`AuthoritySource::external`] input
 /// are rejected before their payload is considered.
 ///
 /// # Errors
 ///
 /// Returns an [`AuthorityError`] when a source does not parse, an authority
-/// attribute is outside the known stdlib roots, or a recognised key/value is
+/// attribute is outside the known stdlib roots, or a recognized key/value is
 /// malformed, unknown, misplaced, or duplicated.
 pub fn load_stdlib_authority(
     sources: &[AuthoritySource<'_>],
@@ -902,7 +902,7 @@ fn type_name(ty: &TypeExpr) -> String {
 /// Collect the named prelude imports of the manifest.
 ///
 /// A whole-module prelude import would put a module binding in every file
-/// without an import, which A409 retires: `std.math` and `std.random` are
+/// without an import: `std.math` and `std.random` are
 /// reached through `import std.math`. The form is rejected rather than
 /// silently ignored.
 fn collect_prelude_export(

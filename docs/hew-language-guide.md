@@ -3089,22 +3089,20 @@ a no-op stay.
 > **Why `default` is a blanket catch-all, and what that costs you.** Without
 > `default`, every `(state, event)` pair not covered by an explicit `on`
 > rule is a compile error — this is what makes a machine an exhaustive
-> state/event matrix instead of an ad-hoc set of handlers. `default { state
-}` exists because most machines have far more legal no-op transitions
+> state/event matrix instead of an ad-hoc set of handlers. `default { state }`
+> exists because most machines have far more legal no-op transitions
 > (an `Ajar` door ignoring a second `Open`) than meaningful ones, and
 > writing every one of those out by hand is pure noise. The trade-off:
 > `default` is all-or-nothing per machine, not per state. Adding it makes
 > every currently-unlisted `(state, event)` pair a silent stay — including
 > ones you meant to leave unhandled as a genuine error (a `Withdraw` event
-> reaching a `Closed` account, say). There is no middle ground today between
-> "enumerate every single cell by hand, so the compiler's exhaustiveness
-> check catches anything you forgot" and "add `default`, so every gap —
-> intentional or not — silently becomes a no-op stay". If some unhandled
-> transitions in a machine should be hard errors and others should be
-> silent no-ops, the only current option is to omit `default` and write out
-> every cell explicitly, including the no-op ones (`on Bump: Dead => Dead
-> reenter;`), so the compiler forces you to make each one a deliberate
-> decision.
+> reaching a `Closed` account, say). To silence one event rather than every
+> gap, write a wildcard-source rule instead of `default`:
+> `on Bump: _ => _ { state }` keeps the state for `Bump` in every state
+> (reporting `Taken`, not `Ignored`), while every other event stays
+> exhaustive. A rule for a specific source state takes priority over the
+> wildcard, so `on Bump: Dead => ...` can still give one state its own
+> behaviour.
 
 ### Transition heads: the source is a pattern, the target is a state name
 
@@ -3826,12 +3824,12 @@ pub fn square(x: i64) -> i64 { x * x }
 pub fn identity<T>(x: T) -> T { x }
 ```
 
-> **Generic functions as values.** A generic function (local or imported) can
-> be captured as a function value once its type arguments are known — either
-> inferred from the expected type (`let id: fn(i64) -> i64 = math_utils.identity;`)
-> or supplied explicitly (`let id = math_utils.identity<i64>;`). Each reference
-> instantiates its own specialization and checks type-argument arity and trait
-> bounds at the value site.
+> **Generic functions as values.** A generic function becomes a value once
+> its type arguments are fixed, by the expected type
+> (`let id: fn(i64) -> i64 = math_utils.identity;`) or explicitly
+> (`let id = math_utils.identity<i64>;`). A generic function of the current
+> module works the same way.
+> Each reference checks the number of type arguments and their trait bounds.
 
 ### Generic Display and println
 
@@ -5018,9 +5016,8 @@ fn main() {
 `const NAME: Type = expr;` declares a module-level constant; `pub const`
 exports it. A const is evaluated once and is immutable — there is no `var
 const`. Read a `pub const` from another module via dotted access on the
-imported module (`reasons.MAX_RETRIES`) — selective import of a `const`
-(`import src.reasons.reasons.{MAX_RETRIES};`, then bare `MAX_RETRIES`)
-currently fails to resolve; dotted access is the only working form today.
+imported module (`reasons.MAX_RETRIES`), or import it by name
+(`import src.reasons.reasons.{MAX_RETRIES};`) and use it bare.
 Prefer a `pub const` over a zero-argument wrapper function
 (`pub fn max_retries() -> i64 { 3 }`) for a fixed value — the const form is
 shorter, makes the value's constancy visible at the call site, and avoids a
@@ -5091,8 +5088,9 @@ fn main() {
 hit first. In a program unit (a compilation root with `main`), it fires on
 unreferenced root functions, `pub` included, because `main` (along with
 `#[test]`, `#[bench]`, and `#[export]` functions) defines the executable's
-entry points; in a library unit (a root without `main`), `pub` root functions
-and their transitive callees are treated as reachable.
+entry points. In a library unit (a root without `main`), `pub` root functions
+and their transitive callees are treated as reachable. Functions in imported
+modules are not checked.
 
 Suppress a finding in-source with `// hew:allow(<lint-name>)` (or
 `// hew:allow(all)`) directly above the flagged item — this wins even under
@@ -5269,7 +5267,7 @@ equality (`==`/`!=`) and hashing use the bitwise/total form.
 
 `bytes` is a copy-on-write value type implementing `Eq` and `Hash`. Direct
 comparisons (`a == b`, `a != b`), `HashMap` keys, and records or enums carrying
-`bytes` fields all compare byte contents structurally:
+`bytes` fields all compare the bytes in order, regardless of the backing buffer.
 
 ```hew
 type Packet {
@@ -5277,14 +5275,18 @@ type Packet {
 }
 
 fn main() {
-    let a = Packet { data: "hello".to_bytes() };
-    let b = Packet { data: "hello".to_bytes() };
-    assert(a == b);
+    var buf = b"x";
+    buf.push(121);
+    println(Packet { data: b"xy" } == Packet { data: buf });
+    println(Packet { data: b"xy" } == Packet { data: b"xz" });
 }
+// Output:
+// true
+// false
 ```
 
 Note that `Vec.contains` retains a narrower layout-equality gate that currently
-rejects `bytes`-bearing elements; use an explicit loop or equality check there.
+rejects `bytes`-bearing elements. Use an explicit loop or equality check there.
 
 ## Shipped surfaces
 
@@ -6540,8 +6542,9 @@ hew test . --format junit
 </testsuites>
 ```
 
-`--no-color` drops ANSI colour codes from the default text output (useful
-for log capture that doesn't strip escape codes on its own).
+`--color never` drops ANSI colour codes from the default text output (useful
+for log capture that doesn't strip escape codes on its own); `--color always`
+keeps them when output is not a terminal.
 
 ### Timeouts
 
@@ -6597,6 +6600,28 @@ Ordinary function signatures, fields, aliases, and other Hew declarations use
 `T`, not `&T`. There is no `&expr` operation and no conversion from `T` to
 `&T`. Mutable FFI access uses the raw-pointer spelling `*mut T`; Hew does not
 provide `&mut T` or `&var T`.
+
+### Variadic C functions
+
+A C function with a variable argument list is declared with C's `...` after
+its named parameters, and called with any number of further arguments:
+
+```hew,no_run
+extern "C" {
+    fn printf(fmt: *const u8, ...) -> i32;
+}
+
+fn report(fmt: *const u8, small: i8, ratio: f32, total: i64) -> i32 {
+    unsafe { printf(fmt, small, ratio, total) }
+}
+```
+
+The further arguments take C's default argument promotions: `bool`, `i8`,
+`i16`, `u8` and `u16` arrive as `int` (`i32`), and `f32` as `double` (`f64`).
+Only integers, floating-point numbers, `bool`, raw pointers and `#[opaque]`
+handles can be passed this way; anything else, such as a `string`, is
+`E_VARIADIC_ARGUMENT`. An integer literal with no other context is an `i64`,
+so match it with `%lld` or write `5 as i32` for `%d`.
 
 ### Blocking foreign calls — `#[offload]`
 

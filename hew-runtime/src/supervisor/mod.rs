@@ -2,7 +2,7 @@
 //!
 //! Implements event-driven supervision with three restart strategies
 //! (one-for-one, one-for-all, rest-for-one) and sliding-window restart
-//! tracking. Mirrors the C implementation in `hew-codegen/runtime/src/supervisor.c`.
+//! tracking.
 
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
@@ -1008,15 +1008,14 @@ pub struct HewChildSpec {
     /// `hew_child_spec_struct_type` mirror appends a matching `ptr` slot in the
     /// same position. Field-order drift here is wrong-code at the FFI boundary.
     pub lifecycle_fn: Option<HewLifecycleFn>,
-    /// Per-child init thunk — the v0.6 init-closure restart model.
+    /// Per-child init thunk — the init-closure restart model.
     ///
     /// When `Some`, this thunk is THE source of the child's actor state on the
     /// initial spawn AND every restart, REPLACING the byte-copy state template
     /// (`init_state`). `restart_child_from_spec` calls `init_fn(config)` to
     /// PRODUCE a fresh, independently-owned state each time, so owned
-    /// (`string`/`Vec`) init args get unaliased heap on every incarnation —
-    /// the structural fix for the byte-copy-template-replay aliasing hazard
-    /// (audit C1). `init_state`/`init_state_size` are left NULL/0 when this is
+    /// (`string`/`Vec`) init args get unaliased heap on every incarnation.
+    /// `init_state`/`init_state_size` are left NULL/0 when this is
     /// `Some` (the template deep-copy in `add_child_spec` is skipped).
     ///
     /// Carried IN the spec literal (like `lifecycle_fn`) so the
@@ -1072,12 +1071,9 @@ pub struct HewChildSpec {
 /// Routing this through the event payload lets the supervisor record the real
 /// trap code in crash statistics after the child's retained hook has drained.
 ///
-/// `child_index` is `u32`: a negative index is unrepresentable. It formerly
-/// carried `-1` to retag the whole record as a child-SUPERVISOR escalation,
-/// which silently changed the meaning of the sibling `child_id` field
-/// (actor id → index in `child_supervisors`). That case is now
-/// [`HewSysMsg::ChildSupervisorEscalated`] with its own payload, so no field's
-/// meaning depends on another's value.
+/// `child_index` is `u32`: a negative index is unrepresentable. Child-supervisor
+/// escalation is [`HewSysMsg::ChildSupervisorEscalated`] with its own payload,
+/// so no field's meaning depends on another's value.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct ChildEvent {
@@ -1276,7 +1272,7 @@ pub struct HewChildInitResult {
     pub size: usize,
 }
 
-/// Per-child init thunk type — the v0.6 init-closure restart model for ACTOR
+/// Per-child init thunk type — the init-closure restart model for ACTOR
 /// children (the analogue of [`SupervisorInitFn`] for child supervisors).
 ///
 /// Produces a fresh, independently-owned actor state wrapper for a supervised
@@ -1588,7 +1584,6 @@ impl RestartTimerControl {
         !state.cancelled && record.fire()
     }
 
-    /// Whether a restart is armed.
     #[cfg(target_arch = "wasm32")]
     fn has_armed(&self) -> bool {
         !self.state.lock_or_recover().armed.is_empty()
@@ -2030,7 +2025,7 @@ struct InternalChildSpec {
     /// `add_child_spec`), and re-applied by every restart path. `None` means
     /// the actor has no lifecycle hook and the spawn fires no wrapper.
     lifecycle_fn: Option<HewLifecycleFn>,
-    /// Per-child init thunk (the v0.6 init-closure restart model). When `Some`,
+    /// Per-child init thunk (the init-closure restart model). When `Some`,
     /// `restart_child_from_spec` calls `init_fn(config)` to PRODUCE a fresh,
     /// independently-owned actor state on the initial spawn and every restart,
     /// instead of cloning/byte-copying `init_state`. `init_state`/
@@ -2312,7 +2307,6 @@ fn circuit_breaker_should_restart(spec: &mut InternalChildSpec, sup_actor_id: u6
         }
         1 => {
             // HEW_CIRCUIT_BREAKER_OPEN
-            // Check if cooldown period has passed
             let cooldown_ns =
                 u64::from(spec.circuit_breaker.cooldown_secs).wrapping_mul(1_000_000_000);
             if now_ns.wrapping_sub(spec.circuit_breaker.opened_at_ns) >= cooldown_ns {
@@ -2358,7 +2352,6 @@ fn circuit_breaker_record_crash_at(
         }
     }
 
-    // Check if circuit breaker is configured (max_crashes > 0)
     if breaker.max_crashes == 0 {
         return;
     }

@@ -65,18 +65,17 @@ the race is intermittent.
 ## The seam catalogue (what exists today)
 
 - **Simulated clock** — `hew_simtime_enable` / `hew_simtime_advance_ms` /
-  `hew_simtime_now_ms` plus the `SimtimeGuard` RAII guard
-  (`hew-runtime/src/deterministic.rs`). `hew_now_ms()` / `hew_instant_now()`
-  dispatch through it, so the **timer-wheel and cluster timestamp paths** are
-  sim-advanceable. NOTE: the remote-ask deadline (`hew_node.rs`
-  `spawn_remote_ask_timeout`, the blocking-ask `Instant` deadline) and
-  `hew_sleep_ms` (`io_time.rs`) are NOT yet sim-aware — sim-advance has no effect
-  there. Simtime is also a per-process global; a child subprocess does not
+  `hew_simtime_now_ms` (`hew-runtime/src/deterministic.rs`). `hew_now_ms()` /
+  `hew_instant_now()` (`clock.rs`) dispatch through it, so the **timer-wheel,
+  cluster timestamp and remote-call deadline (`request_deadline.rs`) paths** are
+  sim-advanceable. NOTE: the blocking sleeps `hew_sleep_ns` /
+  `hew_sleep_until_ns` (`clock.rs`) wait on the OS clock, so sim-advance does
+  not shorten them. Simtime is also a per-process global; a child subprocess does not
   inherit the parent's sim clock.
 - **Condvar wait-for-count** — the `wait_for(n, MAX)` / `wait_for_down_count` /
   `wait_for_total_dispatches` pattern (`supervision_lifecycle.rs`,
   `ffi_boundary.rs`) and the Rust-only `test_wait_for_restart`
-  (`hew-runtime/src/supervisor.rs`). Block on a logical count; fail fast only
+  (`hew-runtime/src/supervisor/role.rs`). Block on a logical count; fail fast only
   on a true hang.
 - **Seeded scheduler PRNG** — `hew_deterministic_set_seed` makes work-stealing
   victim selection reproducible. It must be set **before** `hew_sched_init`; once
@@ -86,8 +85,8 @@ the race is intermittent.
   wait-on-logical-event is the real mitigation for interleaving races.
 - **Ephemeral ports** — bind `:0`, read `local_addr().port()`, hand off the live
   socket.
-- **Cross-process readiness** — the ready-file / port-handshake pattern
-  (`hew_node.rs` `wait_for_ready_port`): the server writes its bound port to a
+- **Cross-process readiness** — the ready-file / port-handshake pattern: the
+  server writes its bound port to a
   file only after it has bound and registered; the client waits for that file.
 
 ## Deciding INFRA vs DETERMINISM

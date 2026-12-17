@@ -4,19 +4,14 @@ use super::*;
 use crate::HirInterpolationSegment;
 
 impl LowerCtx<'_> {
-    /// Lower a `==`/`!=`/`<`/`<=`/`>`/`>=` binary expression the checker
-    /// marked for user-impl dispatch (D340 — see [`UserComparisonDispatch`])
-    /// into a call to the resolved impl method, rather than the structural
-    /// comparison codegen path `Expr::Binary` otherwise lowers to.
+    /// Lower a comparison the checker marked for user-impl dispatch (see
+    /// [`UserComparisonDispatch`]) to a call of the impl method.
     ///
-    /// No trait declares `eq`/`lt` (`Eq`/`Ord`/`PartialOrd` are compiler
-    /// marker traits with no `trait_defs` entry — see `MarkerTrait` in
-    /// `hew-types/src/traits.rs`), so there is no independent contract
-    /// pinning these method names or the derived-order convention below;
-    /// this lowering is their sole producer and so is the one place that
-    /// convention is decided: `Eq` calls `<type>::eq(left, right)`, negated
-    /// for `!=`; ordering calls the exact selected predicate so partial-order
-    /// incomparability is never turned into `<=` or `>=` by negation.
+    /// `Eq`/`Ord`/`PartialOrd` are marker traits that declare no methods, so
+    /// this is the one place the convention is fixed: `!=` negates
+    /// `<type>::eq`, and ordering calls the exact selected predicate so
+    /// partial-order incomparability is never turned into `<=` or `>=` by
+    /// negation.
     pub(super) fn lower_user_comparison_dispatch(
         &mut self,
         dispatch: &UserComparisonDispatch,
@@ -173,10 +168,8 @@ impl LowerCtx<'_> {
         )
     }
 
-    /// Emit a `Display::fmt` static trait-dispatch over an abstract type
-    /// parameter `type_param_name` (#1565). The concrete `Display` impl is
-    /// selected per monomorphisation, which fails closed if no impl is
-    /// registered. Result is always `string`.
+    /// `Display::fmt` on an abstract type parameter; the impl is selected per
+    /// instance.
     pub(super) fn build_display_static_dispatch(
         &mut self,
         value: HirExpr,
@@ -209,22 +202,10 @@ impl LowerCtx<'_> {
     /// Lower a single interpolant of an f-string to a `string`-typed HIR
     /// expression by dispatching through `Display`.
     ///
-    /// The display *method name* is resolved through
-    /// [`hew_types::LangItemRegistry`] (`LANG_ITEM_DISPLAY_FMT` key)
-    /// rather than hard-coded so renaming the stdlib `fmt` method only
-    /// requires moving the `#[lang_item("display_fmt")]` attribute. With
-    /// no registry entry, every interpolation is rejected fail-closed.
-    ///
-    /// Concretely:
-    ///
-    /// * Explicit implementations use their checker-selected declarations.
-    /// * Stdlib strings pass through; primitive implementations use the
-    ///   corresponding catalog conversion.
-    /// * Any path that would reach a fabricated fallback emits a
-    ///   `CheckerBoundaryViolation` and returns an `Unsupported`
-    ///   sentinel — the checker's `require_display_impl` gate is the
-    ///   authoritative reject point. Reaching the sentinel means
-    ///   compilation halts: never a silent empty-string substitute.
+    /// The method name comes from the `display_fmt` lang item. Strings pass
+    /// through, primitives use their catalog conversion, and anything else
+    /// without a checked implementation is a `CheckerBoundaryViolation`,
+    /// never an empty-string substitute.
     pub(super) fn lower_display_dispatch(&mut self, value: HirExpr, span: Span) -> HirExpr {
         let dispatch_ty = value.ty.clone();
         self.lower_display_dispatch_for_type(value, dispatch_ty, span)
@@ -285,7 +266,7 @@ impl LowerCtx<'_> {
         span: Span,
     ) -> Option<(String, hew_types::DefId, hew_types::DefId)> {
         // Resolve the Display method name through the lang-item registry.
-        // Missing entry is fail-closed: f-string lowering cannot synthesise
+        // Missing entry is fail-closed: f-string lowering cannot synthesize
         // dispatch without a method-name binding.
         let Some(display_binding) = self.lang_items.get(hew_types::LANG_ITEM_DISPLAY_FMT) else {
             self.diagnostics.push(HirDiagnostic::new(
@@ -349,19 +330,11 @@ impl LowerCtx<'_> {
             return self.dispatch_display_to_named_impl(&ty, value, span);
         }
         match &ty {
-            // `duration` has a pure-Hew `impl Display for duration` in
-            // `std/builtins.hew`, discovered and lowered like any imported
-            // module's impl (see `insert_builtins_display_module`), so
-            // dispatch to its module-qualified fmt symbol exactly like a
-            // user named-type Display impl. The `_` fail-closed arm below
-            // would otherwise reject it (checker–HIR contract violation)
-            // even though the checker admitted it.
+            // `duration`'s `impl Display` is Hew source in `std/builtins.hew`.
             ResolvedTy::Duration => self.dispatch_display_to_named_impl(&ty, value, span),
             ResolvedTy::Named { head, .. } => {
-                // An abstract type parameter `T: Display` (the checker lowers
-                // `T` to a bare `Named`) defers to per-monomorphisation static
-                // dispatch; a concrete user type calls its `impl Display` fmt
-                // symbol directly (byte-identical to the pre-#1565 path).
+                // A type parameter defers to per-instance dispatch; a concrete
+                // type calls its `fmt` directly.
                 if let hew_types::TypeHead::Param(parameter) = head {
                     return self.build_display_static_dispatch(
                         value,
@@ -373,11 +346,6 @@ impl LowerCtx<'_> {
                 self.dispatch_display_to_named_impl(&ty, value, span)
             }
             ResolvedTy::TypeParam { name } => {
-                // Abstract type parameter `T` carrying a `Display` bound — the
-                // checker's `require_display_impl` / generic-bound gate already
-                // verified it. Defer the concrete `Display::fmt` selection to
-                // monomorphisation (#1565); the concrete type is never
-                // re-derived here.
                 let type_param_name = *name;
                 self.build_display_static_dispatch(value, display_target, type_param_name, span)
             }
@@ -510,7 +478,7 @@ impl LowerCtx<'_> {
     /// Interpolating a value whose `impl Display` block is generic
     /// (`impl<E> Display for ActorError<E>`) needs the same
     /// checked type arguments an ordinary `value.fmt()` call gets.
-    /// The f-string spine synthesises its own call site, so no checker
+    /// The f-string spine synthesizes its own call site, so no checker
     /// `call_type_args` entry exists for it; the concrete type's own arguments
     /// are the substitution, taken positionally against the impl block's
     /// declared parameters.
@@ -546,21 +514,9 @@ impl LowerCtx<'_> {
         self.call_site_type_args.insert(call_site, type_args);
     }
 
-    /// #1565: route `println` / `print` / `to_string` of a value whose type
-    /// is an abstract type parameter `T: Display` through the Display
-    /// static-trait-dispatch spine (`lower_display_dispatch`).
-    ///
-    /// The concrete-ABI overloads (`println_i64`, `to_string_str`, …) are
-    /// resolved earlier by `stdlib_catalog::resolve_overload` and never reach
-    /// here; this only fires when that lookup returned `None` because the
-    /// single argument is a `ResolvedTy::TypeParam`. `to_string` yields the
-    /// rendered string directly; `print` / `println` wrap it in the
-    /// `print_str` / `println_str` catalog builtins.
-    ///
-    /// Returns `Err(args)` (handing the arguments back so the caller can fall
-    /// through to the fail-closed `UnresolvedBuiltinOverload`) when the call
-    /// is not one of those three builtins over exactly one type-parameter
-    /// argument, or when no Display method lang-item is in scope.
+    /// `println`, `print` or `to_string` of a value with no concrete-ABI
+    /// overload, rendered through `lower_display_dispatch`. Returns the
+    /// arguments back when the call is not one of those over one argument.
     pub(super) fn try_lower_generic_display_builtin(
         &mut self,
         name: &str,
@@ -568,29 +524,11 @@ impl LowerCtx<'_> {
         span: &Span,
     ) -> Result<(HirExprKind, ResolvedTy), Vec<HirExpr>> {
         let is_display_surface = stdlib_catalog::is_display_builtin(name);
-        // Route a single `Display` argument through the Display dispatch spine
-        // whenever no concrete-ABI overload matched. Reaching this fallback
-        // means `stdlib_catalog::resolve_overload` found no monomorphic entry
-        // (`println_i32`, `to_string_str`, …) for the argument type, yet the
-        // argument is already known to implement `Display`: `println` / `print`
-        // / `to_string` are generic `T: Display` builtins, so the checker's
-        // type-parameter bound enforcement (`Checker::enforce_type_param_bounds`
-        // / `type_satisfies_trait_bound` in `check/generics.rs`) rejects a
-        // non-`Display` argument before HIR lowering runs — `println(blob)` on a
-        // type with no `impl Display` fails that bound gate with "does not
-        // implement trait `Display` required by `T`" and never reaches here.
-        // (That is a distinct gate from the f-string-only `require_display_impl`,
-        // which validates each interpolation part.) So the argument count is the
-        // only condition worth testing: `lower_display_dispatch` already has a
-        // working arm for every shape a `Display` value can take — `string`,
-        // every scalar (incl. `char` and the narrow ints via
-        // the typed builtin Display plan), `duration`, named-`instant`, identity
-        // aggregates, concrete named `impl Display` types, and abstract type
-        // parameters `T: Display` — and fails closed on anything else.
-        // Enumerating a subset of those shapes here only re-hid the rest behind
-        // `UnresolvedBuiltinOverload` (#2351: `char`/`i8`/`f32`; #2492: named
-        // types with a real `impl Display`), even though f-string interpolation
-        // of the identical value already renders it fine through this shell.
+        // These builtins are `T: Display`, so the checker has already rejected
+        // a non-`Display` argument. Only the count needs testing:
+        // `lower_display_dispatch` handles every `Display` shape, and
+        // filtering shapes here would hide some behind
+        // `UnresolvedBuiltinOverload`.
         let single_dispatchable = args.len() == 1;
         if !is_display_surface || !single_dispatchable || self.lang_items.display_method().is_none()
         {

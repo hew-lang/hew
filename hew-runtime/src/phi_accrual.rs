@@ -38,7 +38,7 @@
 //! # Normal CDF approximation
 //!
 //! `std` does not provide `erf`. We use the closed-form approximation
-//! popularised by Akka:
+//! popularized by Akka:
 //!
 //! ```text
 //! y = (t - μ) / σ

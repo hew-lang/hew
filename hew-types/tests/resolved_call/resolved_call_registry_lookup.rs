@@ -49,7 +49,7 @@ fn hash_eq_satisfied(trait_name: MarkerTrait, pat: &TyPattern) -> bool {
                 | "duration"
                 | "String"
         ),
-        // No other markers in scope for the Stage A test (Send/Sync/etc.
+        // No other markers in scope for this test (Send/Sync/etc.
         // are exercised by `traits::tests`).
         _ => false,
     }
@@ -161,9 +161,8 @@ fn hashmap_string_i64_insert_resolves_to_map_impl() {
 
 #[test]
 fn hashmap_i64_key_resolves_when_i64_satisfies_hash_eq() {
-    // Stage A's policy already accepts i64 as Hash + Eq; verifies the
-    // resolver evaluates bounds rather than gating on a separate
-    // per-K-class allowlist (DI-008 prep — see plan §3 Stage A).
+    // The resolver evaluates bounds rather than gating on a separate
+    // per-K-class allowlist.
     let (r, map_id, _, _) = seed_registry();
     let receiver = app("HashMap", vec![primitive("i64"), primitive("i64")]);
     let resolved = resolve_method_call(&r, "Map", "insert", &receiver, &hash_eq_satisfied)

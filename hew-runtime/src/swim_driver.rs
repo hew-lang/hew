@@ -8,9 +8,9 @@
 //! escalates, partition fan-out never fires, and dead routes are never pruned.
 //!
 //! This module is that clock. Each running [`HewNode`] gets one background
-//! ticker thread (modelled on the proven `timer_periodic` pattern: bounded
-//! loop with a stop flag, `JoinHandle` retained for a clean join, Dekker-style
-//! in-flight guard so shutdown cannot race a tick). Every protocol period the
+//! ticker thread (as in `timer_periodic`: a stop flag, a retained
+//! `JoinHandle`, and a Dekker-style in-flight guard so shutdown cannot race a
+//! tick). Every protocol period the
 //! ticker:
 //!
 //! 1. calls `hew_cluster_tick`, which advances phi-accrual, escalates
@@ -19,15 +19,14 @@
 //! 2. sends a direct `PING` (carrying piggybacked membership gossip) to that
 //!    target over the connection mesh;
 //! 3. issues up to K indirect `PING_REQ` probes for the same target through
-//!    randomly-chosen relay peers (SWIM's core accuracy mechanism, C4), so a
+//!    randomly-chosen relay peers (SWIM's core accuracy mechanism), so a
 //!    single dropped packet does not falsely suspect a healthy node.
 //!
 //! # Clock seam
 //!
 //! `run_driver_loop` decides its tick cadence through a [`MonoClock`]
 //! injected at driver-start time rather than calling `Instant::now()` /
-//! `thread::sleep` directly.  The production implementation delegates to the
-//! real OS clock (zero behaviour change).  When simulated time is active
+//! `thread::sleep` directly. Production uses the OS clock. When simulated time is active
 //! (`SIMTIME_ENABLED`) the sim implementation reads `SIMTIME_MS` for `now_ms`
 //! and performs a real 1 ms OS sleep for `sleep_ms`.  The test drives sim time
 //! forward by calling [`crate::deterministic::hew_simtime_advance_ms`].
@@ -83,16 +82,10 @@ const TICK_SLICE_MS: u64 = 20;
 ///   connection-reader thread gets a scheduler timeslice.  Sim time only
 ///   advances when the test calls `hew_simtime_advance_ms`.
 ///
-/// WHY fn pointers instead of a trait object: the driver loop is `unsafe` and
-/// FFI-adjacent; keeping the seam as a plain `Copy` struct of function pointers
-/// avoids vtable indirection and matches the style of this module.
-/// WHEN sim becomes obsolete: never — this is the principled sim-clock seam
-/// for SWIM driver tests; it eliminates wall-time sensitivity under any
+/// The sim clock removes wall-time sensitivity from SWIM driver tests under
 /// instrumentation overhead.
-/// WHAT the real solution is: this struct IS the real solution for Stage 1.
 #[derive(Clone, Copy)]
 pub(crate) struct MonoClock {
-    /// Return the current monotonic time in milliseconds.
     pub(crate) now_ms: fn() -> u64,
     /// Sleep (or advance simulated time) by `ms` milliseconds.
     pub(crate) sleep_ms: fn(u64),
@@ -114,25 +107,11 @@ fn sim_now_ms() -> u64 {
 }
 
 fn sim_sleep_ms(_ms: u64) {
-    // In sim mode the test controls time: hew_simtime_advance_ms is called by
-    // the test harness to push the virtual clock forward.  The driver loop just
-    // checks now_ms against its next-period target after each "sleep".
-    //
-    // WHY a real 1 ms sleep instead of yield_now(): the driver is NOT
-    // time-sensitive in sim mode (sim time only advances when the test calls
-    // hew_simtime_advance_ms), so a 1 ms real pause costs nothing
-    // correctness-wise.  yield_now() is non-blocking — under coverage
-    // instrumentation (~3-5× per-instruction slowdown) the driver re-enters
-    // immediately, consuming all OS scheduler quanta and starving the TCP
-    // connection-reader thread that calls hew_now_ms() to refresh last_seen_ms.
-    // The starvation causes last_seen_ms to go stale, which makes the alive-peer
-    // test fail with a false SUSPECT→DEAD verdict.  A 1 ms sleep surrenders the
-    // OS timeslice unconditionally, eliminating the starvation under any
-    // instrumentation overhead.
-    //
-    // Advancing simtime from inside the driver would race last_seen updates and
-    // cause false-DEAD verdicts for live nodes (the bug this seam was built to
-    // prevent) — so we only sleep real time, never advance sim time here.
+    // The test advances sim time. A real 1 ms sleep rather than yield_now():
+    // under coverage instrumentation yield_now() lets the driver starve the
+    // TCP connection-reader thread that refreshes last_seen_ms, producing false
+    // SUSPECT→DEAD verdicts. Advancing sim time here would race last_seen
+    // updates the same way.
     std::thread::sleep(std::time::Duration::from_millis(1));
 }
 
@@ -145,7 +124,7 @@ impl MonoClock {
         }
     }
 
-    /// Simulated clock: reads `SIMTIME_MS` for now; real 1 ms sleep for `sleep_ms`.
+    /// Simulated clock: reads `SIMTIME_MS` for `now_ms`; real 1 ms sleep for `sleep_ms`.
     pub(crate) const fn sim() -> Self {
         Self {
             now_ms: sim_now_ms,

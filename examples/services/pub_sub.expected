@@ -30,4 +30,4 @@
   [carol] total received: 2
 
 Pub/sub complete. No channels, no mutexes, no select loops.
-The broker actor serialises all routing — data-race free.
+The broker actor serializes all routing — data-race free.

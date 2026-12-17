@@ -28,9 +28,7 @@ impl<'checked> LowerCtx<'checked> {
     )]
     pub(super) fn new(tc_output: &'checked TypeCheckOutput, target_arch: TargetArch) -> Self {
         let mut type_classes = crate::value_class::TypeClassTable::default();
-        // Seed compiler-known M2 substrate types before source-order TypeDecls.
-        // This registers Sink/Stream resource lifecycle metadata as
-        // AffineResource even though they are not user-declared TypeDecl items.
+        // Compiler-known types (`Sink`, `Stream`, …) have no `TypeDecl`.
         seed_builtin_type_classes(&mut type_classes);
         let mut ids = IdGen::default();
         let extern_method_signatures = tc_output

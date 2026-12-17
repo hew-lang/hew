@@ -103,7 +103,7 @@ impl Checker {
         self.register_builtin_fn("print_bool", vec![Ty::Bool], Ty::Unit);
 
         // Numeric conversion. The math functions live in `std.math`; there is
-        // no bare spelling for them (A409).
+        // no bare spelling for them.
 
         // I/O and system
         self.register_builtin_fn("sleep", vec![Ty::Duration], Ty::Unit);
@@ -376,7 +376,7 @@ impl Checker {
     ///   `T: Display`-bounded shape these helpers expose to user code.
     ///
     /// Pass 2 does not validate `trait_bound.name` against `trait_defs`; it
-    /// only requires the target type name to canonicalise to a primitive or
+    /// only requires the target type name to canonicalize to a primitive or
     /// builtin generic key.  All eleven impls (`i8`–`i64`, `u8`–`u64`,
     /// `bool`, `char`) target primitives that round-trip through
     /// `Ty::from_name` → `canonical_lowering_name`, so each one lands as a
@@ -655,14 +655,10 @@ impl Checker {
     /// `import std.failure;`.  Inline tests (no stdlib search path) rely on
     /// this; on-disk programs reach the same types via the module graph.
     ///
-    /// The whole shipped source registers, not a two-name subset (rc1-F1
-    /// stage D). Publishing `CrashNotification` / `CrashKind` as bindings while
-    /// declaring only `CrashInfo` / `CrashAction` left the binding tables
-    /// naming `std.failure.CrashNotification` and the declaration tables
-    /// knowing no such type — one declaration with two answers, which is what
-    /// made an `#[on(exit)]` payload fail the hook ABI compare and a
-    /// whole-module alias fail its exported-type lookup. `std::link_monitor`
-    /// registers its full projection for the same reason.
+    /// The whole shipped source registers, not a subset: publishing a binding
+    /// whose declaration is not registered gives one declaration two answers
+    /// (an `#[on(exit)]` payload then fails the hook ABI compare).
+    /// `std::link_monitor` registers its full projection for the same reason.
     pub(super) fn register_builtin_failure_surface(&mut self) {
         let identity = "module:std.failure";
         if self.registered_stdlib_hew_sources.contains(identity) {

@@ -45,7 +45,7 @@ and `--json` is supported only for those non-interactive eval modes.
 
 The **Checker disposition** column documents what the type checker emits when
 compiling for Tier 2. An unsupported capability without a dedicated diagnostic
-is identified directly; its runtime-status cell states the current behavior.
+is identified directly; its runtime-status cell states the current behaviour.
 
 | ID | Feature surface | Diagnostic label | Checker disposition | Diagnostic reason | Runtime status |
 |----|-----------------|------------------|---------------------|-------------------|----------------|

@@ -1048,11 +1048,8 @@ pub trait From<Source> {
     fn from(value: Source) -> Self;
 }
 
-// Blanket impls for primitive types.  Each body delegates to the magic
-// `to_string` helper which still routes through `MarkerTrait::Display`
-// for primitives; once the surviving five magic dyn-Display callers
-// migrate to user trait dispatch, these bodies become the single
-// source of truth.
+// Primitive impls delegate to the builtin `to_string`, which routes through
+// `MarkerTrait::Display` for primitives.
 impl Display for i8 {
     fn fmt(self) -> string {
         to_string(self as i32)
@@ -1281,19 +1278,11 @@ fn timestamp_unix_units_floor(seconds: i64, nanos: u32, scale: i64) -> i64 fails
 }
 
 // ---------------------------------------------------------------------------
-// Time canaries
+// Time
 // ---------------------------------------------------------------------------
-// `instant` is a monotonic timestamp in nanoseconds, ABI-identical to a bare
-// `i64` (the `hew_instant_*` runtime symbols take/return `i64`). It is a
-// compiler builtin scalar — there is no record declaration; the `impl instant`
-// block below binds its three methods to the runtime via `#[extern_symbol]`.
-// Construct a duration from a runtime nanosecond / microsecond / millisecond /
-// second count. The bodies multiply the runtime i64 by the corresponding unit
-// literal; `i64 * duration -> duration` is admitted by the checker and lowers
-// as signed 8-byte arithmetic (trap-on-overflow), so these are ordinary Hew
-// expressions with no dedicated runtime symbol. This block is lowered through
-// the same spine as user impl blocks (HIR `is_builtin_duration_ctor_impl`), so
-// the bodies below are the running source of truth, not documentation.
+// Duration constructors are ordinary Hew: `i64 * duration` lowers as signed
+// 8-byte arithmetic that traps on overflow. This block is lowered like a user
+// impl block (HIR `is_builtin_duration_ctor_impl`), so these bodies run.
 impl duration {
     pub fn from_nanos(n: i64) -> duration {
         n * 1ns
@@ -1360,6 +1349,8 @@ impl duration {
     }
 }
 
+// `instant` is a compiler builtin scalar: a monotonic timestamp in
+// nanoseconds, ABI-identical to `i64`, with no record declaration.
 impl instant {
     #[runtime(family = InstantNow, authority = Ambient, lowering = direct, target = native, classification = stable, c_return = storage)]
     #[extern_symbol(hew_instant_now)]
@@ -1381,7 +1372,7 @@ impl instant {
 // Render a duration exactly in its largest unit, with integer arithmetic
 // only: `999ns`, `1.5us`, `10ms`, `1.156299313s`, `1m30s`, `1h2m5.5s`,
 // `-1.5s`, and `0s` for zero. `instant` has no Display body — it
-// canonicalises to i64 and renders as raw nanos through HIR's i64 dispatch
+// canonicalizes to i64 and renders as raw nanos through HIR's i64 dispatch
 // arm (see `require_display_impl`).
 impl Display for duration {
     fn fmt(self) -> string {

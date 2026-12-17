@@ -127,7 +127,7 @@ pub struct HewTransport {
 // SAFETY: Transport handles are passed between threads in the node layer.
 // The implementations use `Mutex` or fd-based I/O which is thread-safe.
 unsafe impl Send for HewTransport {}
-// SAFETY: Concurrent access is serialised by the node's mutex.
+// SAFETY: Concurrent access is serialized by the node's mutex.
 unsafe impl Sync for HewTransport {}
 
 // ===========================================================================
@@ -429,7 +429,6 @@ impl Drop for StreamTransport {
     }
 }
 
-/// Parse a "host:port" address string.
 fn parse_host_port(addr: &str) -> Option<SocketAddr> {
     addr.parse::<SocketAddr>().ok()
 }
@@ -1182,7 +1181,7 @@ pub(crate) fn tcp_clone_stream_outcome(handle: c_int) -> CloneOutcome {
 }
 
 /// Deterministic clone-failure injection seam for the consumed-connection
-/// ownership tests (#2650). See the `clone-failure-test` feature.
+/// ownership tests. See the `clone-failure-test` feature.
 #[cfg(any(test, feature = "clone-failure-test"))]
 pub(crate) mod clone_failure_hook {
     use std::cell::RefCell;
@@ -1657,7 +1656,7 @@ pub unsafe extern "C" fn hew_tcp_connect_timeout(
 /// Read up to 8192 bytes from a TCP connection into a fresh `bytes` value.
 ///
 /// Returns a by-value [`crate::bytes::BytesTriple`] — the canonical `bytes`
-/// representation codegen materialises for a `bytes`-typed return (a 16-byte
+/// representation codegen materializes for a `bytes`-typed return (a 16-byte
 /// `{ptr, offset, len}` struct passed in `rax:rdx`). The triple OWNS a freshly
 /// allocated, refcount-1 buffer holding exactly the bytes read (mirrors
 /// `hew_bytes_from_static`'s construction + ownership). On EOF or error an
@@ -1842,12 +1841,6 @@ pub unsafe extern "C" fn hew_tcp_write(
     };
     written
 }
-
-// W4.039 — the native Vec-backed `hew_bytes_to_string(*mut HewVec)` export
-// was deleted when `Bytes -> String` conversion was canonicalised onto the
-// `BytesTriple` ABI. The canonical entry point now lives in
-// `hew-runtime/src/bytes.rs::hew_bytes_to_string` and consumes a single
-// `#[repr(C)] BytesTriple` argument cross-target.
 
 #[cfg(test)]
 mod tests {
@@ -2261,9 +2254,7 @@ mod tests {
     /// address. RFC 5737 192.0.2.0/24 ("TEST-NET-1") is reserved for
     /// documentation and is guaranteed not to be routed; the connect
     /// attempt cannot succeed and must return -1 inside the deadline.
-    ///
-    /// This is the regression check for #1415: the scheduler thread must
-    /// not be parked beyond the requested deadline.
+    /// The scheduler thread must not be parked beyond the deadline.
     #[test]
     fn tcp_connect_deadline() {
         let _guard = crate::runtime_test_guard();

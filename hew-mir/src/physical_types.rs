@@ -1153,7 +1153,7 @@ pub struct PhysicalVariantArm {
 
 /// The physical carriers one runtime action's result needs, resolved against
 /// this module's glue tables. Which shape an operation takes is its row's
-/// `physical` form, so lowering never has to recognise the operation twice.
+/// `physical` form, so lowering never has to recognize the operation twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PhysicalRuntimeCarrier {
     /// Nothing beyond the call's own storage.
@@ -1549,6 +1549,10 @@ pub enum PhysicalTerminator {
         args: PhysicalArguments,
         result: Option<StorageId>,
         result_abi: PhysicalExternResultAbi,
+        /// `Some(n)` for a C variadic callee: the first `n` arguments match
+        /// its declared parameters and the rest pass through `...`, already
+        /// carrying C's default argument promotions.
+        c_variadic: Option<usize>,
         normal: PhysicalEdge,
     },
     /// A closed no-unwind runtime operation. Logical failures are explicit

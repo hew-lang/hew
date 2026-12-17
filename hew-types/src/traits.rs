@@ -47,8 +47,7 @@ pub enum MarkerTrait {
     /// layouts (`check/serializable.rs`); the registry never admits it.
     Serializable,
     /// Owns an operating-system or runtime resource whose drop closes it.
-    /// Design contract D3 (@resource) in v0.5. Applies to Duplex, Stream, Sink.
-    /// No consumer in slice 2; queried by drop-elaboration in slice 3.
+    /// Applies to Duplex, Stream, Sink.
     Resource,
 }
 
@@ -137,16 +136,16 @@ pub struct TraitRegistry {
     /// Names of types declared with the `#[resource]` marker.
     ///
     /// A `#[resource]` type's inherent `close(self)` is BOTH the implicit-drop
-    /// dispatch target (W3.030) AND a terminal consuming method: calling it
+    /// dispatch target AND a terminal consuming method: calling it
     /// moves the receiver, so a subsequent use is `UseAfterMove` and the
-    /// scope-exit implicit drop is suppressed on the consumed path (#1295).
+    /// scope-exit implicit drop is suppressed on the consumed path.
     ///
     /// This is the single source of truth for the user-declared `#[resource]`
     /// fact. The structural `MarkerTrait::Resource` derivation in
     /// `implements_marker` covers the built-in resource handles (`Duplex`,
     /// `CancellationToken`) on their type shape; this set covers the
     /// user/stdlib `#[resource]` declarations keyed by nominal identity. Both are owned by
-    /// the registry so the checker no longer keeps a parallel allowlist.
+    /// the registry so the checker keeps no parallel allowlist.
     resource_types: HashSet<crate::NominalId>,
     /// Names of types declared with the `#[linear]` marker. Single-owner, no
     /// implicit drop; tracked so the unused-binding lint can treat their handles
@@ -678,7 +677,6 @@ impl TraitRegistry {
                 }
             }
 
-            // Named types: check all fields
             Ty::Named { head, args } => {
                 let name = *head;
                 let builtin = head.builtin();
@@ -693,7 +691,6 @@ impl TraitRegistry {
                 {
                     return false;
                 }
-                // Check negative impls first
                 if let Some(negatives) = self.negative_impls.get(&name) {
                     if negatives.contains(&marker) {
                         return false;
@@ -762,8 +759,8 @@ impl TraitRegistry {
                 // `#[resource] type Conn { fd: i64 }`) return Resource=false from their own
                 // structural field derivation (fields like i64 are not Resource), so
                 // Option<user_resource> is correctly Resource=false here. Variant-aware close
-                // for user-resource payloads inside Option/Result requires separate work in
-                // MIR/codegen and is tracked as a follow-on lane.
+                // for user-resource payloads inside Option/Result would need MIR/codegen
+                // support.
                 if matches!(builtin, Some(BuiltinType::Option | BuiltinType::Result)) {
                     return match marker {
                         MarkerTrait::Resource => args.iter().any(|a| visiting.query(a, marker)),
@@ -808,7 +805,7 @@ impl TraitRegistry {
             // `&T` immutable borrow: Copy (a borrow is freely copyable) but NOT
             // Send — a borrow must not cross an actor boundary. Kept as a
             // distinct arm from the raw-pointer case above (not merged) so the
-            // borrow marker policy can diverge in P5's send gate without
+            // borrow marker policy can diverge in the send gate without
             // disturbing FFI-pointer semantics; today the result coincides.
             #[allow(
                 clippy::match_same_arms,
@@ -1144,11 +1141,9 @@ mod tests {
 
     #[test]
     fn test_option_derives_from_inner() {
-        // Previously this test registered "Option" manually, which masked the bug:
-        // `type_fields.get("Option")` would return Some and happen to pass.
-        // The production path NEVER registers Option via register_type — builtins are
-        // handled by the `matches!(builtin, Some(BuiltinType::Option | ...))` arm.
-        // Use a plain TraitRegistry::new() so the test exercises the real production path.
+        // The production path never registers Option via register_type, so a
+        // plain TraitRegistry::new() exercises the real builtin arm; registering
+        // "Option" here would mask a bug.
         let registry = TraitRegistry::new();
         let option_i32 = Ty::option(Ty::I32);
         assert!(registry.is_send(&option_i32));
@@ -1337,10 +1332,9 @@ mod tests {
 
     #[test]
     fn marker_derivation_terminates_on_vec_indirected_recursive_enum() {
-        // W5.016 F4: the marker derivation must be total on a recursive type
-        // graph reachable through a collection. Before the recursion guard, a
-        // `Vec<Self>`-bearing enum overflowed the stack while deriving any
-        // structural marker. The enum is NOT Copy (heap-owning Vec field) but
+        // The marker derivation must be total on a recursive type graph
+        // reachable through a collection: without the recursion guard, a
+        // `Vec<Self>`-bearing enum overflows the stack. The enum is NOT Copy (heap-owning Vec field) but
         // the derivation must terminate to report that.
         let mut registry = TraitRegistry::new();
         let reply = Ty::named_for_test("RedisReply", vec![]);
@@ -1418,7 +1412,7 @@ mod tests {
 
     /// RI-01: the `TraitRegistry` is the single source of truth for the
     /// user-declared `#[resource]` fact. After the unify the checker keeps no
-    /// parallel allowlist — a resource type is recognised ONLY because it was
+    /// parallel allowlist — a resource type is recognized ONLY because it was
     /// registered here, via the registry's own `is_resource` query.
     #[test]
     fn registry_is_sole_authority_for_resource_types() {
@@ -1547,7 +1541,7 @@ mod tests {
     // =========================================================================
 
     /// `dyn Trait + Send` carries an explicit Send bound: the marker derivation
-    /// must recognise it and return true for Send.
+    /// must recognize it and return true for Send.
     #[test]
     fn dyn_trait_plus_send_is_send() {
         let registry = TraitRegistry::new();
@@ -1765,10 +1759,9 @@ mod tests {
     /// negative Send fact via `register_negative_impl`.  `Wrapper<i64>` must NOT
     /// be Send even though the only type arg (`i64`) is Send.
     ///
-    /// Before the fix, `NoSend` matched `is_type_param_placeholder` (no builtin,
-    /// no args, no `type_fields` entry) and was silently skipped in the
-    /// concrete-field pass.  The args sweep then saw only `i64` (Send) and
-    /// granted Send to the whole type — a data-race / UAF soundness hole.
+    /// `NoSend` looks like a type-param placeholder (no builtin, no args, no
+    /// `type_fields` entry); skipping it would let the args sweep see only
+    /// `i64` and grant Send to the whole type, a soundness hole.
     #[test]
     fn negative_impl_field_not_laundered_by_generic_wrapper() {
         let mut registry = TraitRegistry::new();

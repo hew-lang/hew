@@ -7,7 +7,7 @@
 //! `hew-lsp` — none of those downstream consumers should ever observe
 //! `Ty::Var`, `Ty::Error`, `Ty::IntLiteral`, or `Ty::FloatLiteral`.
 //!
-//! The single authorised entry point for constructing a `ResolvedTy` from
+//! The single authorized entry point for constructing a `ResolvedTy` from
 //! a checker-internal `Ty` is [`ResolvedTy::from_ty`]. It fails closed on
 //! any checker-internal state and never silently coerces. Callers are
 //! expected to have already run [`Ty::materialize_literal_defaults`] (the
@@ -206,14 +206,14 @@ pub enum ResolvedTy {
     Task(Box<ResolvedTy>),
     /// An abstract generic type parameter, e.g. the `T` in `fn id<T>(x: T) -> T`.
     ///
-    /// This is the single type-identity authority for an abstract parameter
-    /// (A622 / DI-020): an unsubstituted `T` is represented *structurally*
+    /// This is the single type-identity authority for an abstract parameter:
+    /// an unsubstituted `T` is represented *structurally*
     /// here rather than via a parallel side-table. A `ResolvedTy::TypeParam`
     /// is a concrete, boundary-legal type — it carries no inference or
     /// error state — but it stands for a type that is not yet known. It is
     /// produced when a polymorphic body is lowered without a concrete
-    /// monomorphisation substitution (the generic-origin / pre-W5.008 form);
-    /// monomorphisation later replaces it with a concrete `ResolvedTy`.
+    /// monomorphization substitution (the generic-origin form);
+    /// monomorphization later replaces it with a concrete `ResolvedTy`.
     ///
     /// Construction from a checker-internal [`Ty`] requires the declared
     /// type-parameter scope — see [`ResolvedTy::from_ty`].
@@ -309,7 +309,7 @@ pub enum BoundaryError {
     /// A [`Ty::AssocType`] projection survived past type-checking. Such a
     /// projection must be collapsed (via the impl's `type Bar = X` binding)
     /// before crossing the checker→HIR boundary; reaching this point means
-    /// monomorphisation did not resolve the projection.
+    /// monomorphization did not resolve the projection.
     UnresolvedAssocProjection {
         /// Trait that declares the associated type.
         trait_name: String,
@@ -459,7 +459,7 @@ impl ResolvedTy {
 
     /// Return the canonical nominal instance carried by a source record type.
     ///
-    /// The checker canonicalises imported names before its output boundary, so
+    /// The checker canonicalizes imported names before its output boundary, so
     /// this method is the only Stage-1 conversion from `ResolvedTy::Named` to
     /// semantic nominal identity. Source-defined builtin records retain their
     /// closed discriminator while selecting their canonical declaration.
@@ -885,7 +885,7 @@ impl ResolvedTy {
 
     /// Convert a checker-internal [`Ty`] into a boundary [`ResolvedTy`].
     ///
-    /// This is the **single authorised conversion** from `Ty` to
+    /// This is the **single authorized conversion** from `Ty` to
     /// `ResolvedTy`. It fails closed on any leaked checker-internal state:
     ///
     /// - `Ty::Var` → [`BoundaryError::UnresolvedInference`]
@@ -995,8 +995,8 @@ impl ResolvedTy {
                 args,
             } if args.is_empty() => Ok(ResolvedTy::I64),
             // A bare, non-builtin `Named` whose name is a declared generic
-            // parameter of the enclosing item is the abstract-parameter form
-            // (A622). The unscoped `from_ty` passes an empty scope, so it
+            // parameter of the enclosing item is the abstract-parameter form.
+            // The unscoped `from_ty` passes an empty scope, so it
             // never reaches this branch and its behaviour is unchanged.
             Ty::Named {
                 head: TypeHead::Param(param),
@@ -1102,8 +1102,7 @@ impl ResolvedTy {
     }
 
     /// Lift a `ResolvedTy` back to a `Ty` for contexts that still consume
-    /// the internal form during the co-existence window of the full
-    /// checker-output cutover. It is structurally total because
+    /// the internal form. It is structurally total because
     /// `ResolvedTy` has strictly fewer variants than `Ty`.
     #[must_use]
     #[expect(
@@ -1233,7 +1232,7 @@ impl ResolvedTy {
             // The abstract parameter lifts back to its canonical checker-side
             // carrier — a bare, non-builtin `Named` with no arguments. This is
             // the same shape the type param had before `from_ty_with_type_params`
-            // recognised it, so the round-trip is lossless within the declared
+            // recognized it, so the round-trip is lossless within the declared
             // type-parameter scope.
             ResolvedTy::TypeParam { name } => Ty::param(*name),
         }
@@ -1467,9 +1466,9 @@ impl fmt::Display for UserFacingResolvedTy<'_> {
 //
 // When two `impl Trait for Wrapper<i64>` and `impl Trait for Wrapper<string>`
 // blocks coexist, their methods are registered and looked up under the bare
-// key `"Wrapper::method"` which causes the second registration to clobber the
-// first, and codegen to emit two LLVM functions with the same name (the
-// linkage error that #2270 surfaced). The fix: for concrete specialised impls
+// key `"Wrapper::method"` the second registration would clobber the first,
+// and codegen would emit two LLVM functions with the same name. So for
+// concrete specialized impls
 // (no generic type params on the impl, non-empty target type args), use a
 // mangled self-type name that embeds the concrete args — e.g. `"Wrapper$$i64"`
 // — so `"Wrapper$$i64::describe"` and `"Wrapper$$string::describe"` are
@@ -1478,10 +1477,10 @@ impl fmt::Display for UserFacingResolvedTy<'_> {
 // The mangle format matches `hew-hir::monomorph::mangle` for
 // `SymbolClass::Function`: `"{origin}$$" + args joined by "$"`, where each
 // arg is rendered via the `$`-token scheme implemented below. The shared
-// segment encoder also serves HIR monomorphisation, with an explicit mode for
+// segment encoder also serves HIR monomorphization, with an explicit mode for
 // its total TypeParam probe-key encoding.
 //
-// Scope: only concrete specialised impls ever produce mangled keys here.
+// Scope: only concrete specialized impls ever produce mangled keys here.
 // Generic impls (`impl<T> Trait for Wrapper<T>`) and impls with no target type
 // args keep the bare name as before. This change is strictly additive on the
 // checker side: when the mangled key is absent from `fn_sigs` (e.g. an
@@ -1944,7 +1943,7 @@ fn mangle_trait_object_segment(
     Some(out)
 }
 
-/// Produce the mangled self-type name for a concrete specialised impl.
+/// Produce the mangled self-type name for a concrete specialized impl.
 ///
 /// For `impl Describe for Wrapper<i64>`: returns `Some("Wrapper$$i64")`.
 /// For `impl Describe for Wrapper<string>`: returns `Some("Wrapper$$string")`.
@@ -2441,7 +2440,7 @@ mod tests {
         assert_eq!(resolved.to_string(), "<task<User>>");
     }
 
-    // --- TypeParam variant tests (A622) ---
+    // --- TypeParam variant tests ---
 
     #[test]
     fn from_ty_preserves_declared_parameter_identity() {

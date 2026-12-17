@@ -137,7 +137,7 @@ fn check_sf2_status_line() {
     let bogus = f"BOGUS 200{nl}{nl}";
     assert(codec.parse_response(bogus).is_err());
 
-    // An unrecognised HTTP version is rejected.
+    // An unrecognized HTTP version is rejected.
     let bad_ver = f"HTTP/9 200{nl}{nl}";
     assert(codec.parse_response(bad_ver).is_err());
 

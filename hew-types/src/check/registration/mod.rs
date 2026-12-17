@@ -60,7 +60,7 @@ pub(in crate::check) struct PrimarySigScope {
 /// Every key one impl method's declaration identity is published under.
 ///
 /// Ownership is exclusive: a generic declaration holds `shared` + `canonical`
-/// and no mangled key; a concrete specialisation holds only `mangled`. The two
+/// and no mangled key; a concrete specialization holds only `mangled`. The two
 /// sets never overlap, so `impl Render for Box<i64>` cannot claim the identity
 /// `impl<T> Render for Box<T>` published.
 struct ImplMethodDeclarationKeys {
@@ -97,7 +97,7 @@ fn extern_signature_description(
 /// Canonical nominal identity of an extern signature type, resolved AT
 /// REGISTRATION in the declaring item's own lexical context and STORED on
 /// the symbol's contract, so the single-owner comparison is plain identity
-/// equality of already-resolved signatures (rc1-F1 stage C).
+/// equality of already-resolved signatures.
 ///
 /// Resolution authority, in order:
 /// 1. The declaring FILE: a bare name declared in the item's own source
@@ -179,7 +179,7 @@ const FAILURE_HEW: &str = include_str!("../../../../std/failure.hew");
 
 /// Stdlib-floor modules permitted to DECLARE `#[intrinsic("…")]` functions.
 ///
-/// A605 (ratified): the `#[intrinsic]` surface is compiler-internal-only — no
+/// The `#[intrinsic]` surface is compiler-internal-only — no
 /// user-reachable module may declare an intrinsic. Each entry is a `.`-joined
 /// module path matched against the checker's `current_module`
 /// (e.g. `ModuleId { path: ["std", "math"] }` → `"std.math"`).
@@ -197,12 +197,11 @@ const FAILURE_HEW: &str = include_str!("../../../../std/failure.hew");
 ///   i64/f64 family from the resolved operand type.
 /// - `std.mem` — the memory-intrinsic floor (`mem.alloc`/`mem.realloc`/
 ///   `mem.dealloc` + byte-level `mem.ptr_offset`/`mem.ptr_copy`) declared as
-///   typed `#[intrinsic("mem.*")]` stubs in `std/mem/mem.hew` (W5.005 / F1b).
-///   The pointer ops are byte-level monomorphic (A612) — no `<T>`. These are
-///   unsafe heap primitives; A605 keeps them compiler-internal-only — no user
-///   surface may reach them. Codegen synthesizes their trampoline bodies from
-///   the catalog id threaded on `RawMirFunction::intrinsic_id` (Decision 4
-///   Option A); an unrecognised id is fail-closed (D343), never a silent
+///   typed `#[intrinsic("mem.*")]` stubs in `std/mem/mem.hew`.
+///   The pointer ops are byte-level monomorphic — no `<T>`. These are
+///   unsafe heap primitives no user surface may reach. Codegen synthesizes
+///   their trampoline bodies from the catalog id threaded on
+///   `RawMirFunction::intrinsic_id`; an unrecognized id is fail-closed, never a silent
 ///   empty-body no-op.
 /// - `std.encoding.utf8` — validating and explicitly lossy byte decoding.
 ///   These are ordinary typed Hew declarations whose exact canonical source
@@ -767,7 +766,7 @@ fn derive_opaque_resource_candidate_graph(
 }
 
 /// Whether `item` is a record/type-decl declaring the bare `type_name`.
-/// Mirrors the HIR lowering helper of the same shape (#2208).
+/// Mirrors the HIR lowering helper of the same shape.
 fn collision_item_declares_type_name(item: &Item, type_name: &str) -> bool {
     match item {
         Item::TypeDecl(decl) => decl.name == Ident::new(type_name),
@@ -784,7 +783,7 @@ fn collision_item_declares_type_name(item: &Item, type_name: &str) -> bool {
 /// are equal and N precedes M in topo order (a deterministic tiebreak keeping
 /// exactly one). Used to dedup a stdlib module surfaced through two import paths
 /// (e.g. `std::net::http` + `std::net::http::client`) so `http.Response`
-/// stays unique and is never owner-qualified (#2208).
+/// stays unique and is never owner-qualified.
 fn collision_preferred_package_module_ids(
     program: &Program,
 ) -> HashSet<hew_parser::module::ModulePath> {
@@ -834,7 +833,7 @@ fn collision_preferred_package_module_ids(
 /// with an empty `file_import_modules` exclusion, file-import), counting a
 /// re-export double only once via `preferred_modules` subsumption. Faithful port
 /// of the HIR lowering's `imported_type_name_collides` — the authoritative
-/// collision notion the checker owner-qualification must agree with (#2208).
+/// collision notion the checker owner-qualification must agree with.
 fn collision_imported_type_name_collides(
     program: &Program,
     preferred_modules: &HashSet<hew_parser::module::ModulePath>,
@@ -852,7 +851,7 @@ fn collision_imported_type_name_collides(
             // EVERY item (root included), so a root `Result` colliding with an
             // imported `pkg.Result` is a real collision MIR keys `pkg.Result`.
             // Excluding root left the checker/HIR value flow bare against that
-            // qualified layout (#2208). Re-export subsumption below still dedups
+            // qualified layout. Re-export subsumption below still dedups
             // a package that re-exports a file module's item.
             module.items.iter().any(|(item, _)| {
                 if !collision_item_declares_type_name(item, type_name) {

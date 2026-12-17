@@ -4,16 +4,11 @@
 )]
 pub(super) use super::*;
 
-// ── W4.042: builtin `None` checker-boundary type record ───────────────────────
+// ── builtin `None` checker-boundary type record ───────────────────────────────
 //
-// True root cause (re-plan, tip d81529ba): `synthesize_inner`'s
-// `Expr::Ident("None")` arm early-`return`s `Ty::option(Var)` and bypasses
-// the universal `record_type(span, &ty)` tail every other arm reaches. With no
-// `expr_types` entry the `check_program` boundary resolve has nothing to write
-// back, so the post-unification concrete `Option<i64>` is never recorded at the
-// `None` span. Downstream, HIR's unit-ctor fallback stamps a bare
-// `Named{Option, args:[]}` → codegen D10. The v1 root cause (a no-op in the HIR
-// walker `try_register_enum_instantiation`) was REFUTED: that walker works.
+// The `None` arm of `synthesize_inner` returns early, so it must record its
+// type itself; without an `expr_types` entry the post-unification concrete
+// `Option<i64>` is never written back and HIR stamps a bare `Option`.
 
 /// Contextual `.None` under an `Option<i64>` return must leave a resolvable
 /// `expr_types` entry that finalizes to the POST-SUBSTITUTION concrete
@@ -64,9 +59,8 @@ fn builtin_none_records_option_type_at_span() {
     }
 }
 
-/// Fail-closed regression guard (must PASS on tip and stay passing): a
-/// genuinely-unconstrained `None` must still surface an inference error — the
-/// Stage 2 record change must NOT paper this over with a bogus literal default.
+/// A genuinely-unconstrained `None` must still surface an inference error,
+/// not be papered over with a bogus literal default.
 #[test]
 fn unconstrained_none_is_inference_error() {
     let out = check_source("fn main() { let x = Option.None; }");
@@ -80,13 +74,12 @@ fn unconstrained_none_is_inference_error() {
 }
 
 // ---------------------------------------------------------------------------
-// W4.047 P1.3: typed `resolved_expr_types` handoff population invariants.
+// Typed `resolved_expr_types` handoff population invariants.
 //
-// These probe the substrate added in P1.1/P1.2 directly at the checker
-// boundary: the typed map must be exactly the `ResolvedTy::from_ty` image of
+// The typed map must be exactly the `ResolvedTy::from_ty` image of
 // the concrete entries in `expr_types`, never a superset (no fabricated types)
 // and never under-populated for concrete spans (totality for accepted
-// programs). They are the unit-level half of the totality evidence.
+// programs).
 // ---------------------------------------------------------------------------
 
 /// For a real accepted program, `resolved_expr_types` is exactly the

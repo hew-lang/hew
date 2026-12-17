@@ -3077,6 +3077,7 @@ impl Builder<'_, '_> {
                         result: function.return_ty.clone(),
                         runtime_capability: function.runtime_capability,
                         offload: function.offload,
+                        c_variadic: function.is_variadic.then_some(function.params.len()),
                     }
                 })
             })
@@ -3170,7 +3171,23 @@ impl Builder<'_, '_> {
         (args, evaluation_order): (&[HirExpr], &[usize]),
         value_required: bool,
     ) -> Result<Option<ValueId>, SirLoweringError> {
-        let signature = self.extern_signature(declaration, endpoint)?;
+        let mut signature = self.extern_signature(declaration, endpoint)?;
+        if let Some(fixed) = signature.c_variadic {
+            if args.len() < fixed {
+                return Err(format!(
+                    "variadic extern `{endpoint}` declares {fixed} parameters, called with {}",
+                    args.len()
+                )
+                .into());
+            }
+            // Each argument passed through `...` is a C scalar or pointer the
+            // checker already promoted; it is copied into the call.
+            for arg in &args[fixed..] {
+                signature
+                    .params
+                    .push(hew_types::CallableParameter::borrowed(self.ty(&arg.ty)));
+            }
+        }
         if signature.params.len() != args.len() {
             return Err(format!(
                 "extern `{endpoint}` declares {} parameters, called with {}",

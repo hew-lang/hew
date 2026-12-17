@@ -3090,7 +3090,7 @@ fn main() {
     assert_eq!(stdout(&trace), "");
     assert_eq!(exit_code(&trace), 0);
     // A deliberate code is kept, and a zero does not hide an unrecovered
-    // crash (D428(2)).
+    // crash.
     let crashed = r#"
 actor Fragile {
     receive fn fail() {

@@ -102,10 +102,7 @@ pub use self::call_shape_gates::run_call_shape_gates_for_test;
 pub use self::program::lower_program;
 pub use self::substitution::substitute_ty;
 
-/// Target architecture for compilation. Subset of the full `TargetSpec`
-/// from `hew-cli/src/target.rs`, exposed at the HIR boundary so target gates
-/// can reject unsupported constructs before codegen. Kept minimal to avoid
-/// introducing a `hew-hir → hew-cli` dependency.
+/// The part of the CLI's target spec that HIR target gates need.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetArch {
     Aarch64,
@@ -116,19 +113,9 @@ pub enum TargetArch {
     Other,
 }
 
-/// Resolve the type of an `if`/`else` expression from its two branch types,
-/// mirroring the checker's `unify_branches` Never-handling.
-///
-/// A branch that diverges (`return`/`break`/`continue`) lowers to a block of
-/// type `ResolvedTy::Never`; it must NOT determine the construct's value type.
-/// When one branch is `Never`, the construct's type is the OTHER branch's type
-/// (the value branch). This makes `let x = if c { v } else { return … }` carry
-/// `v`'s type instead of `Never`, so a later `x + 1` lowers as integer
-/// arithmetic rather than failing closed on a non-integer operand at MIR.
-///
-/// With no else branch the construct yields `Unit`; with both branches present
-/// and neither `Never`, the then branch's type wins (the checker already
-/// reconciled the two, so they agree here).
+/// The type of an `if`/`else`, as the checker's `unify_branches` computes it:
+/// a diverging branch does not decide it, so
+/// `let x = if c { v } else { return … }` has `v`'s type.
 fn if_branch_result_ty(then_ty: &ResolvedTy, else_ty: Option<&ResolvedTy>) -> ResolvedTy {
     match else_ty {
         None => ResolvedTy::Unit,
@@ -161,16 +148,9 @@ fn block_extent(block: &Block) -> std::ops::Range<usize> {
     }
 }
 
-/// True when a tail-less block's statements guarantee control never falls off
-/// the end — i.e. the block diverges and has type `ResolvedTy::Never`.
-///
-/// A block diverges when its last reachable statement diverges: a bare
-/// `return`, or a value/expression statement whose lowered type is `Never`
-/// (`break`, `continue`, a `return <expr>` expression, or an `if`/`match`
-/// whose every branch diverges). This is the HIR mirror of the checker's
-/// `check_block` divergence tracking, kept narrow: only the LAST statement is
-/// inspected, matching the well-formed case where any earlier diverging
-/// statement makes the rest unreachable (the checker already warned on that).
+/// Whether a tail-less block diverges. Only the last statement is inspected:
+/// an earlier diverging statement makes the rest unreachable, which the
+/// checker has already warned about.
 fn block_diverges(statements: &[HirStmt]) -> bool {
     let Some(last) = statements.last() else {
         return false;
@@ -210,7 +190,7 @@ fn literal_match_supported(lit: &HirLiteral, ty: &ResolvedTy) -> bool {
 
 impl TargetArch {
     /// Returns the target architecture of the host running the compiler.
-    /// Used for tests that don't need to test cross-compilation behavior.
+    /// Used for tests that don't need to test cross-compilation behaviour.
     #[must_use]
     pub fn host() -> Self {
         #[cfg(target_arch = "x86_64")]
@@ -488,13 +468,8 @@ pub(crate) fn builtin_enum_hir_variants(spec: &BuiltinEnumSpec) -> Vec<HirVarian
 #[derive(Debug, Clone, Default)]
 pub struct ResolutionCtx;
 
-/// Output of [`lower_program`].
-///
-/// The `diagnostics` field is checked by all production pipelines before the
-/// `module` is passed downstream.  The [`LowerOutput::into_result`] method
-/// provides a fail-closed boundary: it returns `Err(diagnostics)` when any
-/// `CheckerBoundaryViolation` is present, making it impossible to silently
-/// continue past checker-boundary failures.
+/// Output of [`lower_program`]. Use [`LowerOutput::into_result`] so fatal
+/// diagnostics cannot be skipped.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LowerOutput {
     pub module: HirModule,
@@ -502,14 +477,7 @@ pub struct LowerOutput {
 }
 
 impl LowerOutput {
-    /// Converts `self` into `Ok(module)` when no fatal diagnostics are
-    /// present, or `Err(diagnostics)` when at least one diagnostic has
-    /// [`HirDiagnosticSeverity::Fatal`] (per [`HirDiagnosticKind::severity`]).
-    ///
-    /// Callers that want to continue despite non-fatal diagnostics should
-    /// check `.diagnostics` directly. This method is the recommended
-    /// entry-point for production pipelines because it makes the fail-closed
-    /// contract impossible to accidentally bypass.
+    /// The module, unless a diagnostic is [`HirDiagnosticSeverity::Fatal`].
     ///
     /// # Errors
     ///
@@ -534,19 +502,11 @@ struct FnEntry {
     id: ItemId,
     return_ty: ResolvedTy,
     params: Vec<hew_types::CallableParameter<ResolvedTy>>,
-    /// Source-declared generic type parameter names, in order. Empty for
-    /// non-generic functions. Consulted at `Expr::Call` lowering sites to
-    /// decide whether the callee is a generic top-level user fn that
-    /// requires a monomorphisation-registry entry.
     type_params: Vec<hew_types::ParamHead>,
 }
 
-/// Pre-collected shape of a top-level `const NAME: T = ...;` declaration.
-///
-/// Populated in the first pass (`register_const_entry`) so that const
-/// references resolve to a stable `ItemId` regardless of source order. The
-/// Initializers are folded on demand by declaration identity; references only
-/// need the id (for `ResolvedRef::Const`) and the declared type.
+/// A top-level `const`, registered in the first pass so references resolve
+/// regardless of source order. Initializers are folded on demand.
 #[derive(Debug, Clone)]
 struct ConstEntry {
     id: ItemId,
@@ -564,20 +524,16 @@ struct RecordEntry {
     fields: Vec<(String, ResolvedTy)>,
 }
 
-/// Per-impl-block context threaded into `lower_impl_block` for imported
-/// modules. Carries exact checker declarations whose bodies cannot be lowered
-/// across the module boundary. `symbol_self_name` is the
-/// exact declaration-keyed owner selected by the pre-lowering body plan,
-/// including any concrete type-argument suffix.
+/// Imported-module context for `lower_impl_block`: declarations whose bodies
+/// cannot be lowered, and the planned symbol owner (with any type-argument
+/// suffix).
 struct ImportedImplLowering<'a> {
     skip_methods: &'a HashSet<hew_types::DefId>,
     symbol_self_name: Option<&'a str>,
 }
 
-/// Pre-lowering proof that a checker-selected impl declaration will emit one
-/// exact HIR body symbol.  This bridges source-order root bodies (which may
-/// call a file/package imported impl before the imported module is emitted)
-/// without treating a first-pass signature row as executable evidence.
+/// The body symbol each impl declaration will emit, planned before lowering
+/// so root bodies can call imported impls emitted later.
 #[derive(Debug, Default)]
 struct ImplBodyPlan {
     symbols: HashMap<hew_types::DefId, String>,
@@ -611,13 +567,9 @@ fn authored_main_callable_symbol(
     )
 }
 
-/// Construct the sole legacy surface key for a tagged-union constructor.
-///
-/// `machine_ctor_registry` is keyed by exact source-owner paths for imported
-/// declarations. This spelling is only the compatibility alias for a unique
-/// source form such as `Toggle::On`; it never selects an owner by itself. The
-/// checker-provided type at the use site and the pre-pass uniqueness count
-/// remain the authority for admitting that alias.
+/// The compatibility alias (`Toggle::On`) for a tagged-union constructor.
+/// It never selects an owner by itself; the use site's checked type and the
+/// uniqueness count decide whether it applies.
 fn tagged_union_surface_ctor_key(owner: &str, variant: &str) -> String {
     format!("{owner}::{variant}")
 }
@@ -667,18 +619,9 @@ struct LowerCtx<'checked> {
     /// module bodies. Keys are source-visible bare actor names; values are the
     /// fully-qualified actor-layout identities used by MIR.
     imported_actor_rewrites: Option<HashMap<String, String>>,
-    /// Bare-name → `ConstEntry` map active while lowering an imported module's
-    /// function bodies.  A module may reference its own module-level consts
-    /// by bare name (e.g. `STATUS_OK` inside `tls.hew`), but only the
-    /// qualified key `"tls.STATUS_OK"` is in the global `const_registry`.
-    /// This scoped map bridges the gap: it is populated before lowering each
-    /// module's bodies and cleared after.
+    /// The current imported module's consts by bare name; `const_registry`
+    /// keys them qualified.
     imported_module_consts: Option<HashMap<String, ConstEntry>>,
-    /// Per-named-type marker + close-method registry. Pre-populated from
-    /// every `Item::TypeDecl` before function bodies lower so that
-    /// Resource lifecycle lookup consumes the marker and close method.
-    /// Also seeded with the substrate types (Sink, Stream, etc.) via
-    /// `builtin_type_classes::seed_builtin_type_classes` before the `TypeDecl` loop.
     type_classes: crate::value_class::TypeClassTable,
     /// Checker-derived closeable-opaque candidates awaiting resolved HIR
     /// close-body admission.
@@ -703,35 +646,18 @@ struct LowerCtx<'checked> {
     /// Checker declarations whose legacy physical method spelling collides.
     impl_method_symbol_collisions: HashSet<hew_types::DefId>,
     consuming_methods: HashSet<hew_types::DefId>,
-    /// Exact declaration-ID → emitted-body-symbol projection, populated only
-    /// after HIR emits an impl body.  This is deliberately separate from
-    /// `impl_method_declaration_ids`: the checker table retains compatibility
-    /// aliases (including methods HIR deliberately skips), while direct
-    /// dispatch needs the one symbol HIR actually emitted for the selected
-    /// declaration.
+    /// The symbol each emitted impl body actually got. Separate from
+    /// `impl_method_declaration_ids`, which keeps aliases for skipped methods.
     impl_method_body_symbols: HashMap<hew_types::DefId, String>,
     /// Exact pre-lowering proof for impl bodies scheduled to emit.  Unlike
     /// `fn_registry`, this excludes imported methods rejected by the shared
     /// body/signature eligibility analysis.
     impl_body_plan: ImplBodyPlan,
-    /// Checker-owned method-call lowering decisions. Keyed by the method-call
-    /// expression span. `Expr::MethodCall` lowering looks up each call site
-    /// here and rewrites to `HirExprKind::Call` with the runtime symbol.
-    /// A missing entry is a fail-closed diagnostic (`MethodCallNoRewrite`).
     method_call_rewrites: HashMap<SpanKey, MethodCallRewrite>,
     /// Checker-proven affine close calls. Their receiver release obligation is
     /// discharged, but their closed handle storage remains readable.
     method_call_discharges_receiver: HashSet<SpanKey>,
-    /// Receiver-identity calls whose result is discarded in statement
-    /// position. These call sites borrow the original owner into the exact
-    /// receiver/result alias instead of moving it away.
-    /// Checker-owned width-conversion method lowering decisions keyed by the
-    /// method-call expression span. HIR checks this before `method_call_rewrites`
-    /// to emit `NumericCast` (wrapping) or `SaturatingWidthCast` (saturating)
-    /// from a zero-arg method call. Integer opt-out arithmetic
-    /// (`.wrapping_*`/`.checked_*`/`.saturating_*`) is an ordinary
-    /// `method_call_rewrites` entry (`RuntimeCallFamily::IntArith`), not a
-    /// separate side table.
+    /// Check before method rewrites so width conversions lower to casts.
     width_cast_lowerings: HashMap<SpanKey, hew_types::WidthCastLowering>,
     /// Checker-owned exact numeric conversion decisions keyed by method-call
     /// expression span. HIR emits `TryWidthCast` directly from this table.
@@ -741,15 +667,8 @@ struct LowerCtx<'checked> {
     /// receiver types.
     actor_method_dispatch: HashMap<SpanKey, ActorMethodKind>,
     actor_delivery_calls: HashMap<SpanKey, hew_types::actor_delivery::ActorDeliveryCall>,
-    /// Checker-owned machine method dispatch decisions keyed by method-call span.
-    /// HIR checks this before `method_call_rewrites` to produce `MachineStep` /
-    /// `MachineStateName` nodes rather than falling through to `MethodCallNoRewrite`.
-    /// Checker-owned function-tail Ok-coercion sites keyed by the tail
-    /// expression's span. Each entry marks a `Result<Ok, Err>`-returning
-    /// function tail whose value is the `Ok` payload; `lower_expr` wraps the
-    /// lowered expression at this span in a synthetic `Ok(..)` variant
-    /// constructor so it returns the declared `Result`. See
-    /// `TypeCheckOutput::tail_ok_coercions`.
+    /// Function tails of `Result`-returning functions whose value is the `Ok`
+    /// payload; lowering wraps them in `Ok(..)`.
     tail_ok_coercions: std::collections::HashSet<SpanKey>,
     /// See `TypeCheckOutput::yield_ok_coercions`.
     yield_ok_coercions: std::collections::HashSet<SpanKey>,
@@ -785,48 +704,20 @@ struct LowerCtx<'checked> {
     /// HIR from reclassifying a lexical spelling as a module and fail closed
     /// when a classified module or actor call lacks its dispatch fact.
     method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
-    /// Per-call-site `T → dyn Trait` coercion side-table. Keyed by the
-    /// argument expression span. `lower_expr` consults this at every
-    /// expression's exit; if the just-lowered expression's span has an
-    /// entry, the result is wrapped in `HirExprKind::CoerceToDynTrait`.
-    /// Carries the checker's authoritative method-table resolution.
+    /// Any expression whose span is here is wrapped in `CoerceToDynTrait`.
     dyn_trait_coercions: HashMap<SpanKey, hew_types::DynCoercion>,
     /// Checker-selected conversion at each failure edge (`?`, `return
     /// error`), keyed by the edge's span.
     error_conversions: HashMap<SpanKey, hew_types::ErrorConversion>,
-    /// Per-call-site `dyn Trait` method-dispatch side-table. Keyed by the
-    /// method-call expression span. `lower_method_call` consults this
-    /// before the `method_call_rewrites` branch so that
-    /// `obj.method()` on a `dyn`-typed receiver lowers to
-    /// `HirExprKind::CallDynMethod` (vtable slot index attached) rather
-    /// than failing closed on the missing rewrite entry.
+    /// Consulted before `method_call_rewrites`.
     dyn_trait_method_calls: HashMap<SpanKey, hew_types::DynMethodCall>,
     /// The checker's trait-object layouts; Display over a trait object
     /// dispatches through the closure's `fmt` slot read here.
     trait_object_layouts:
         std::sync::Arc<std::collections::BTreeMap<ResolvedTy, hew_types::TraitObjectLayout>>,
-    /// Checker-resolved `(ImplId, MethodTarget)` verdict per method-call
-    /// site, keyed by the method-call expression span. Populated by the
-    /// checker's `populate_collection_dispatch` for builtin-generic
-    /// (HashMap/HashSet today; Vec/Option/Result on the migration roadmap)
-    /// method calls.
-    ///
-    /// `lower_method_call` consults this **after** the existing checker
-    /// side-tables (numeric / actor / machine / dyn-trait) and **before**
-    /// the legacy `method_call_rewrites` branch. The lookup runs
-    /// unconditionally so any boundary-type conversion failure surfaces
-    /// as a real diagnostic; when the verdict survives boundary conversion,
-    /// `lower_method_call` emits `HirExprKind::ResolvedImplCall` carrying
-    /// `MethodTarget.symbol_name` verbatim. MIR consumes that symbol via
-    /// `Terminator::Call`. This is the production path for builtin
-    /// HashMap/HashSet dispatch today; Vec/Option/Result migrate later.
+    /// Builtin generic collection calls resolved by the checker. Consulted
+    /// after the other checker side tables and before `method_call_rewrites`.
     resolved_calls: &'checked HashMap<SpanKey, hew_types::ResolvedCall>,
-    /// Checker-inferred types for every expression, keyed by expression span.
-    /// Consulted at `Expr::Call` sites to determine the call-result type from
-    /// checker authority rather than re-deriving from the callee's HIR type.
-    /// This is the canonical source of truth for builtin callee result types
-    /// (e.g. `link`) that have no AST `fn` entry and therefore no
-    /// `fn_registry` hit.
     expr_types: &'checked HashMap<SpanKey, Ty>,
     /// Checker-authoritative closed ownership classification for each concrete
     /// type instance. HIR projects this fact but does not derive a second
@@ -850,10 +741,8 @@ struct LowerCtx<'checked> {
     /// `Expr::Binary` lowering; see [`UserComparisonDispatch`].
     user_comparison_dispatch: HashMap<SpanKey, UserComparisonDispatch>,
     numeric_operand_coercions: HashMap<SpanKey, Ty>,
-    /// Declared C-boundary signatures for the `#[extern_symbol]` methods every
-    /// checked module dispatched, accumulated across passes. Each becomes one
-    /// `HirItem::ExternFn`, so an extern method and an `extern` block reach
-    /// later stages through the same declaration shape.
+    /// `#[extern_symbol]` method signatures, each emitted as an
+    /// `HirItem::ExternFn` like an `extern` block function.
     extern_method_signatures:
         HashMap<(hew_types::DefId, String), (ItemId, hew_types::ExternMethodSignature)>,
     /// Checker-resolved expression types, borrowed for the lowering transaction.
@@ -868,7 +757,7 @@ struct LowerCtx<'checked> {
     /// value expression to lower through lexical bindings.
     is_type_patterns: HashMap<SpanKey, Ty>,
     /// Checker-authoritative general-closure capture facts keyed by closure
-    /// literal span. HIR consumes this ledger fail-closed when materialising
+    /// literal span. HIR consumes this ledger fail-closed when materializing
     /// `HirExprKind::Closure`; it does not infer capture legality from syntax.
     closure_capture_facts: HashMap<SpanKey, Vec<ClosureCaptureFact>>,
     /// Checker-authoritative escape classification keyed by closure literal
@@ -880,34 +769,19 @@ struct LowerCtx<'checked> {
     /// Stack of checker-inferred generator Yield parameters while lowering
     /// nested `gen {}` bodies. `Expr::Yield` consumes the innermost entry.
     generator_yield_tys: Vec<ResolvedTy>,
-    /// Depth counter for nested `scope{}` bodies. When > 0, statement-expression
-    /// calls are inferred as child-task spawns (TI-1); outside any scope body
-    /// all calls are synchronous (TI-3). Using a depth counter rather than a
-    /// bool supports nested `scope{}` blocks correctly.
+    /// Nesting depth of `scope {}` bodies.
     scope_depth: u32,
-    /// The `ScopeId` of the innermost lexical block currently being lowered.
-    /// Updated by `lower_block` immediately after `self.ids.scope()` allocates
-    /// the block's identity. Read by `Stmt::Defer` lowering to tag the deferred
-    /// body with the owning scope so MIR can materialise it at scope exits.
+    /// The innermost lexical block, which owns any `defer` lowered now.
     current_scope_id: ScopeId,
     /// Return type of the innermost function-like body currently being lowered.
     /// Used by `Expr::PostfixTry` to synthesize `return Err(e)` / `return None`
     /// with the enclosing body's return type rather than the scrutinee type.
     current_return_type: Option<ResolvedTy>,
-    /// `Some((let_id, let_name))` while lowering the body of an actor-lambda
-    /// that is the value of `let <let_name> = actor |..| { .. }`. The
-    /// capture-strength classifier inside the body walk compares each
-    /// resolved capture's `BindingId` to `let_id` to discriminate the
-    /// self-reference (Weak, §5.9 ratification 2) from every other captured
-    /// binding (Strong). Nested actor-lambdas restore the prior value via
-    /// `mem::replace` so the outer self-binding doesn't leak into an inner
-    /// lambda's classification.
+    /// The `let` binding an actor lambda is being assigned to, whose capture
+    /// inside the body is the weak self-reference.
     current_actor_self: Option<(BindingId, String)>,
-    /// Checker-resolved `self.field` projections that name the enclosing
-    /// actor's own state. Keyed by the projection's span; the field name is in
-    /// the AST at that span. The checker decides this while the actor's fields
-    /// and the enclosing scope are both in hand, so lowering consumes the
-    /// answer rather than re-deriving it from a mirror of the field names.
+    /// `self.field` projections the checker resolved to the enclosing actor's
+    /// own state.
     actor_self_state_fields: HashSet<SpanKey>,
     /// Type-annotation spans of state fields that `init` initializes (D447).
     actor_deferred_field_decls: HashSet<SpanKey>,
@@ -919,18 +793,9 @@ struct LowerCtx<'checked> {
     /// `get` sites whose element has no semantic clone: `Some` carries a loan
     /// of the slot the collection still owns.
     borrowed_element_option_reads: HashSet<SpanKey>,
-    /// Checker-resolved type arguments for generic function calls that
-    /// lack explicit type annotations. Keyed by the call expression span.
-    ///
-    /// Generic user calls preserve these arguments in `call_site_type_args`,
-    /// including abstract arguments inside templates. Missing or poisoned
-    /// checker facts are diagnosed before SIR requests concrete instances.
+    /// Inferred type arguments of generic calls.
     call_type_args: HashMap<SpanKey, Vec<Ty>>,
     callable_value_specializations: HashMap<SpanKey, Vec<ResolvedTy>>,
-    /// Checker-resolved assignment target classification keyed by the target
-    /// expression span.
-    ///
-    /// Selects indexed-write lowering before consuming the resolved mutation.
     assign_target_kinds: HashMap<SpanKey, AssignTargetKind>,
     checked_indexed_place_operations:
         HashMap<SpanKey, (hew_types::RuntimeCallFamily, hew_types::RuntimeCallFamily)>,
@@ -938,16 +803,8 @@ struct LowerCtx<'checked> {
         HashMap<SiteId, (hew_types::RuntimeCallFamily, hew_types::RuntimeCallFamily)>,
     /// Checker-owned actor receive-handler guard policy keyed by receive span.
     actor_handler_state_guards: HashMap<SpanKey, ActorStateGuard>,
-    /// Actor type names that participate in reference cycles, computed by the
-    /// checker's cycle-detection pass. Consumed by `lower_actor` to populate
-    /// `HirActorDecl.cycle_capable`. Future runtime consumer: actor codegen
-    /// (refcount-cycle-breaking strategy selection).
-    /// (LESSONS: end-to-end-before-layer-thickening P1)
     cycle_capable_actors: HashSet<String>,
-    /// Per-actor protocol descriptors lifted from the checker
-    /// (`TypeCheckOutput.actor_protocol_descriptors`). Consumed by
-    /// `lower_actor` to populate `HirActorDecl.protocol_descriptor`. Every
-    /// accepted actor has a descriptor; a missing one fails the HIR boundary.
+    /// Every accepted actor has one; a missing one fails the HIR boundary.
     actor_protocol_descriptors: HashMap<String, hew_types::ActorProtocolDescriptor>,
     /// Resolver-minted identities for each `actor |msg| { .. }` expression,
     /// keyed by its span. See `TypeCheckOutput::lambda_actor_declarations`.
@@ -958,50 +815,20 @@ struct LowerCtx<'checked> {
     actor_method_inputs:
         &'checked HashMap<hew_types::DefId, hew_types::check::effects::ActorMethodFields>,
     snapshot_methods: Vec<HirFn>,
-    /// Per-call-site recorded concrete type arguments. Populated by
-    /// `record_call_site_type_args` whenever a `HirExprKind::Call` is
-    /// produced for a generic top-level user-fn callee. Drained into
-    /// `HirModule.call_site_type_args` at end of `lower_program`.
-    ///
-    /// Includes "still-abstract" entries (where the callee is generic
-    /// and the call is itself inside a generic body, so the recorded
-    /// args contain the enclosing function's type-parameter binders). SIR
-    /// substitutes these when it requests the concrete callee instance.
+    /// See [`HirModule::call_site_type_args`].
     call_site_type_args: HashMap<SiteId, Vec<ResolvedTy>>,
-    /// Pre-collected record/type-decl shape registry. Populated in the
-    /// type-decl pre-pass before function bodies lower, so that
-    /// `Expr::StructInit` lowering can answer "is this a generic user
-    /// record?" and keep the source field order and declaration `ItemId`.
-    /// Tuple-form records carry their positional fields on the declaration.
+    /// Record shapes, collected before bodies are lowered.
     record_registry: HashMap<String, RecordEntry>,
-    /// Nominal type names appearing in the signature (params or return) of an
-    /// `#[extern_symbol]` impl method, collected at impl lowering — the only
-    /// stage where the attribute is still visible (the lowered `HirFn` carries
-    /// no extern marker). Stored in the bare spelling and, when lowered under
-    /// a module context, the module-qualified spelling, matching the two
-    /// `record_registry` keys. Consumed by
-    /// `finalize_user_record_value_classes` to admit a zero-field record that
-    /// is provably FFI-backed as a `BitCopy` handle stand-in while a bare
-    /// `type Empty {}` stays fail-closed uninferred.
+    /// Type names in `#[extern_symbol]` method signatures, collected during
+    /// impl lowering (the lowered `HirFn` loses the attribute), under both
+    /// `record_registry` spellings. A zero-field record named here becomes a
+    /// `BitCopy` handle.
     extern_backed_record_names: HashSet<String>,
     enum_type_params: HashMap<String, Vec<hew_types::ParamHead>>,
-    /// Checker-authoritative mapping from qualified function name to the
-    /// intrinsic catalog key declared via `#[intrinsic("key")]`. Functions
-    /// present here must be validated against `stdlib_catalog` and must have
-    /// their bodies skipped during lowering (the body is a placeholder).
-    /// Fail-closed: an unknown key emits `UnknownIntrinsic`.
+    /// `#[intrinsic("key")]` functions by qualified name; their bodies are
+    /// placeholders and are not lowered.
     intrinsic_declarations: HashMap<String, String>,
-    /// Checker-side supervisor child-slot table, keyed by the `SpanKey` of
-    /// each `FieldAccess` expression that the checker resolved as a supervisor
-    /// child accessor. Cloned from `tc_output.supervisor_child_slots` at
-    /// construction. Read-only during lowering; lookups translate the span key
-    /// to the pre-allocated `SiteId` and accumulate into `supervisor_child_slots`.
     supervisor_child_slots_checker: HashMap<SpanKey, ChildSlot>,
-    /// Per-field-access `SiteId` → `ChildSlot` accumulator. Populated during
-    /// `HirExprKind::FieldAccess` lowering whenever
-    /// `supervisor_child_slots_checker` contains an entry for the expression
-    /// span. Drained into `HirModule.supervisor_child_slots` at the end of
-    /// `lower_program` (mirrors the `call_site_type_args` pattern).
     supervisor_child_slots: HashMap<SiteId, ChildSlot>,
     /// Checker-side static-pool accessor table (`sup.pool[i]` / `.get(i)` /
     /// `.len()`), keyed by the OUTER expr `SpanKey`. Cloned from
@@ -1011,94 +838,42 @@ struct LowerCtx<'checked> {
     /// `Index` / `MethodCall` lowering whenever `pool_accessor_sites_checker`
     /// has an entry. Drained into `HirModule.pool_accessor_sites`.
     pool_accessor_sites: HashMap<SiteId, hew_types::PoolAccessor>,
-    /// Module-level regex literal table. Accumulates distinct compiled
-    /// patterns observed in match arms (and standalone `re"..."` expressions).
-    /// Deduplicated by raw pattern string equality (no flags in v0.5).
-    /// Each entry's `literal_id` matches its 0-based index in this `Vec`.
-    ///
-    /// Drained into `HirModule.regex_literals` at the end of `lower_program`.
+    /// See [`HirModule::regex_literals`].
     regex_literals: Vec<HirRegexLiteral>,
     /// Deduplication index for `regex_literals`: maps pattern string to its
     /// allocated `literal_id`. Lookups via `alloc_regex_literal` avoid
     /// scanning the `Vec` linearly.
     regex_literal_index: HashMap<String, u32>,
-    /// Module-scope registry of tagged-union unit constructors, keyed by the
-    /// surface identifier the user writes at the construction site. Covers
-    /// three surface forms that share one tagged-union substrate:
-    ///   1. Machine states (`TrafficLight::Red`, bare `Red`).
-    ///   2. Machine event companions (`TrafficLightEvent::Tick`, bare `Tick`).
-    ///   3. User-defined enum unit variants (`Colour::Red`, bare `Red`).
-    ///
-    /// Built by a pre-pass over `program.items` before any function body is
-    /// lowered so declaration order does not constrain resolution.
-    ///
-    /// Two key shapes are stored for every unit constructor:
-    ///   - **Qualified**: `"<TaggedUnionType>::<Variant>"` (always registered).
-    ///   - **Bare**: `"<Variant>"`, registered only when the variant name is
-    ///     **unambiguous** across all three surface forms in the module.
-    ///     Ambiguous bare names are omitted so the lexical/`fn_registry`
-    ///     fall-through preserves user-binding precedence.
-    ///
-    /// Each value is `(tagged_union_typename, variant_idx)`. `variant_idx` is
-    /// the declaration-order index among all variants of that type (including
-    /// payload-bearing ones, which are not registered here but occupy slots).
-    ///
-    /// Consumed by `lower_identifier` to produce `HirExprKind::MachineVariantCtor`
-    /// instead of an unresolved `BindingRef` when the user names a unit
-    /// constructor at module scope (`var light = Red;`, `light.step(Tick);`,
-    /// `let next = TrafficLight::Green;`, `let c = Colour::Red;`).
+    /// Tagged-union constructors (machine states, machine events, enum
+    /// variants) → `(type name, variant_idx)`. Keyed by
+    /// `"<Type>::<Variant>"` always, and by the bare variant name only when it
+    /// is unambiguous, so an ambiguous name falls through to ordinary binding
+    /// resolution.
     machine_ctor_registry: HashMap<String, (String, usize)>,
     /// Maps module-level `const` name → pre-allocated `ItemId` + declared type.
     /// Populated in the first pass so const references resolve to a stable id
     /// regardless of source order. See [`ConstEntry`].
     const_registry: HashMap<String, ConstEntry>,
     source_const_entries: HashMap<hew_types::DefId, ConstEntry>,
-    /// Per-enum variant descriptors keyed by the enum's type name. Populated
-    /// between the type-decl second pass and the source-order third pass so
-    /// `Expr::Call` (tuple variant ctors like `Shape::Line(5)`) and
-    /// `Expr::StructInit` (struct variant ctors like `Shape::Box { w, h }`)
-    /// lowering can dispatch on the variant's `HirVariantKind` without
-    /// re-walking the parser AST. The vec is in declaration order, so
-    /// `machine_ctor_registry`'s `(type_name, variant_idx)` indexes directly
-    /// into it.
+    /// Variants per enum in declaration order, indexed by
+    /// `machine_ctor_registry`'s `variant_idx`.
     enum_variants_by_name: HashMap<String, Vec<HirVariant>>,
-    /// Checker-resolved per-arm pattern classifications. Cloned from
-    /// `tc_output.pattern_resolutions` at construction. Keyed by the
-    /// `SpanKey` of each match arm's pattern span. Consumed by
-    /// `Expr::Match` lowering to map arms to their resolved enum variant
-    /// (or wildcard) without re-resolving names against the type registry.
     pattern_resolutions: HashMap<SpanKey, hew_types::ArmResolution>,
     /// Checker-authored canonical record-pattern plans keyed by pattern span.
     pattern_plans: HashMap<SpanKey, hew_types::PatternPlan>,
     variant_constructor_plans: HashMap<SpanKey, hew_types::VariantConstructorPlan>,
-    /// Compiler-recognised lang-item registry surfaced by the checker.
-    ///
-    /// HIR f-string lowering looks up the `Display` trait method here
-    /// (`LANG_ITEM_DISPLAY_FMT` → method name) instead of hard-coding
-    /// `"fmt"`. Without an entry the lowering pass refuses to fabricate
-    /// the dispatch — surfacing a fail-closed diagnostic.
+    /// F-string lowering finds the `Display` method here rather than
+    /// assuming `fmt`.
     lang_items: hew_types::LangItemRegistry,
     /// Target architecture for compilation. Used by target gates to reject
     /// constructs that would panic at runtime on unsupported targets
     /// (P0.1-P0.4 fail-closed gates per slepp A222).
     target_arch: TargetArch,
-    /// W3.042 Stage 2 — when lowering bodies of methods that live inside an
-    /// `impl ... for <SelfType> { ... }` (or inherent `impl <SelfType>`) block,
-    /// `Self` in any annotated `TypeExpr` position must resolve to the
-    /// concrete receiver of the checked impl.
-    ///
-    /// Set by `lower_impl_block` before lowering each method, cleared after.
-    /// `None` outside an impl-method context — top-level free functions, trait
-    /// declarations, and actor/machine method lowerings do not touch this.
+    /// What `Self` means while an impl method's body is lowered.
     current_impl_self_ty: Option<ResolvedTy>,
-    /// Declared generic type-parameter names of the function whose body is
-    /// currently being lowered (impl-level params concatenated with the
-    /// method's own). Set by `lower_fn_with_name_and_impl_params` around the
-    /// body, restored after. Lets lowering recognise a bare `Named { name,
-    /// args: [] }` operand as an abstract type parameter (the checker lowers
-    /// `T` to `ResolvedTy::Named`, not `ResolvedTy::TypeParam`) so generic
-    /// `Display` dispatch can defer to monomorphisation. Empty outside a
-    /// function body.
+    /// Type parameters of the function being lowered, impl parameters
+    /// included. The checker spells `T` as a bare `ResolvedTy::Named`, so this
+    /// is how lowering tells an abstract parameter from a type.
     current_fn_type_params: HashSet<hew_types::ParamHead>,
     /// Checker-selected trait bindings and default source bodies.
     trait_defaults: HashMap<hew_types::DefId, Vec<hew_types::ResolvedTraitDefault>>,
@@ -1120,11 +895,9 @@ struct LowerCtx<'checked> {
     /// Exact nominal definitions accepted by the checker, keyed by their
     /// declaration identity.
     checked_type_defs: HashMap<hew_types::DefId, hew_types::check::TypeDef>,
-    /// Mirrors `Checker::current_module_idx`: 0 for root items, N for the N-th
-    /// non-root module's items (1-based, matching topo order).  Used by
-    /// `mk_key` to produce module-scoped `SpanKey` lookups that agree with
-    /// the checker's module-scoped inserts, preventing byte-offset collisions
-    /// across stdlib files (L23 defect root cause).
+    /// Mirrors `Checker::current_module_idx` so `mk_key` agrees with the
+    /// checker's module-scoped span keys; otherwise equal byte offsets in
+    /// different files collide.
     current_module_idx: u32,
     /// The span index of the file each item with a body was lowered from, the
     /// one coordinate space its sites and scopes index.
@@ -1134,32 +907,14 @@ struct LowerCtx<'checked> {
     /// Source-order discriminator used only when a source-less AST surface
     /// gives every top-level item the synthetic `0..0` span.
     current_item_ordinal: usize,
-    /// `ItemId`s of function items PROVABLY lowered from the root compilation
-    /// unit's own source (recorded when `current_module_idx == 0` AND
-    /// `lowering_injected_items` is false), EXCLUDING generated trait
-    /// default-method bodies (whose bodies are copied from the trait
-    /// declaration and index the trait's source, which may be an imported
-    /// module). Moved onto [`HirModule::root_item_ids`] at construction; codegen
-    /// resolves each function's `SourceOrigin` from it so a fail-closed caret is
-    /// rendered against the root source ONLY for a proven-root function. A
-    /// positive record — never inferred by absence-from-a-foreign-set.
+    /// See [`HirModule::root_item_ids`].
     root_item_ids: HashSet<ItemId>,
-    /// True while lowering items that are INJECTED at root `current_module_idx`
-    /// but do NOT index the user's root source — currently the `std/builtins.hew`
-    /// callable impls (and the Vec iterator harness), which are lowered
-    /// out-of-band at module index 0 rather than through `module_graph`. Their
-    /// spans index `std/builtins.hew`, so they must be kept OUT of
-    /// `root_item_ids` even though `current_module_idx == 0`: a codegen
-    /// fail-closed reachable in a builtin method must degrade to a bare line, not
-    /// render a false caret against the user's root source. Gates the
-    /// `root_item_ids` inserts alongside the `current_module_idx == 0` check.
+    /// Lowering `std/builtins.hew` impls, which run at module index 0 but whose
+    /// spans index that file, so they must stay out of `root_item_ids`.
     lowering_injected_items: bool,
-    /// Full dotted path of the module currently being lowered (e.g.
-    /// `"subpkg.helper"`): `None` for root items, `Some(path.join("."))` for
-    /// imported package/file modules.  Mirrors the checker's
-    /// `Checker::current_module` EXACTLY (same `mod_id.path.join(".")`
-    /// derivation) so per-module alias lookups agree with the checker's inserts for depth-≥2
-    /// importers; the short last segment would diverge and miss.
+    /// Full dotted path of the module being lowered, `None` for the root.
+    /// Must match `Checker::current_module` exactly; the last segment alone
+    /// would miss for nested modules.
     current_module_name: Option<String>,
     /// Exact checker-minted source module selected by the parser's per-file
     /// span index. A directory module's peer file therefore retains its own

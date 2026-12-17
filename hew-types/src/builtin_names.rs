@@ -361,7 +361,7 @@ pub fn resolve_builtin_method_symbol(kind: BuiltinNamedType, method: &str) -> Op
 /// receiver type name, so a new handle family that routes through one of these
 /// symbols is covered without a separate type-name allow-list, and a borrowing
 /// method (`send`/`recv`/`try_send`/`try_recv`) is never mis-marked
-/// (LESSONS: drop-allowset-from-value-flow). Any symbol the allow-set does not
+/// Any symbol the allow-set does not
 /// name is treated as borrowing — fail-closed toward leak-not-double-free: a
 /// missed consume-mark leaks the handle (drop fires once, on a still-live
 /// handle), it never double-frees.

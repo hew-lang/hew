@@ -298,11 +298,11 @@ fn emit_json(level: i32, text: &str) {
 ///     quoted-value tokens the full `key="..."` span is walked as a unit.
 #[allow(
     clippy::too_many_lines,
-    reason = "tokeniser state machine; extraction would harm readability"
+    reason = "tokenizer state machine; extraction would harm readability"
 )]
 fn split_msg_fields(text: &str) -> (&str, String) {
     // ── Phase 1: find where the field block starts ──────────────────────
-    // We tokenise backwards, respecting quoted values, until we see a token
+    // We tokenize backwards, respecting quoted values, until we see a token
     // without `=` (which must be a word of the message).
     let bytes = text.as_bytes();
     let mut pos = text.len(); // exclusive end of un-examined prefix
@@ -692,8 +692,8 @@ mod tests {
         }
     }
 
-    /// Regression: before this fix, `user=John Doe` split on the space and
-    /// produced `user=John` with a stray `Doe`.  Prove the bug is gone.
+    /// A quoted value containing a space must not split into `user=John` and a
+    /// stray `Doe`.
     #[test]
     fn split_msg_fields_value_with_space_roundtrips() {
         // Wire string as produced by encode_field_value("John Doe") → `user="John Doe"`

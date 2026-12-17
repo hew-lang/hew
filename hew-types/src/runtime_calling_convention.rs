@@ -280,9 +280,7 @@ mod tests {
 
     #[test]
     fn canonical_tokens_are_unique() {
-        // Two variants must not share a token; the no-aliases rule
-        // (LESSONS row `no-type-aliases-one-canonical-name`) demands
-        // exactly one canonical string per shape.
+        // Exactly one canonical string per shape.
         let tokens = [
             RuntimeCallingConvention::Scalar8Signed.canonical_token(),
             RuntimeCallingConvention::Scalar8Unsigned.canonical_token(),
@@ -434,8 +432,7 @@ mod tests {
     fn for_ty_with_layout_routes_value_record_to_layout_descriptor() {
         // Regression: user `type Connection { id: i32 }` (no
         // is_indirect) must classify as LayoutDescriptor, NOT
-        // Pointer. This is the W4.011-family invariant the
-        // substrate-vs-discrimination independent finding pinned.
+        // Pointer.
         let mut type_defs = std::collections::HashMap::new();
         let (name, td) = make_type_def("Connection", false);
         type_defs.insert(name, td);

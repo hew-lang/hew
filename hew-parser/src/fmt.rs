@@ -1112,6 +1112,28 @@ impl<'a> Formatter<'a> {
         }
     }
 
+    /// Whether the author left a blank line directly before `pos`, or before
+    /// the doc comments that open the declaration at `pos`. Doc comments come
+    /// from the lexer, so a string whose text looks like one is never taken
+    /// for one.
+    fn blank_line_before(&self, pos: usize) -> bool {
+        let mut pos = pos.min(self.source.len());
+        let mut index = self.comments.partition_point(|c| c.span.start < pos);
+        while let Some(comment) = index.checked_sub(1).map(|i| &self.comments[i]) {
+            let own_line_doc = comment.text.starts_with("///")
+                && !is_trailing_comment(self.source, comment.span.start)
+                && self.source[comment.span.end..pos].trim().is_empty();
+            if !own_line_doc {
+                break;
+            }
+            pos = comment.span.start;
+            index -= 1;
+        }
+        let before = &self.source[..pos];
+        let leading = &before[before.trim_end().len()..];
+        leading.matches('\n').count() > 1
+    }
+
     /// After flushing comments, keep a blank line the author left between
     /// the last of them and the declaration at `pos`.
     fn keep_blank_line_before(&mut self, pos: usize) {
@@ -1289,7 +1311,7 @@ impl<'a> Formatter<'a> {
             .comments
             .get(self.next_comment)
             .map_or(start, |c| c.span.start.min(start));
-        if blank_line_before(self.source, lead)
+        if self.blank_line_before(lead)
             && !self.output.ends_with("\n\n")
             && !self.output.ends_with("{\n")
         {
@@ -1468,7 +1490,7 @@ impl<'a> Formatter<'a> {
                     && matches!(program.items[i - 1].0, Item::Import(_))
                     || matches!(item.0, Item::Const(_))
                         && matches!(program.items[i - 1].0, Item::Const(_)))
-                    && !blank_line_before(self.source, item.1.start));
+                    && !self.blank_line_before(item.1.start));
             self.flush_comments_and_separate(item.1.start, separate);
             self.prev_source_pos = item.1.start;
             self.format_item(&item.0, item.1.start, item.1.end);
@@ -1566,7 +1588,7 @@ impl<'a> Formatter<'a> {
                 .tokens
                 .get(self.token_at_or_after(self.prev_source_pos))
                 .and_then(|(_, span)| self.literal_spelling(span))
-                .unwrap_or_else(|| format!("\"{file_path}\""));
+                .unwrap_or_else(|| string_literal(file_path));
             self.write(&spelling);
         } else {
             self.format_path(&decl.path);
@@ -3355,7 +3377,7 @@ impl<'a> Formatter<'a> {
         }
         self.write("fn ");
         self.write_ident(decl.name);
-        // An inherent-impl `consume self` receiver is materialised as the
+        // An inherent-impl `consume self` receiver is materialized as the
         // leading `self: Self` parameter; emit the `consume self` spelling and
         // skip that synthetic first parameter, mirroring the type-body formatter.
         if decl.consumes_self {
@@ -5200,7 +5222,7 @@ impl<'a> Formatter<'a> {
                 // function call through a fn-typed field — formats as `(rec.f)(args)` and
                 // re-parses as `Call { FieldAccess }`, not as a `MethodCall`. The two forms
                 // are syntactically distinct (different AST nodes, different checker paths);
-                // normalising them would break the round-trip property.
+                // normalizing them would break the round-trip property.
                 let needs_callee_parens = (matches!(function.0, Expr::Lambda { .. })
                     || (type_args.is_none() && matches!(function.0, Expr::FieldAccess { .. })))
                     && self.chooses_parens(&function.1);
@@ -5938,7 +5960,7 @@ fn is_blank_looking(c: char) -> bool {
 /// Covers the full escape set the parser resolves:
 ///   `\n \t \r \\ \" \0 \xNN \u{...}`
 ///
-/// • Named escapes for the six ASCII control chars the parser recognises by
+/// • Named escapes for the six ASCII control chars the parser recognizes by
 ///   name (`\n`, `\t`, `\r`, `\\`, `\"`, `\0`).
 /// • `\xNN` (two lowercase hex digits) for any other non-printable ASCII byte
 ///   (code point < 0x20 or == 0x7F).
@@ -5989,6 +6011,14 @@ fn escape_str_char(c: char, out: &mut String, fstring_braces: bool) {
             let _ = write!(out, "\\u{{{cp:X}}}");
         }
     }
+}
+
+/// `s` as a Hew string literal, quoted and escaped the way `hew fmt` writes
+/// it. Code that generates Hew source should spell strings with this rather
+/// than another language's quoting, whose escapes Hew does not share.
+#[must_use]
+pub fn string_literal(s: &str) -> String {
+    format!("\"{}\"", escape_string(s))
 }
 
 fn escape_string(s: &str) -> String {
@@ -6229,24 +6259,6 @@ fn trivia_comments(source: &str, start: usize, end: usize, out: &mut Vec<Comment
             i += 1;
         }
     }
-}
-
-/// Whether the author left a blank line directly before `pos`, or before
-/// the doc comment that opens the declaration at `pos`.
-fn blank_line_before(source: &str, pos: usize) -> bool {
-    let mut before = source[..pos.min(source.len())].trim_end();
-    loop {
-        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-        if !before[line_start..].trim_start().starts_with("///") {
-            break;
-        }
-        before = before[..line_start].trim_end();
-    }
-    let end = before.len();
-    let gap = &source[end..pos.min(source.len())];
-    // The gap runs to the declaration; only its leading whitespace counts.
-    let leading = &gap[..gap.len() - gap.trim_start().len()];
-    leading.matches('\n').count() > 1
 }
 
 fn is_trailing_comment(source: &str, comment_start: usize) -> bool {
@@ -8147,6 +8159,70 @@ impl Counter {
         self.count + 4
     }
 }
+";
+        assert_eq!(roundtrip_source(src), src);
+    }
+
+    /// `string_literal` spells every scalar so the parser reads it back
+    /// unchanged; generated source relies on it (fuzz crash 32da688bae1d
+    /// came from quoting a string with JSON escapes instead).
+    #[test]
+    fn string_literal_reads_back_every_scalar() {
+        let specials = [
+            '\u{7F}',
+            '\u{85}',
+            '\u{A0}',
+            '\u{200B}',
+            '\u{202E}',
+            '\u{2028}',
+            '\u{FEFF}',
+            '\u{FFFD}',
+            '\u{E000}',
+            '\u{10FFFF}',
+        ];
+        let text: String = (0u8..0x80).map(char::from).chain(specials).collect();
+        for value in [text.as_str(), "", "{}", "\\u0001", "é→世"] {
+            let src = format!("const S: string = {};", string_literal(value));
+            let result = parse(&src);
+            assert!(result.errors.is_empty(), "{src:?}: {:?}", result.errors);
+            let Item::Const(decl) = &result.program.items[0].0 else {
+                panic!("expected a const in {src:?}");
+            };
+            assert!(
+                matches!(&decl.value.0, Expr::Literal(Literal::String(read)) if read == value),
+                "{src:?} read back as {:?}",
+                decl.value.0
+            );
+        }
+    }
+
+    /// A string whose last line reads like a doc comment is not one: the
+    /// blank line inside it does not separate the next declaration, so
+    /// formatting reaches a fixed point (fuzz crash fb48c9f55eb8).
+    #[test]
+    fn doc_comment_text_inside_string_does_not_separate_imports() {
+        let src = "import\"\n///\";import\"\n\n///\";import\"\";";
+        let formatted = roundtrip_source(src);
+        assert_eq!(
+            formatted,
+            "import \"\n///\";\nimport \"\n\n///\";\nimport \"\";\n"
+        );
+        assert_eq!(roundtrip_source(&formatted), formatted);
+    }
+
+    /// Doc comments still carry the blank line in front of them, and a blank
+    /// line between a doc comment and its declaration does not count.
+    #[test]
+    fn blank_line_before_doc_commented_const_is_kept() {
+        let src = "\
+const A: i64 = 1;
+
+/// B
+///
+/// more
+const B: i64 = 2;
+/// C
+const C: i64 = 3;
 ";
         assert_eq!(roundtrip_source(src), src);
     }

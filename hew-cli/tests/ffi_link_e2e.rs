@@ -1,8 +1,7 @@
 //! End-to-end tests for linking native Rust FFI staticlibs into Hew binaries
 //! via `hew build --link-lib <archive>`.
 //!
-//! These cover the supported native-package link path (the fix for the
-//! "cannot link a Rust FFI native staticlib" blocker):
+//! These cover the supported native-package link path:
 //!
 //!   * a minimal `extern "C"` symbol resolves and runs when its staticlib is
 //!     supplied via `--link-lib`;
@@ -13,12 +12,9 @@
 //!     with NO duplicate-symbol error;
 //!   * the REAL ecosystem-module shape — a `staticlib` that depends on the
 //!     `hew-cabi` crate and calls `hew_cabi::sink::set_last_error` — links
-//!     cleanly with NO duplicate symbol. This is the load-bearing regression
-//!     guard for the substrate fix: before it, hew-cabi's `#[no_mangle]`
-//!     `hew_stream_*` exports were bundled into every package archive and
-//!     collided with libhew.a's copy. After it, hew-cabi declares those symbols
-//!     as imports, so the package references them as undefined and resolves them
-//!     at final link; and
+//!     cleanly with NO duplicate symbol: hew-cabi declares the `hew_stream_*`
+//!     symbols as imports, so the package references them as undefined and
+//!     resolves them against libhew.a at final link; and
 //!   * a mis-shaped module that re-defines a runtime-owned `#[no_mangle]` symbol
 //!     fails the link with an actionable fail-closed diagnostic.
 //!
@@ -286,7 +282,7 @@ fn assert_archive_symbol_is_undefined(archive: &Path, symbol: &str) {
             [_addr, ty, name] => (*ty, *name),
             _ => continue,
         };
-        // Normalise the Mach-O leading underscore; mangled Rust wrappers
+        // Normalize the Mach-O leading underscore; mangled Rust wrappers
         // (`_ZN8hew_cabi…`) never equal the bare C symbol, so they are ignored.
         if name.strip_prefix('_').unwrap_or(name) != symbol {
             continue;
@@ -340,11 +336,9 @@ fn resolve_tool(name: &str) -> Option<PathBuf> {
 /// The native link line must carry `libhew.a` as the ONLY runtime/stdlib
 /// archive: the `--link-lib` fixture appears exactly once and NO
 /// `libhew_std.a` token appears — even when a stray dev-build
-/// `target/{debug,release}/libhew_std.a` exists. Before the fix,
-/// `link_executable` probed for that archive best-effort and dev layouts
-/// carried a second full runtime copy on the line; an FFI consumer archive
-/// then died on duplicate `hew_*` symbols against the fat-LTO release
-/// `libhew.a`. The compiler argv is captured with a PATH shim that logs one
+/// `target/{debug,release}/libhew_std.a` exists, since a second runtime copy
+/// makes an FFI consumer archive fail on duplicate `hew_*` symbols. The
+/// compiler argv is captured with a PATH shim that logs one
 /// argument per line, then execs the real driver.
 #[test]
 fn link_line_carries_single_runtime_archive() {
@@ -534,10 +528,7 @@ fn main() {
 }
 
 /// `hew run --link-lib <archive>` must thread the archive into the native link
-/// step exactly like `hew build --link-lib` does. Before the fix,
-/// `compile_temp_artifact` passed a literal `&[]` to `compile_build_binary`,
-/// silently dropping the flag — the link then failed with an undefined
-/// `hew_fixture_value` reference.
+/// step exactly like `hew build --link-lib` does.
 #[test]
 fn run_link_lib_links_and_executes() {
     require_codegen();
@@ -628,8 +619,7 @@ fn run_wasi_link_lib_rejected() {
 }
 
 /// `hew build --target wasm32-unknown-unknown --link-lib …` must be rejected
-/// loudly (exit 2) — the wasm branch of the build path used to silently ignore
-/// the archives.
+/// loudly (exit 2) rather than ignoring the archives.
 #[test]
 fn build_wasm_link_lib_rejected() {
     let dir = tempdir();
@@ -902,20 +892,16 @@ fn main() {
 /// crate and calls `hew_cabi::sink::set_last_error`. It must link cleanly with
 /// NO duplicate symbol.
 ///
-/// This is the load-bearing regression guard. Before the fix, hew-cabi defined
-/// `hew_stream_last_error` / `hew_stream_last_errno` as `#[no_mangle]` exports,
-/// so every package that linked hew-cabi (i.e. every native ecosystem module)
-/// bundled its own copy, which collided with libhew.a's copy at final link.
-/// After the fix, hew-cabi declares those symbols as `extern "C"` imports and
-/// forwards through mangled (per-crate-hash, non-colliding) Rust wrappers, so
-/// the package references the C ABI as undefined and resolves it against
-/// libhew.a — proving a real `hew-cabi`-dependent package now links.
+/// hew-cabi declares `hew_stream_last_error` / `hew_stream_last_errno` as
+/// `extern "C"` imports and forwards through mangled Rust wrappers, so a
+/// package that links hew-cabi references the C ABI as undefined and resolves
+/// it against libhew.a instead of bundling a colliding copy.
 #[test]
 fn ffi_link_hew_cabi_wrapper_links_clean() {
     require_codegen();
     let dir = tempdir();
 
-    // The wrapper calls hew-cabi's safe forwarder, which (post-fix) references
+    // The wrapper calls hew-cabi's safe forwarder, which references
     // the runtime-owned `hew_stream_set_last_error` as an undefined import.
     let Some(lib) = build_cabi_wrapper_staticlib(
         dir.path(),
@@ -998,14 +984,26 @@ fn ffi_link_hew_cabi_vector_live_range() {
         r#"use hew_cabi::vec::*;
 
 extern "C" {
-    fn hew_vec_remove_at_i64(value: *mut HewVec, index: i64) -> i64;
+    fn hew_vec_remove_at_owned(value: *mut HewVec, index: i64, out: *mut std::ffi::c_void) -> i32;
+}
+
+unsafe fn remove_front(values: *mut HewVec) -> i64 {
+    let mut out = 0_i64;
+    assert_eq!(hew_vec_remove_at_owned(values, 0, (&raw mut out).cast()), 1);
+    out
+}
+
+unsafe fn pop(values: *mut HewVec) -> i64 {
+    let mut out = 0_i64;
+    assert_eq!(hew_vec_pop_owned(values, (&raw mut out).cast()), 1);
+    out
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn cabivec_probe() -> i64 {
     let values = hew_vec_new_i64();
     for item in [10, 20, 30, 40] { hew_vec_push_i64(values, item); }
-    assert_eq!(hew_vec_remove_at_i64(values, 0), 10);
+    assert_eq!(remove_front(values), 10);
     assert_eq!((*values).len, 3);
     assert_eq!((*values).elem_size, std::mem::size_of::<i64>());
     assert_eq!((*values).data.cast::<i64>().read(), 20);
@@ -1013,7 +1011,7 @@ pub unsafe extern "C" fn cabivec_probe() -> i64 {
     hew_vec_push_i64(values, 50);
     assert_eq!((*values).len, 4);
     assert_eq!((*saved).data.cast::<i64>().read(), 20);
-    let result = hew_vec_pop_i64(values) + hew_vec_remove_at_i64(saved, 0);
+    let result = pop(values) + remove_front(saved);
     hew_vec_free(values);
     hew_vec_free(saved);
     result
@@ -1083,4 +1081,118 @@ fn main() {
         stderr.contains("duplicate Hew runtime symbol") && stderr.contains("hew_stream_last_error"),
         "expected the fail-closed duplicate-symbol diagnostic naming the symbol:\n{stderr}",
     );
+}
+
+/// C variadic externs: `printf` and `snprintf` from the C library receive
+/// their fixed arguments and every argument passed through `...` under C's
+/// default argument promotions (`bool`, `i8` and `u16` as `int`, `f32` as
+/// `double`) at both optimization levels. The format comes from a fixture
+/// archive, since a Hew program has no C string literal.
+#[test]
+fn ffi_variadic_extern_calls_c_library_with_promoted_arguments() {
+    require_codegen();
+    let dir = tempdir();
+
+    let Some(lib) = build_staticlib(
+        dir.path(),
+        "variadic_ffi",
+        r#"use core::ffi::{c_char, c_void};
+
+extern "C" {
+    fn fflush(stream: *mut c_void) -> i32;
+}
+
+#[no_mangle]
+pub extern "C" fn variadic_format() -> *const c_char {
+    c"small=%d unit=%d ratio=%.2f big=%.3f wide=%lld word=%u flag=%d label=%s\n".as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn variadic_label() -> *const c_char {
+    c"done".as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn variadic_flush() {
+    // SAFETY: a null stream flushes every open output stream.
+    unsafe { fflush(core::ptr::null_mut()) };
+}
+"#,
+    ) else {
+        return;
+    };
+
+    let prog = write_program(
+        dir.path(),
+        "variadic_prog",
+        r#"extern "C" {
+    fn printf(fmt: *const u8, ...) -> i32;
+    fn snprintf(buf: *mut u8, size: usize, fmt: *const u8, ...) -> i32;
+    fn puts(s: *mut u8) -> i32;
+    fn malloc(size: usize) -> *mut u8;
+    fn free(ptr: *mut u8);
+    fn variadic_format() -> *const u8;
+    fn variadic_label() -> *const u8;
+    fn variadic_flush();
+}
+
+fn main() {
+    let small: i8 = -5;
+    let unit: u16 = 65535;
+    let ratio: f32 = 1.5;
+    let big = 2.25;
+    let wide: i64 = 1234567890123;
+    let word: u32 = 4000000000;
+    let flag = true;
+    let fmt = unsafe { variadic_format() };
+    let label = unsafe { variadic_label() };
+    let printed = unsafe { printf(fmt, small, unit, ratio, big, wide, word, flag, label) };
+    let buf = unsafe { malloc(128) };
+    let formatted = unsafe { snprintf(buf, 128, fmt, small, unit, ratio, big, wide, word, flag, label) };
+    unsafe { puts(buf) };
+    unsafe { free(buf) };
+    unsafe { variadic_flush() };
+    println(f"printed={printed} formatted={formatted}");
+}
+"#,
+    );
+
+    let line = "small=-5 unit=65535 ratio=1.50 big=2.250 wide=1234567890123 word=4000000000 flag=1 label=done";
+    let expected = format!(
+        "{line}\n{line}\n\nprinted={} formatted={}\n",
+        line.len() + 1,
+        line.len() + 1
+    );
+    for opt_level in ["0", "2"] {
+        let out_bin =
+            hew_testutil::compiled_binary_path(dir.path(), &format!("variadic_o{opt_level}"));
+        let mut cmd = Command::new(hew_binary());
+        cmd.arg("build")
+            .arg("--opt-level")
+            .arg(opt_level)
+            .arg("--link-lib")
+            .arg(&lib)
+            .arg(&prog)
+            .arg("-o")
+            .arg(&out_bin)
+            .current_dir(dir.path());
+        let build = run_bounded_command(cmd, "hew build variadic extern");
+        assert!(
+            build.status.success(),
+            "variadic extern program must build at O{opt_level}:\n{}",
+            describe_output(&build),
+        );
+        let run = run_bounded_command(Command::new(&out_bin), "run variadic extern program");
+        assert!(
+            run.status.success(),
+            "variadic extern program must run at O{opt_level}:\n{}",
+            describe_output(&run),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "exact C formatting of promoted variadic arguments at O{opt_level}:\n{}",
+            describe_output(&run),
+        );
+    }
 }

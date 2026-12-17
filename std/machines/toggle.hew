@@ -4,7 +4,7 @@
 //! HIR cross-module machine-binding path: a bare `Flip` event and qualified
 //! `Toggle.Off` / `Toggle.On` state ctors referenced from a different
 //! module must resolve through `machine_ctor_registry` after the HIR
-//! pre-pass walks `program.module_graph` (see `hew-hir/src/lower.rs`).
+//! pre-pass walks `program.module_graph` (see `hew-hir/src/lower/`).
 //!
 //! Intentionally tiny — Unit states only, no entry/exit blocks, no
 //! transition payloads — so it exercises only the substrate path under

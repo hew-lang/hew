@@ -211,7 +211,6 @@ fn watch_loop(
     let palette = watch_palette();
     let target = resolve_watch_target(input);
 
-    // Initial check
     do_check(
         target.initial_file.as_deref(),
         input,
@@ -223,7 +222,6 @@ fn watch_loop(
     );
     emit_watch_ready(&palette);
 
-    // Set up file watcher
     let (tx, rx) = mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {

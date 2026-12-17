@@ -132,7 +132,7 @@ fn duplicate_extern_symbol_accepts_identical_contracts() {
     );
 }
 
-/// Single-owner property (rc1-F1 stage B): an agreeing re-declaration does
+/// Single-owner property: an agreeing re-declaration does
 /// not create a second contract — both declaration keys resolve to the ONE
 /// established contract, owned by the first declaration.
 #[test]
@@ -357,7 +357,7 @@ fn checker_extern_context_does_not_leak_to_ordinary_signature() {
         .is_none_or(|sig| { !matches!(sig.return_type, Ty::Borrow { .. }) }));
 }
 
-// ── W3.001 Stage 2 — #[extern_symbol] ingest into FnSig.extern_symbol ─────────
+// ── #[extern_symbol] ingest into FnSig.extern_symbol ─────────────────────────
 
 /// `#[extern_symbol("…")]` on an `extern "C"` block fn populates
 /// `FnSig.extern_symbol` with a parsed structured template.
@@ -584,8 +584,7 @@ impl Holder {
 }
 
 /// A malformed template surfaces as `InvalidExternSymbolTemplate` with
-/// the exact deterministic `reason` string from the parser — this is
-/// the Stage-2 diagnostic gate referenced by plan §5.5.
+/// the exact deterministic `reason` string from the parser.
 #[test]
 fn malformed_extern_symbol_template_emits_invalid_template_diagnostic() {
     let output = check_source(
@@ -616,10 +615,7 @@ fn malformed_extern_symbol_template_emits_invalid_template_diagnostic() {
         invalid[0]
     );
 
-    // Fail-closed: the FnSig must NOT carry a partial / malformed
-    // template — Stage 3 should treat this fn as having no rewrite
-    // and route through the legacy path (or surface an
-    // unresolved-symbol diagnostic later).
+    // Fail closed: the FnSig must NOT carry a partial / malformed template.
     let sig = output
         .sigs()
         .test_entry("bad")
@@ -734,7 +730,7 @@ fn check_peer_assembled_extern(divergent: bool) -> TypeCheckOutput {
     })
 }
 
-/// Single-owner nominal identity oracle (rc1-F1 stage C): two same-named,
+/// Single-owner nominal identity oracle: two same-named,
 /// layout-divergent type declarations in different peer files of one
 /// directory module declare one C symbol — the contract compare must see
 /// two DISTINCT nominal identities and reject. The legacy peer-owner fold
@@ -753,7 +749,7 @@ fn peer_files_with_divergent_same_named_types_conflict_on_one_symbol() {
     );
 }
 
-/// A declaration has one render (#3239). The frontend never builds this
+/// A declaration has one render. The frontend never builds this
 /// graph - importing a peer file directly is `E_PEER_IMPORT` - so a peer file
 /// walked a second time as its own module is an internal defect: the identity
 /// table refuses the second spelling and names both.
@@ -1130,7 +1126,7 @@ fn unaliased_item_import_binds_the_bare_extern_nominal() {
 }
 
 /// A `#[resource]` value crossing an extern or bodyless trait boundary must
-/// say `consume`; the refusal is decided at check time (#3228). A root type
+/// say `consume`; the refusal is decided at check time. A root type
 /// cannot borrow through a std symbol's audited row by spelling the symbol,
 /// and a `consume` parameter or a non-resource value passes.
 #[test]
@@ -1166,4 +1162,173 @@ fn boundary_resource_params_must_consume_at_check() {
     {
         assert!(message.contains(function), "{message}");
     }
+}
+
+const VARIADIC_PRINTF: &str = r#"
+extern "C" {
+    fn printf(fmt: *const u8, ...) -> i32;
+}
+"#;
+
+/// The checker's numeric conversion of the call argument written `text`.
+fn coercion_at(output: &TypeCheckOutput, src: &str, text: &str) -> Option<Ty> {
+    let call = src.find("printf(fmt,").expect("the call is in the source");
+    let start = call
+        + src[call..]
+            .find(text)
+            .expect("argument text is in the call");
+    output
+        .numeric_operand_coercions
+        .iter()
+        .find(|(key, _)| key.start == start && key.end == start + text.len())
+        .map(|(_, ty)| ty.clone())
+}
+
+#[test]
+fn variadic_extern_accepts_extra_c_scalar_and_pointer_arguments() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+#[opaque]
+type Db {{}}
+
+fn report(fmt: *const u8, small: i8, unit: u16, ratio: f32, big: f64, wide: i64, word: u32, db: Db, flag: bool) -> i32 {{
+    unsafe {{ printf(fmt, small, unit, ratio, big, wide, word, fmt, db, flag, 7) }}
+}}
+"
+    );
+    let output = check_source(&src);
+    assert!(output.errors.is_empty(), "errors: {:#?}", output.errors);
+    let sig = output
+        .sigs()
+        .test_entry("printf")
+        .expect("extern signature");
+    assert!(sig.variadic);
+    assert_eq!(sig.params.len(), 1);
+    // C's default argument promotions: narrow integers become `int`, a
+    // `float` becomes `double`; everything else passes as written.
+    assert_eq!(coercion_at(&output, &src, "small"), Some(Ty::I32));
+    assert_eq!(coercion_at(&output, &src, "unit"), Some(Ty::I32));
+    assert_eq!(coercion_at(&output, &src, "ratio"), Some(Ty::F64));
+    assert_eq!(coercion_at(&output, &src, "flag"), Some(Ty::I32));
+    for unpromoted in ["big", "wide", "word"] {
+        assert_eq!(coercion_at(&output, &src, unpromoted), None, "{unpromoted}");
+    }
+}
+
+#[test]
+fn variadic_extern_accepts_only_its_fixed_arguments() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+fn report(fmt: *const u8) -> i32 {{
+    unsafe {{ printf(fmt) }}
+}}
+"
+    );
+    let output = check_source(&src);
+    assert!(output.errors.is_empty(), "errors: {:#?}", output.errors);
+}
+
+#[test]
+fn variadic_extern_refuses_values_without_a_c_variadic_representation() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+type Point {{ x: i64; y: i64; }}
+
+fn report(fmt: *const u8, name: string, letter: char, point: Point, items: Vec<i64>) {{
+    unsafe {{ printf(fmt, name, letter, point, items) }};
+}}
+"
+    );
+    let output = check_source(&src);
+    let refused: Vec<_> = output
+        .errors
+        .iter()
+        .filter(|error| error.kind == TypeErrorKind::VariadicArgument)
+        .collect();
+    assert_eq!(refused.len(), 4, "errors: {:#?}", output.errors);
+    assert_eq!(
+        refused.len(),
+        output.errors.len(),
+        "errors: {:#?}",
+        output.errors
+    );
+    for (error, written) in refused.iter().zip(["string", "char", "Point", "Vec<i64>"]) {
+        assert!(
+            error
+                .message
+                .contains(&format!("`{written}` through `...`")),
+            "message: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
+fn variadic_extern_refuses_missing_fixed_arguments() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+fn report() {{
+    unsafe {{ printf() }};
+}}
+"
+    );
+    let output = check_source(&src);
+    assert_eq!(output.errors.len(), 1, "errors: {:#?}", output.errors);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::ArityMismatch);
+    assert!(
+        output.errors[0]
+            .message
+            .contains("takes at least 1 argument but 0 were supplied"),
+        "message: {}",
+        output.errors[0].message
+    );
+}
+
+#[test]
+fn variadic_extern_checks_fixed_arguments_and_requires_unsafe() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+fn report(count: i64) {{
+    unsafe {{ printf(count, count) }};
+    printf(count);
+}}
+"
+    );
+    let output = check_source(&src);
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.message.contains("*const u8")),
+        "the fixed parameter keeps its declared type: {:#?}",
+        output.errors
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.message.contains("requires `unsafe")),
+        "a variadic extern call still requires unsafe: {:#?}",
+        output.errors
+    );
+}
+
+#[test]
+fn variadic_extern_cannot_be_used_as_a_value() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+fn report() {{
+    let f = unsafe {{ printf }};
+}}
+"
+    );
+    let output = check_source(&src);
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.message.contains("cannot be used as a value")),
+        "errors: {:#?}",
+        output.errors
+    );
 }

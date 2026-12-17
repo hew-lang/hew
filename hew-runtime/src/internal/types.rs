@@ -6,11 +6,10 @@ use crate::execution_context::HewExecutionContext;
 ///
 /// `void (*dispatch)(HewExecutionContext *ctx, void *state, int msg_type, void *data, size_t data_size, int32_t borrow_mode)`
 ///
-/// # `borrow_mode` (P5-RX sub-stage 1 — dormant receive-ABI scaffolding)
+/// # `borrow_mode`
 ///
 /// Copy-mode receipt (`borrow_mode == 0`): `data`/`data_size` carry the
-/// payload buffer the message node owns; the generated trampoline loads the
-/// handler param value from `data` exactly as before.
+/// payload buffer the message node owns.
 ///
 /// Borrow-mode receipt (`borrow_mode == 1`): reserved for the envelope-mode
 /// (aliased) receive path. In that mode `data` carries the
@@ -19,30 +18,20 @@ use crate::execution_context::HewExecutionContext;
 /// `data` as the buffer directly. The single drop stays owned by
 /// `hew_msg_envelope_release`.
 ///
-/// This sub-stage wires the parameter and the trampoline's borrow-load path
-/// but leaves it **dormant**: the scheduler passes `0` unconditionally and the
-/// envelope-mode dispatch guard still fails closed before any envelope node
-/// reaches dispatch, so the `borrow_mode == 1` arm is unreachable at runtime
-/// until the live send/guard-removal sub-stages land.
-/// Actor dispatch trampoline ABI (D-A.2, R326/R327, W6.007).
+/// The borrow arm is dormant: the scheduler passes `0` and the envelope-mode
+/// dispatch guard fails closed before any envelope node reaches dispatch.
 ///
-/// Returns the dispatch's **suspend outcome**, encoded as a nullable
-/// continuation handle:
-/// - `null` — the handler ran to completion (the run-to-completion path: it did
-///   NOT suspend). This is what EVERY handler returns today — no source
-///   construct produces a `coro.suspend` in production yet (the suspend
-///   substrate is dormant). The scheduler treats `null` exactly as the
-///   pre-D-A.2 void return.
+/// # Return value
+///
+/// The dispatch's suspend outcome, as a nullable continuation handle:
+/// - `null` — the handler ran to completion.
 /// - non-null — the handler suspended at a non-final `coro.suspend`; the
 ///   returned pointer is the `coro.begin` frame handle (`HewCont`). The
 ///   scheduler parks it against the executor (release the per-actor lock, CAS
 ///   `Running → Suspended`) and resumes it later via `hew_cont_resume`.
 ///
-/// The handle surfaces through the RETURN VALUE rather than a `HewActor` field:
-/// the suspend edge stores it into the existing `suspended_cont` slot via
-/// `coro_exec::finish_park`, so no new actor field / offset-mirror change is
-/// needed (the dispatch fn pointer is registered as an opaque `ptr` in codegen,
-/// so widening the return type does not change the spawn-registration ABI).
+/// The suspend edge stores the handle into `suspended_cont` via
+/// `coro_exec::finish_park`.
 pub type HewDispatchFn = unsafe extern "C-unwind" fn(
     ctx: *mut HewExecutionContext,
     state: *mut std::ffi::c_void,
@@ -117,18 +106,7 @@ pub enum HewOverflowPolicy {
 /// Discriminant `3` is the `Suspended` state: an actor whose current dispatch
 /// suspended at a non-final `coro.suspend` and is parked against a readiness
 /// source with a live continuation frame in [`crate::actor::HewActor`]'s
-/// resume slot.  It is driven by the slice-4 poll/resume executor.
-///
-/// `3` was previously assigned to a `Blocked` variant that the v0.5 actor
-/// model never transitioned into; the gap was preserved so that a cached
-/// integer state value coming back from a stale profiler snapshot would map
-/// to the catch-all "unknown" label rather than silently aliasing onto a
-/// different state.  The slice-4 executor repurposes the gap (no other
-/// discriminant moves, the `#[repr(i32)]` width is unchanged), so every
-/// profiler / state-name decode now maps `3` to "Suspended" rather than
-/// "unknown".  A stale snapshot that genuinely predates this repurpose can no
-/// longer occur within one process: the value is only ever written by this
-/// executor, which also owns the decode.
+/// resume slot. It is driven by the poll/resume executor.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HewActorState {
@@ -145,10 +123,7 @@ pub enum HewActorState {
     /// live frame and possibly a held resource, so a `hew_actor_free` caller
     /// must block through the `Suspended` window (destroying the parked
     /// continuation exactly once before freeing) rather than treating the
-    /// actor as terminal.  Mirrors the `Sleeping`/`Crashing` non-quiescent
-    /// discipline; see the lifecycle symmetry principle in
-    /// `docs/internal/engineering-invariants.md` and
-    /// `raii-null-after-move`.  Only the slice-4 executor sets/clears it.
+    /// actor as terminal. Only the poll/resume executor sets/clears it.
     Suspended = 3,
     Stopping = 4,
     Crashed = 5,
@@ -162,7 +137,7 @@ pub enum HewActorState {
     /// `Stopping → Stopped` two-step: the worker that owns the activation
     /// transitions `Running → Crashing` (or `Stopping → Crashing` when the
     /// handler self-stopped before panicking — crash dominates the pending
-    /// stop) immediately after the crash signal is caught, finalises
+    /// stop) immediately after the crash signal is caught, finalizes
     /// per-activation cleanup (msg-node free, late crash-reply), and only
     /// then publishes the terminal `Crashed` state
     /// via `hew_actor_trap`.
@@ -722,7 +697,6 @@ impl CrashKind {
 mod crash_kind_projection_tests {
     use super::*;
 
-    /// Distinct public failure classes retain their canonical tags.
     #[test]
     fn public_failure_classes_retain_their_kinds() {
         assert_eq!(

@@ -570,7 +570,7 @@ pub struct HewMsgNode {
     pub caller: crate::actor_caller::HewCallerStamp,
     /// Opaque handle for an associated `HewCancellationToken`.
     /// `CANCEL_TOKEN_NONE (0)` when no token is attached.
-    /// Cross-node serialisation of this field is deferred to a future lane.
+    /// Not serialized across nodes; `validate_cross_node_send_params` refuses it.
     pub cancel_token_handle: u64,
 }
 
@@ -1022,7 +1022,7 @@ unsafe fn detach_user_locked(mailbox: &HewMailbox, detached: &mut DetachedTermin
 ///
 /// `mb` must be null or a valid mailbox pointer. The caller must still own a
 /// live actor/mailbox allocation and prove that no non-terminal activation can
-/// consume concurrently. The mailbox's terminal-reclaim lock serialises these
+/// consume concurrently. The mailbox's terminal-reclaim lock serializes these
 /// eligible terminal consumers:
 ///
 /// - the worker finalizing `Stopping -> Stopped`;
@@ -1040,7 +1040,7 @@ pub(crate) unsafe fn mailbox_reclaim_queued_terminal(mb: *mut HewMailbox) {
 
     // A sender that passed the mailbox's open check before close can publish
     // after the first terminal drain. Its failed wake CAS then helps with a
-    // second drain. Serialise those consumers so the lock-free MPSC queues
+    // second drain. Serialize those consumers so the lock-free MPSC queues
     // retain their single-consumer contract; waiting (rather than try-locking)
     // guarantees a producer whose enqueue already completed gets a pass after
     // an earlier drainer that may just have observed the queue empty.
@@ -1514,7 +1514,7 @@ struct SlowPathQueue {
 ///
 /// Slot allocations are recycled ([`crate::read_slot`]), so a detach keyed on
 /// `waiter.slot == slot` can match a different registration that reused the
-/// freed address (#3147). The registration id is minted from a monotonic
+/// freed address. The registration id is minted from a monotonic
 /// counter scoped to the whole process and never reused, so it identifies
 /// exactly the registration that minted it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1616,7 +1616,7 @@ pub struct HewMailbox {
     /// requested or taken. The actor goes on. See
     /// [`mailbox_request_turn_cancel`].
     turn_cancel: AtomicU8,
-    /// Serialises terminal drains across the terminal publisher, an active
+    /// Serializes terminal drains across the terminal publisher, an active
     /// scheduler owner, and a producer helping after its wake CAS loses.
     terminal_reclaiming: Mutex<()>,
     /// Predicate mutex for senders parked on `not_full`.
@@ -2294,7 +2294,6 @@ unsafe fn send_with_overflow(
                     if non_blocking {
                         return SendOutcome::Failed;
                     }
-                    // Wait on condvar until space is available.
                     loop {
                         if mb.is_closed() {
                             return SendOutcome::Closed;
@@ -2416,7 +2415,7 @@ unsafe fn send_with_overflow(
     SendOutcome::Enqueued
 }
 
-/// Enqueue an owned, fully-initialised user message node into the
+/// Enqueue an owned, fully-initialized user message node into the
 /// mailbox's user queue and update the shared counters.
 ///
 /// Routes to the slow-path mutex queue or the lock-free fast queue
@@ -3182,7 +3181,7 @@ pub(crate) unsafe fn mailbox_send_with_reply_cooperative(
 /// admission or close already consumed the waiter, and safe against slot
 /// address reuse: read-slot allocations are recycled, so matching by
 /// `waiter.slot == slot` could remove a different registration that reused
-/// the freed address after this caller's slot was freed (#3147). The id is
+/// the freed address after this caller's slot was freed. The id is
 /// minted from a monotonic counter that never repeats within a process, so it
 /// names exactly the registration that minted it and nothing else.
 ///
@@ -4090,7 +4089,6 @@ pub unsafe extern "C" fn hew_mailbox_free(mb: *mut HewMailbox) {
         unsafe { wake_blocked_sender(&waiter, ReadStatus::Error) };
     }
 
-    // Drain slow-path user queue (if used).
     {
         let mut q = mailbox.slow_path.lock_or_recover();
         while let Some(node) = q.user_queue.pop_front() {
@@ -4185,17 +4183,15 @@ mod tests {
         }
     }
 
-    /// #3147's oracle: a stale detach must not remove a registration that
+    /// A stale detach must not remove a registration that
     /// happens to reuse a freed read-slot address. The first registration's
     /// owner detaches by id, releasing the mailbox's retained slot ref while
     /// the test's own creator ref keeps the allocation (and its address)
     /// alive — standing in for whatever legitimately kept the address live
     /// for the next registration. A second registration then parks on the
     /// exact same address. A late or duplicated detach carrying the first
-    /// registration's (now-stale) id must remove nothing, even though the
-    /// pre-fix `waiter.slot == slot` match would have found the second
-    /// registration at that address and wrongly removed it — the assertion
-    /// after the stale detach proves both halves in one place.
+    /// registration's (now-stale) id must remove nothing, even though a
+    /// `waiter.slot == slot` match would find the second registration.
     #[test]
     fn detach_by_id_ignores_a_registration_that_reused_the_freed_slot_address() {
         // SAFETY: this test exclusively owns the mailbox.
@@ -5808,8 +5804,8 @@ mod tests {
             // Small yield so the waiter thread has time to enter the condvar.
             thread::sleep(Duration::from_millis(5));
 
-            // Free the mailbox. With the fix, drain_and_free() calls
-            // hew_msg_node_free which calls hew_reply() to unblock the waiter.
+            // drain_and_free() calls hew_msg_node_free, which calls hew_reply()
+            // to unblock the waiter.
             hew_mailbox_free(mb);
 
             let (got_null, observed_reply) = waiter.join().expect("waiter thread panicked");
@@ -5828,18 +5824,9 @@ mod tests {
     // reply-bearing nodes via hew_msg_node_free so that ask waiters are
     // unblocked promptly rather than blocking until timeout.
     /// Actor teardown is user-declarable (`hew_actor_free` is `stable`) and it
-    /// reaches system-lane DESTRUCTION through `hew_mailbox_free`. What made
-    /// that a defect was the silence: an undispatched `Exit`/`Down`/supervisor
-    /// signal vanished with no record. Teardown now counts and names every
-    /// signal it discards, which is the property that makes the reachability an
-    /// accounted destruction instead of a covert one.
-    ///
-    /// Counterfactual: restore the old body — `mailbox.sys_queue.drain_and_free()`
-    /// in place of `retire_pending_sys_lane` — and the delta below is 0, so the
-    /// assertion trips. The counter is process-wide and other tests tear down
-    /// mailboxes concurrently, so the assertion is a lower bound on the delta;
-    /// the counterfactual moves it to exactly zero, which is what makes the
-    /// bound non-vacuous.
+    /// reaches system-lane destruction through `hew_mailbox_free`, which must
+    /// count and name every undispatched signal it discards. The counter is
+    /// process-wide, so the assertion is a lower bound on the delta.
     #[test]
     fn mailbox_teardown_accounts_for_the_system_signals_it_discards() {
         let before = sys_lane_signals_retired();
@@ -6090,7 +6077,6 @@ mod tests {
             let mb = hew_mailbox_new();
             let val: i32 = 42;
 
-            // Create a custom trace context
             let custom_trace = HewTraceContext {
                 trace_id_hi: 0xDEAD_BEEF_1234_5678,
                 trace_id_lo: 0x9ABC_DEF0_1234_5678,
@@ -6102,7 +6088,6 @@ mod tests {
             let _ctx = TestExecutionContext::install(HewExecutionContext::default());
             crate::tracing::set_context(custom_trace);
 
-            // Send a message (which should capture the current trace context)
             let rc = hew_mailbox_send(mb, 1, (&raw const val).cast_mut().cast(), size_of::<i32>());
             assert_eq!(rc, 0);
 
@@ -6110,7 +6095,6 @@ mod tests {
             let node = hew_mailbox_try_recv(mb);
             assert!(!node.is_null());
 
-            // Verify the trace context was preserved
             assert_eq!((*node).trace_context.trace_id_hi, 0xDEAD_BEEF_1234_5678);
             assert_eq!((*node).trace_context.trace_id_lo, 0x9ABC_DEF0_1234_5678);
             assert_eq!((*node).trace_context.span_id, 0x1122_3344_5566_7788);
@@ -6127,7 +6111,7 @@ mod tests {
     /// Drop-glue probe used by envelope tests; bumps a counter so the
     /// test can assert that the final release fires `drop_glue` exactly
     /// once. The counter is process-wide, so each test that touches it holds
-    /// `runtime_test_guard`, which also serialises the runtime state the
+    /// `runtime_test_guard`, which also serializes the runtime state the
     /// submissions reach.
     static ENVELOPE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
     static MESSAGE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -6605,7 +6589,7 @@ mod tests {
         /// `buf_free`; this glue only runs the destructor.
         unsafe extern "C" fn arc_in_buf_drop_glue(payload: *mut c_void) {
             // SAFETY: caller (envelope release) guarantees the buffer
-            // holds an initialised `Arc<()>` constructed in-place via
+            // holds an initialized `Arc<()>` constructed in-place via
             // `ptr::write` below.
             unsafe { std::ptr::drop_in_place(payload.cast::<Arc<()>>()) };
         }

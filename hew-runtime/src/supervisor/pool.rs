@@ -39,7 +39,7 @@ pub unsafe extern "C" fn hew_supervisor_pool_add_slot(
         ptr::null_mut()
     } else {
         // SAFETY: caller guarantees name is a valid C string.
-        // Portable strdup (libc::strdup unavailable on Windows-MSVC, #2505).
+        // Portable strdup (libc::strdup unavailable on Windows-MSVC).
         unsafe { crate::cabi::cstr_strdup(name) }
     };
 
@@ -230,7 +230,7 @@ pub unsafe extern "C" fn hew_supervisor_pool_member_remove(
 /// not itself fit in `usize`/`u32` range is unconditionally out of bounds and
 /// is rejected as `Dead(UnknownSlot)` before any narrowing cast — matching
 /// `Vec[i]` OOB-parity semantics for arbitrarily large indices instead of
-/// silently wrapping (see hew-lang/hew#2244).
+/// silently wrapping.
 ///
 /// # Safety
 ///
@@ -256,11 +256,7 @@ pub unsafe extern "C" fn hew_supervisor_pool_child_get(
     // near `usize::MAX` members, so any index that overflows `usize` (only
     // possible on a 32-bit `usize` target) is unconditionally OOB. On the
     // universally-supported 64-bit targets this `try_into` is infallible, but
-    // keeping the target-generic checked conversion (rather than a bare `as`)
-    // is what actually closes the truncation-and-wraparound gap this function
-    // exists to prevent (hew-lang/hew#2244) -- an `as usize` here would just
-    // move the same silent-wraparound bug from `i64->u32` (codegen) to
-    // `u64->usize` (here) on a 32-bit target instead of removing it.
+    // a bare `as usize` would reintroduce silent wraparound on 32-bit targets.
     let Ok(index) = usize::try_from(index) else {
         return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
     };
@@ -285,8 +281,7 @@ pub unsafe extern "C" fn hew_supervisor_pool_child_get(
     // a cached PID. This is the restart re-resolution contract: the restart
     // machinery re-fills `children[static_idx]` with a FRESH actor on every
     // crash, and reading the slot here picks that up automatically — no stale
-    // PID is ever returned, no pointer is cached across restart (LESSONS
-    // `replaceable-resource-handle-is-fungible-reference`). The member's
+    // PID is ever returned, no pointer is cached across restart. The member's
     // liveness, circuit-breaker, and backoff classification reuse the static
     // child resolver verbatim.
     let static_members = &s.pool_specs[i].static_members;
@@ -1347,7 +1342,6 @@ mod tests {
         assert_eq!(r0.handle as u64, 1001, "handle encodes PID 1001");
         assert_eq!(r1.handle as u64, 2002, "handle encodes PID 2002");
 
-        // Cleanup.
         unsafe { hew_supervisor_stop(sup) };
     }
 
@@ -1369,15 +1363,9 @@ mod tests {
         unsafe { hew_supervisor_stop(sup) };
     }
 
-    /// hew-lang/hew#2244 regression: before this fix, codegen truncated the
-    /// index to i32 before this function ever saw it, so a caller-supplied
-    /// index of `2^32 + k` silently wrapped to `k` and could alias an
-    /// unrelated Live member instead of failing bounds-checking. This test
-    /// exercises the *runtime* half of the fix directly: `index` is now a
-    /// `u64` ABI param specifically so a huge, never-legitimately-in-range
-    /// index is rejected as `Dead(UnknownSlot)` on its own, with no
-    /// dependence on codegen not truncating it upstream (belt-and-suspenders
-    /// with the codegen-side fix in `hew-codegen-rs/src/runtime_abi.rs`).
+    /// `index` is a `u64` ABI param so an index of `2^32 + k` is rejected as
+    /// `Dead(UnknownSlot)` rather than wrapping to `k` and aliasing an
+    /// unrelated Live member, independent of codegen's own bounds handling.
     #[test]
     fn pool_child_get_huge_index_returns_dead_unknown_slot_not_aliased_member() {
         let _rt = crate::runtime_test_guard();
@@ -1409,9 +1397,7 @@ mod tests {
             );
         }
 
-        // Sanity: the real in-range indices still resolve Live (the fix
-        // widened the ABI/added a bounds check, it did not break ordinary
-        // lookups).
+        // In-range indices still resolve Live.
         let r0 = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
         let r1 = unsafe { hew_supervisor_pool_child_get(sup, 0, 1) };
         assert!(r0.is_live() && r0.handle as u64 == 1001);
@@ -1431,7 +1417,6 @@ mod tests {
         unsafe { hew_supervisor_pool_member_add(sup, 0, 100) };
         unsafe { mark_running(sup) };
 
-        // Verify it's Live before removal.
         let before = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
         assert!(before.is_live(), "should be Live before removal");
 
@@ -1534,7 +1519,7 @@ mod tests {
         unsafe { hew_supervisor_stop(sup) };
     }
 
-    // ── v0.6 init-closure restart model (C1 memory-safety core) ──────────────
+    // ── Init-closure restart model ─────────────────────────────────────────────
     //
     // These tests exercise the init-thunk path directly at the runtime ABI: the
     // thunk produces a fresh, independently-owned state on the initial spawn and
@@ -1910,10 +1895,8 @@ mod tests {
 
     /// A restart that produces no child is NOT a recovery.
     ///
-    /// `restart_with_budget_and_strategy` used to discard the nullable restart
-    /// result and notify restart waiters unconditionally, reporting a recovery
-    /// that never happened. It must instead take the same
-    /// `stop_and_maybe_escalate` route the nested-supervisor path takes on its
+    /// `restart_with_budget_and_strategy` must not notify restart waiters for a
+    /// null restart result; it takes the same `stop_and_maybe_escalate` route the nested-supervisor path takes on its
     /// own null restart, and report the fault as unrecovered.
     #[test]
     fn failed_restart_is_reported_as_an_unrecovered_fault() {

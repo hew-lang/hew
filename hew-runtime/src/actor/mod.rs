@@ -138,13 +138,9 @@ mod native_test_hooks {
 
     // ── Free-path pre-detach rendezvous hook (test-only) ─────────────────
     //
-    // Lets a test deterministically force the reactor-detach UAF window: the hook
-    // fires inside `hew_actor_free_inner` *after* the actor first looks quiescent
-    // and *before* `prepare_quiescent_actor_for_cleanup` (which runs
-    // `reactor_detach_actor`). A test installs a hook that releases a "reactor
-    // delivery" thread to publish a wake (`CAS Idle->Runnable` + `sched_enqueue`)
-    // during the detach window, so the producer-side re-check is exercised every
-    // run rather than by timing luck.
+    // Fires inside `hew_actor_free_inner` after the actor first looks
+    // quiescent and before `reactor_detach_actor`, so a test can publish a
+    // wake in the detach window deterministically.
     static FREE_PRE_DETACH_HOOK: Mutex<Option<fn(*mut HewActor)>> = Mutex::new(None);
 
     #[cfg_attr(
@@ -175,17 +171,9 @@ mod native_test_hooks {
 
     // ── Free-path post-latch rendezvous hook (test-only) ─────────────────
     //
-    // Lets a test deterministically force the *non-reactor* wake UAF window: the
-    // hook fires inside `hew_actor_free_inner` *after* free has latched the actor
-    // out of `Idle` into the `Stopped` terminal state (step 3) and *before*
-    // `untrack_actor`. A test installs a hook that performs the exact link/monitor
-    // side effect (`with_live_actor_by_id` → `CAS Idle->Runnable` + `sched_enqueue`)
-    // that `send_exit_signal` / `send_down_notification` run for a crashing peer.
-    // Because free has already CAS'd the actor to `Stopped`, that producer-side
-    // `CAS Idle->Runnable` must fail and no enqueue can happen — proving the
-    // non-reactor wake is closed. Reverting the latch (breaking with the bare
-    // post-detach `Idle` observation) lets the hook's CAS succeed and leaves a
-    // freed actor queued (the UAF the verdict reproduced).
+    // Fires inside `hew_actor_free_inner` after free has latched the actor
+    // to `Stopped` and before `untrack_actor`, so a test can perform the
+    // link/monitor wake and check its `CAS Idle->Runnable` fails.
     static FREE_POST_LATCH_HOOK: Mutex<Option<fn(*mut HewActor)>> = Mutex::new(None);
 
     pub(super) fn set_free_post_latch_hook_for_test(hook: Option<fn(*mut HewActor)>) {
@@ -447,9 +435,8 @@ fn actor_ask_null(err: AskError) -> *mut c_void {
 /// codegen's Err-binding reads the SAME TLS slot
 /// (`hew_actor_ask_take_last_error`) to classify the failure. A synchronous
 /// refusal that returns its code without writing this slot surfaces as
-/// `Err(AskError::NoError)` — a genuine failure classified as "no error at
-/// all" (dogfood F1, mechanism 2). Every refuse/failure path in the ask
-/// family must therefore record a real kind before returning its code.
+/// `Err(AskError::NoError)`, so every failure path in the ask family must
+/// record a real kind before returning its code.
 #[inline]
 #[cfg_attr(
     target_arch = "wasm32",
@@ -485,7 +472,7 @@ pub(crate) fn actor_ask_take_last_error_raw() -> i32 {
 ///
 /// Only `ErrMailboxFull` has a dedicated ask-error discriminant.  All other
 /// failure codes mean the actor is unreachable and map to `ActorStopped`.
-/// The WASM ask path normalises `ErrClosed` → `ErrActorStopped` before
+/// The WASM ask path normalizes `ErrClosed` → `ErrActorStopped` before
 /// calling this function, so `ErrClosed` never reaches the `_` arm in
 /// practice.
 #[inline]
@@ -497,7 +484,7 @@ fn send_err_to_ask_err(code: i32) -> AskError {
         // JUSTIFIED: `ErrActorStopped` (-2) is the normal "unreachable" code.
         // `ErrOom` (-5) has no dedicated ask-error discriminant — OOM is a
         // fatal system condition and callers cannot usefully retry.  `ErrClosed`
-        // (-4) is normalised to `ErrActorStopped` by the WASM ask path before
+        // (-4) is normalized to `ErrActorStopped` by the WASM ask path before
         // reaching here, but would also be correctly subsumed.  Any future
         // unknown code is similarly "actor unreachable" — the only actionable
         // send-side distinction for callers is `MailboxFull` vs `ActorStopped`.
@@ -717,7 +704,7 @@ fn release_actor_state_lock_slow(lock: &ActorStateLock, current: u64) -> c_int {
 /// Test-only: observe whether an actor's state lock is currently held.
 /// Used by the scheduler suspend-edge test to assert the per-actor lock is
 /// RELEASED across the suspend edge (a suspended actor must hold no lock against
-/// senders — R2 P0). Returns `None` when `actor` is null.
+/// senders). Returns `None` when `actor` is null.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn actor_state_lock_is_held_for_test(actor: *mut HewActor) -> Option<bool> {
     if actor.is_null() {
@@ -1007,12 +994,9 @@ pub const HEW_PRIORITY_LOW: i32 = 2;
 ///   success counter is NOT advanced, and the failure propagates back to the
 ///   restart-budget machinery which will escalate / back off as usual.
 ///
-/// **`extern "C-unwind"`** rather than plain `extern "C"` so that a panic
-/// from a generated impl-Drop / impl-Clone helper can unwind through the FFI
-/// boundary into the actor-level `catch_unwind` guards the runtime already
-/// installs. Plain `extern "C"` (used by `state_drop_fn`) cannot legally
-/// unwind. A clone function that allocates is more likely to OOM-panic than a
-/// drop function that releases.
+/// **`extern "C-unwind"`** so a panic from a generated Drop/Clone helper can
+/// unwind into the runtime's `catch_unwind` guards; a clone that allocates is
+/// more likely to panic than a drop.
 pub type HewStateCloneFn = unsafe extern "C-unwind" fn(*const c_void) -> *mut c_void;
 
 /// Actor struct layout. MUST match the C definition exactly.
@@ -1071,41 +1055,20 @@ pub struct HewActor {
 
     /// Optional state-drop function that runs `impl Drop` callbacks on every
     /// owned field of the actor's live state immediately before
-    /// `crate::mem::buf_free(a.state)`. Generated unconditionally for every actor by
-    /// codegen, even when the body is empty (no owned fields). Wired
-    /// at spawn time via [`hew_actor_set_state_drop`]. Distinct from
-    /// `terminate_fn`: terminate runs the user's `#[on(stop)]` hooks while
-    /// the actor is still RUNNING; state-drop runs unconditionally after
-    /// terminate has finished, immediately before the state allocation is
-    /// freed, so that types implementing `Drop` (Vec, String, IO handles)
-    /// release their resources rather than being raw-freed.
+    /// `crate::mem::buf_free(a.state)`. Generated for every actor, even with
+    /// no owned fields, and wired via [`hew_actor_set_state_drop`]. It runs
+    /// after `terminate_fn`'s `#[on(stop)]` hooks have finished.
     pub state_drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
 
     /// Optional state-clone function that deep-clones the actor's initial-state
     /// template before a supervisor restart spawns a fresh actor. Mirror of
-    /// [`state_drop_fn`]. Generated by codegen (Lane A2) when the actor's state
-    /// contains any owned heap field (e.g. `Vec`, `String`, `IO handle`).
-    /// Wired at spawn time via [`hew_actor_set_state_clone`] and forwarded by
-    /// the supervisor's `restart_child_from_spec`.
+    /// [`state_drop_fn`], generated when the state has an owned heap field.
+    /// Wired via [`hew_actor_set_state_clone`]; see [`HewStateCloneFn`].
     ///
-    /// **Calling contract**: `clone_fn(src)` reads the wrapper at `src` and
-    /// returns a freshly heap-allocated wrapper whose owned fields are
-    /// independent deep clones. Returns null on allocation failure; on null
-    /// the supervisor blocks the restart attempt (does not record success;
-    /// does not spawn a new actor). See [`HewStateCloneFn`].
-    ///
-    /// **C1 fix**: prior runtimes byte-copied `spec.init_state` into every
-    /// spawned actor, causing the spec's wrapper to byte-alias the actor's
-    /// owned heap pointers. Once the actor mutated/reallocated those fields,
-    /// `spec.init_state` carried dangling pointers; the next restart's
-    /// byte-copy propagated the dangle to the new actor. With
-    /// `state_clone_fn` registered, `spec.init_state` is converted to an
-    /// independently-owned template at registration time (see
-    /// `hew_supervisor_set_child_state_clone`) and every restart deep-clones
-    /// from that template.
-    ///
-    /// Stored on `HewActor` for symmetry with `state_drop_fn` and as a hook
-    /// for future direct-spawn restart consumers (outside supervisor).
+    /// A byte copy of the template would alias the actor's owned heap
+    /// pointers, which dangle once the actor reallocates them; with this
+    /// registered, the supervisor keeps an independently-owned template and
+    /// deep-clones it for every restart.
     pub state_clone_fn: Option<HewStateCloneFn>,
 
     /// Guard flag ensuring the terminate callback runs exactly once.
@@ -1118,18 +1081,10 @@ pub struct HewActor {
 
     /// `true` while a scheduler worker owns this actor's activation, from the
     /// moment it wins the `Runnable -> Running` CAS in `activate_actor` until it
-    /// leaves the activation (settle / suspend / crash-break). Distinct from the
-    /// `Running` lifecycle state because an external `hew_actor_trap` CAS-es the
-    /// actor straight to the quiescent `Crashed`/`Stopped` state *out from under*
-    /// the owning worker, erasing the `Running` marker while the worker is still
-    /// in its dispatch/settle critical section (reading `a.actor_state` and
-    /// the mailbox). `hew_actor_free` treats `Crashed`/`Stopped` as
-    /// quiescent and would reclaim the box+mailbox in that window — a
-    /// use-after-free. The free path waits on this flag (in addition to the
-    /// terminal state) so it never frees under an in-flight activation, no matter
-    /// which thread published the terminal state. Native-only: the WASM
-    /// scheduler is cooperative single-threaded, so no concurrent free can race
-    /// an activation.
+    /// leaves the activation. An external `hew_actor_trap` can move the actor
+    /// straight to `Crashed`/`Stopped` while the worker is still reading it, so
+    /// the free path waits on this flag as well as the terminal state. See
+    /// `ActivationOwnership`.
     pub dispatch_active: AtomicBool,
 
     /// Error code set by `hew_actor_trap` (0 = no error).
@@ -1169,54 +1124,36 @@ pub struct HewActor {
     /// Cumulative nanoseconds spent in dispatch for this actor.
     pub prof_processing_time_ns: AtomicU64,
 
-    // ── Slice-4 suspend/resume executor (appended to preserve C ABI layout) ──
+    // ── Suspend/resume executor ─────────────────────────────────────────────
     //
-    // These two fields are NOT codegen-mirrored: only `id` and `state` have
-    // offset literals in `hew-codegen-rs/src/llvm.rs`, and both precede this
-    // append point, so adding these fields keeps every mirrored offset fixed
-    // (verified by `abi_offset_parity`). They are appended at the very end of
-    // the struct, mirroring how `prof_*` were appended.
+    // Fields from here on are not codegen-mirrored: only `id` and `state` have
+    // offset literals in `hew-codegen-rs/src/llvm.rs`, and both precede them
+    // (verified by `abi_offset_parity`).
     /// The continuation handle parked on this actor while it is `Suspended`,
     /// or null when no dispatch is suspended.
     ///
-    /// SINGLE-OWNER CONTRACT (FG1): the executor is the sole owner of this
-    /// handle's teardown. It is written exactly once per suspend (the FG3
-    /// two-phase park stores it after publishing the `Resuming`→`Parked`
-    /// intent), read by the resume re-entry, and nulled in the SAME critical
-    /// section as the `ContTag::Destroyed` transition so no later activation
-    /// dereferences a destroyed frame (FG4: no use-after-destroy).
+    /// The executor is the sole owner of this handle's teardown (FG1). It is
+    /// written once per suspend after the park intent is published, and
+    /// nulled together with the `ContTag::Destroyed` transition (FG4).
     pub suspended_cont: AtomicPtr<c_void>,
 
     /// The [`crate::internal::types::ContTag`] lifecycle tag (as a raw i32)
     /// serializing resume vs destroy on [`Self::suspended_cont`] (FG1/FG2/FG4).
     ///
-    /// Zero-init is `ContTag::Empty`. The executor CAS-transitions it; an
-    /// unexpected current tag fails closed (the operation refuses) rather than
-    /// double-resuming or double-destroying. Because the per-actor state lock
-    /// is released while `Suspended`, THIS tag — not the lock — is the
-    /// serialization point for the handle's lifecycle.
+    /// Zero-init is `ContTag::Empty`. Because the per-actor state lock is
+    /// released while `Suspended`, this tag, not the lock, serializes the
+    /// handle's lifecycle.
     pub cont_tag: AtomicI32,
 
-    /// FG3 two-phase park: a wake (`enqueue_resume`) that fires in the window
-    /// between the suspend returning to the executor and the park completing
-    /// sets this flag instead of being lost. The executor re-checks it after
-    /// publishing the park and, if set, immediately re-enqueues the actor so
-    /// the wake is observed exactly once rather than dropped.
-    ///
-    /// Go's runtime calls this the `pdNil→pdWait→pdReady` race; this flag is
-    /// the `pdReady`-arrived-early signal the parker drains.
+    /// FG3 two-phase park: a wake that fires before the park completes sets
+    /// this flag, and the executor re-enqueues the actor after publishing the
+    /// park (Go's `pdReady`-arrived-early signal).
     pub pending_wake: AtomicBool,
 
-    /// W6.010 value routing: the suspended handler's OWN reply channel (the one
-    /// its caller is awaiting), stashed from the dispatch execution context when
-    /// the handler parks. A suspendable handler tears down its execution context
-    /// on suspend, but its coroutine body still owes a reply to its caller; on
-    /// resume the scheduler re-establishes a `HewExecutionContext` carrying this
-    /// channel so the body's final-return `hew_reply` (via
-    /// `hew_get_reply_channel`) deposits the reply — regardless of whether the
-    /// coroutine completes on the trampoline's first poll or on a later
-    /// `resume_park`. Null when the handler had no reply channel (a
-    /// fire-and-forget handler that suspended) or between dispatches.
+    /// The suspended handler's own reply channel, stashed when it parks. The
+    /// suspend tears down its execution context, so the resume reinstalls one
+    /// carrying this channel for the body's final `hew_reply`. Null for a
+    /// fire-and-forget handler or between dispatches.
     pub suspended_reply_channel: AtomicPtr<c_void>,
 
     /// Cancel token retained from the execution context that produced the
@@ -1224,44 +1161,21 @@ pub struct HewActor {
     /// `HewExecutionContext`, then clears/releases it when the await frame exits.
     pub suspended_cancel_token: AtomicPtr<c_void>,
 
-    // ── Runtime identity (appended to preserve C ABI layout) ────────────────
+    // ── Runtime identity ────────────────────────────────────────────────────
     //
-    // Stamped at spawn with the spawning runtime's id (`build_spawned_actor`
-    // reads `rt_current().runtime_id()`). Like `prof_*` and the
-    // Slice-4 suspend fields, this is appended at the very end of the struct
-    // and is NOT codegen-mirrored: only `id` (offset 8) and `state` (offset
-    // 16) have offset literals in `hew-codegen-rs/src/llvm.rs`, and both
-    // precede this append point, so adding this field keeps every mirrored
-    // offset fixed (verified by `abi_offset_parity`).
-    //
-    // It is the discriminant the cross-runtime send/ask/by-id check compares
-    // against the calling runtime's id, so a held actor pointer from a foreign
-    // runtime fails closed without dereferencing a foreign handle. In a
-    // single-runtime program every actor carries `RuntimeId::DEFAULT` and the
-    // check never fires. A bare `RuntimeId` (a `u64` discriminant) and a
-    // non-owning raw pointer — not an `Arc`/handle — are stamped here on purpose:
-    // single-runtime actors never outlive their one runtime, and a strong handle
-    // field would form a runtime→workers→actors→runtime ownership cycle
-    // (`ownership-over-locks`).
-    //
-    // Typed through `crate::runtime_id` (not `crate::runtime`) so it resolves
-    // on wasm too, where the native-only `runtime` module is configured out
-    // but this struct is still compiled.
+    // Stamped at spawn with the spawning runtime's id. The cross-runtime
+    // send/ask/by-id check compares it against the calling runtime's id, so a
+    // foreign actor pointer fails closed without being dereferenced. A bare id
+    // and a non-owning pointer, rather than a strong handle, avoid a
+    // runtime→workers→actors→runtime ownership cycle. Typed through
+    // `crate::runtime_id` so it also resolves on wasm.
     pub runtime_id: crate::runtime_id::RuntimeId,
 
-    /// Non-owning pointer to the `RuntimeInner` that owns this actor.
-    ///
-    /// Pinned actor operations resolve this actor's owning runtime. This does
-    /// not own or retain the
-    /// runtime: `RuntimeInner` owns the live-actor table and cleanup only drops
-    /// the runtime after actors/workers are drained, so the runtime outlives every
-    /// actor that carries this pointer. Null is reserved for legacy/test actors
-    /// and preserves the existing default-runtime fallback.
     /// Non-owning handle to the runtime that owns this actor.
     ///
     /// On native targets this points to the `RuntimeInner` that owns the live-actor
     /// table; cleanup only drops runtimes after draining actors. On `wasm32` it is
-    /// zero-sized.
+    /// zero-sized. Null selects the default-runtime fallback.
     pub(crate) runtime: crate::platform::executor::RuntimeHandle,
 
     /// The allocation's lifetime word (`live_actors`): a count of the by-id
@@ -1270,11 +1184,6 @@ pub struct HewActor {
     /// holder, or the runtime once its terminal cleanup ends. A free waits for
     /// the count to drain; for a runtime-owned actor the release that drops the
     /// last reference is the free point.
-    ///
-    /// **ABI note**: appended at the end of `HewActor` after all previously
-    /// appended fields (`prof_*`, suspend/resume, `runtime_id`,
-    /// `runtime`), so the only codegen-mirrored offsets — `id` at 8 and
-    /// `state` at 16 — are unaffected (verified by `abi_offset_parity`).
     pub send_pin_count: AtomicU32,
 
     /// Stable process-local identity exposed to Hew values. Runtime-internal;
@@ -1290,10 +1199,7 @@ pub struct HewActor {
     /// `None` for actors that declare no `#[on(exit)]` / `#[on(down)]` hook
     /// and are not supervisors: an arriving system signal is then freed with
     /// a diagnostic instead of being routed anywhere (fail-closed).
-    ///
-    /// **ABI note**: appended at the struct tail, so no previously-mirrored
-    /// offset moves. Registered post-spawn via
-    /// [`hew_actor_set_sys_dispatch`], never through the spawn arg list.
+    /// Registered post-spawn via [`hew_actor_set_sys_dispatch`].
     pub sys_dispatch: Option<HewSysDispatchFn>,
 
     /// Explicit one-shot authority proving the dispatch crash escrow already
@@ -1321,7 +1227,7 @@ pub struct HewActor {
     /// already-cancelled channel frees the channel while the slot still holds
     /// the stale pointer), so a foreign thread must never dereference it. This
     /// slot instead owns its own `hew_reply_channel_retain`ed reference, taken
-    /// on the suspend edge in the same guarded block as the W6.010 stash, so
+    /// on the suspend edge in the same guarded block as that stash, so
     /// the channel allocation is pinned for as long as this slot is non-null.
     ///
     /// The shutdown drain scan (`live_actors::has_drain_blocking_suspended_actor`)
@@ -1338,9 +1244,6 @@ pub struct HewActor {
     /// obligation resolves (resume completion, resume crash, park refusal,
     /// stop-cancel, and every `retire_suspended_reply_channel` route). Null
     /// between dispatches and for actors that never suspend mid-`ask`.
-    ///
-    /// **ABI note**: appended at the struct tail, after `state_drop_borrowed`,
-    /// so no previously-mirrored offset (`id` at 8, `state` at 16) moves.
     pub parked_ask_channel: AtomicPtr<c_void>,
 
     /// Borrowed invocation state of the active checked handler, protected by
@@ -1358,8 +1261,6 @@ pub struct HewActor {
     /// cancellation completes. The first external trap records its code here,
     /// requests cancellation, and the resumed activation publishes `Crashed`
     /// only after it has cleared [`Self::checked_invocation`].
-    ///
-    /// Appended at the tail so codegen-mirrored offsets remain stable.
     pub pending_external_trap_code: AtomicI32,
     /// Per-actor parse/FFI last-error slots (lazy; zero heap allocation until
     /// an error is recorded). Appended at the tail so codegen-mirrored offsets
@@ -1484,10 +1385,7 @@ pub(crate) fn retire_parked_activation_reply(actor: &HewActor) {
 // runtime crate. These `offset_of!`-derived constants are the canonical source
 // of truth those literals mirror; the `abi_offset_parity` test in
 // `hew-codegen-rs` asserts the codegen literals equal these exports so a field
-// reorder (which is how the `state` offset silently drifted 24→16 when
-// `HewActor.pid` was removed) fails closed instead of corrupting actor state
-// pointers at runtime. Mirror of the `HEW_CTX_OFFSET_*` discipline in
-// `execution_context.rs`.
+// reorder fails closed instead of corrupting actor state pointers at runtime.
 
 /// Byte offset of [`HewActor::id`].
 pub const HEW_ACTOR_OFFSET_ID: usize = std::mem::offset_of!(HewActor, id);

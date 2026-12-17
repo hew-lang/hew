@@ -1,7 +1,7 @@
 // Discarded link()/monitor() calls lower to CallRuntimeAbi with dest=None.
 //
 // The local declarations provide the current two-handle checker shape while
-// MIR's runtime-symbol bridge still routes the recognised names to
+// MIR's runtime-symbol bridge still routes the recognized names to
 // hew_actor_link / hew_actor_monitor.
 actor Probe {
     receive fn ping() {}

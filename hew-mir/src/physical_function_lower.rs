@@ -823,6 +823,7 @@ impl FunctionLowerer<'_> {
                 runtime_capability: signature.runtime_capability,
                 args: self.physical_arguments(args, extern_param_carrier)?,
                 result_abi: self.target.extern_result_abi(&signature.result)?,
+                c_variadic: signature.c_variadic,
                 result: match result {
                     CallResult::Unit | CallResult::Never => None,
                     CallResult::Value(value) => Some(self.value(value.id)?),
@@ -1634,7 +1635,7 @@ impl FunctionLowerer<'_> {
     /// Resolve one verified runtime operation into its physical action.
     ///
     /// The operation's row says which physical form it takes, so the shapes
-    /// below are selected by that fact rather than recognised again here.
+    /// below are selected by that fact rather than recognized again here.
     pub(crate) fn runtime_action(
         &self,
         family: RuntimeCallFamily,

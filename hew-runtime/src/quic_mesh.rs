@@ -115,9 +115,9 @@ const QUIC_MESH_WORKER_THREADS: usize = 2;
 const MESH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------
-// Per-instance mesh peer-auth material (issue #2652, D14)
+// Per-instance mesh peer-auth material
 // ---------------------------------------------------------------------------
-//
+
 /// A loaded mesh identity: TLS config plus its leaf SPKI bytes.
 type MeshIdentity = (MeshTls, Vec<u8>);
 
@@ -158,9 +158,9 @@ struct QuicMeshConn {
     /// mutexes hold the streams stably and callers can lock just the
     /// direction they need. Required to avoid deadlock between the reader
     /// loop (holding `recv` across `read_exact`) and a concurrent sender
-    /// that would otherwise try to lock `recv` to verify initialisation.
+    /// that would otherwise try to lock `recv` to verify initialization.
     streams_ready: AtomicBool,
-    /// Serialises lazy first-time initialisation of the control stream.
+    /// Serializes lazy first-time initialization of the control stream.
     /// Held only during `open_bi`/`accept_bi`; never while doing I/O on
     /// the streams.
     init_lock: std::sync::Mutex<()>,
@@ -211,7 +211,7 @@ impl QuicMeshConn {
         if self.streams_ready.load(Ordering::Acquire) {
             return Ok(());
         }
-        // Serialise the first-time setup; do NOT touch send/recv mutexes
+        // Serialize the first-time setup; do NOT touch send/recv mutexes
         // until after the streams are populated.
         let _init_guard = self
             .init_lock
@@ -221,7 +221,7 @@ impl QuicMeshConn {
             return Ok(());
         }
 
-        // P1.3: bound the time we wait for the peer's open_bi/accept_bi. Once
+        // Bound the time we wait for the peer's open_bi/accept_bi. Once
         // mTLS completes, a malicious peer could otherwise hang here for the
         // full QUIC idle timeout (30s) on every accept slot.
         let (send, recv) = if self.is_initiator {
@@ -602,12 +602,6 @@ async fn resolve_hostname(
     .map_err(|error| format!("address resolver: {error}"))?
 }
 
-// `self_tls_allowing_own_spki` was removed in A3; identity is now minted +
-// cached per `QuicMeshTransport` via `ensure_identity` and unioned with the
-// process-global mesh SPKI allowlist via `listen_tls`. The legacy helper
-// could only ever trust its own loopback SPKI, which broke cross-process
-// peers (see module docs).
-
 async fn connection_attempt<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
     match crate::transport::connection_attempt_remaining() {
         Some(remaining) => tokio::time::timeout(remaining, future)
@@ -656,14 +650,10 @@ fn framed_recv_mesh(rt: &Runtime, recv: &mut MeshRecv, buf: &mut [u8]) -> c_int 
             u32::from_le_bytes(header) as usize
         };
         if frame_len > MAX_FRAME_SIZE {
-            // P1.2: do NOT attempt to drain `frame_len` undefined bytes off
-            // the wire — a malicious peer could have written a small header
-            // and no payload, or set frame_len to ~u32::MAX. Stop the recv
-            // side with a typed application error code so the peer observes
-            // an explicit refusal, then return an OversizeFrame error.
-            // The send half remains open so the application can still emit a
-            // final diagnostic; the connection-level close is the caller's
-            // decision.
+            // Do not drain `frame_len` bytes: a malicious peer may have sent a
+            // small header and no payload, or ~u32::MAX. Stop the recv side
+            // with a typed error code so the peer sees an explicit refusal;
+            // the send half stays open for a final diagnostic.
             let _ = recv.stream.stop(VarInt::from_u32(2));
             return Err((
                 format!(
@@ -710,13 +700,9 @@ fn spawn_close_watcher(rt: &Runtime, conn: quinn::Connection, close_reason: Arc<
 /// Outcome of dispatching an accepted [`QuicMeshConn`] into the bounded accept
 /// queue.
 ///
-/// Native-M3 A4 P1.1 + A5 — fail-closed back-pressure handling for the
-/// inbound-accept channel. The accept queue is a `sync_channel(MAX_CONNS)`; if
-/// the consumer (application calling `quic_mesh_accept`) has not drained it
-/// when the producer (the spawned accept loop) tries to enqueue a new
-/// connection, the new connection is closed with a typed reason and the loop
-/// continues. This bounds queue memory and ensures inbound back-pressure flows
-/// back to peers as a clean connection close, never as a silent drop.
+/// The accept queue is a `sync_channel(MAX_CONNS)`; when it is full the new
+/// connection is closed with a typed reason and the loop continues, so
+/// back-pressure reaches peers as a clean close rather than a silent drop.
 #[derive(Debug, PartialEq, Eq)]
 enum AcceptDispatch {
     /// Connection successfully placed into the accept queue.
@@ -1746,7 +1732,7 @@ impl PeerConn {
     /// Send an unreliable datagram to the peer.
     ///
     /// Datagrams are best-effort and unordered. Suitable for SWIM gossip
-    /// messages (per A161) and other latency-sensitive fire-and-forget traffic.
+    /// messages and other latency-sensitive fire-and-forget traffic.
     /// Payloads are accepted as raw [`Bytes`] so a CBOR codec can be plugged
     /// without changing this signature.
     ///
@@ -2424,7 +2410,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // dispatch_accept — bounded accept-queue back-pressure (P1.1)
+    // dispatch_accept — bounded accept-queue back-pressure
     // -----------------------------------------------------------------------
 
     /// Mirror of [`dispatch_accept`] over a generic item type so we can exercise
@@ -2600,10 +2586,10 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // P1.2 oversize-frame rejection + P1.3 handshake timeout
+    // Oversize-frame rejection and handshake timeout
     // -----------------------------------------------------------------------
 
-    /// P1.2 — `framed_recv_mesh` must reject an oversize-frame header and
+    /// `framed_recv_mesh` must reject an oversize-frame header and
     /// stop the recv stream rather than attempting to drain undefined bytes.
     /// We exercise the path end-to-end with a real Quinn stream so the
     /// `recv.stop` call is wired correctly.
@@ -2726,7 +2712,7 @@ mod tests {
         .expect("mesh capacity test watchdog");
     }
 
-    /// P1.3 — `ensure_control_stream` must time out instead of hanging when
+    /// `ensure_control_stream` must time out instead of hanging when
     /// the peer never opens the control stream. We connect two meshes,
     /// initiate the control stream from one side, and expect the other side
     /// to surface a typed timeout when its `ensure_control_stream` runs in

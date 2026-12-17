@@ -9,12 +9,8 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-// The hang-guard exists to catch genuinely hung programs (e.g. an infinite
-// loop that never terminates).  Under parallel test load the Hew compiler
-// itself can take >30 s just to compile, so 30 s is too tight — it fires on
-// load-induced compile jitter rather than real hangs.  120 s gives generous
-// headroom even on a loaded CI runner while still catching a process that is
-// truly stuck.
+// Catches genuinely hung programs. Under parallel test load compilation alone
+// can exceed 30 s, so the guard is generous.
 const DEFAULT_EVAL_TIMEOUT: Duration = Duration::from_mins(5);
 const TYPE_QUERY_NO_INFO: &str = "could not determine type: no type information for expression";
 const TYPE_QUERY_MARKER: &str = "__repl_type_query = ";
@@ -44,7 +40,7 @@ pub enum CliEvalError {
         stderr: String,
         exit_code: i32,
         /// Terminating signal (e.g. `8` for `SIGFPE`) when the child was
-        /// killed by a signal rather than exiting normally. Used to synthesise
+        /// killed by a signal rather than exiting normally. Used to synthesize
         /// a message when the child produced no stderr of its own.
         signal: Option<i32>,
     },
@@ -158,7 +154,7 @@ enum CompiledEvalError {
     },
 }
 
-/// Synthesise a user-facing message for a runtime failure whose child produced
+/// Synthesize a user-facing message for a runtime failure whose child produced
 /// no stderr of its own.
 ///
 /// A signal-killed child (e.g. `1 / 0` raising `SIGFPE`) reports no exit code
@@ -231,14 +227,13 @@ pub(crate) fn emit_runtime_failure_output(
     }
     if stderr.is_empty() {
         // The child died silently (e.g. classic signal-killed arithmetic trap
-        // with no stderr). Synthesise an explanation.
+        // with no stderr). Synthesize an explanation.
         eprintln!("{}", describe_runtime_failure(exit_code, signal));
     } else if signal.is_some() {
         // The child was killed by a signal and still wrote something: emit the
-        // synthesised description first so the output names the cause, then
-        // forward the child's own stderr for context. A logical trap no longer
-        // reaches here — it exits 1 with its own complete `hew: failure:` line,
-        // which is the branch below.
+        // synthesized description first so the output names the cause, then
+        // forward the child's own stderr for context. A logical trap exits 1
+        // with its own `hew: failure:` line and takes the branch below.
         eprintln!("{}", describe_runtime_failure(exit_code, signal));
         eprint!("{stderr}");
     } else {
@@ -911,12 +906,10 @@ impl ReplSession {
             .map_err(load_file_error_from_cli)
     }
 
-    /// Reset the session.
     pub fn clear(&mut self) {
         self.session.clear();
     }
 
-    /// Handle a REPL command.
     fn handle_cli_command(
         &mut self,
         cmd: &ReplCommand,
@@ -1743,7 +1736,6 @@ mod tests {
     #[test]
     fn eval_clear_resets() {
         let mut session = ReplSession::new();
-        // Add an item so there is something to clear.
         session.add_item_for_test("fn foo() -> i64 { 1 }");
         assert_eq!(
             session.eval(":clear", "<repl>").unwrap(),
@@ -1768,7 +1760,7 @@ mod tests {
         let help = session.eval(":help", "<repl>").unwrap();
         assert!(help.contains(":quit"));
         assert!(help.contains(":session"));
-        // :bindings must NOT appear in help — it was removed.
+        // :bindings must NOT appear in help.
         assert!(
             !help.contains(":bindings"),
             "help must not mention :bindings: {help}"
@@ -2002,10 +1994,8 @@ mod tests {
     // -----------------------------------------------------------------------
     // Project-context parity tests
     //
-    // These verify that eval flows pick up project dir / manifest context the
-    // same way `compile_file` does.  Each test creates a temporary project
-    // directory tree and exercises the path that previously used
-    // `project_context_for_program` with no manifest.
+    // Eval flows pick up project dir and manifest context the same way
+    // `compile_file` does.
     // -----------------------------------------------------------------------
 
     /// `eval_file` anchored to a real path resolves local `src/` imports that
@@ -2088,8 +2078,7 @@ mod tests {
 
     /// Verifies that `FrontendOptions::project_dir` is forwarded through the
     /// in-memory compile pipeline.  A `compile_program` call with `project_dir`
-    /// set to a real project tree must see manifest deps; previously it would
-    /// always get `manifest_deps: None`.
+    /// set to a real project tree must see manifest deps.
     #[test]
     fn compile_program_inherits_project_dir_manifest_deps() {
         use std::io::Write;
@@ -2114,8 +2103,6 @@ mod tests {
             "parse errors: {:?}",
             parse_result.errors
         );
-        // check_program must not error; previously it would ignore project_dir.
-        // With the fix, manifest_deps is loaded from the temp dir.
         let result = hew_compile::check_program(parse_result.program, source, "<test>", &options);
         assert!(
             result.is_ok(),
@@ -2172,7 +2159,6 @@ mod tests {
                 return false;
             }
 
-            // Run the probe and verify it prints the expected output.
             match crate::wasi_runner::run_module_captured(&wasm_path, DEFAULT_EVAL_TIMEOUT) {
                 Ok(crate::wasi_runner::WasiCapturedOutcome::Success { stdout })
                     if stdout.trim() == "wasi-probe-ok" =>

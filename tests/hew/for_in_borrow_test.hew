@@ -2,7 +2,7 @@
 //!
 //! Each test verifies that `for x in coll { … }` leaves `coll` alive and usable
 //! after the loop — the binding is NOT consumed.  Element values are asserted
-//! exactly so the test fails on uninitialised memory or wrong indices.
+//! exactly so the test fails on uninitialized memory or wrong indices.
 
 // ── Vec<i64> ──────────────────────────────────────────────────────────────────
 #[test]

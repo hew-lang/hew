@@ -20,6 +20,16 @@ pub fn retired_builtin_call(name: &str) -> Option<&'static str> {
     }
 }
 
+/// An argument passed through the `...` of a C variadic extern, waiting for
+/// numeric inference to settle its type.
+#[derive(Debug, Clone)]
+pub(super) struct DeferredVariadicArgument {
+    ty: Ty,
+    span: Span,
+    callee: String,
+    scope: super::types::ElaborationScope,
+}
+
 pub(super) enum SignatureArgApplication<'a> {
     PositionalOnly {
         arity_context: String,
@@ -32,7 +42,7 @@ pub(super) enum SignatureArgApplication<'a> {
 
 /// Suggest the module-qualified spelling for a bare name that a stdlib
 /// intrinsic declares. The math functions live in `std.math` and have no bare
-/// spelling (A409), so `sqrt(x)` is offered `math.sqrt` with its import. The
+/// spelling, so `sqrt(x)` is offered `math.sqrt` with its import. The
 /// intrinsic key is the authority; there is no table of retired names.
 fn module_qualified_intrinsic_spellings(name: &str) -> Vec<String> {
     use strum::IntoEnumIterator;
@@ -310,18 +320,15 @@ impl Checker {
     }
 
     /// Record the resolved type arguments for a generic function call site so
-    /// HIR/MIR can mangle and dispatch the monomorphised symbol.
+    /// HIR/MIR can mangle and dispatch the monomorphized symbol.
     ///
     /// Snapshot through `subst.resolve` and store **unconditionally**, even when
     /// an argument still carries a `Ty::Var`. A return-type-polymorphic call
     /// (`let s: Stack<i64> = new_stack()` / `Stack::new()`) determines its type
     /// parameters from the *expected return type*, which `check_against` only
     /// unifies in *after* `synthesize` already ran this recording inside
-    /// `apply_instantiated_call_signature_with_assoc`. Dropping the entry here
-    /// while `T` is still an inference var (the old eager guard) starved the
-    /// monomorphisation pipeline and tripped the function-call NYI arm — the
-    /// argument-driven case (`singleton(99)`) worked only because its `T` was
-    /// already pinned by an argument at recording time.
+    /// `apply_instantiated_call_signature_with_assoc`, so dropping the entry
+    /// while `T` is still an inference var would starve monomorphization.
     ///
     /// Discipline mirrors [`Self::record_concrete_record_init_type_args`]: the
     /// snapshot stores the substitution representative, so a later binding of
@@ -342,10 +349,10 @@ impl Checker {
     }
 
     /// Record the resolved type arguments for a record (or enum-struct-variant)
-    /// initialiser site on a user-defined generic type.
+    /// initializer site on a user-defined generic type.
     ///
     /// Mirrors [`record_concrete_call_type_args`] for the record-init
-    /// monomorphisation surface, with one structural difference: a
+    /// monomorphization surface, with one structural difference: a
     /// record-init's type args may only become fully concrete *after*
     /// `check_struct_init` returns — via an outer annotation
     /// (`let x: Box<int> = Box { value: 1 }`) or an enclosing return-type
@@ -768,6 +775,118 @@ impl Checker {
         }
     }
 
+    /// Check the arguments of a call to a C variadic extern.
+    ///
+    /// The declared parameters take their arguments positionally, as C does;
+    /// every further argument passes through `...`. Its type is settled only
+    /// after numeric inference, so its C representation and default
+    /// argument promotion are decided in [`Self::finish_variadic_arguments`].
+    fn apply_variadic_call_arguments(
+        &mut self,
+        sig: &FnSig,
+        params: &[Ty],
+        args: &[CallArg],
+        arity_context: &str,
+        span: &Span,
+    ) {
+        if self.refuse_named_arguments(args, arity_context, span) {
+            self.synthesize_call_arguments(args);
+            return;
+        }
+        if args.len() < params.len() {
+            self.report_error(
+                TypeErrorKind::ArityMismatch,
+                span,
+                format!(
+                    "{arity_context} takes at least {} but {} {} supplied",
+                    crate::error::count_of(params.len(), "argument"),
+                    args.len(),
+                    crate::error::was_were(args.len())
+                ),
+            );
+        }
+        for (i, arg) in args.iter().enumerate() {
+            let (expr, sp) = arg.expr();
+            if let Some(param_ty) = params.get(i) {
+                self.check_positional_argument(sig, i, (expr, sp), param_ty);
+                self.record_declared_argument_consumption(sig, i, expr, sp);
+                continue;
+            }
+            let ty = self.synthesize(expr, sp);
+            self.deferred_variadic_arguments.insert(
+                SpanKey::in_module(sp, self.current_module_idx),
+                DeferredVariadicArgument {
+                    ty,
+                    span: sp.clone(),
+                    callee: arity_context.to_string(),
+                    scope: super::types::ElaborationScope::capture(self),
+                },
+            );
+        }
+    }
+
+    /// Give each argument passed through `...` its C representation.
+    ///
+    /// Only C scalars and pointers have one: integers, floating-point
+    /// numbers, `bool`, raw pointers and `#[opaque]` handles. C's default
+    /// argument promotions apply, so a `bool` or an integer narrower than
+    /// `int` widens to `i32` and an `f32` to `f64`; the widening is published
+    /// as an ordinary numeric conversion of the argument.
+    pub(super) fn finish_variadic_arguments(&mut self) {
+        for (key, pending) in std::mem::take(&mut self.deferred_variadic_arguments) {
+            let DeferredVariadicArgument {
+                ty,
+                span,
+                callee,
+                scope,
+            } = pending;
+            scope.with_checker(self, |checker| {
+                let ty = checker
+                    .normalize_for_use(&ty)
+                    .materialize_literal_defaults();
+                let promoted =
+                    match &ty {
+                        Ty::Bool | Ty::I8 | Ty::I16 | Ty::U8 | Ty::U16 => Some(Ty::I32),
+                        Ty::F32 => Some(Ty::F64),
+                        Ty::I32
+                        | Ty::I64
+                        | Ty::U32
+                        | Ty::U64
+                        | Ty::Isize
+                        | Ty::Usize
+                        | Ty::F64
+                        | Ty::Pointer { .. }
+                        | Ty::Error => None,
+                        Ty::Named { head, .. } if checker.is_user_opaque_type(*head) => None,
+                        other => {
+                            let hint = match other {
+                            Ty::Char => "pass the character's code point, converted with `as u32`",
+                            Ty::String => {
+                                "a `string` is not a C string; pass a NUL-terminated `*const u8`"
+                            }
+                            _ => "pass an integer, a floating-point number, a raw pointer or an \
+                                  `#[opaque]` handle",
+                        };
+                            checker.report_error_with_suggestions(
+                                TypeErrorKind::VariadicArgument,
+                                &span,
+                                format!(
+                                    "{callee} cannot take `{}` through `...`: only C scalars and \
+                                 pointers can be passed as variadic arguments",
+                                    other.user_facing()
+                                ),
+                                vec![hint.to_string()],
+                            );
+                            None
+                        }
+                    };
+                if let Some(promoted) = promoted {
+                    checker.numeric_operand_coercions.insert(key, promoted);
+                }
+            });
+        }
+    }
+
     /// Find inference variables in the inputs of any remaining projection.
     fn collect_projection_inputs(ty: &Ty, vars: &mut HashSet<TypeVar>) {
         if matches!(ty, Ty::AssocType { .. }) {
@@ -871,6 +990,18 @@ impl Checker {
 
         let enclosing_projections = self.deferred_argument_projections.replace(Vec::new());
         match arg_application {
+            SignatureArgApplication::PositionalOnly { arity_context }
+            | SignatureArgApplication::FunctionLike { arity_context, .. }
+                if sig.variadic =>
+            {
+                self.apply_variadic_call_arguments(
+                    sig,
+                    &freshened_params,
+                    args,
+                    &arity_context,
+                    span,
+                );
+            }
             SignatureArgApplication::PositionalOnly { arity_context } => {
                 if self.refuse_named_arguments(args, &arity_context, span) {
                     self.synthesize_call_arguments(args);
@@ -945,8 +1076,7 @@ impl Checker {
         // THE recording point for generic applications. Every application shape
         // funnels through here, so structural-equality obligations are observed
         // for methods and trait-impl methods exactly as they are for free
-        // functions — recording at individual dispatch sites is what previously
-        // left the method surface unchecked.
+        // functions.
         if let Some(mut callee) = callee {
             if let GenericCallee::Method { declaration, .. } = &mut callee {
                 if declaration.is_none() {
@@ -1286,9 +1416,9 @@ impl Checker {
                 // decided on the generic spine — the abstract `T` reads
                 // non-Copy AND non-owned-admissible for a builtin nominal, which
                 // would falsely reject `Vec<Option<T>>::new()`. Admit here and
-                // let the per-monomorphisation resolver classify the substituted
+                // let the per-monomorphization resolver classify the substituted
                 // element (fail-closed there if genuinely unsupported) — the
-                // same deferral the element-typed method resolution takes (#2737).
+                // same deferral the element-typed method resolution takes.
                 && !Self::vec_element_contains_abstract_type_param(&elem_ty)
             {
                 // The element's value class decides: a `BitCopy` element takes
@@ -2171,7 +2301,7 @@ impl Checker {
                 };
             }
         }
-        // rc1-F1 stage A: a bare spelling that reaches this rung re-anchors
+        // A bare spelling that reaches this rung re-anchors
         // through the CANONICAL owner (current module, or the root unit's
         // minted identity) — `fn_def_spans` is canonically keyed, so the
         // bare-for-root probe would silently miss. The publication render is
@@ -2326,7 +2456,7 @@ impl Checker {
                     if let Expr::Ident(obj_name) = &object.0 {
                         // When the object identifier names a live value binding,
                         // the callee is a field access on a value — not a
-                        // module-qualified or type-namespaced name. Synthesise the
+                        // module-qualified or type-namespaced name. Synthesize the
                         // field type and delegate to the indirect-call path so that
                         // `(rec.f)(args)` where `f: fn(A)->B` reaches
                         // `check_call_with_type` instead of failing with
@@ -2815,7 +2945,7 @@ impl Checker {
                 );
             } else if self.checking_actor_init {
                 // A method reads the whole state, so `init` may call one only
-                // once every deferred field holds a value (D447).
+                // once every deferred field holds a value.
                 self.require_deferred_fields_initialized_for_call(&resolved_fn_name, span);
             }
         }
@@ -2914,7 +3044,7 @@ impl Checker {
                 // args (deferring any still-`Ty::Var` to the output-boundary
                 // re-resolve + fail-closed prune), so recording is always safe.
                 // HIR and MIR consume this side-table to emit and dispatch the
-                // monomorphised symbol; skipping these sites starved that
+                // monomorphized symbol; skipping these sites starved that
                 // pipeline and tripped the NYI function-call lowering arm.
                 true,
                 Some(GenericCallee::Function { declaration }),
@@ -3386,7 +3516,7 @@ impl Checker {
         if name.contains('.') || name.contains("::") {
             return false;
         }
-        // rc1-F1 stage A: the local-declaration probe resolves through the
+        // The local-declaration probe resolves through the
         // CANONICAL owner — root declarations live under `{root}.{name}` in
         // `fn_def_spans` now.
         let current_local = scoped_module_item_name(self.canonical_fn_owner(), name)

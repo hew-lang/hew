@@ -1,8 +1,8 @@
-// Cross-module chained generic-adapter monomorphisation through the
+// Cross-module chained generic-adapter monomorphization through the
 // `iter::collect` terminal.
 //
 // `iter::map` builds a `Map` adapter over the imported iterator and
-// `iter::collect` materialises it into a fresh owned `Vec<i64>`. This exercises
+// `iter::collect` materializes it into a fresh owned `Vec<i64>`. This exercises
 // the same cross-module chain as the count terminal — qualified→bare dispatch
 // of the imported `Map::next`, the projection-pinned terminal type param, and
 // the per-instantiation origin of the adapter method — but drives the

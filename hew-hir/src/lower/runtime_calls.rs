@@ -144,10 +144,8 @@ impl LowerCtx<'_> {
         )
     }
 
-    /// Build the `HirExprKind::MachineVariantCtor` node for a tuple-variant
-    /// constructor call. Synthetic field names "0", "1", ... are used —
-    /// MIR/codegen discard names and index payload slots by position (lane
-    /// plan D1).
+    /// A tuple-variant constructor call, with synthetic field names `"0"`,
+    /// `"1"`, …; later stages index payload slots by position.
     pub(super) fn lower_variant_ctor_tuple_call(
         &mut self,
         name: &str,

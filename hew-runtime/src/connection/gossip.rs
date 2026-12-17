@@ -51,7 +51,7 @@ pub(super) fn flush_registry_gossip_to_connection(
     if !supports_gossip(peer_feature_flags) || mgr.cluster.is_null() {
         return;
     }
-    // issue #2652 (D9, outbound): never flush registry gossip onto an
+    // Never flush registry gossip onto an
     // `Unverified` (delivery-only) or superseded connection — it carries no
     // control-plane authority in either direction. Only the exact authenticated
     // owner of a published claim receives cluster state. Standalone native

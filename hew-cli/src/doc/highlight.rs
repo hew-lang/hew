@@ -127,11 +127,9 @@ pub fn highlight_code(source: &str) -> String {
     );
     out.push_str("<code>");
 
-    // Collect tokens with spans
     let lexer = Lexer::new(source);
     let tokens: Vec<(Token<'_>, Span)> = lexer.collect();
 
-    // Process source line-by-line, overlaying tokens
     let mut pos: usize = 0;
 
     // We'll walk through the source, emitting styled spans for tokens and
@@ -139,22 +137,18 @@ pub fn highlight_code(source: &str) -> String {
     out.push_str("<span class=\"line\">");
 
     for (tok, span) in &tokens {
-        // Emit any gap before this token (whitespace, comments)
         if span.start > pos {
             let gap = &source[pos..span.start];
             emit_gap(&mut out, gap);
         }
 
-        // Emit the token
         let text = &source[span.start..span.end];
         let color = token_color(tok);
-        // Check if the next identifier after `fn` should be coloured as a function name
         emit_styled(&mut out, text, color);
 
         pos = span.end;
     }
 
-    // Emit any trailing content
     if pos < source.len() {
         let gap = &source[pos..];
         emit_gap(&mut out, gap);
@@ -270,7 +264,6 @@ pub fn apply_function_name_heuristic(html: &str) -> String {
         result.push_str(&html[search_from..abs_idx + fn_span.len()]);
         let after = &html[abs_idx + fn_span.len()..];
 
-        // Skip whitespace
         let ws_len = after.len() - after.trim_start().len();
         if ws_len > 0 {
             result.push_str(&after[..ws_len]);
@@ -279,7 +272,6 @@ pub fn apply_function_name_heuristic(html: &str) -> String {
 
         // Check if next text is an uncoloured identifier (not wrapped in a span)
         if !rest.starts_with('<') {
-            // Find the end of the identifier
             let id_end = rest
                 .find(|c: char| !c.is_alphanumeric() && c != '_')
                 .unwrap_or(rest.len());

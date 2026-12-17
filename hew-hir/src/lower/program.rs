@@ -77,13 +77,10 @@ pub fn lower_program(
                         .insert(index, identity_module);
                 }
             }
-            // A span index is allocated per (module, file), so a file that is
-            // BOTH a directory module's peer and importable in its own right
-            // owns two of them — `std/net/http/codec/request.hew` is one index
-            // under `std.net.http.codec` and another under
-            // `std.net.http.codec.request`. `path_index` keeps only the first,
-            // so map every index the item walk can actually produce, through
-            // the two accessors that own the pairing.
+            // Span indices are per (module, file), so a file that is both a
+            // directory module's peer and a module of its own owns two.
+            // `path_index` keeps only the first, so map every index the item
+            // walk can produce.
             for item_idx in 0..module.items.len() {
                 let Some(index) = span_indices.item_index(module_id, item_idx) else {
                     continue;
@@ -153,12 +150,8 @@ pub fn lower_program(
                         Item::Record(decl) => {
                             Some(vec![format!("{module_full_path}.{}", decl.name)])
                         }
-                        // A machine publishes two nominal declarations: its
-                        // value state and the generated event companion. Both
-                        // travel across imports with the exact source owner;
-                        // omitting the companion loses `MachineEvent` at HIR
-                        // lowering and poisons every `.step(event)` site at
-                        // the MIR value-class boundary.
+                        // A machine publishes its state type and its generated
+                        // event companion; `.step(event)` needs both.
                         Item::Machine(decl) => Some(vec![
                             format!("{module_full_path}.{}", decl.name),
                             format!("{module_full_path}.{}.Event", decl.name),
@@ -182,10 +175,9 @@ pub fn lower_program(
 
     let mut builtin_callable_impl_method_symbols: HashSet<String> = HashSet::new();
 
-    // First pass: collect all function signatures so that forward and mutual
-    // references in call expressions resolve to the correct return type.
-    // Diagnostics from this pass are discarded — the same types are re-lowered
-    // in the second pass, which is where canonical diagnostics are emitted.
+    // First pass: collect function signatures so forward and mutual references
+    // resolve. Its diagnostics are discarded; the second pass re-lowers the
+    // same types and reports them.
     for (item_idx, (item, span)) in program.items.iter().enumerate() {
         ctx.current_item_ordinal = item_idx;
         match item {
@@ -206,20 +198,12 @@ pub fn lower_program(
                 }
             }
             Item::ExternBlock(block) => {
-                // Register extern fn signatures so call sites resolve them
-                // to a `BindingRef::Item` like any other top-level function.
-                // Codegen pre-declares the LLVM symbol with external linkage
-                // (see `predeclare_extern_decls` in hew-codegen-rs).
                 for (ordinal, extern_fn) in block.functions.iter().enumerate() {
                     ctx.register_declared_extern_fn_entry(extern_fn, span, ordinal);
                 }
             }
             Item::Impl(impl_decl) => {
-                // Register checked impl methods under the
-                // qualified `<SelfType>::<method>` name so call sites can
-                // resolve them in the second pass. The Index special-case is
-                // a subset of this because its methods use the same
-                // `fn_registry` key shape.
+                // Impl methods are registered as `<SelfType>::<method>`.
                 if let TypeExpr::Named {
                     type_args: target_type_args,
                     ..
@@ -229,10 +213,8 @@ pub fn lower_program(
                         continue;
                     };
                     let impl_type_params = impl_type_parameters(&mut ctx, impl_decl);
-                    // For concrete specialised impls (empty impl type-params,
-                    // non-empty target type args), compute the mangled self-type
-                    // name so the fn_registry key is distinct per instantiation.
-                    // Mirrors the identical logic in `lower_impl_block` (#2270).
+                    // Must match the specialized-impl mangling in
+                    // `lower_impl_block`.
                     let symbol_name: std::borrow::Cow<str> = if impl_type_params.is_empty() {
                         let concrete_args: Vec<hew_types::ResolvedTy> = target_type_args
                             .as_deref()
@@ -251,10 +233,7 @@ pub fn lower_program(
                     for method in &impl_decl.methods {
                         ctx.register_impl_method_fn_entry(&symbol_name, method, &impl_type_params);
                     }
-                    // Also register trait default methods that are NOT
-                    // overridden in this impl block — they need fn_registry
-                    // entries so call sites resolve `Type::method` even
-                    // when the body lives on the trait declaration.
+                    // Non-overridden trait default methods need entries too.
                     if let Some(tb) = &impl_decl.trait_bound {
                         let overridden: HashSet<&str> = impl_decl
                             .methods
@@ -298,15 +277,8 @@ pub fn lower_program(
             | Item::Supervisor(_) => {}
         }
     }
-    // Pre-pass: register user-module pub fn signatures under their qualified,
-    // native-symbol-safe key (e.g. `greeting$hello`) so that HIR's
-    // `RewriteModuleQualifiedToFunction` arm can resolve the callee `ItemId`
-    // at the call site.  Only `pub` functions are callable across module
-    // boundaries; private functions are invisible to importers.
-    //
-    // This walk runs AFTER the root-item pre-pass above so that any name
-    // clash between a qualified key and a root-level function is caught by
-    // the duplicate-short-module diagnostic in the frontend before HIR ingest.
+    // Register imported modules' `pub fn`s under their qualified,
+    // symbol-safe key (`greeting$hello`) for module-qualified calls.
     let preferred_modules = preferred_package_module_ids(program);
     if let Some(ref mg) = program.module_graph {
         for mod_id in &mg.topo_order {
@@ -350,22 +322,9 @@ pub fn lower_program(
                             ));
                             ctx.register_declared_fn_entry(&qualified, func, item_span);
                         }
-                        // Register public type declarations plus private
-                        // struct records from imported modules into
-                        // `record_registry` so `Expr::StructInit` and
-                        // `Expr::FieldAccess` lowering can resolve their field
-                        // layouts. Without this, field access on imported
-                        // non-generic private FFI-result records fails with
-                        // `NotYetImplemented` because the layout is missing
-                        // from `record_field_orders` at MIR time.
-                        //
-                        // All matching TypeDecls from non-root modules are
-                        // registered, not just monomorphic ones; the generic
-                        // case is filtered at MIR layout-emission time (same
-                        // rule as root items). Private imported generic
-                        // handles stay on their existing intrinsic paths, and
-                        // private imported enums stay on the existing enum-only
-                        // machinery.
+                        // Private struct records are registered too: imported
+                        // functions return them (FFI results), and field
+                        // access needs their layout.
                         Item::TypeDecl(decl)
                             if decl.visibility.is_pub()
                                 || (decl.kind == TypeDeclKind::Struct
@@ -400,10 +359,9 @@ pub fn lower_program(
                                     fields: fields.clone(),
                                 },
                             );
-                            // The bare spelling is a compatibility lookup
-                            // only.  The full source owner above owns the
-                            // record identity; never let a same-leaf sibling
-                            // overwrite it here.
+                            // The bare spelling is only a compatibility
+                            // lookup; never let a same-named sibling
+                            // overwrite it.
                             ctx.record_registry
                                 .entry(decl.name.to_string())
                                 .or_insert_with(|| RecordEntry {
@@ -447,13 +405,6 @@ pub fn lower_program(
                                 .entry(decl.name.to_string())
                                 .or_insert((ResourceMarker::None, None));
                         }
-                        // Register extern fn signatures declared by imported
-                        // modules so call sites in user code resolve them
-                        // through `BindingRef::Item` like any other top-level
-                        // function. Without this, `import std::io; io.write(s)`
-                        // fails with `UnresolvedSymbol("hew_io_write")` because
-                        // the std/io.hew `extern "C" { fn hew_io_write(...); }`
-                        // block never reaches `fn_registry`.
                         Item::ExternBlock(block) => {
                             for (ordinal, extern_fn) in block.functions.iter().enumerate() {
                                 ctx.register_declared_extern_fn_entry(
@@ -461,31 +412,10 @@ pub fn lower_program(
                                 );
                             }
                         }
-                        // Register imported impl block methods in `fn_registry`
-                        // under the same unqualified `<SelfType>::<method>` key
-                        // used for root impl blocks. The key must be unqualified
-                        // because the checker's `fn_sigs` table also uses
-                        // unqualified keys for impl methods (see
-                        // `scoped_module_item_name` / `register_impl_method` in
-                        // checker).
-                        //
-                        // No per-method `pub` gate: impl methods in Hew have no
-                        // independent visibility — access is governed by the
-                        // trait/type, and impl bodies never carry `pub fn`. The
-                        // checker registers EVERY imported impl method into
-                        // `fn_sigs` without a `pub` filter and emits
-                        // `RewriteToFunction { c_symbol: "<Type>::<method>" }`
-                        // for any non-trivial builder method (one whose body is
-                        // not a single C pass-through, so it is not captured by
-                        // the runtime handle-method path). Gating this pre-pass
-                        // on `pub` left those `<Type>::<method>` symbols absent
-                        // from `fn_registry`, so the call lowered to a
-                        // `ResolvedRef::Unresolved` callee and tripped
-                        // `IndirectCallUnsupported` at the import boundary
-                        // (e.g. `import std::encoding::json` then a `with_*`
-                        // builder chain). Matching the root pre-pass (which has
-                        // no `pub` filter) keeps HIR aligned with the
-                        // checker-authoritative `fn_sigs`.
+                        // Unqualified `<SelfType>::<method>`, as the checker's
+                        // `fn_sigs` keys them. No `pub` filter: impl methods
+                        // have no visibility of their own, and the checker
+                        // registers all of them.
                         Item::Impl(impl_decl) => {
                             if let Some(name) = ctx.impl_target_symbol_owner(&impl_decl.target_type)
                             {
@@ -528,14 +458,8 @@ pub fn lower_program(
                                 }
                             }
                         }
-                        // Register all consts from imported modules under their
-                        // qualified key `"module_short.CONST_NAME"`.  Pub
-                        // consts are needed for cross-module `module.CONST`
-                        // field-access resolution; private consts must also be
-                        // registered here so that imported function bodies that
-                        // reference the module's own private consts by bare
-                        // name get a stable `ItemId` that matches the
-                        // `HirItem::Const` emitted in the later pass.
+                        // Private consts are registered too: the module's own
+                        // bodies name them.
                         Item::Const(const_decl) => {
                             ctx.register_const_entry(const_decl, item_span, false);
                         }
@@ -558,11 +482,8 @@ pub fn lower_program(
         }
     }
 
-    // Pre-pass: collect record/type-decl shapes so `Expr::StructInit`
-    // lowering in the source-order pass can answer "is this a generic
-    // user record?" regardless of declaration order relative to the
-    // function that uses it. This mirrors the fn pre-pass above and is
-    // the producer half of the record-layout registry.
+    // Collect record shapes up front so struct literals resolve regardless of
+    // declaration order.
     for (item_idx, (item, item_span)) in program.items.iter().enumerate() {
         ctx.current_item_ordinal = item_idx;
         match item {
@@ -637,39 +558,13 @@ pub fn lower_program(
     ctx.current_module_idx = 0;
     ctx.current_module_name = None;
 
-    // Pre-pass: register module-scope tagged-union constructors so
-    // `lower_identifier` can lower variant references to `MachineVariantCtor`
-    // regardless of declaration order relative to the function that uses them.
-    //
-    // Three surface forms share one tagged-union substrate:
-    //   1. Machine states: `TrafficLight::Red`, bare `Red`.
-    //   2. Machine event companions: `TrafficLightEvent::Tick`, bare `Tick`.
-    //   3. User-defined enum unit variants: `Colour::Red`, bare `Red`.
-    //
-    // Bare names are registered only when unambiguous across ALL three forms
-    // (machines + events + user enums). The qualified form (always prefixed
-    // with the tagged-union typename) is always registered. See the doc on
-    // `LowerCtx::machine_ctor_registry` for the consumer contract.
+    // Register tagged-union constructors (machine states, machine events,
+    // enum variants) up front. The qualified form is always registered; a
+    // bare name only when it is unambiguous across all three.
     {
-        // First scan: count bare-name occurrences across machines' states,
-        // machine events, and user enum unit variants. A bare name with
-        // count > 1 is ambiguous and only the qualified form is registered.
-        //
-        // Built-in tagged unions (`Option<T>`, `Result<T, E>`) participate
-        // in the same registry so `Ok(42)`, `None`, etc. lower through the
-        // same `MachineVariantCtor` / match-arm path as user enums. Each
-        // builtin variant contributes one count, so a user enum that
-        // redeclares `Some` or `Ok` will correctly mark the bare name as
-        // ambiguous (qualified forms still resolve via `Option::Some`,
-        // `Result::Ok`).
-        //
-        // Local-shadows-global: builtins are NOT pre-seeded any longer.
-        // Instead, after counting all user variants, builtin names are
-        // inserted with count 1 ONLY WHERE user count is 0 (via `or_insert`).
-        // A companion `user_declared_variant_names` set tracks which bare
-        // names the root program declared, so the builtin spec registration
-        // pass can skip the bare-form insertion for those names (preventing
-        // the last-write-wins overwrite of the user's registration).
+        // Count bare names; a count above one is ambiguous. Builtin variant
+        // names (`Some`, `Ok`, …) are added afterwards only where no user
+        // variant has the name, so a user declaration shadows the builtin.
         let mut bare_counts: HashMap<String, usize> = HashMap::new();
         let mut surface_ctor_counts: HashMap<String, usize> = HashMap::new();
         // Accumulate user-declared variant names from root `program.items` so
@@ -703,10 +598,7 @@ pub fn lower_program(
                     }
                 }
                 Item::TypeDecl(td) if td.kind == TypeDeclKind::Enum => {
-                    // Count every variant — unit, tuple, struct — so the
-                    // ambiguity guard fires across all surface forms (e.g. a
-                    // bare `Line` is ambiguous with a `Line(i64)` variant on
-                    // another enum just as it is with a unit variant).
+                    // Every variant shape counts toward ambiguity.
                     for body_item in &td.body {
                         if let TypeBodyItem::Variant(v) = body_item {
                             *bare_counts.entry(v.name.to_string()).or_insert(0) += 1;
@@ -740,18 +632,7 @@ pub fn lower_program(
                 | Item::Record(_) => {}
             }
         }
-        // Mirror the bare-count scan over `program.module_graph` non-root
-        // modules so cross-module machine states/events and enum variants
-        // participate in the same bare-ambiguity decision as root items.
-        // Without this, a bare `On` used by a root function that imports
-        // `std::machines::toggle` would not be marked ambiguous against any
-        // other `On` in scope, and — more importantly — the qualified form
-        // `Toggle::On` would not be registered in `machine_ctor_registry`
-        // (next module-graph loop below) since the registration loop is the
-        // producer side of the same walk.
-        //
-        // Gated on `is_pub()` for cross-module emission: a private machine
-        // or enum in an imported module is invisible to consumers.
+        // Imported modules' variants take part in the same ambiguity count.
         if let Some(ref mg) = program.module_graph {
             for mod_id in &mg.topo_order {
                 if *mod_id == mg.root || selected_builtin_graph_module == Some(mod_id) {
@@ -787,11 +668,8 @@ pub fn lower_program(
                                 }
                             }
                             Item::TypeDecl(td) if td.kind == TypeDeclKind::Enum => {
-                                // All enum variants (pub or private) shadow same-named
-                                // builtins, matching the checker's global
-                                // pre_register_type_decl walk (registration.rs:1359)
-                                // which inserts bare variant fn_sigs regardless of
-                                // visibility.
+                                // Private variants shadow builtins too, as in
+                                // the checker's `pre_register_type_decl`.
                                 for body_item in &td.body {
                                     if let TypeBodyItem::Variant(v) = body_item {
                                         *bare_counts.entry(v.name.to_string()).or_insert(0) += 1;
@@ -826,13 +704,7 @@ pub fn lower_program(
                 }
             }
         }
-        // Post-user-scan: seed builtin enum variant names with count 1 where
-        // the user has not declared any variant with that name.  This preserves
-        // bare-form accessibility for pure-builtin names (e.g. `Ok`, `None`,
-        // `Full`) while preventing builtins from contributing a spurious "1"
-        // to names the user already declared.  Combined with the guard in the
-        // builtin spec registration pass below, this implements the
-        // local-shadows-global rule at the HIR bare-name layer.
+        // Builtin variant names count only where no user variant has the name.
         for name in builtin_enum_variant_names() {
             bare_counts.entry(name.to_string()).or_insert(1);
         }
@@ -870,16 +742,8 @@ pub fn lower_program(
                     }
                 }
                 Item::TypeDecl(td) if td.kind == TypeDeclKind::Enum => {
-                    // Register every variant — unit, tuple, struct — under
-                    // the qualified `Type::Variant` key. The variant index is
-                    // the ordinal in declaration order across all shapes; it
-                    // matches the order `EnumLayout.variants` uses in
-                    // MIR/codegen (see lane-plan D2 — variant-index ordering
-                    // is HIR-pre-pass authoritative). Tuple variants are
-                    // resolved by `Expr::Call` lowering; struct variants by
-                    // `Expr::StructInit` lowering; unit variants by
-                    // identifier-resolution. All three paths consult this
-                    // registry and dispatch on the variant's `HirVariantKind`.
+                    // The variant index is the declaration-order ordinal across
+                    // all shapes, which is the layout's tag order.
                     let mut variant_idx: usize = 0;
                     for body_item in &td.body {
                         if let TypeBodyItem::Variant(v) = body_item {
@@ -912,16 +776,8 @@ pub fn lower_program(
                 | Item::Record(_) => {}
             }
         }
-        // Mirror the machine_ctor_registry fill over `program.module_graph`
-        // non-root modules. The checker's `register_machine_decl` walk in
-        // `hew-types/src/check/registration.rs` already populates `type_defs`
-        // for imported machines and enums regardless of visibility; this loop
-        // is the HIR-side symmetric producer.  Visibility is NOT used as a
-        // filter here: private machines and enums in imported modules are
-        // registered globally so that their own pub function bodies (which are
-        // lowered in §4b / fourth-pass) resolve bare variant constructors
-        // correctly.  This matches the checker's global pre_register_type_decl
-        // behaviour (registration.rs:1359, no pub guard).
+        // Imported modules' constructors, private ones included: the module's
+        // own bodies use them.
         if let Some(ref mg) = program.module_graph {
             for mod_id in &mg.topo_order {
                 if *mod_id == mg.root || selected_builtin_graph_module == Some(mod_id) {
@@ -1015,10 +871,6 @@ pub fn lower_program(
                                     }
                                 }
                             }
-                            // No ctor entries to register for these items.
-                            // Compiler enforces exhaustivity if a new Item variant
-                            // is added. Item::Machine and TypeDecl::Enum are
-                            // handled by the arms above.
                             Item::Macro(_)
                             | Item::MacroCall(_)
                             | Item::Import(_)
@@ -1037,19 +889,9 @@ pub fn lower_program(
                 }
             }
         }
-        // Register built-in tagged unions (`Option<T>`, `Result<T, E>`).
-        // These have no `Item::TypeDecl` in user source — the checker treats
-        // them as primitive — but the HIR lowering pipeline routes their
-        // constructors (`Some/None/Ok/Err`) and match arms through the same
-        // `machine_ctor_registry` / `enum_variants_by_name` registries as
-        // user enums. Without these entries, `Ok(42)` would lower as an
-        // unresolved identifier and `match r { .Ok(n) => ... }` would emit
-        // `match arm variant not registered in machine/enum ctor registry`.
-        //
-        // Local-shadows-global: skip the bare-form insertion for any builtin
-        // variant name that the root program has already declared.  The
-        // qualified form (`LookupError::NotFound`) is always registered so
-        // existing code that uses the fully-qualified path keeps working.
+        // Builtin tagged unions have no source declaration here but share the
+        // constructor registries. A bare name the root program declared is
+        // left to the user's variant.
         for spec in BUILTIN_ENUM_SPECS {
             for (variant_idx, variant_name) in spec.variant_names().enumerate() {
                 let canonical = format!("{}::{variant_name}", spec.canonical_type_name);
@@ -1089,19 +931,11 @@ pub fn lower_program(
     // any real ones when it produces the canonical HirTypeDecl/HirRecordDecl.
     ctx.diagnostics.clear();
 
-    // FC-P1-E: Vec<T> index/slice element-type gates. Dispatched HERE (after
-    // the diagnostics.clear above) so the gate's VecIndex/Slice element-type
-    // diagnostics survive into the final LowerOutput. Target-independent: the
-    // runtime ABI lacks `hew_vec_get_T` / `hew_vec_slice_range_T` for the
-    // rejected element types on every target.
+    // After the diagnostics reset above, so these survive.
     check_vec_index_element_type_gates(&mut ctx, program);
 
-    // Second pass: lower type declarations and populate the per-module
-    // type-class registry. Stored here so the source-order pass can emit them
-    // in program order without a second lowering call. Function bodies depend
-    // on type markers (so `ValueClass::of_ty` resolves `Named` types
-    // correctly), but type-decl bodies do not depend on function signatures,
-    // so this pre-pass can safely run before the combined item pass below.
+    // Second pass: lower type declarations, which function bodies depend on
+    // through their markers. They are cached for the source-order pass.
     let mut type_decl_cache: HashMap<*const hew_parser::ast::TypeDecl, HirTypeDecl> =
         HashMap::new();
     let mut diagnostic_source_modules: HashMap<ItemId, String> = HashMap::new();
@@ -1130,11 +964,8 @@ pub fn lower_program(
             // lowering can resolve payload ctors to `MachineVariantCtor`
             // without re-walking the parser AST.
             if hir_decl.kind == HirTypeDeclKind::Enum {
-                // Keep this metadata under the declaration identity, not the
-                // leaf spelling. The root program can define `Delivery`
-                // while the generated prelude also contributes
-                // `std.builtins.Delivery`; the latter must not replace the
-                // source enum's variants or layout origin.
+                // Keyed by declaration, not leaf name: a root `Delivery` and
+                // `std.builtins.Delivery` must not overwrite each other.
                 let enum_name = hir_decl.qualified_name(&ctx.defs);
                 ctx.enum_variants_by_name
                     .insert(enum_name.clone(), hir_decl.variants.clone());
@@ -1165,8 +996,7 @@ pub fn lower_program(
             if let Some(module) = mg.modules.get(mod_id) {
                 let source_module = mod_id.dotted();
                 let diag_start = ctx.diagnostics.len();
-                // #2202: canonicalise this module's imported enum-payload and
-                // machine state/event member aliases under its own context.
+                // Resolve this module's member aliases in its own context.
                 let saved_module_name = ctx.current_module_name.replace(source_module.clone());
                 let saved_module_idx = ctx.current_module_idx;
                 for (item_idx, (item, span)) in module.items.iter().enumerate() {
@@ -1230,9 +1060,7 @@ pub fn lower_program(
             if let Some(module) = mg.modules.get(mod_id) {
                 let source_module = mod_id.dotted();
                 let diag_start = ctx.diagnostics.len();
-                // #2202: §4b lowers imported type-decl + machine members into
-                // the HIR descriptors MIR consumes; resolve their alias-typed
-                // members under this module's own context.
+                // Resolve this module's member aliases in its own context.
                 let saved_module_name = ctx.current_module_name.replace(source_module.clone());
                 let saved_module_idx = ctx.current_module_idx;
                 for (item_idx, (item, span)) in module.items.iter().enumerate() {
@@ -1413,21 +1241,10 @@ pub fn lower_program(
                             continue;
                         }
                         ctx.register_impl_method_fn_entry(&symbol_owner, method, &impl_type_params);
-                        // Establish the declaration-keyed body plan for the
-                        // injected builtin impl NOW, before any user body is
-                        // lowered in the third pass. The body itself is emitted
-                        // later in the fourth pass (`lower_impl_block` under
-                        // `lowering_injected_items`), but a direct method call
-                        // such as `x.fmt()` inside a user body resolves its
-                        // callee through `registered_impl_method_symbol` at
-                        // third-pass time — before that emission. Without the
-                        // plan entry the projection is absent and the call fails
-                        // closed (`CallableUnsupportedInMir`), even though the
-                        // identical value renders fine through the f-string
-                        // Display path, which never consults this projection.
-                        // `plan_imported_impl_bodies` covers user/imported
-                        // bodies; the compiler-injected builtins live in a
-                        // separate program, so they must be planned here.
+                        // Plan the builtin body now: user bodies (third pass)
+                        // call `x.fmt()` before the fourth pass emits it, and
+                        // `plan_imported_impl_bodies` does not see the
+                        // separate builtins program.
                         ctx.impl_body_plan.compiler_selected.insert(declaration);
                         ctx.impl_body_plan
                             .symbols
@@ -1443,11 +1260,8 @@ pub fn lower_program(
         ctx.current_module_name = saved_module;
     }
 
-    // Establish every executable impl body before lowering any source body.
-    // In particular, a root function can call an imported module's
-    // method whose HIR function is emitted later in the fourth pass.
-    // This plan is declaration-keyed and uses the same imported-body skip
-    // authority as that fourth pass; `fn_registry` never serves as proof.
+    // Plan every impl body before lowering source bodies: a root function can
+    // call an imported method that the fourth pass emits later.
     plan_imported_impl_bodies(
         &mut ctx,
         program,
@@ -1549,12 +1363,8 @@ pub fn lower_program(
                 }
             }
             Item::Function(func) => {
-                // If this function carries `#[intrinsic("key")]`, the checker
-                // recorded it in `intrinsic_declarations`. Validate the key
-                // against the stdlib catalog and skip body lowering — the
-                // catalog entry already supplies the semantics. Fail-closed:
-                // an unknown key produces `UnknownIntrinsic` instead of a
-                // silently-incorrect lowering.
+                // An `#[intrinsic("key")]` body is not lowered: the catalog
+                // supplies its semantics, and an unknown key is an error.
                 if let Some(intrinsic_key) = ctx
                     .intrinsic_declarations
                     .get(func.name.name.as_str())
@@ -1580,22 +1390,14 @@ pub fn lower_program(
                     let Some(mut hir_fn) = ctx.lower_fn(func, span.clone()) else {
                         continue;
                     };
-                    // The process adapter owns the external `main` symbol. If
-                    // a selected test displaces an authored source `main`, keep
-                    // that declaration as an ordinary callable and give it a
-                    // stable internal HIR symbol. The exact checker `DefId`
-                    // remains the call authority: MIR's direct-call index maps
-                    // that declaration to this symbol, so neither call sites
-                    // nor codegen rediscover the target from its spelling.
+                    // The process adapter owns the external `main` symbol. A
+                    // source `main` displaced by a selected test stays callable
+                    // under an internal symbol; calls reach it by `DefId`.
                     if let Some(symbol) = ctx.fn_symbol_overrides.get(&hir_fn.id) {
                         hir_fn.name.clone_from(symbol);
                     }
-                    // Positive root-origin record: a free function lowered from
-                    // the root file (module index 0) has a body span that
-                    // indexes the root compilation unit's source, so codegen may
-                    // render a fail-closed caret against it. Injected items
-                    // (`lowering_injected_items`) are excluded even at index 0 —
-                    // their spans index a library file, not root.
+                    // Injected items are lowered at index 0 but their spans
+                    // index a library file.
                     if ctx.current_module_idx == 0 && !ctx.lowering_injected_items {
                         ctx.root_item_ids.insert(hir_fn.id);
                     }
@@ -1611,10 +1413,6 @@ pub fn lower_program(
                 if let Some(actor) =
                     ctx.lower_actor(actor, span.clone(), defining_module.as_deref())
                 {
-                    // Positive root-origin record, on the same terms as a free
-                    // function: an actor declared in the root file gives its
-                    // handlers bodies that index the root source, so a
-                    // fail-closed caret and native debug metadata may name it.
                     if ctx.current_module_idx == 0 && !ctx.lowering_injected_items {
                         ctx.root_item_ids.insert(actor.id);
                     }
@@ -1629,10 +1427,6 @@ pub fn lower_program(
             Item::Supervisor(decl) => {
                 check_supervisor_target_gate(&mut ctx, decl.name, span);
                 if let Some(supervisor) = ctx.lower_supervisor(decl, span.clone()) {
-                    // Positive root-origin record, as for an actor: the
-                    // supervisor's configuration, child and stop-bound
-                    // expressions index the root source, so a refusal in one
-                    // of them can point at it.
                     if ctx.current_module_idx == 0 && !ctx.lowering_injected_items {
                         ctx.root_item_ids.insert(supervisor.id);
                     }
@@ -1644,31 +1438,15 @@ pub fn lower_program(
             | Item::Import(_)
             | Item::TypeAlias(_)
             | Item::Machine(_) => {
-                // The checker normalizes every machine into ordinary enum,
-                // report and impl declarations before HIR, so no machine
-                // declaration reaches lowering.
-                // Imports are frontend-resolved: every imported module, by
-                // path or by quoted file, is lowered from `program.module_graph`
-                // below under its qualified mangled name (e.g. `greeting$hello`).
-                // The residual `Item::Import` stub is kept in
-                // `program.items` for diagnostic source-map attribution (removing
-                // it would require auditing every span consumer — out of scope).
-                // Type aliases likewise have no runtime artifact: checker and
-                // annotation lowering expand them to their underlying storage.
+                // Machines are normalized by the checker, imported modules are
+                // lowered from `program.module_graph` below, and type aliases
+                // are expanded where they are used.
             }
             Item::Trait(trait_decl) => {
-                // User-defined `trait` declarations have no runtime artefact —
-                // the type checker harvests their `trait_defs` entry (and any
-                // `#[lang_item("...")]` registry mapping) during its registration
-                // sweep, and impl-side method bodies become flattened
-                // `HirItem::Function` entries via `lower_impl_block`.
-                //
-                // RAII-2 (#1295): a BODYLESS trait method signature is an
-                // invisible-body boundary — a contract whose impls may disagree
-                // on whether a `#[resource]`/`#[linear]` value parameter is
-                // borrowed or consumed, so the disposition must be pinned with
-                // `consume` at the signature. A default-bodied method carries a
-                // visible body the MIR fixpoint can scan, so it is exempt.
+                // A trait has no runtime artefact. A bodyless trait method's
+                // impls could disagree on whether a `#[resource]`/`#[linear]`
+                // parameter is borrowed or consumed, so the signature must say
+                // `consume`; a default body can be scanned instead.
                 for trait_item in &trait_decl.items {
                     if let TraitItem::Method(method) = trait_item {
                         if method.body.is_none() {}
@@ -1713,13 +1491,10 @@ pub fn lower_program(
                         abi: block.abi.clone(),
                         params,
                         return_ty,
-                        // Defining-module provenance: this pass lowers only the
-                        // root compilation unit, so `None`. Threaded to MIR so
-                        // C-ABI string-return ownership is classified from a proven
-                        // fact, not `diagnostic_source_modules` absence.
                         provenance,
                         runtime_capability,
                         offload: type_check_output.extern_contracts.is_offload(declaration),
+                        is_variadic: func.is_variadic,
                         span: func.span.clone(),
                     }));
                 }
@@ -1727,29 +1502,11 @@ pub fn lower_program(
         }
     }
 
-    // Fourth pass: lower pub fn bodies from non-root modules under their
-    // qualified, native-symbol-safe names (e.g. `greeting$hello`).
-    //
-    // Imported modules' items are not part of `program.items`, so the bodies
-    // would otherwise be absent from the emitted `HirModule`.  Walking `module_graph` here ensures each
-    // imported user module contributes exactly one `HirFn` per pub fn,
-    // keyed by the same mangled name registered in the pre-pass above.
-    //
-    // Pub TypeDecls are emitted here for the same reason: imported stdlib
-    // record types must appear as `HirItem::TypeDecl` so SIR can derive exact
-    // semantic shapes for demanded values, including callback payloads.
+    // Fourth pass: imported modules' items, under their qualified symbol-safe
+    // names (`greeting$hello`). They are not in `program.items`.
     if let Some(ref mg) = program.module_graph {
-        // A file import (`import "x.hew";`) is a module like any other and is
-        // lowered here, once, under its own module identity.
-        //
-        // Prefer a source-specific package module's impl over a byte-identical
-        // copy absorbed by a directory superset. Unique impls in the superset
-        // still lower normally. See `preferred_package_module_ids`.
-        // Read the checker's per-SOURCE-FILE span index. The checker stamps
-        // `SpanKey`s in `expr_types` with it, so HIR must assign the same index
-        // when looking those keys back up or `self.mk_key(span)` resolves to
-        // another file's entry and byte-offset collisions across files are
-        // misread as same-file types.
+        // HIR must use the checker's per-file span index, or a span key would
+        // resolve against another file's entry at the same byte offsets.
         for mod_id in &mg.topo_order {
             if *mod_id == mg.root || selected_builtin_graph_module == Some(mod_id) {
                 continue;
@@ -1786,14 +1543,8 @@ pub fn lower_program(
                 let prev_actor_rewrites = ctx
                     .imported_actor_rewrites
                     .replace(same_module_actor_rewrites);
-                // Populate bare-name const scope for this module's own consts.
-                // Functions inside the module reference module-level consts by
-                // bare name (e.g. `STATUS_OK`), but the global `const_registry`
-                // holds them under qualified keys `"module_short.STATUS_OK"`.
-                // Both pub AND private consts are registered in the pre-pass
-                // under their qualified keys; this map shadows them by bare
-                // name so identifier resolution inside imported bodies finds
-                // them without requiring the caller to qualify the access.
+                // The module's bodies name its consts bare (`STATUS_OK`), while
+                // `const_registry` keys them qualified.
                 let module_consts_scope: HashMap<String, ConstEntry> = module
                     .items
                     .iter()
@@ -1889,10 +1640,6 @@ pub fn lower_program(
                             };
                             items.push(HirItem::TypeDecl(hir_decl));
                         }
-                        // Emit HirItem::ExternFn entries for extern declarations
-                        // in imported modules so MIR/codegen sees them in the
-                        // lowered item list. Mirrors the root-item arm at the
-                        // third pass.
                         Item::ExternBlock(block) => {
                             for (func_index, func) in block.functions.iter().enumerate() {
                                 let params = func
@@ -1929,33 +1676,21 @@ pub fn lower_program(
                                     abi: block.abi.clone(),
                                     params,
                                     return_ty,
-                                    // Fourth-pass imported modules always carry a
-                                    // named `current_module_name` (set to the
-                                    // dotted `source_module` at the top of this
-                                    // loop). Same authority as the third-pass site
-                                    // above so a std vs. user/package extern is
-                                    // classified identically regardless of which
-                                    // pass emitted it.
                                     provenance,
                                     runtime_capability,
                                     offload: type_check_output
                                         .extern_contracts
                                         .is_offload(declaration),
+                                    is_variadic: func.is_variadic,
                                     span: func.span.clone(),
                                 }));
                             }
                         }
-                        // Emit imported implementation bodies selected by the
-                        // checker-owned declaration and typed-signature facts.
-                        // A missing body fact skips that exact declaration;
-                        // a call to it later fails at the callable-set boundary.
+                        // A declaration without a checked body is skipped; a
+                        // call to it fails later at the callable-set boundary.
                         Item::Impl(impl_decl) => {
-                            // A directory module may absorb the same impl that a
-                            // source-specific submodule also contributes. Keep
-                            // the source-specific copy so its qualified type and
-                            // impl symbol remain aligned; skip only the duplicate
-                            // impl in the superset, not the superset's unique
-                            // impls.
+                            // A directory module may absorb an impl its
+                            // submodule also contributes; keep the submodule's.
                             if item_is_duplicated_in_preferred_module(
                                 program,
                                 &preferred_modules,
@@ -1971,11 +1706,8 @@ pub fn lower_program(
                                 // The pre-lowering plan and this emitter share
                                 // the same exact declaration eligibility set.
                                 let skip_methods = ctx.imported_impl_skip_methods(impl_decl);
-                                // Impl method symbols are declaration-owned,
-                                // not collision-owned. Consume the canonical
-                                // owner established by the declaration-keyed
-                                // pre-lowering plan rather than reconstructing
-                                // it from the source spelling.
+                                // Take the owner from the declaration plan,
+                                // not from the source spelling.
                                 let planned_symbol_self_name = ctx
                                     .impl_body_plan
                                     .symbol_self_names
@@ -2007,38 +1739,14 @@ pub fn lower_program(
                                 );
                             }
                         }
-                        // Emit HirItem::Const for ALL consts from imported modules
-                        // (both pub and private).  Pub consts are externally
-                        // accessible via `module.CONST`; private consts are
-                        // visible only inside the module's own function bodies.
-                        // Both shapes produce `BindingRef::Const(id)` references
-                        // and both require a `HirItem::Const` descriptor so that
-                        // MIR's `build_const_descriptors` emits the global and
-                        // `Instr::ConstGlobalLoad` resolves correctly at codegen.
-                        //
-                        // The pre-pass registered every const under its qualified key
-                        // The declaration's canonical entry owns its ItemId.
+                        // Private consts too: the module's own bodies use them.
                         Item::Const(const_decl) => {
                             if let Some(lowered) = ctx.lower_const(const_decl, span.clone()) {
                                 items.push(HirItem::Const(lowered));
                             }
                         }
-                        // Emit `HirItem::Actor` entries for imported actors
-                        // so MIR's actor-layout pass (which walks `module.items`)
-                        // builds a layout keyed by the actor's bare name. Without
-                        // it, `spawn module.Actor { ... }` and the subsequent
-                        // `receive fn` calls fail closed at MIR with
-                        // `spawn of unknown actor` / `actor call on unknown actor`,
-                        // even though HIR/types resolved the cross-module
-                        // reference. Mirrors the `Item::Machine` arm above. The
-                        // receive-fn bodies resolve names in their checker file scope
-                        // active so bare same-module
-                        // calls resolve to their qualified symbols, exactly like
-                        // the imported free-fn path.
-                        // Visibility governs what a program may name, not what
-                        // the module needs to run: a module's own non-pub actor
-                        // is still spawned by its pub functions, so it needs its
-                        // layout here.
+                        // Private actors too: the module's pub functions may
+                        // spawn them.
                         Item::Actor(actor) => {
                             check_actor_target_gate(&mut ctx, actor.name, span);
                             let lowered =
@@ -2047,12 +1755,8 @@ pub fn lower_program(
                                 items.push(HirItem::Actor(lowered));
                             }
                         }
-                        // A supervisor declared in a module needs its
-                        // `HirItem` for the same reason an actor does: SIR
-                        // matches a spawned handle to the declaration this
-                        // emits, and without it `spawn module.Rack` reaches
-                        // lowering with a handle no declaration answers. The
-                        // root arm gates the target the same way.
+                        // SIR matches a spawned supervisor handle to this
+                        // declaration.
                         Item::Supervisor(supervisor) => {
                             check_supervisor_target_gate(&mut ctx, supervisor.name, span);
                             if let Some(lowered) = ctx.lower_supervisor(supervisor, span.clone()) {
@@ -2108,10 +1812,8 @@ pub fn lower_program(
             .map(HirItem::Actor),
     );
 
-    // Inject executable std builtins.hew impls through the same lowering path
-    // as user and imported impls so their checked declarations have bodies.
-    // Keep them after source items to avoid
-    // changing user-item ordering guarantees.
+    // Builtin impls are lowered after source items so user item order is
+    // unaffected.
     if let Some(builtins) = builtin_program {
         let item_start = items.len();
         let saved_module_idx = ctx.current_module_idx;
@@ -2182,6 +1884,7 @@ pub fn lower_program(
                         ),
                         provenance,
                         offload: false,
+                        is_variadic: function.is_variadic,
                         span: function.span.clone(),
                     }));
                 }
@@ -2289,6 +1992,7 @@ pub fn lower_program(
             provenance,
             runtime_capability,
             offload: false,
+            is_variadic: false,
             span: hew_parser::ast::Span::default(),
         }));
     }
@@ -2299,11 +2003,8 @@ pub fn lower_program(
     let supervisor_child_slots = ctx.supervisor_child_slots;
     let pool_accessor_sites = ctx.pool_accessor_sites;
 
-    // Extern-backed record surface: the `#[extern_symbol]` method names were
-    // collected at impl lowering (the attribute does not survive onto the
-    // lowered `HirFn`); `extern` block fns are folded in here from their
-    // lowered signatures, qualified by their captured defining-module
-    // provenance so the spellings match the `record_registry` keys.
+    // Records named by `#[extern_symbol]` methods (collected during impl
+    // lowering) and by `extern` block signatures.
     let mut extern_backed_records = std::mem::take(&mut ctx.extern_backed_record_names);
     for item in &items {
         if let HirItem::ExternFn(extern_fn) = item {
@@ -2408,18 +2109,10 @@ pub(super) fn finalize_user_record_value_classes(
             .or_insert((ResourceMarker::None, None));
     }
 
-    // Zero-field records are structurally uninferable, and the bare
-    // `type Empty {}` case is pinned fail-closed by the
-    // `empty_field_user_type_remains_uninferred` oracle. The one honest
-    // exception is the FFI handle stand-in: a zero-field, non-generic record
-    // named in the signature of an `#[extern_symbol]` method or an `extern`
-    // block fn. Its values only exist behind the C ABI (the checker rewrites
-    // every call to the extern symbol; the declared stub body is dead), so
-    // the record is a pointer-width stand-in with no implicit drop — the same
-    // class the `#[opaque]` rule assigns (`ResourceMarker::BitCopy`), with
-    // release explicit through the declared FFI surface. An explicit
-    // `#[resource]`/`#[linear]` marker on such a record wins: only the
-    // unmarked (`None`) state is promoted.
+    // A zero-field record is uninferable, except a non-generic one named in
+    // an extern signature: its values exist only behind the C ABI, so it is a
+    // pointer-width handle with no implicit drop, like `#[opaque]`. An
+    // explicit `#[resource]`/`#[linear]` marker still wins.
     for (name, entry) in record_registry {
         if entry.type_params.is_empty()
             && entry.fields.is_empty()
@@ -2455,15 +2148,7 @@ pub(super) fn finalize_user_record_value_classes(
     }
 }
 
-/// Map the HIR lowering context's current-module authority to a total
-/// [`ExternProvenance`] for an `extern` fn declared under it.
-///
-/// `None` is the genuine root compilation unit (module index 0), which lowers
-/// to [`ExternProvenance::Root`]; `Some(dotted)` is a named module (std or
-/// user/package) lowered to [`ExternProvenance::Module`]. This is the ONLY
-/// mapping either construction site uses, so a std and a user extern are
-/// classified from the same authority regardless of which lowering pass emitted
-/// them.
+/// The one mapping every `extern` construction site uses.
 fn extern_provenance(current_module_name: Option<&str>) -> ExternProvenance {
     match current_module_name {
         None => ExternProvenance::Root,

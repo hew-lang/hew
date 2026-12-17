@@ -2,10 +2,8 @@
 //! Composed semantic methods carry no runtime endpoint; their typed dispatch
 //! is checked separately from these link witnesses.
 //!
-//! This is the test that would have caught Stage B's bare-name vs
-//! linkable-symbol regression (the registry seeded `"hew_hashmap_insert"`
-//! while the only linkable runtime symbol was `hew_hashmap_insert_layout`).
-//! Per plan §4 Stage C0b ("permanent gate") and brief §"Mandatory tests".
+//! It catches a registry that seeds a bare name (`"hew_hashmap_insert"`)
+//! when the only linkable runtime symbol is `hew_hashmap_insert_layout`.
 //!
 //! ## How linkage is verified — *link-time*, not `dlsym`
 //!
@@ -84,7 +82,7 @@ extern "C" {
 
 /// Statically-known set of kernel symbols this gate has *proved linkable*.
 ///
-/// Adding a new Stage B symbol requires (a) an `extern "C"` decl above so
+/// Adding a new registry symbol requires (a) an `extern "C"` decl above so
 /// the linker resolves it, and (b) an entry here. Both edits are
 /// necessary — half the wiring is not a green test.
 fn known_linked_kernel_symbols() -> HashMap<&'static str, *const ()> {
@@ -322,7 +320,7 @@ fn every_stage_b_method_target_symbol_is_link_resolved() {
         checked.len(),
     );
 
-    // Defensive lower-bound: the Stage B registry seeds 9 HashMap methods
+    // Lower bound: the registry seeds 9 HashMap methods
     // (insert, get, contains_key, remove, len, keys, values, entries, clone)
     // + 6 HashSet methods (insert, contains, remove, len, is_empty, clone)
     // = 14 symbols. A drift below this means the registry shrank silently;
@@ -338,10 +336,9 @@ fn every_stage_b_method_target_symbol_is_link_resolved() {
 
 #[test]
 fn every_stage_b_symbol_uses_canonical_kernel_suffix() {
-    // Belt-and-suspenders against the bare-name regression: every
-    // symbol the Stage B registry hands out must end in `_layout` (the
-    // canonical kernel-ABI suffix). The runtime's bare `hew_hashmap_*`
-    // family is the legacy per-V scalar-shim ABI and dies at Stage C.
+    // Every symbol the registry hands out must end in `_layout` (the
+    // canonical kernel-ABI suffix), never the runtime's bare per-V
+    // `hew_hashmap_*` scalar-shim family.
     let registry = collection_dispatch_registry_for_tests();
     let mut violations: Vec<String> = Vec::new();
     for (_impl_id, def) in registry.iter() {
@@ -399,8 +396,8 @@ fn cabi_descriptor_symbols_link_resolve_in_runtime() {
     // Cross-check with the cabi-exported symbol lists. A drift between
     // `descriptor_addresses` (the link-verified set in this test) and
     // `KEY_LAYOUT_DESCRIPTOR_SYMBOLS` / `VAL_LAYOUT_DESCRIPTOR_SYMBOLS`
-    // (the cabi public manifest) would mean Stage C consumers and this
-    // gate disagree about scope.
+    // (the cabi public manifest) would mean codegen and this gate
+    // disagree about scope.
     let linked_names: BTreeSet<&str> = addrs.iter().map(|(n, _)| *n).collect();
     let cabi_names: BTreeSet<&str> = hew_cabi::map::KEY_LAYOUT_DESCRIPTOR_SYMBOLS
         .iter()

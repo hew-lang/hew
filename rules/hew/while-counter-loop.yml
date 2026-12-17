@@ -18,12 +18,18 @@ rule:
     - has:
         stopBy: end
         any:
-          - pattern: { selector: assignment_statement, context: "fn f() { $I = $I + 1; }" }
-          - pattern: { selector: assignment_statement, context: "fn f() { $I += 1; }" }
-    # ...and is initialised by a `var` declaration immediately before the loop.
+          - pattern:
+              {
+                selector: assignment_statement,
+                context: "fn f() { $I = $I + 1; }",
+              }
+          - pattern:
+              { selector: assignment_statement, context: "fn f() { $I += 1; }" }
+    # ...and is initialized by a `var` declaration immediately before the loop.
     - follows:
         stopBy: neighbor
-        pattern: { selector: var_statement, context: "fn f() { var $I = $START; }" }
+        pattern:
+          { selector: var_statement, context: "fn f() { var $I = $START; }" }
     # Exclude scanner/cursor loops: body contains a non-unit step for $I on some
     # branch (e.g. `i = i + 3` for a %XX byte, `pos = pos + 2` for CRLF).
     # Uses all+not to avoid a global `constraints:` on $K (which causes the
@@ -33,13 +39,29 @@ rule:
           stopBy: end
           any:
             - all:
-                - pattern: { selector: assignment_statement, context: "fn f() { $I = $I + $K; }" }
+                - pattern:
+                    {
+                      selector: assignment_statement,
+                      context: "fn f() { $I = $I + $K; }",
+                    }
                 - not:
-                    pattern: { selector: assignment_statement, context: "fn f() { $I = $I + 1; }" }
+                    pattern:
+                      {
+                        selector: assignment_statement,
+                        context: "fn f() { $I = $I + 1; }",
+                      }
             - all:
-                - pattern: { selector: assignment_statement, context: "fn f() { $I += $K; }" }
+                - pattern:
+                    {
+                      selector: assignment_statement,
+                      context: "fn f() { $I += $K; }",
+                    }
                 - not:
-                    pattern: { selector: assignment_statement, context: "fn f() { $I += 1; }" }
+                    pattern:
+                      {
+                        selector: assignment_statement,
+                        context: "fn f() { $I += 1; }",
+                      }
     # Exclude multi-path loops where the unit increment appears inside a conditional
     # (if_expression in Hew's AST). Such loops can advance $I by more than 1 per
     # outer iteration — e.g. two consecutive `i = i + 1` on a `--`-arg branch
@@ -51,5 +73,13 @@ rule:
           has:
             stopBy: end
             any:
-              - pattern: { selector: assignment_statement, context: "fn f() { $I = $I + 1; }" }
-              - pattern: { selector: assignment_statement, context: "fn f() { $I += 1; }" }
+              - pattern:
+                  {
+                    selector: assignment_statement,
+                    context: "fn f() { $I = $I + 1; }",
+                  }
+              - pattern:
+                  {
+                    selector: assignment_statement,
+                    context: "fn f() { $I += 1; }",
+                  }

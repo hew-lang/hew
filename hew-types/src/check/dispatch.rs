@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 /// Opaque, checker-allocated identity of one impl in the registry.
 ///
 /// Numeric (not string-keyed) per `§7 risk #11` of the design notes:
-/// string-tuple impl identity is a known fragility class (DI-001).
+/// string-tuple impl identity is a known fragility class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImplId(pub u32);
 
@@ -64,7 +64,7 @@ pub enum CallAbiHint {
 /// The resolver's caller is responsible for translating a `Ty` into a
 /// `TyPattern` for matching, and for evaluating bound-satisfaction on
 /// concrete `TyPattern`s. Storing `Ty` directly inside `ImplDef` is
-/// rejected because `Ty` is checker-internal and not serialisable.
+/// rejected because `Ty` is checker-internal and not serializable.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TyPattern {
     /// Pattern variable bound to whatever concrete pattern appears at this
@@ -75,7 +75,7 @@ pub enum TyPattern {
     Parameter(crate::ParamHead),
     /// Match a concrete primitive named exactly (e.g. `"i64"`, `"bool"`,
     /// `"String"`). Names follow [`MarkerTrait::Display`]-style canonical
-    /// spellings (lowercase for primitives, capitalised for `String`).
+    /// spellings (lowercase for primitives, capitalized for `String`).
     Primitive(String),
     /// Match a named generic constructor: `HashMap<K, V>` →
     /// `App { ctor: "HashMap", args: [Var("K"), Var("V")] }`.
@@ -441,7 +441,7 @@ pub struct ResolvedCall {
 /// **No silent `None` swallowing.** The resolver always commits to
 /// one of: a `ResolvedCall`, or a `LookupError` that names exactly what
 /// failed. Downstream consumers fail closed on a missing
-/// `resolved_calls` entry (DI-003 fail-closed-by-absence).
+/// `resolved_calls` entry.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LookupError {
     /// No impl in the registry matched `(trait_name, receiver shape)`.
@@ -620,9 +620,8 @@ fn match_into(pat: &TyPattern, concrete: &TyPattern, out: &mut PatternSubst) -> 
 /// - `receiver`: the receiver type expressed as a [`TyPattern`].
 /// - `bound_satisfied`: predicate deciding whether a concrete
 ///   [`TyPattern`] satisfies a [`MarkerTrait`]. **This predicate lives at
-///   the call boundary, not inside the registry.** Q281=A data-only
-///   discipline is preserved by passing the predicate as a parameter
-///   instead of storing it on [`ImplDef`].
+///   the call boundary, not inside the registry,** which keeps the
+///   registry pure data.
 ///
 /// Returns the [`ResolvedCall`] on success, or a structured
 /// [`LookupError`] explaining exactly what failed. Fail-closed by
@@ -642,9 +641,8 @@ fn match_into(pat: &TyPattern, concrete: &TyPattern, out: &mut PatternSubst) -> 
 /// Panics if the registry is malformed — specifically, if any
 /// [`Bound::var`] names a pattern variable that the corresponding
 /// [`ImplDef::self_pattern`] does not introduce. This is a structural
-/// invariant the registry-seeding code is required to uphold; refusing
-/// to invent a default witness preserves DI-019 (checker authority
-/// without defensive guards).
+/// invariant the registry-seeding code must uphold; inventing a default
+/// witness would hide the bug.
 ///
 /// # Resolution order
 ///
@@ -678,9 +676,8 @@ pub fn resolve_method_call(
         for bound in &def.where_bounds {
             let witness = subst.get(&bound.var).unwrap_or_else(|| {
                 // The registry is malformed: a where-bound names a var
-                // not introduced by self_pattern. Fail closed —
-                // refusing to invent a default witness is the whole
-                // point of DI-019.
+                // not introduced by self_pattern. Fail closed rather than
+                // invent a default witness.
                 panic!(
                     "ImplRegistry malformed: where-bound var {:?} not introduced by \
                      self_pattern of impl {:?}",

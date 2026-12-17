@@ -21,10 +21,8 @@ use strum::EnumIter;
 /// alphabetical by C-symbol leaf to ease diffing against the allowlist.
 ///
 /// `non_exhaustive` is INTENTIONALLY OMITTED — this enum's whole purpose
-/// is fail-closed exhaustiveness across consumer match sites (LESSONS P0
-/// `match-fail-closed`). A future contributor cannot silently extend it
-/// behind a wildcard arm; every consumer must add the new arm at the
-/// next slice.
+/// is fail-closed exhaustiveness across consumer match sites: every
+/// consumer must add an arm for a new variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumIter, Serialize, Deserialize)]
 #[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum RuntimeCallFamily {
@@ -82,7 +80,7 @@ pub enum RuntimeCallFamily {
     /// own length, so the receiver expression is evaluated once.
     BytesSliceFrom,
     BytesStartsWith,
-    /// `bytes::new` constructor callee identity. Codegen materialises the
+    /// `bytes::new` constructor callee identity. Codegen materializes the
     /// runtime `hew_bytes_new` call from the destination type.
     BytesNew,
 
@@ -201,7 +199,7 @@ pub enum RuntimeCallFamily {
     NodeShutdown,
     NodeStart,
 
-    // --- User metrics (#1862) -----------------------------------------------
+    // --- User metrics -----------------------------------------------
     // `std::metrics` emit path: register-or-get + mutate developer-defined
     // counters/gauges/histograms (and their labelled `*Vec` forms). Non-
     // suspending, non-consuming (handles are Copy index IDs).
@@ -251,7 +249,7 @@ pub enum RuntimeCallFamily {
     RegexGroupText,
     RegexCompile,
     RegexFreeCapture,
-    /// Value-position regex literal materialisation (`let pat = re"..."`).
+    /// Value-position regex literal materialization (`let pat = re"..."`).
     /// Operand zero is the literal's slot index; the result is the handle SIR
     /// wraps in a `std.text.regex.Pattern`, exactly as `regex.new` wraps the
     /// handle `hew_regex_new` returns. Codegen GEP-loads the compiled
@@ -433,39 +431,7 @@ pub enum RuntimeCallFamily {
     SupervisorPool(SupervisorPoolOp),
     Map(MapValueOp),
     Set(SetValueOp),
-    VecAppend,
-    VecClear,
-    VecClone,
-    VecCloneLayout,
-    VecCloneOwned,
-    VecContainsLayout,
-    VecContainsOwned,
-    VecContainsScalar(VecContainsScalarElem),
-    VecGet(VecGetElem),
-    VecIsEmpty,
-    VecJoinStr,
-    VecLen,
     VecNew,
-    VecPopBool,
-    VecPopLayout,
-    VecPopOwned,
-    VecPushBool,
-    VecPushLayout,
-    VecPushOwned,
-    VecPushOwnedMove,
-    /// Closed scalar Vec ABI matrix (`hew_vec_{push,pop,set,remove_at}_$elem`).
-    VecScalar {
-        op: VecScalarOp,
-        elem: VecScalarElem,
-    },
-    VecRemoveAtBool,
-    VecRemoveAtLayout,
-    VecRemoveAtOwned,
-    VecSetBool,
-    VecSetLayout,
-    VecSetOwned,
-    VecSetOwnedMove,
-    VecSliceRange(VecSliceElem),
 
     // --- Trait-object dispatch diagnostics ---------------------------------
     VtableDispatchPanicOnOob,
@@ -1528,34 +1494,6 @@ impl RuntimeCallFamily {
             | Self::SupervisorPool(_)
             | Self::Map(_)
             | Self::Set(_)
-            | Self::VecAppend
-            | Self::VecClear
-            | Self::VecClone
-            | Self::VecCloneLayout
-            | Self::VecCloneOwned
-            | Self::VecContainsLayout
-            | Self::VecContainsOwned
-            | Self::VecContainsScalar(_)
-            | Self::VecGet(_)
-            | Self::VecIsEmpty
-            | Self::VecJoinStr
-            | Self::VecLen
-            | Self::VecPopBool
-            | Self::VecPopLayout
-            | Self::VecPopOwned
-            | Self::VecPushBool
-            | Self::VecPushLayout
-            | Self::VecPushOwned
-            | Self::VecPushOwnedMove
-            | Self::VecScalar { .. }
-            | Self::VecRemoveAtBool
-            | Self::VecRemoveAtLayout
-            | Self::VecRemoveAtOwned
-            | Self::VecSetBool
-            | Self::VecSetLayout
-            | Self::VecSetOwned
-            | Self::VecSetOwnedMove
-            | Self::VecSliceRange(_)
             | Self::VtableDispatchPanicOnOob => false,
         }
     }

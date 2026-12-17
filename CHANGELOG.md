@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- `extern "C"` blocks declare and call C variadic functions such as
+  `printf` with C's own spelling, `fn printf(fmt: *const u8, ...) -> i32;`.
+  Arguments after the named parameters take C's default argument
+  promotions; values with no C form are refused with
+  `E_VARIADIC_ARGUMENT`.
+
 ### Fixed
 
 - `hew test --trace` preserves the failing test’s actor steps through
@@ -12,6 +20,9 @@
 
 ### Changed (breaking)
 
+- The variadic marker of an `extern` function is written `, ...` after the
+  last named parameter. The old `..` spelling is refused with a fix. See
+  [the migration guide](BREAKING.md#unreleased).
 - A quoted file import and a module import that answer to the same
   qualifier, such as `import "lib/base64.hew";` with
   `import std.encoding.base64;`, are refused with
@@ -24,6 +35,10 @@
 - The runtime stops exporting about 400 C functions that compiled Hew
   programs never call, including the raw actor, mailbox, supervisor,
   cluster, timer-wheel and tracing APIs. See
+  [the migration guide](BREAKING.md#unreleased).
+- The runtime stops exporting the typed vector entry points, one family
+  per element type, that compiled Hew never calls. C callers use the
+  layout-described `hew_vec_*_owned` entry points. See
   [the migration guide](BREAKING.md#unreleased).
 
 ## [0.14.0] - 2026-12-14

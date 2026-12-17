@@ -1,5 +1,5 @@
 //! Every `extern "C"` function the standard library declares carries exactly
-//! one FFI ownership row (#3228). The generated contract table is the sole
+//! one FFI ownership row. The generated contract table is the sole
 //! ownership authority for std externs, so a declaration without a row would
 //! leave its parameters and result undecided at every call.
 

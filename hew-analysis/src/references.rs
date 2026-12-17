@@ -13,8 +13,6 @@ use crate::ast_visit::{self, AstVisitor, BindingInfo, VisitContext};
 use crate::util::simple_word_at_offset;
 use crate::OffsetSpan;
 
-// ── Public API ──────────────────────────────────────────────────────
-
 /// Walk the entire AST collecting all spans where the identifier at `offset`
 /// appears as a reference. Uses scope-aware resolution: for local variables,
 /// only collects references that refer to the same binding as the one at the
@@ -92,7 +90,6 @@ pub fn find_all_name_occurrences(
 #[must_use]
 pub fn is_top_level_name(parse_result: &ParseResult, name: &str) -> bool {
     parse_result.program.items.iter().any(|(item, _)| {
-        // Check item-level names (functions, actors, types, etc.)
         let item_name = crate::ast_visit::top_level_item_name(item);
         if item_name == Some(name) {
             return true;
@@ -120,10 +117,7 @@ pub fn is_top_level_name(parse_result: &ParseResult, name: &str) -> bool {
     })
 }
 
-// ── Internal helpers ────────────────────────────────────────────────
-
-/// Internal version that returns raw `Span` (used by the public API and by
-/// `count_all_references`).
+/// `find_all_references` returning raw spans, shared with `count_all_references`.
 fn find_all_references_raw(
     source: &str,
     parse_result: &ParseResult,
@@ -149,16 +143,12 @@ fn find_all_references_raw(
         return Some((name, spans));
     }
 
-    // Cursor on an import binding token (e.g. `foo` in `import util::{ foo }`)
-    // — treat exactly like a top-level name: return all body usages without
-    // scope-filtering, since the binding is file-scoped.
-    // HOWEVER: use the shadow-aware walker to avoid returning locals/parameters
-    // that shadow the import (e.g., a `foo` parameter when the import is `foo`).
+    // Cursor on an import binding token (`foo` in `import util::{ foo }`): the
+    // binding is file-scoped, so return every body usage except those shadowed
+    // by a local or parameter of the same name.
     if is_cursor_on_import_binding(source, parse_result, &name, offset) {
-        // Use shadow-aware reference collection to skip shadowed bindings.
         spans.clear();
         collect_import_binding_refs(parse_result, &name, &mut spans);
-        // Also include the import token itself as a reference site.
         if let Some(import_span) = find_import_binding_span(source, parse_result, &name, offset) {
             spans.insert(0, import_span);
         }
@@ -168,17 +158,14 @@ fn find_all_references_raw(
         return Some((name, spans));
     }
 
-    // For local variables/parameters, restrict to the enclosing function/handler scope.
     let scope_opt = find_defining_scope(parse_result, offset);
     if let Some(scope) = &scope_opt {
         spans.retain(|s| s.start >= scope.start && s.end <= scope.end);
     }
 
-    // Further refine: if the name is shadowed within the scope (e.g., a for-loop
-    // re-declares `x`), only keep references that share the same binding.
-    // Use AST-derived binding sites rather than source-text prefix heuristics.
+    // If the name is re-bound within the scope (e.g. a for-loop re-declares
+    // `x`), keep only references that share the cursor's binding.
     let mut binding_starts = collect_binding_starts_in_parse_result(parse_result, &name);
-    // Restrict binding starts to the current scope.
     if let Some(scope) = &scope_opt {
         binding_starts.retain(|&s| s >= scope.start && s < scope.end);
     }
@@ -226,16 +213,9 @@ fn find_defining_scope(parse_result: &ParseResult, offset: usize) -> Option<Span
     None
 }
 
-/// Return `true` if `offset` sits inside an `import` item AND the word at
-/// that offset is one of the explicitly-listed imported binding names.
-///
-/// Used by `find_all_references_raw` to detect the import-token cursor path
-/// and return file-scoped references instead of falling through to the
-/// local-variable scope-filtering path.
-///
-/// The check requires that `offset` lies *after* the opening `{` of the import
-/// spec in the source text so that a cursor on a path component that happens to
-/// share a name with a binding (e.g. `import foo::{ foo }`) is not misclassified.
+/// Return `true` if `offset` is on one of the explicitly listed names inside
+/// an `import` item's `{...}` spec. A path segment sharing the binding's name
+/// (`import foo::{ foo }`) does not count.
 fn is_cursor_on_import_binding(
     source: &str,
     parse_result: &ParseResult,
@@ -254,15 +234,14 @@ fn is_cursor_on_import_binding(
                 }) {
                     break;
                 }
-                // Confirm the cursor is inside the `{...}` spec portion, not on a
-                // path segment that shares the same text.  Find the first `{` within
-                // the item span in the source text.
+                // A path segment can share the binding's text, so require the
+                // cursor to be after the first `{` in the item.
                 let item_src = &source[item_span.clone()];
                 let brace_offset = item_src.find('{').map(|rel| item_span.start + rel);
                 if let Some(brace_pos) = brace_offset {
                     return offset > brace_pos;
                 }
-                // No `{` found (should not happen for Names spec); fall through.
+                // No `{`: not a Names spec.
             }
         }
         break;
@@ -271,9 +250,6 @@ fn is_cursor_on_import_binding(
 }
 
 /// Return the byte span of the import binding token at `offset` in `source`.
-///
-/// Since the cursor is already on the token, `simple_word_at_offset` gives us
-/// the span directly.
 fn find_import_binding_span(
     source: &str,
     _parse_result: &ParseResult,
@@ -287,10 +263,9 @@ fn find_import_binding_span(
 /// Collect the start offsets of all binding (declaration) sites for `name`
 /// across all items in the parse result.
 ///
-/// Tracks `let`, `var`, and `for`/`if let`/`while let`/`match`-arm patterns —
-/// the same set of constructs the bespoke walker covered. Function and lambda
-/// parameters are excluded so the resulting offsets only mark in-body shadow
-/// boundaries.
+/// Tracks `let`, `var`, and `for`/`if let`/`while let`/`match`-arm patterns.
+/// Function and lambda parameters are excluded so the offsets only mark
+/// in-body shadow boundaries.
 fn collect_binding_starts_in_parse_result(parse_result: &ParseResult, name: &str) -> Vec<usize> {
     let mut visitor = BindingStartsVisitor {
         name,
@@ -468,9 +443,8 @@ fn nominal_payload_binds_name(
 /// Collect every span where `name` appears as an identifier, field name, or
 /// pattern binding across all item bodies in `parse_result`.
 ///
-/// This is the unscoped collection step the public reference walkers feed
-/// into; callers narrow the result to the cursor's binding region with
-/// `find_defining_scope` and `collect_binding_starts_in_parse_result`.
+/// Unscoped; callers narrow the result with `find_defining_scope` and
+/// `collect_binding_starts_in_parse_result`.
 fn collect_refs_in_parse_result(
     source: &str,
     parse_result: &ParseResult,
@@ -778,8 +752,6 @@ fn struct_init_field_name_span(
 
     None
 }
-
-// ── Identifier-count analysis ────────────────────────────────────────
 
 /// Count how many times each identifier appears across all item bodies
 /// in the parse result. Used by the LSP for code-lens reference hints.
@@ -1116,7 +1088,6 @@ mod tests {
 
     #[test]
     fn find_refs_local_variable() {
-        // Variable declared and used in the same scope
         let source = "fn main() {\n    let x = 1;\n    let y = x + 2;\n}";
         let pr = parse(source);
         let offset = source.find("let x").unwrap() + 4;
@@ -1133,8 +1104,7 @@ mod tests {
 
     #[test]
     fn find_refs_function_name() {
-        // Function defined and called — a top-level name
-        // Note: references only captures usage sites (in bodies), not the definition name
+        // References capture usage sites only, not the definition name.
         let source = "fn greet() {}\nfn main() {\n    greet()\n}";
         let pr = parse(source);
         let offset = source.find("greet").unwrap();
@@ -1196,8 +1166,7 @@ mod tests {
 
     #[test]
     fn var_binding_detected_by_ast_not_text() {
-        // `var x` binding — previously is_binding_span missed this because
-        // collect_refs_in_stmt for Var never pushed the name span into spans.
+        // A `var x` binding is its own reference.
         let source = "fn f() {\n    var x = 1;\n    x = 2;\n    let y = x;\n}";
         let pr = parse(source);
         let var_offset = source.find("var x").unwrap() + 4; // cursor on `x` in `var x`
@@ -1205,7 +1174,6 @@ mod tests {
         assert!(result.is_some(), "var binding should be found");
         let (name, spans) = result.unwrap();
         assert_eq!(name, "x");
-        // Must include the usage spans (x = 2 and y = x)
         assert!(
             !spans.is_empty(),
             "should include at least the reference spans"
@@ -1271,7 +1239,6 @@ mod tests {
         // inside that arm belong to the inner binding, not the outer `let x`.
         let source = "fn f() {\n    let x = 1;\n    match v { _ => { let x = 2; let y = x; } }\n}";
         let pr = parse(source);
-        // Cursor on the outer `let x` (first occurrence).
         let outer_x_offset = source.find("let x").unwrap() + 4;
         let result = find_all_references(source, &pr, outer_x_offset);
         assert!(result.is_some());
@@ -1340,14 +1307,11 @@ mod tests {
         assert_eq!(init_refs, 2);
     }
 
-    // ── find_import_binding_references: multi-scope coverage (#1283) ──
+    // ── find_import_binding_references: multi-scope coverage ──
 
     #[test]
     fn import_binding_refs_collected_across_all_functions() {
-        // Regression test for issue #1283: find_import_binding_references must
-        // return usages in every function body, not just the first one.
-        // Previously this was suspected to miss scopes; this test confirms it
-        // already works correctly and guards against regressions.
+        // find_import_binding_references returns usages in every function body.
         let source =
             "import util.{ foo };\nfn a() -> i64 { foo() }\nfn b() -> i64 { foo() }\nfn c() -> i64 { foo() }";
         let pr = parse(source);
@@ -1358,7 +1322,6 @@ mod tests {
             3,
             "foo() usage must be found in all three function bodies, got {spans:?}"
         );
-        // Each span must point to "foo".
         for span in &spans {
             assert_eq!(&source[span.start..span.end], "foo");
         }
@@ -1366,18 +1329,14 @@ mod tests {
 
     #[test]
     fn import_binding_refs_finds_usages_from_importer_cursor() {
-        // When the cursor sits on the import binding token (the `foo` in
-        // `import util::{ foo }`), find_all_references must return every usage
-        // of `foo` in the file — including usages across multiple functions.
+        // A cursor on the import binding token finds usages across functions.
         let source = "import util.{ foo };\nfn a() -> i64 { foo() }\nfn b() -> i64 { foo() }";
         let pr = parse(source);
 
-        // Place cursor on the import token.
         let import_offset = source.find("{ foo }").unwrap() + 2;
         let result = find_all_references(source, &pr, import_offset);
         let (_name, spans) = result.expect("should find references from import token");
 
-        // Must include both call sites.
         assert!(
             spans.len() >= 2,
             "expected at least 2 references (one per function body), got {spans:?}"
@@ -1386,19 +1345,14 @@ mod tests {
 
     #[test]
     fn import_binding_cursor_excludes_shadowed_parameters() {
-        // Regression: import-binding cursors must not return locals/parameters
-        // that shadow the import. When cursor is on `foo` in `import util::{ foo }`,
-        // and there's a `foo` parameter in main(), find_all_references must return
-        // ONLY the import span, not the parameter use.
+        // An import-binding cursor must not return a parameter that shadows the
+        // import: only the import span itself.
         let source = "import util.{ foo }; fn main(foo: i64) -> i64 { foo }";
         let pr = parse(source);
 
-        // Cursor on the import binding token `foo` (after `{`).
         let import_offset = source.find("{ foo }").unwrap() + 2;
         let result = find_all_references(source, &pr, import_offset);
 
-        // Must find the reference, but it should be ONLY the import itself,
-        // not the parameter or its use in main's body.
         let (_name, spans) = result.expect("should find import reference");
         assert_eq!(
             spans.len(),
@@ -1406,12 +1360,10 @@ mod tests {
             "import-binding cursor should find ONLY the import token, not the shadowing parameter use; got {spans:?}"
         );
 
-        // Verify the single span is the import token, not the parameter use.
         let span = &spans[0];
         let span_text = &source[span.start..span.end];
         assert_eq!(span_text, "foo", "reference must be to the import token");
-        // The import token appears at offset ~21-24; the parameter appears later.
-        // The parameter use in `{ foo }` body is much later (~50-53).
+        // The import token is near offset 21; the parameter use is near 50.
         assert!(
             span.start < 30,
             "reference should be near the import, not the parameter use at offset 49-53"
@@ -1420,57 +1372,38 @@ mod tests {
 
     #[test]
     fn cursor_on_import_path_segment_not_misclassified_as_binding() {
-        // Regression for issue #1283: when a path component shares its name
-        // with a binding name (e.g. `import foo::{ foo }`), a cursor on the
-        // *path* component (`foo` before `::`) must NOT be treated as a cursor on
-        // the import binding.
-        //
-        // `import foo::{ foo }` — the module path `foo` is at offset 7,
-        // the binding `foo` is after `{` at a later offset.
-        // find_all_references from the path token must fall through to the
-        // local-variable path (not the import-binding path), which means it
-        // should either return None (no local `foo` in scope outside an import)
-        // or diverge from the binding-cursor result.
+        // In `import foo::{ foo }`, a cursor on the path segment must not be
+        // treated as a cursor on the binding: it may return None or a narrower
+        // result, but not the binding cursor's result.
         let source = "import foo.{ foo };\nfn main() { foo() }";
         let pr = parse(source);
 
-        // Cursor on the path segment `foo` (before `::`).
         let path_offset = source.find("import foo").unwrap() + 7; // offset of `f` in `foo::`
-                                                                  // Cursor on the binding token `foo` (after `{`).
         let binding_offset = source.find("{ foo }").unwrap() + 2;
 
         let binding_result = find_all_references(source, &pr, binding_offset);
 
-        // The binding cursor should find at least the call in main().
         let (_name, binding_spans) = binding_result.expect("binding cursor should find references");
         assert!(
             !binding_spans.is_empty(),
             "binding cursor should find at least one reference"
         );
 
-        // The path cursor must NOT produce the same wide result as the binding cursor.
-        // It may return None or a narrower result — but it must not be identical to
-        // the binding-cursor result (which would indicate it was misclassified).
         let path_result = find_all_references(source, &pr, path_offset);
         if let Some((_pname, path_spans)) = path_result {
-            // If the path cursor does return references, they must not include
-            // the import token itself at path_offset (that would be the binding path).
-            // The key invariant: path_spans != binding_spans.
+            // The path cursor must not resolve as the binding cursor does.
             assert_ne!(
                 path_spans, binding_spans,
                 "cursor on path component should not be classified as an import-binding cursor"
             );
         }
-        // None is also acceptable — means no local `foo` found at path position.
     }
 
-    // ── count_all_references: Supervisor and Machine coverage (#1333 residual) ──
+    // ── count_all_references: Supervisor and Machine coverage ──
 
     #[test]
     fn count_matches_find_refs_for_ident_in_supervisor_child_arg() {
-        // A global function `make_config` is used as an argument to a supervisor
-        // child spec. Previously count_all_references returned 0 for it because
-        // Item::Supervisor(_) was silently skipped.
+        // A global function used as a supervisor child-spec argument is counted.
         let source = concat!(
             "fn make_config() -> Int { 42 }\n",
             "actor Worker {\n",
@@ -1482,7 +1415,6 @@ mod tests {
         );
         let pr = parse(source);
 
-        // Cursor on `make_config` inside the child arg.
         let ref_offset = source.rfind("make_config").unwrap();
         let (name, find_spans) = find_all_references(source, &pr, ref_offset)
             .expect("should find references to make_config");
@@ -1506,8 +1438,7 @@ mod tests {
     #[test]
     fn parse_supervisor_named_child_arg_stores_expr() {
         use hew_parser::ast::Item;
-        // Verify that the parser stores named child args in ChildSpec.args
-        // so analysis passes can walk them.
+        // Named child args are stored in ChildSpec.args so analysis passes can walk them.
         let source = concat!(
             "fn make_config() -> Int { 42 }\n",
             "actor Worker {\n",
@@ -1518,7 +1449,6 @@ mod tests {
             "}",
         );
         let pr = parse(source);
-        // Verify no parse errors and args are stored
         assert!(
             pr.errors.is_empty(),
             "parse must succeed with no errors; got: {:?}",
@@ -1547,9 +1477,7 @@ mod tests {
 
     #[test]
     fn count_matches_find_refs_for_ident_in_machine_transition_body() {
-        // A global function `compute` is referenced in a machine transition body.
-        // Previously count_all_references returned 0 because Item::Machine(_)
-        // was silently skipped.
+        // A global function referenced in a machine transition body is counted.
         let source = concat!(
             "fn compute() -> Int { 0 }\n",
             "machine Counter {\n",
@@ -1563,7 +1491,6 @@ mod tests {
         );
         let pr = parse(source);
 
-        // Cursor on `compute` inside the transition body.
         let ref_offset = source.rfind("compute").unwrap();
         let (name, find_spans) = find_all_references(source, &pr, ref_offset)
             .expect("should find references to compute");
@@ -1601,7 +1528,6 @@ mod tests {
         );
         let pr = parse(source);
 
-        // Cursor on `flag` in the guard.
         let ref_offset = source.rfind("flag").unwrap();
         let (name, find_spans) =
             find_all_references(source, &pr, ref_offset).expect("should find references to flag");

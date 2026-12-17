@@ -6,9 +6,6 @@
 //! iff the type maps to a non-`Nested` primitive wire kind), and
 //! `from_ty_strict_generic_args` (the fail-closed conversion for checker-output→MIR
 //! layer transitions that must not silently accept un-arged generic types).
-//!
-//! LESSONS upheld: `checker-output-boundary`, `checker-authority`,
-//! `type-info-survival`, `boundary-fail-closed`.
 
 use crate::resolved_ty::{BoundaryError, ResolvedTy};
 use crate::ty::Ty;
@@ -23,7 +20,7 @@ pub type TypeDescriptor = ResolvedTy;
 
 impl ResolvedTy {
     /// Canonical string representation — the single source of truth for
-    /// monomorphisation mangling, `PrimitiveWireKind::Nested(name)` carriage,
+    /// monomorphization mangling, `PrimitiveWireKind::Nested(name)` carriage,
     /// and IR dump identity.
     ///
     /// The output is deterministic, stable across whitespace and binding
@@ -199,12 +196,12 @@ impl ResolvedTy {
                     .collect();
                 format!("dyn({})", bound_strs.join("+"))
             }
-            // Task<T> is compiler-internal and not wire-serialisable; the
+            // Task<T> is compiler-internal and not wire-serializable; the
             // canonical string uses the same `<task<T>>` spelling as `Display`
             // so diagnostic output is consistent.
             ResolvedTy::Task(inner) => format!("<task<{}>>", render(inner)),
             // An abstract parameter mangles to its bare name. A `TypeParam`
-            // only appears in pre-monomorphisation (polymorphic) form; once
+            // only appears in pre-monomorphization (polymorphic) form; once
             // substituted it becomes a concrete `ResolvedTy` with its own
             // canonical string, so this never feeds a final linkable symbol.
             ResolvedTy::TypeParam { name } => binders
@@ -250,7 +247,7 @@ impl ResolvedTy {
     ///
     /// Like [`ResolvedTy::from_ty`] but additionally validates that a
     /// `Ty::Named` type has exactly `expected_arity` type arguments. This
-    /// enforces the post–PR-#1767 invariant: an absent `type_args` on a
+    /// enforces the invariant that an absent `type_args` on a
     /// generic-typed call site is a [`BoundaryError::GenericArityMismatch`],
     /// not a silent empty-args default.
     ///

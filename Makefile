@@ -124,7 +124,7 @@ prove-periodic: ## Prove: check production periodic timer publication, cancellat
 	python3 proofs/runtime_protocols/check_mutations.py --feature periodic_loom || status=1; \
 	exit $$status
 
-prove-reactor: ## Prove: check production reactor parking, virtual-time behavior, and defect witnesses
+prove-reactor: ## Prove: check production reactor parking, virtual-time behaviour, and defect witnesses
 	@status=0; \
 	python3 proofs/runtime_protocols/run.py reactor || status=1; \
 	python3 proofs/runtime_protocols/check_mutations.py --feature reactor_loom || status=1; \
@@ -331,7 +331,7 @@ LINK_UP3 = $(if $(CARGO_TARGET_ROOT_ABSOLUTE),,$(if $(filter build,$(BUILD_DIR))
 # The shell first refuses a BUILD_DIR whose physical path is a root as the
 # recipe shell sees it: under Git Bash, `/` (the MSYS root) or a drive mount
 # such as `/c`. Git Bash rewrites such an argument to a Windows path before a
-# native Python sees it, so only the shell can recognise these roots.
+# native Python sees it, so only the shell can recognize these roots.
 define STAGE_CHECK_DEST
 	@if [ -d "$(BUILD_DIR)" ]; then \
 		build_physical=$$(cd "$(BUILD_DIR)" && pwd -P) || exit 1; \
@@ -942,7 +942,7 @@ release-checks: dependency-policy licenses-check test-install-version-resolution
 
 # ── Derived baselines ─────────────────────────────────────────────────────
 #
-# Deterministic generated repository artifacts. Behavioral ratchets remain
+# Deterministic generated repository artifacts. Behavioural ratchets remain
 # owned by their named test targets; they are intentionally not re-recorded by
 # a generic command from observed compiler output.
 baselines: node-protocol editor-syntax diagnostics-docs sandbox-bytecode wasm-capability playground-manifest licenses cabi-surface ## Generate: regenerate all deterministic generated metadata
@@ -1750,7 +1750,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 # Curated rust-runtime Miri command (aliasing / uninit-read / provenance axis).
 #
 # Miri interprets MIR, so it catches the Stacked/Tree-Borrows aliasing,
-# uninitialised-read, and pointer-provenance bugs that ASan/TSan cannot — and it
+# uninitialized-read, and pointer-provenance bugs that ASan/TSan cannot — and it
 # runs on any host (no sanitizer-capable target required).  The lane is scoped to
 # hew-runtime's unsafe data structures. The filters select pure Rust test
 # execution; Cargo may still unify optional runtime features through native

@@ -27,15 +27,11 @@ fn parse_block_after_if_still_works() {
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 }
 
-// ── Empty-block bare-identifier condition (regression, #1912) ──
+// ── Empty-block bare-identifier condition ──
 //
 // A bare identifier directly followed by an empty `{ }` block in an
 // `if`/`while` condition or `match` scrutinee must open the block, not start an
-// empty struct literal. Before the fix, `flag { }` was consumed as an empty
-// struct literal and the real block went missing ("expected `{`, found
-// `else`"). The non-empty / parenthesised / field-access / comparison forms
-// already parsed because none of them reach the bare-identifier struct-init
-// arm.
+// empty struct literal.
 
 #[test]
 fn parse_if_bare_ident_empty_then_block() {
@@ -122,14 +118,12 @@ fn first_stmt(
     main.body.stmts.first()
 }
 
-// ── Condition-position struct-literal disambiguation edges (#1912) ──
+// ── Condition-position struct-literal disambiguation edges ──
 //
-// The empty-block fix added a `no_struct_literal` restriction in `if`/`while`
-// condition and `match` scrutinee position. These tests cover the three edges
-// the independent review found: module-qualified enum-variant struct-init in a
-// condition, a parenthesised struct literal directly in condition/scrutinee
-// position (formatter must keep the parens), and a block expression in a
-// condition (the restriction must not leak into the block body).
+// Module-qualified enum-variant struct-init in a condition, a parenthesised
+// struct literal directly in condition/scrutinee position (formatter must keep
+// the parens), and a block expression in a condition (the restriction must not
+// leak into the block body).
 
 /// Assert `src` parses, formats, and re-parses to an AST equal modulo spans.
 /// This is the round-trip property the fmt corpus enforces, applied to one

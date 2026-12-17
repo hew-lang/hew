@@ -799,17 +799,11 @@ impl LowerCtx<'_> {
             span: span.clone(),
         });
 
-        // Classify the source. A PLACE source (identifier / field / index) must
-        // NOT be bound to an intermediate owned temp: a `Read`-load of a place is
-        // a shallow struct memcpy for an owned record, so the temp would alias the
-        // still-live source's field heap and BOTH would drop it (#2724 —
-        // double-free of a Vec field, over-release of a string field). Instead a
-        // place source pushes a fresh `Read`-load of the place on each loop
-        // iteration (as `lower_array_literal` does per element): the already-sound
-        // per-slot `push_owned`/`push_str` clone deep-copies each slot into an
-        // independent owner and the source place drops exactly ONCE at its own
-        // enclosing scope. No second owner is ever materialised, and the source
-        // stays live (no accept-set regression to use-of-moved-value).
+        // A place source (identifier, field, index) is not bound to a temp: a
+        // `Read` load of a place is a shallow copy of an owned record, so the
+        // temp would alias the source's heap fields and both would drop them.
+        // Instead each iteration re-reads the place and the per-slot push
+        // deep-copies it, leaving the source the sole owner.
         //
         // A VALUE-PRODUCING source (call, constructor, literal, array/map
         // literal, ...) keeps the eval-once temp: the produced value moves in and

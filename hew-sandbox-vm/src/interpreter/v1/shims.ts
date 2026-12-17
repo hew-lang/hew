@@ -404,9 +404,6 @@ export function resolveRuntime(
       return refused(`${entry.family}::${entry.detail}`, true);
     case "Semaphore":
     case "Service":
-    case "VecContainsScalar":
-    case "VecGet":
-    case "VecSliceRange":
       return refused(`${entry.family}::${entry.detail}`);
     case "Encoding": {
       const { format, op } = entry.detail;
@@ -426,8 +423,6 @@ export function resolveRuntime(
         ? bridged("codecBridge", shim)
         : ordinary(shim);
     }
-    case "VecScalar":
-      return refused(entry.family);
     case "Vector":
       switch (entry.detail) {
         case "Contains":
@@ -1242,31 +1237,7 @@ const UNIT_FAMILIES = {
   WebSocketAttachLocal: refused("WebSocketAttachLocal"),
   TaskFree: refused("TaskFree"),
   GeneratorFree: refused("GeneratorFree"),
-  VecAppend: refused("VecAppend"),
-  VecClear: refused("VecClear"),
-  VecClone: refused("VecClone"),
-  VecCloneLayout: refused("VecCloneLayout"),
-  VecCloneOwned: refused("VecCloneOwned"),
-  VecContainsLayout: refused("VecContainsLayout"),
-  VecContainsOwned: refused("VecContainsOwned"),
-  VecIsEmpty: refused("VecIsEmpty"),
-  VecJoinStr: refused("VecJoinStr"),
-  VecLen: refused("VecLen"),
   VecNew: refused("VecNew"),
-  VecPopBool: refused("VecPopBool"),
-  VecPopLayout: refused("VecPopLayout"),
-  VecPopOwned: refused("VecPopOwned"),
-  VecPushBool: refused("VecPushBool"),
-  VecPushLayout: refused("VecPushLayout"),
-  VecPushOwned: refused("VecPushOwned"),
-  VecPushOwnedMove: refused("VecPushOwnedMove"),
-  VecRemoveAtBool: refused("VecRemoveAtBool"),
-  VecRemoveAtLayout: refused("VecRemoveAtLayout"),
-  VecRemoveAtOwned: refused("VecRemoveAtOwned"),
-  VecSetBool: refused("VecSetBool"),
-  VecSetLayout: refused("VecSetLayout"),
-  VecSetOwned: refused("VecSetOwned"),
-  VecSetOwnedMove: refused("VecSetOwnedMove"),
   VtableDispatchPanicOnOob: refused("VtableDispatchPanicOnOob"),
 } satisfies Partial<
   Record<RuntimeFamilyEntry["family"], RuntimeShim | RuntimeRegistration>

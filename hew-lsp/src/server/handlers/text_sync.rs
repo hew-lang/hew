@@ -57,7 +57,7 @@ fn decode_server_capabilities(caps_json: Value) -> std::result::Result<ServerCap
 fn build_initialize_result(capabilities: &ServerCapabilities) -> Result<InitializeResult> {
     use tower_lsp_server::jsonrpc::{Error, ErrorCode};
 
-    // Serialise to Value so that the test helper `build_initialize_result_from_caps_json`
+    // Serialize to Value so that the test helper `build_initialize_result_from_caps_json`
     // can share the decode path.  The `experimental.typeHierarchyProvider` field set in
     // `experimental` is a standard `ServerCapabilities` field in ls-types,
     // so the type hierarchy advertisement survives this round-trip.

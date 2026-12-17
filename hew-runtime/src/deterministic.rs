@@ -242,7 +242,6 @@ pub(crate) fn check_crash_fault(actor_id: u64) -> bool {
                 }
             }
         }
-        // Clean up exhausted crash faults.
         faults.retain(|f| {
             !matches!(
                 f,
@@ -274,7 +273,6 @@ pub(crate) fn check_drop_fault(actor_id: u64) -> bool {
                 }
             }
         }
-        // Clean up exhausted drop faults.
         faults.retain(|f| {
             !matches!(
                 f,
@@ -331,7 +329,6 @@ mod tests {
         let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
 
-        // Inject crash for actor 100, 2 times
         hew_fault_inject_crash(100, 2);
         assert_eq!(hew_fault_count(), 1);
 
@@ -374,12 +371,10 @@ mod tests {
 
         assert_eq!(simtime_now(), Some(1000));
 
-        // Advance by 500ms
         let new_val = hew_simtime_advance_ms(500);
         assert_eq!(new_val, 1500);
         assert_eq!(hew_simtime_now_ms(), 1500);
 
-        // Set absolute
         hew_simtime_set_ms(5000);
         assert_eq!(hew_simtime_now_ms(), 5000);
 

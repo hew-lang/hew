@@ -29,7 +29,6 @@ VSCODE_HEW="${HEW_SYNC_VSCODE_HEW:-$DOWNSTREAM_PARENT/vscode-hew}"
 TREE_SITTER="${HEW_SYNC_TREE_SITTER:-$DOWNSTREAM_PARENT/tree-sitter-hew}"
 VIM_HEW="${HEW_SYNC_VIM_HEW:-$DOWNSTREAM_PARENT/vim-hew}"
 
-# Parse flags
 COMMIT=false
 PUSH=false
 CHECK_ONLY=false
@@ -58,7 +57,6 @@ for arg in "$@"; do
     esac
 done
 
-# Colours
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
@@ -83,7 +81,6 @@ next_step() {
     echo -e "${BOLD}${STEP}. $1${NC}"
 }
 
-# Check-mode temporary directory
 CHECK_ROOT=""
 cleanup() {
     if [ -n "$CHECK_ROOT" ] && [ -d "$CHECK_ROOT" ]; then
@@ -266,16 +263,13 @@ else
     SKIPPED=$((SKIPPED + 1))
 fi
 
-# hew.run and hew.sh depend on the published @hew-lang/wasm npm package
-# now (see their package.json); hew-studio has no hew-wasm dependency at
-# all. None of the three take a local hew-wasm/pkg copy, so only
-# vscode-hew (3a above) still consumes dist/hew.tmLanguage.json.
+# hew.run and hew.sh use the published @hew-lang/wasm package and hew-studio
+# has no hew-wasm dependency, so only vscode-hew consumes dist/hew.tmLanguage.json.
 
 # 3b. tree-sitter-hew — patch grammar.js keyword blocks
 next_step "tree-sitter-hew (grammar.js keyword sync)..."
 if [ -d "$TREE_SITTER" ] && [ -f "$TREE_SITTER/grammar.js" ]; then
     if $CHECK_ONLY; then
-        # Run the patcher against a temp copy
         info "Checking grammar.js for drift..."
         tmp_grammar="$(mktemp "${TMPDIR:-/tmp}/grammar-XXXXXX.js")"
         cp "$TREE_SITTER/grammar.js" "$tmp_grammar"
@@ -301,7 +295,6 @@ if [ -d "$TREE_SITTER" ] && [ -f "$TREE_SITTER/grammar.js" ]; then
                 ok "Patched grammar.js"
                 UPDATED=$((UPDATED + 1))
 
-                # Regenerate the parser
                 info "Running tree-sitter generate..."
                 if (cd "$TREE_SITTER" && npx tree-sitter generate 2>&1 | tail -3); then
                     ok "Parser regenerated"
@@ -422,7 +415,6 @@ fi
 
 echo ""
 
-# Exit with error if anything failed
 if [ $ERRORS -gt 0 ]; then
     exit 1
 elif $CHECK_ONLY && [ $DRIFTS -gt 0 ]; then

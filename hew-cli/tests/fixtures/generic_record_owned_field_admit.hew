@@ -1,7 +1,7 @@
-// A generic record monomorphised with an OWNED (non-BitCopy) field type
+// A generic record monomorphized with an OWNED (non-BitCopy) field type
 // (`string`). This is the generic owned-record drop spine the lane admits: the
 // `Box$$string` layout is discovered, its `string` field gets an in-place
-// record drop thunk synthesised, and the value is dropped exactly once at scope
+// record drop thunk synthesized, and the value is dropped exactly once at scope
 // exit. Construct + read the owned field + drop; correct output proves the
 // admit + drop path end-to-end.
 //

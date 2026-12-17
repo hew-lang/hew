@@ -1,8 +1,6 @@
 //! FFI-ownership-contracts pin tests for `hew_actor_link` / `hew_actor_monitor`.
 //!
-//! These tests pin the idempotence and death-handling invariants described in
-//! LESSONS row P0 `ffi-ownership-contracts` and the v0.5 failure-philosophy
-//! plan (Q47 / A24).
+//! These tests pin the idempotence and death-handling invariants.
 //!
 //! Contract summary:
 //! - `link(already_linked)` is idempotent — calling twice does not error or panic.
@@ -198,7 +196,7 @@ fn link_idempotent() {
 /// `link(dead_target)` does not crash the linker actor and delivers an EXIT
 /// signal, identical to linking a live actor that subsequently dies.
 ///
-/// Per Q47/A24: this is the race condition where the target dies between the
+/// This is the race where the target dies between the
 /// caller obtaining its handle and calling `link()`. The runtime handles it
 /// gracefully by sending a synthetic EXIT signal to the survivor.
 #[test]
@@ -313,7 +311,6 @@ fn monitor_to_dead_actor_returns_ok() {
 /// `demonitor(ref_id)` is idempotent when the target has died and its monitor
 /// table entry was swept by `notify_monitors_on_death`.
 ///
-/// This pins the LESSONS `ffi-ownership-contracts` invariant from PR #1727:
 /// `hew_actor_demonitor` must never panic for a stale or already-swept `ref_id`.
 /// Callers following the `MonitorRef::close() + Drop` pattern call demonitor
 /// twice on the same `ref_id` — both must succeed silently.

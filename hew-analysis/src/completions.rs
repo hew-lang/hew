@@ -15,8 +15,7 @@ use crate::method_lookup::{
 use crate::visible_from_root;
 use crate::{CompletionItem, CompletionKind};
 
-/// Hew language keywords for completion.
-/// All language keywords, sourced from the lexer (single source of truth).
+/// All language keywords, sourced from the lexer.
 const KEYWORDS: &[&str] = hew_lexer::ALL_KEYWORDS;
 
 /// Build completion items at the given byte offset.
@@ -63,7 +62,6 @@ pub fn complete(
         })
         .collect();
 
-    // Snippet completions for control-flow keywords.
     items.extend(keyword_snippets());
 
     if let Some(tc) = type_output {
@@ -74,7 +72,6 @@ pub fn complete(
 
     add_source_items(&mut items, parse_result, spawning);
 
-    // Add type definitions and function signatures from the type checker.
     if let Some(tc) = type_output {
         for id in tc.type_defs.keys() {
             if !visible_from_root(tc, id.declaration())
@@ -122,7 +119,6 @@ pub fn complete(
         }
     }
 
-    // Collect local variables visible at cursor offset.
     items.extend(collect_locals_at(parse_result, offset));
 
     // Deduplicate by label, preferring items with detail and/or documentation
@@ -221,16 +217,10 @@ fn try_is_type_pattern_completions(
             sort_text: None,
         })
         .collect();
-    // Also surface builtin primitive type names (`i8`/`i16`/.../`bool`/`char`/
-    // `string`/`bytes`/`duration`). The checker's `is` type pattern resolver
-    // (`resolve_is_type_pattern`) accepts these via `Ty::from_name`; surfacing
-    // them as completions keeps the completion candidates aligned with the
-    // names the type-pattern resolver actually admits. Note the checker still
-    // rejects primitives with `E_IS_VALUE_TYPE` at type-check time — the
-    // completion is intentionally surface-faithful to the resolver, not to the
-    // identity-allowance set.
+    // Builtin primitive type names: the `is` type-pattern resolver admits
+    // them via `Ty::from_name`, so completion offers them even though the
+    // checker later rejects primitives with `E_IS_VALUE_TYPE`.
     for (canonical, _aliases) in hew_types::ty::PRIMITIVE_ALIASES {
-        // Skip the un-spellable / non-named primitive entries.
         if *canonical == "()" || *canonical == "!" {
             continue;
         }
@@ -308,7 +298,6 @@ fn try_dot_completions(
     offset: usize,
 ) -> Option<Vec<CompletionItem>> {
     let bytes = source.as_bytes();
-    // Walk backwards past any whitespace to find the dot.
     let mut dot_pos = offset;
     while dot_pos > 0 && bytes[dot_pos - 1].is_ascii_whitespace() {
         dot_pos -= 1;
@@ -425,9 +414,9 @@ fn try_dot_completions(
 /// types next — the same owner/binding relation `imported_actor_spawn_labels`
 /// already applies to spawn candidates.
 ///
-/// Before this, a module dot fell through to the global identifier list, whose
-/// entries are canonical keys: the buffer offered `std.io.scanner.from_string`
-/// after the user had already typed `scanner.`, which is not spellable there.
+/// Without this, a module dot falls through to the global identifier list,
+/// whose canonical keys (`std.io.scanner.from_string`) are not spellable after
+/// `scanner.`.
 fn module_member_completions(
     source: &str,
     receiver_end: usize,
@@ -895,12 +884,10 @@ fn try_spawn_completions(
         }
     }
 
-    // Imported module actors live in the checker's `type_defs` under their
-    // canonical dotted identities (`hew.bank.Account`); the file's AST does
-    // not carry them. Convert each identity back through the checker-published
-    // lexical binding table before emitting a completion. The table is the
-    // same authority that resolves `spawn bank.Account` in the type checker;
-    // never infer a source qualifier by trimming a package path.
+    // Imported module actors live in `type_defs` under canonical identities
+    // (`hew.bank.Account`) that the AST does not carry. Convert each through
+    // the checker's lexical binding table, the same authority that resolves
+    // `spawn bank.Account`; never infer a qualifier by trimming a package path.
     if let Some(output) = type_output {
         for label in imported_actor_spawn_labels(output) {
             items.push(CompletionItem {
@@ -927,7 +914,7 @@ fn try_spawn_completions(
 /// `TypeCheckOutput::type_defs` stores the canonical declaration identity, but
 /// source code must use the import binding selected in
 /// `module_import_bindings`. Keeping that conversion here makes completion
-/// behavior follow the same exact owner/binding relation as type resolution:
+/// behaviour follow the same exact owner/binding relation as type resolution:
 /// same-leaf package modules and explicit aliases cannot collapse into one
 /// candidate or produce an unspellable fully canonical label.
 fn imported_actor_spawn_labels(output: &TypeCheckOutput) -> Vec<String> {
@@ -1030,7 +1017,6 @@ fn collect_locals_at(parse_result: &hew_parser::ParseResult, offset: usize) -> V
                 }
             }
             Item::Machine(m) => collect_machine_locals(m, offset, &mut locals),
-            // Record fields carry no expressions; no locals to collect.
             Item::Record(_)
             | Item::TypeDecl(_)
             | Item::Macro(_)
@@ -1566,7 +1552,6 @@ fn add_source_items(
     parse_result: &hew_parser::ParseResult,
     spawning: bool,
 ) {
-    // Add identifiers from AST items.
     for (item, _span) in &parse_result.program.items {
         if spawning && matches!(item, Item::Actor(a) if a.is_interface) {
             continue;
@@ -1851,8 +1836,7 @@ fn main() {
     }
 
     /// Type-check `root_source` together with pre-resolved module imports
-    /// (`(path, lexical_alias, module_source)` triples), mirroring the
-    /// resolved-import shape
+    /// (`(path, lexical_alias, module_source)` triples), the shape
     /// `hew-compile` hands the checker for package imports.
     fn type_check_with_modules(
         root_source: &str,
@@ -1990,11 +1974,8 @@ fn main() {
         );
     }
 
-    /// Dot-completion must surface `impl`-block methods on a named type with
-    /// their return-type detail. This is the analysis-layer coverage that the
-    /// LSP relies on once imported stdlib modules (e.g. `std/text/regex`) are
-    /// inlined into the checked program: the regex `Pattern.captures(input) ->
-    /// CaptureMatches` surface has exactly this trait + impl shape.
+    /// Dot-completion surfaces `impl`-block methods on a named type with their
+    /// return-type detail (the shape of regex `Pattern.captures`).
     #[test]
     fn completions_surface_impl_block_methods_with_return_type() {
         let source = "\
@@ -2450,8 +2431,8 @@ impl Box {
 
     #[test]
     fn spawn_completions_fall_through_when_no_actors() {
-        // When there are no actors/supervisors defined, spawn completions should
-        // return None, allowing fallback to general completions (keywords, snippets, etc.)
+        // With no actors or supervisors, spawn completions return None and
+        // fall back to general completions.
         let items = items_at_cursor(
             r"fn example() {
     let x = spawn /*cursor*/ id;
@@ -2459,8 +2440,6 @@ impl Box {
             None,
         );
 
-        // Should include keywords and snippets from general completions
-        // Verify we get a reasonable number of completions from the fallback path
         assert!(
             items.len() > 5,
             "should fall through to keyword/snippet completions when no actors exist, got {} items",
@@ -2470,24 +2449,11 @@ impl Box {
 
     // ── Span-parity: tail-promoted if/if-let branch blocks ───────────────────
     //
-    // When `Stmt::If` or `Stmt::IfLet` are promoted to `trailing_expr`, their
-    // branch blocks are wrapped in `Expr::Block` nodes with empty (zero-length)
-    // spans.  `span_contains_offset` returns `true` for any empty span
-    // (conservative approximation), so completions walk both branches
-    // regardless of cursor position — matching the pre-promotion behaviour where
-    // `collect_locals_from_stmt` for `Stmt::If` also walks both branches
-    // unconditionally.
-    //
-    // WHY empty spans: `Stmt::If` does not store individual block spans; they
-    // are consumed inside `parse_block`.  Recovering them would require adding
-    // span fields to the `Stmt::If` AST node, which propagates through HIR/MIR
-    // and serialisers — out of scope for this fix.
-    // WHEN obsolete: once `Stmt::If { then_block_span, else_block_span }` are
-    // added to the AST and `promote_stmt_to_trailing_expr` can thread the real
-    // spans through.
-    // WHAT the real solution looks like: capture `peek_span()` before calling
-    // `parse_block()` at each branch site and store the `start..end` range on
-    // `Stmt::If`.
+    // A tail-promoted `Stmt::If`/`Stmt::IfLet` wraps its branch blocks in
+    // `Expr::Block` nodes with empty spans, because `Stmt::If` does not store
+    // block spans. `span_contains_offset` treats an empty span as containing
+    // every offset, so completions walk both branches regardless of cursor,
+    // as `collect_locals_from_stmt` does for a non-promoted `Stmt::If`.
 
     #[test]
     fn completions_inside_tail_promoted_if_then_branch_include_outer_locals() {
@@ -2559,8 +2525,7 @@ impl Box {
         // declared receive handler (`increment`) and must NOT leak the actor's
         // internal struct fields (`count`).
         //
-        // This test uses an empty module registry (no stdlib), so `tell` won't
-        // appear here; it is covered by the stdlib-loaded hew-lsp integration test.
+        // `tell` is covered by the stdlib-loaded hew-lsp integration test.
         let source = r"actor Counter {
     let count: i64;
     receive fn increment(n: i64) {
@@ -2763,10 +2728,8 @@ fn main() {
     }
 
     /// A local declared INSIDE the tail-promoted then-branch must be visible at
-    /// the cursor.  This exercises the empty-span universal-containment rule:
-    /// `span_contains_offset` returns true for the empty wrapper span, causing
-    /// `collect_locals_from_expr` to descend and find `inner`.  Without descent
-    /// (or without universal containment), `inner` would not appear.
+    /// the cursor: the empty wrapper span contains every offset, so
+    /// `collect_locals_from_expr` descends into it.
     #[test]
     fn completions_inside_tail_promoted_if_branch_see_locals_declared_in_branch() {
         let labels = labels_at_cursor(

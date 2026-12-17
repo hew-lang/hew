@@ -45,12 +45,10 @@ const TLS_STATUS_IO_ERROR: c_int = 3;
 /// WHAT the real solution looks like: `rustls` v0.23+ exposes
 /// `ConnectionCommon::split_io` for exactly this use-case.
 ///
-/// FOLLOW-UP (#1324 write head-of-line stall, deferred): the attached reader
-/// holds this single mutex across its blocking `read` (up to
-/// `TLS_READER_TIMEOUT`), so a concurrent `hew_tls_write` stalls behind the
-/// in-flight read for up to that bound. The WebSocket lane split the write half
-/// to kill exactly this; the TLS split awaits the `split_io` migration above.
-/// Functionally correct today — this is a latency bound, not a correctness gap.
+/// The attached reader holds this single mutex across its blocking `read`
+/// (up to `TLS_READER_TIMEOUT`), so a concurrent `hew_tls_write` can stall
+/// behind it for up to that bound (#1324). This is a latency bound, not a
+/// correctness gap; the `split_io` split above removes it.
 type TlsInner = Arc<TlsShared>;
 
 pub struct TlsShared {
@@ -1148,9 +1146,6 @@ pub unsafe extern "C" fn hew_tls_attach_native(
         }
     }
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1561,7 +1556,7 @@ pub(crate) mod tests {
     }
 
     /// Teeth for #2392: the read producer must return an owning `BytesTriple`
-    /// with the exact length and content read — not a garbage/uninitialised
+    /// with the exact length and content read — not a garbage/uninitialized
     /// slot (an `> 0` length check alone would pass on that). Also confirms
     /// the EOF path returns a null triple, matching the ownership contract
     /// `hew_bytes_drop` relies on.
@@ -2012,7 +2007,7 @@ pub(crate) mod tests {
     // Exercises the `hew_tls_attach_native` reader path that the null-guard tests never
     // touch: a real rustls handshake completes, decrypted bytes arrive via
     // `on_data`, server EOF surfaces as `on_close`, and `hew_tls_close`
-    // deterministically reaps the reader thread (the #1963 reader-lifetime fix).
+    // deterministically reaps the reader thread.
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum TlsActorEvent {
@@ -2155,9 +2150,8 @@ pub(crate) mod tests {
         stream_ptr: *mut HewTlsStream,
         actor: *mut actor::HewActor,
     ) {
-        // The old attach path spawned first and returned success before the
-        // reader attempted this fallible setup. Injecting the same failure
-        // therefore used to produce a false `0` with a dead published reader.
+        // Attach must report this setup failure rather than return success
+        // with a dead published reader.
         fail_next_tls_attach_setup();
         // SAFETY: the caller keeps `stream_ptr` and `actor` live for this probe.
         let setup_failure = unsafe { attach_tls_for_test(stream_ptr, actor.cast()) };
@@ -2524,7 +2518,7 @@ pub(crate) mod tests {
             "tls::tests::close_reaps_an_attached_reader_without_hanging",
             &[],
             || {
-                // Teeth for the #1963 reap: the server sends no data and leaves the
+                // The server sends no data and leaves the
                 // connection open. Close must cancel and join the attached reader,
                 // whether it has entered its blocking read yet or not.
                 let _runtime = NetErrorSlotRuntimeGuard::new();
@@ -2579,7 +2573,7 @@ pub(crate) mod tests {
 
                 // JOIN-PROOF: `reader_exited` is set (Release) by the reader immediately
                 // before it returns. `hew_tls_close` calls `join.join()` before returning,
-                // so the join synchronises this write — meaning the flag MUST be true the
+                // so the join synchronizes this write — meaning the flag MUST be true the
                 // instant `hew_tls_close` returns. If `join.join()` is replaced with
                 // `drop(join)` (detaching the reader), `hew_tls_close` can return before
                 // the reader sets the flag and this assertion fails.

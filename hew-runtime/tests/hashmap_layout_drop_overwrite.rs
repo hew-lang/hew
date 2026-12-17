@@ -1,19 +1,8 @@
-//! W4.001 Stage C0a — drop-on-overwrite contract test.
+//! Drop-on-overwrite contract: overwrite never drops K, always drops the old V.
 //!
-//! Plan rev6 §4 "Acquisition / ownership contract" (occupied-slot row) +
-//! invariant 5: "Overwrite never drops K, always drops old V."
-//!
-//! This test installs a `HewMapKeyLayout` with a counter-incrementing
-//! `drop_fn` for K and a `HewValueLayout` with a counter-incrementing
-//! `drop_fn` for V, then performs an insert + overwrite and asserts:
-//!
-//! - The OLD V's drop_fn was invoked exactly once (the overwrite-time drop).
-//! - The stored K's drop_fn was invoked exactly zero times (slot K is
-//!   reused; duplicate K_in is the caller's responsibility, hoisted to the
-//!   Stage C HIR consumer per the contract table).
-//!
-//! Q281=A discipline: the drop thunk is a bare `extern "C" fn(*mut c_void)`,
-//! incrementing an `AtomicUsize` static. No closures, no trait objects.
+//! - The old V's drop_fn runs exactly once.
+//! - The stored K's drop_fn runs zero times (the slot K is reused; the
+//!   duplicate K_in stays the caller's responsibility).
 
 #![expect(
     clippy::undocumented_unsafe_blocks,
@@ -44,13 +33,9 @@ use hew_runtime::hashmap::{
     hew_hashmap_free_layout, hew_hashmap_insert_layout, hew_hashmap_new_with_layout,
 };
 
-// Serialise tests within this binary — they share `K_DROP_COUNT` /
-// `V_DROP_COUNT` statics for the bare `extern "C"` thunks (Q281=A; no
-// closures). Parallel execution would race the counter reads.
+// Serialize tests within this binary: they share the drop-counter statics.
 static TEST_MUTEX: Mutex<()> = Mutex::new(());
 
-// Counters live as `AtomicUsize` statics so the bare `extern "C"` thunks
-// can mutate them without any closure state.
 static K_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
 static V_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
 

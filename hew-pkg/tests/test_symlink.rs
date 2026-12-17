@@ -5,7 +5,6 @@ use tempfile::TempDir;
 
 #[test]
 fn test_tar_symlink_extraction() {
-    // Create a tar archive with a symlink entry
     let mut tar_data = Vec::new();
     {
         let mut builder = tar::Builder::new(&mut tar_data);
@@ -24,7 +23,6 @@ fn test_tar_symlink_extraction() {
             .append_link(&mut symlink_header, "link", "../../outside")
             .unwrap();
 
-        // Add a regular file after it
         let mut file_header = Header::new_ustar();
         file_header.set_size(5);
         file_header.set_mode(0o644);
@@ -144,7 +142,6 @@ fn test_unpack_does_not_check_symlinks() {
         }
     }
 
-    // Check what was created
     let link_path = target.join("bad_link");
     if link_path.exists() {
         println!("File 'bad_link' exists after unpack");

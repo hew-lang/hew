@@ -935,7 +935,7 @@ impl Drop for BoundedChild {
 ///
 /// On Unix a child killed by a signal (e.g. divide-by-zero raising `SIGFPE`)
 /// reports `None` from [`ExitStatus::code`]; the signal is the only record of
-/// *why* it died. Capturing it lets the eval boundary synthesise a meaningful
+/// *why* it died. Capturing it lets the eval boundary synthesize a meaningful
 /// message instead of failing silently. Returns `None` on non-Unix platforms.
 #[cfg(unix)]
 fn terminating_signal(status: ExitStatus) -> Option<i32> {
@@ -1613,7 +1613,7 @@ mod windows_job {
     pub(super) struct WindowsJob(Handle);
 
     // SAFETY: The handle is valid until `CloseHandle` is called in `Drop`.
-    // We never share the handle across threads without synchronisation.
+    // We never share the handle across threads without synchronization.
     unsafe impl Send for WindowsJob {}
     // SAFETY: every operation on the handle is a thread-safe kernel call.
     unsafe impl Sync for WindowsJob {}

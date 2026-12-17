@@ -1,18 +1,14 @@
-//! W4.001 Stage C0b — unit-level resolver output verification.
+//! Unit-level resolver output verification.
 //!
 //! Given a `HashMap<K, V>` receiver shape where `K` is any scalar / string
-//! / bytes type the kernel admits as a layout-key, the Stage B
+//! / bytes type the kernel admits as a layout-key, the
 //! `collection_dispatch_registry` resolver must return a
 //! [`MethodTarget`] whose `symbol_name` is the canonical kernel symbol
 //! (`hew_hashmap_<method>_layout`).
 //!
 //! **Does NOT assert checker-accept of the surrounding user-facing call.**
-//! C0b deliberately does not widen the checker's admissibility allowlists
-//! — those retirements land at Stage C in the DI-017 combined-commit.
 //! This test exercises the *resolver* in isolation against the receiver
-//! shape, which is the unit Stage C will plug into.
-//!
-//! Per plan §4 Stage C0b and brief §"Mandatory tests".
+//! shape.
 
 use hew_types::check::collection_dispatch_registry_for_tests;
 use hew_types::check::dispatch::{resolve_method_call, CallAbiHint, RuntimeAbi, TyPattern};
@@ -73,7 +69,7 @@ const ADMISSIBLE_KEYS: &[&str] = &[
     "i32", "i64", "u32", "u64", "bool", "char", "String", "bytes",
 ];
 
-/// The five `Map` methods the Stage B registry exposes, paired with their
+/// The five `Map` methods the registry exposes, paired with their
 /// expected canonical kernel symbol and ABI shape.
 struct ExpectedMethod {
     name: &'static str,
@@ -99,7 +95,7 @@ const EXPECTED_METHODS: &[ExpectedMethod] = &[
     },
     ExpectedMethod {
         name: "remove",
-        // `remove(k) -> Option<V>` (A233): the move-out kernel — drop the key,
+        // `remove(k) -> Option<V>`: the move-out kernel — drop the key,
         // move the value into the `Some` payload.
         symbol: "hew_hashmap_remove_take_layout",
         abi: RuntimeAbi::ByRefMut,
@@ -170,10 +166,8 @@ fn scalar_k_hashmap_resolves_to_canonical_kernel_symbols() {
 
 #[test]
 fn hashmap_insert_symbol_is_invariant_under_value_substitution() {
-    // The Stage C consumer will project (K, V) -> (key_layout, val_layout)
-    // at codegen time. The *callee* name produced by the Stage B
-    // resolver must be the same regardless of V — value layout selection
-    // happens later, separate from method dispatch.
+    // The callee name must be the same regardless of V: value layout
+    // selection happens at codegen, separate from method dispatch.
     let registry = collection_dispatch_registry_for_tests();
     let values: &[&str] = &[
         "i32", "i64", "u32", "u64", "f32", "f64", "bool", "char", "String", "bytes",

@@ -1,9 +1,9 @@
-// Cross-module chained generic-adapter monomorphisation: `Take` + `count`.
+// Cross-module chained generic-adapter monomorphization: `Take` + `count`.
 //
 // `iter::take` builds a `Take<Countdown, i64>` adapter over the imported
 // iterator and `iter::count` drives it. `Take` now carries its item type as a
 // direct struct param (matching `Map`/`Filter`), so the projection-only `A` is
-// pinned from the struct args at the call site, a monomorphisation key is
+// pinned from the struct args at the call site, a monomorphization key is
 // minted, and the imported adapter method (`Take::next`) lowers per
 // instantiation across the import boundary — exactly as the `Map` count chain
 // does.

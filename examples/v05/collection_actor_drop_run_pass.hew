@@ -12,7 +12,7 @@
 //
 // As with the HashSet fixture, the collections are built and populated in
 // `main` and moved into the actor's initial state, so the only context that
-// touches them is the synthesised `state_drop_fn` on actor teardown — the
+// touches them is the synthesized `state_drop_fn` on actor teardown — the
 // load-bearing drop-safety path. In-receive collection field access is a
 // separate, pre-existing gap and is deliberately avoided here.
 //

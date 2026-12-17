@@ -2,7 +2,7 @@
 //! bare `for`-in inside a non-generic function previously hit a MIR-boundary
 //! "unknown type `TypeParam { name: "T" }`" failure — the for-in's own next-
 //! call shape substitution never replaced the impl's own `T` in `Option<T>`
-//! because `substitute_type_params` only recognised the legacy
+//! because `substitute_type_params` only recognized the legacy
 //! `Named { args: [] }` bare-parameter encoding, not the structural
 //! `ResolvedTy::TypeParam` variant `from_ty_with_type_params` actually
 //! produces for a method's own return type.

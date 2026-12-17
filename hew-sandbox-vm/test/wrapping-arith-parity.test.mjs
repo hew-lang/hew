@@ -1,7 +1,5 @@
 // Wrapping arithmetic (`&+`, `&-`, `&*`) must truncate to two's complement at
 // the operand's width, matching native LLVM, which wraps silently on overflow.
-// Regression coverage for #2341, where an overflowing wrap produced a
-// mathematically unbounded value instead of the wrapped one.
 //
 // Every expected value here was measured by running the equivalent Hew source
 // through `hew run`. The package is assembled here so the cases run without the

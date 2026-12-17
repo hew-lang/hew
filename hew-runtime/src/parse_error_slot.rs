@@ -25,7 +25,7 @@
 //! The routing decision uses the SILENT probe deliberately: falling back to
 //! the thread-local slot is an expected, non-error condition, so it must not
 //! write "execution context not installed" into the generic last-error slot
-//! and destroy an unrelated real error (#2658).
+//! and destroy an unrelated real error.
 //!
 //! # Slot lifecycle
 //!
@@ -259,7 +259,7 @@ mod tests {
         let _ = crate::execution_context::set_current_context(prev);
     }
 
-    /// Direct #2658 regression: a non-actor `get_error` fallback lookup is an
+    /// A non-actor `get_error` fallback lookup is an
     /// expected condition, so it must return `None` for an empty slot AND leave
     /// a prior real generic error intact — not clobber it with
     /// "execution context not installed".
@@ -384,7 +384,7 @@ mod tests {
 
     /// A slot written on thread A while actor X is installed is visible on
     /// thread B when actor X resumes there — simulating an actor migrating
-    /// across scheduler workers (#1420).
+    /// across scheduler workers.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn actor_slot_error_survives_thread_migration() {

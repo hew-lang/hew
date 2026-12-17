@@ -361,7 +361,7 @@ fn projected_impl_conditions_lower_local_and_imported_methods() {
 #[test]
 fn impl_block_blanket_impl_emits_fail_closed_shape_diagnostic() {
     // Fail-closed boundary: blanket impls (`impl<T> Trait for T`) require
-    // specialisation infrastructure that is not in V0b. The diagnostic must
+    // specialization infrastructure that is not in V0b. The diagnostic must
     // surface as a precise `ImplBlockShapeNotLowered { shape: "blanket impl
     // ..." }` rather than fall through to the generic `top-level-item`
     // catch-all.

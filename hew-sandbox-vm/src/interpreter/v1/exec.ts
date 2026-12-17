@@ -8058,7 +8058,7 @@ class ExecutorV1 {
   /// `stopped` on `asked`. A role waits for its most recent end that began or
   /// was requested (spec 5.10.4): while a request is held there is no end
   /// yet, so it waits on the role book. A direct handle waits for its own
-  /// end. A fault in the stop hooks is not delivered here (D633(5)).
+  /// end. A fault in the stop hooks is not delivered here.
   private awaitStopped(
     act: Activation,
     term: Extract<TermV1, { op: "actor.call" }>,
@@ -8588,7 +8588,7 @@ class ExecutorV1 {
     });
     const finished = (asked: CrashActionRole) => {
       // A requested end keeps its ruling: a fault that follows a request its
-      // restart kind does not bring back leaves the role gone (D633(1)).
+      // restart kind does not bring back leaves the role gone.
       const slot = this.slotOf(actor.handle);
       const action: CrashActionRole =
         slot && declinedByRequest(slot.owner.book[slot.child]!)
@@ -8994,7 +8994,7 @@ class ExecutorV1 {
           break;
         state.fault = event.debt;
         if (state.requested) break;
-        // A requested end keeps its ruling (D633(1)); otherwise the role
+        // A requested end keeps its ruling; otherwise the role
         // returns once its fault settles, after every role its strategy
         // takes is back.
         state.latest = state.occupant;
@@ -9726,7 +9726,7 @@ class ExecutorV1 {
   }
 
   /// `roles` in the order they stop: the reverse of the start order, so a
-  /// child stops before the sibling it is wired to (D630(3)).
+  /// child stops before the sibling it is wired to.
   private stopOrder(owner: SupervisorInstance, roles: number[]): number[] {
     return this.supervisorStartupOrder(owner)
       .reverse()
@@ -9881,7 +9881,7 @@ class ExecutorV1 {
     });
     // Each sibling stops as the supervisor's own stop takes it: gracefully,
     // within its `stop:` bound, and at once under `stop: 0s`, in reverse
-    // start order, including a role a joined crash added (D630(3)).
+    // start order, including a role a joined crash added.
     const stopped = new Set<number>();
     const stop = () => {
       // A stop of the supervisor takes over the group's stops from here.
@@ -10189,7 +10189,7 @@ class ExecutorV1 {
 
   private finishSupervisorStop(owner: SupervisorInstance): void {
     // The children stop one at a time in reverse start order, so a child
-    // wired to a sibling stops before that sibling (D630(3)).
+    // wired to a sibling stops before that sibling.
     const order = this.stopOrder(
       owner,
       owner.children.map((_child, index) => index),
@@ -10391,7 +10391,7 @@ class ExecutorV1 {
               // of handler-crash debt and supervisor restart decisions.
               actor.crashing = null;
               // A fault in a stop hook or a close counts toward the exit
-              // status; it is not delivered to a `stopped` waiter (D633(5)).
+              // status; it is not delivered to a `stopped` waiter.
               let closeDebt: number | undefined;
               if (actor.closingFault) {
                 this.reportFault(actor.closingFault, this.crashContext(actor));

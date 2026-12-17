@@ -1,12 +1,12 @@
-//! End-to-end tests for generic record/enum monomorphisation through the full
+//! End-to-end tests for generic record/enum monomorphization through the full
 //! HIR -> MIR -> LLVM -> native pipeline.
 //!
 //! These exercise the post-function-mono layout-discovery slice: a generic
 //! record/enum constructed only inside a generic function body has its concrete
 //! layout discovered and lowered when the surrounding function is
-//! monomorphised. They also cover direct-dot impl-method dispatch on a concrete
+//! monomorphized. They also cover direct-dot impl-method dispatch on a concrete
 //! generic receiver (`p.first()` where `impl<T> Pair<T> { fn first(self) -> T }`
-//! and `p: Pair<i64>`): the impl-method monomorphisation is registered so MIR
+//! and `p: Pair<i64>`): the impl-method monomorphization is registered so MIR
 //! has a concrete body. Each positive test instantiates at two distinct
 //! concrete types to prove genuine polymorphism (not a single-type special
 //! case); a further test pins the generic owned-record drop spine (a
@@ -33,7 +33,7 @@ fn run_fixture(name: &str) -> std::process::Output {
         .unwrap_or_else(|e| panic!("failed to run hew binary: {e}"))
 }
 
-/// A generic record constructed inside a generic fn body monomorphises and runs
+/// A generic record constructed inside a generic fn body monomorphizes and runs
 /// at two distinct `BitCopy` types (i64 and bool) in one program. The `Box<T>`
 /// layout is registered only after `make` is substituted as `make$$i64` /
 /// `make$$bool`, so passing at *both* types proves the discovery is genuinely
@@ -80,7 +80,7 @@ fn generic_vec_element_access_at_i64_and_string() {
 }
 
 /// A generic enum constructed inside one generic fn body and matched inside
-/// another monomorphises and runs. The `Holder<i64>` tagged-union layout is
+/// another monomorphizes and runs. The `Holder<i64>` tagged-union layout is
 /// discovered only after `wrap` / `unwrap_or` are substituted at i64; both the
 /// payload-carrying (`Present`) and unit (`Absent`) variants must route.
 #[test]
@@ -103,14 +103,14 @@ fn generic_enum_monomorphises_and_matches() {
 }
 
 /// A generic inherent impl method dispatched by dot-syntax on a concrete
-/// generic receiver monomorphises and runs at two distinct `BitCopy` types
+/// generic receiver monomorphizes and runs at two distinct `BitCopy` types
 /// (i64 and bool) in one program. `nums.first()` / `nums.pick(..)` on a
 /// `Pair<i64>` resolve to the qualified `Pair::first` / `Pair::pick` symbols
-/// and register the per-instantiation monomorphisations so MIR has a concrete
+/// and register the per-instantiation monomorphizations so MIR has a concrete
 /// body to dispatch to; before this slice the by-value `RewriteToFunction` arm
 /// never registered them, so the mangled callee (`Pair::first$$i64`) had no MIR
 /// body and the call failed closed at the MIR boundary. Passing at *both* the
-/// i64 and bool receiver types proves the impl-method monomorphisation is
+/// i64 and bool receiver types proves the impl-method monomorphization is
 /// genuinely polymorphic, and the multi-arg `pick` proves explicit method args
 /// flow through alongside the injected receiver.
 #[test]
@@ -133,12 +133,12 @@ fn generic_impl_method_dispatches_at_two_bitcopy_types() {
 }
 
 /// A generic free function called with EXPLICIT turbofish type arguments
-/// (`id<i64>(5)`, `id<bool>(true)`) monomorphises and runs at two distinct
+/// (`id<i64>(5)`, `id<bool>(true)`) monomorphizes and runs at two distinct
 /// `BitCopy` types in one program, and a turbofish whose argument is the
 /// enclosing fn's own type parameter (`id<U>(x)` inside `wrap<U>`) routes
-/// through the per-monomorphisation substitution. Before the checker recorded
+/// through the per-monomorphization substitution. Before the checker recorded
 /// turbofish call sites in `call_type_args`, the explicit-`<T>` surface
-/// produced no monomorphisation entry, so MIR failed closed with
+/// produced no monomorphization entry, so MIR failed closed with
 /// "MIR lowering for function call is not implemented yet"; the inferred path
 /// (`let y: i64 = id(5)`) already worked, proving the gap was the recording
 /// gate, not the MIR call arm. Passing at *both* i64 and bool proves genuine
@@ -162,7 +162,7 @@ fn turbofish_generic_call_lowers_and_runs() {
     );
 }
 
-/// A generic record monomorphised with an OWNED (clone/drop-SUPPORTED) field
+/// A generic record monomorphized with an OWNED (clone/drop-SUPPORTED) field
 /// type (`string`) is admitted as the generic owned-record drop spine: the
 /// `Box$$string` layout is discovered, its `string` field gets an in-place
 /// record drop thunk, and the value drops exactly once at scope exit. This pins
@@ -240,12 +240,12 @@ fn generic_record_enum_overwrites_and_scope_exit_preserve_value() {
 /// F7: a return-type-polymorphic generic constructor — where `T` is determined
 /// by the EXPECTED RETURN TYPE at the call site (a `let` annotation, an
 /// enclosing fn's return type, or argument position) rather than by any call
-/// argument — monomorphises and runs through both the inherent-impl associated
+/// argument — monomorphizes and runs through both the inherent-impl associated
 /// fn (`Stack::new()`) and the free fn (`new_stack()`). Until the checker
 /// deferred call-type-arg recording to the output boundary, the recorder ran
 /// inside `synthesize` while `T` was still an unbound inference var (the
 /// expected type is unified in only afterwards, by `check_against`), so no
-/// monomorphisation entry was registered and MIR failed closed with "MIR
+/// monomorphization entry was registered and MIR failed closed with "MIR
 /// lowering for function call is not implemented yet". This is THE canonical
 /// `Container::new()` pattern; the argument-driven case (`singleton(99)`)
 /// already worked because its `T` was pinned by an argument at recording time,

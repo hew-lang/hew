@@ -574,7 +574,7 @@ pub(crate) fn merge_prior_diagnostics(
 }
 
 /// Strip Windows' extended-length verbatim prefix (`\\?\`, or `\\?\UNC\` for
-/// a UNC share) from a path's rendered form (#3416).
+/// a UNC share) from a path's rendered form.
 ///
 /// `Path::canonicalize()` returns this form on Windows so a map key dedupes
 /// reliably against symlinks and relative spellings, but a user never typed
@@ -635,7 +635,7 @@ pub(crate) fn build_module_source_map(
         if let Ok(text) = read_source(documents, path) {
             map.insert(mod_id.dotted(), (text, display_path(path)));
         }
-        // Per-file routing entries (rc1-F1 stage C): a directory module's
+        // Per-file routing entries: a directory module's
         // item spans are file-relative offsets, so the checker routes a
         // diagnostic on a peer-file item by the file's own path token. Every
         // source file of every module resolves under that token. The map key

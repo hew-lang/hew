@@ -1,7 +1,7 @@
-// Cross-module chained generic-adapter monomorphisation: `Skip` + `collect`.
+// Cross-module chained generic-adapter monomorphization: `Skip` + `collect`.
 //
 // `iter::skip` builds a `Skip<Countdown, i64>` adapter over the imported
-// iterator and `iter::collect` materialises the tail into a fresh owned
+// iterator and `iter::collect` materializes the tail into a fresh owned
 // `Vec<i64>`. Non-owned `i64` elements keep the drop claim narrow; the
 // projection-only item param pins from the struct args.
 //

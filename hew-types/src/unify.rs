@@ -60,7 +60,6 @@ impl std::error::Error for UnifyError {}
     reason = "UnifyError intentionally carries concrete Ty values for diagnostics"
 )]
 pub fn bind(subst: &mut Substitution, var: TypeVar, ty: &Ty) -> Result<(), UnifyError> {
-    // Don't bind a variable to itself
     if let Ty::Var(v) = ty {
         if *v == var {
             return Ok(());
@@ -279,7 +278,6 @@ fn relate_types(
     let b_resolved = subst.resolve(b);
 
     match (&a_resolved, &b_resolved) {
-        // Same type — trivial
         _ if a_resolved == b_resolved => Ok(()),
 
         // Type variable on either side — bind
@@ -364,7 +362,6 @@ fn relate_types(
                 })
         }
 
-        // Structural: tuples
         (Ty::Tuple(as_), Ty::Tuple(bs)) => {
             if as_.len() != bs.len() {
                 return Err(UnifyError::ArityMismatch {
@@ -378,7 +375,6 @@ fn relate_types(
             Ok(())
         }
 
-        // Structural: arrays
         (Ty::Array(a_elem, a_size), Ty::Array(b_elem, b_size)) => {
             if a_size != b_size {
                 return Err(UnifyError::Mismatch {
@@ -389,7 +385,6 @@ fn relate_types(
             relate(subst, a_elem, b_elem)
         }
 
-        // Structural: slices
         (Ty::Slice(a_elem), Ty::Slice(b_elem)) => relate(subst, a_elem, b_elem),
 
         (
@@ -542,7 +537,6 @@ fn relate_types(
             },
         ) if am == bm => relate(subst, ap, bp),
 
-        // TraitObject with same traits
         (Ty::TraitObject { traits: a_traits }, Ty::TraitObject { traits: b_traits }) => {
             if a_traits.len() != b_traits.len() {
                 return Err(UnifyError::Mismatch {
@@ -605,7 +599,6 @@ fn relate_types(
         // an explicit `await`.
         (Ty::Task(a_inner), Ty::Task(b_inner)) => relate(subst, a_inner, b_inner),
 
-        // Mismatch
         _ => Err(UnifyError::Mismatch {
             expected: a_resolved,
             actual: b_resolved,

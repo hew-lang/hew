@@ -1,11 +1,11 @@
-//! Runnable check for monomorphising a generic terminal over an owned-element
+//! Runnable check for monomorphizing a generic terminal over an owned-element
 //! iterator whose element type is reachable only through the where-clause
 //! projection.
 //!
 //! `collect_items<I, A>` is instantiated with `A = string`, which is bound
 //! solely by `where I: Iterator<Item = A>`. Each yielded `string` is an
 //! independently-droppable owner that flows into the collected `Vec<string>`;
-//! the elements must drop exactly once through the materialised vector. Run
+//! the elements must drop exactly once through the materialized vector. Run
 //! under `MallocScribble=1` to surface any use-after-free on the owned path.
 //!
 //! Expected exit code: 12 — three yielded `"word"` items, summed by length

@@ -1,7 +1,4 @@
-//! Runtime instance state — the de-globalized home for process-wide
-//! authorities.
-//!
-//! # Why this module exists
+//! Runtime instance state: the owned home for process-wide authorities.
 //!
 //! Runtime authorities (the scheduler, the live-actor table, the name registry,
 //! shutdown phase, timers, the reactor, the node slot, …) need a single owned
@@ -16,19 +13,9 @@
 //! crossbeam deques, parkers, and stealer handles. A bare `OnceLock<RuntimeInner>`
 //! could never free.
 //!
-//! # M1 scope (internal de-globalization only)
-//!
-//! This module adds **no** new `#[no_mangle] extern "C"` symbol. `RuntimeInner`,
-//! and the slot helpers are pure Rust internals. The default runtime is
-//! constructed and torn down exclusively through the existing lifecycle entry
-//! points (`hew_sched_init` / `hew_runtime_cleanup` / `hew_sched_shutdown`).
-//! The public host/embedding handle API (`hew_runtime_new/retain/release/...`)
-//! is a later deliverable and is intentionally absent here.
-//!
-//! Subsystems migrate into [`RuntimeInner`] one at a time; each migration flips
-//! a resolver's *source* to read its field off [`rt_default`] without changing
-//! any caller or any observable behaviour. Single-runtime behaviour is
-//! identical: there is exactly one runtime, and every resolver reads it.
+//! The default runtime is constructed and torn down only through the lifecycle
+//! entry points (`hew_sched_init` / `hew_runtime_cleanup` /
+//! `hew_sched_shutdown`).
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -43,21 +30,15 @@ use crate::registry::ShardedRegistry;
 use crate::scheduler::Scheduler;
 use crate::supervisor::roots::SupervisorPtr;
 
-// `RuntimeId` is defined in the always-compiled `runtime_id` module (it must
-// exist on wasm too, where this native `runtime` module is configured out, so
-// `HewActor` and its wasm mirror can stamp the same type). Re-exported here so
-// native callers keep using `crate::runtime::RuntimeId`.
+// `RuntimeId` lives in `runtime_id` because wasm needs it too, where this
+// module is configured out.
 pub use crate::runtime_id::RuntimeId;
 
 /// The owned state of one Hew runtime instance.
 ///
-/// Each field is an owned runtime authority. Subsystems migrate into this
-/// struct one authority at a time.
-///
-/// Dropping a `RuntimeInner` drops every owned field in declaration order.
-/// For the scheduler this releases the crossbeam deques, parkers, stealer
-/// handles, and global injector queue — exactly the resources the old
-/// `AtomicPtr<Scheduler>` slot existed to free on cleanup.
+/// Dropping a `RuntimeInner` drops every owned field in declaration order;
+/// for the scheduler that releases the crossbeam deques, parkers, stealer
+/// handles and global injector queue.
 pub(crate) struct RuntimeInner {
     /// Stable identity of this runtime instance.
     id: RuntimeId,
@@ -114,7 +95,7 @@ pub(crate) struct RuntimeInner {
     /// parallel test execution: any `RuntimeInner` built and dropped by a test
     /// in another module (which does not hold `SCHED_TEST_MUTEX`) bumped the
     /// shared counter between an oracle's `before` read and its final assert,
-    /// producing an intermittent off-by-one (issue #2572). A probe is bound to a
+    /// producing an intermittent off-by-one. A probe is bound to a
     /// single runtime instance, so it counts *only that instance's* drop and is
     /// immune to concurrent drops elsewhere. Left `None` for every runtime a
     /// test does not explicitly observe.
@@ -178,7 +159,7 @@ impl RuntimeInner {
 ///
 /// This replaces the former process-global `RUNTIME_INNER_DROPS` counter, whose
 /// delta assertions were corrupted under parallel test execution by unrelated
-/// `RuntimeInner`s built and dropped in other modules (issue #2572). The caller
+/// `RuntimeInner`s built and dropped in other modules. The caller
 /// must hold `SCHED_TEST_MUTEX` and pass a pointer to a live runtime it owns.
 #[cfg(test)]
 pub(crate) fn install_drop_probe_for_test(
@@ -395,38 +376,24 @@ thread_local! {
 /// Resolve the runtime that owns the work on this thread — TLS-first, then the
 /// default-slot fallback, fail-closed when neither is installed.
 ///
-/// This is the resolver every de-globalized subsystem reads through (the
-/// live-actor registry, name registry, shutdown phase, supervisor roots,
-/// timers, node slot). It reads the per-thread [`CURRENT_RUNTIME`] selection
-/// first; off the dispatch path (the slot is null) it returns the installed
-/// default runtime; with neither installed it **panics**.
+/// # The default-slot fallback
 ///
-/// # The default-slot fallback (off-dispatch path)
-///
-/// The `else` arm reads [`DEFAULT_RUNTIME`] and is **load-bearing in M2, not a
-/// fail-open shortcut**. Off-dispatch threads never `enter()` — the I/O reactor
-/// reading `live_actors` — and resolve their (single, default) runtime
-/// through this arm. Deleting it would re-trap every off-dispatch reader. It is
-/// removed at M4 (the two-runtime / JIT-entry milestone), once a TLS install
-/// covers every dispatch path and a null slot can fail closed as a missed
-/// `enter()`; `no-fail-open-fallback-after-authority` fires there, not here —
-/// single-runtime totality is not yet proven.
+/// The `else` arm reads [`DEFAULT_RUNTIME`] and is load-bearing, not a
+/// fail-open shortcut: off-dispatch threads (e.g. the I/O reactor reading
+/// `live_actors`) never `enter()` and resolve the single default runtime
+/// through it. It can become fail-closed only once a TLS install covers every
+/// dispatch path.
 ///
 /// # Why fail-closed, not lazy-default
 ///
-/// The explicit-install model (Q119/A119) requires a runtime to be installed
-/// before any runtime authority is touched: AOT and JIT programs install it via
-/// `hew_sched_init`; tests install it via the runtime test guard
-/// (`crate::runtime_test_guard`) or `NoWorkerSchedulerForTest`. There is no
-/// lazy auto-create — both the TLS slot and the default slot being unset is a
-/// hard logic error, so it traps loudly instead of fabricating state that would
-/// leak past the missing lifecycle call.
+/// A runtime must be installed (`hew_sched_init`, or a test guard) before any
+/// authority is touched. Neither slot being set is a missed lifecycle call, so
+/// it traps rather than fabricating state that would leak past it.
 #[inline]
 pub(crate) fn rt_current() -> RuntimeRef {
     let p = CURRENT_RUNTIME.with(Cell::get);
     if p.is_null() {
-        // Off-dispatch / single-runtime fallback (M1 behaviour preserved).
-        // Removed at M4; required now for the off-dispatch readers above.
+        // Off-dispatch fallback; see the doc comment above.
         RuntimeRef::Default(rt_default().unwrap_or_else(|| {
             panic!(
                 "hew-runtime: no runtime installed — a runtime authority was used \
@@ -648,10 +615,8 @@ pub(crate) fn default_runtime_ptr(ordering: Ordering) -> *mut RuntimeInner {
 
 // ── Test-only default-slot manipulation ──────────────────────────────────
 //
-// The scheduler's free-path UAF tests install a worker-less scheduler and
-// later restore the previous one. Before de-globalization they swapped the
-// `SCHEDULER` pointer directly; now they swap the `RuntimeInner` pointer. These
-// helpers keep that manipulation in one place and out of the production path.
+// The scheduler's free-path UAF tests install a worker-less runtime and later
+// restore the previous one; these helpers keep that out of the production path.
 
 /// Report whether the runtime at `ptr` owns a worker-backed scheduler.
 ///

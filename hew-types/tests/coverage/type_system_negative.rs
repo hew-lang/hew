@@ -2172,25 +2172,15 @@ fn main() {
     );
 }
 
-// ── 23b. Fix-forward: contains / remove / clear / clone / append / extend ──
+// ── 23b. contains / remove / clear / clone / append / extend ──
 //
-// The initial squash wired the fail-closed fence for push/pop/get/set but
-// missed three classes of bug:
-//
-//   (1) `contains` — the old split resolvers had no complete layout route, so
-//       the call returned `Ty::Bool` without recording a symbol or diagnostic.
-//
-//   (2) `remove` — the old method table returned one monomorphic symbol for
-//       every element type, bypassing the layout fence.
-//
-//   (3) `clear` / `clone` / `append` / `extend` — same as (2): always
-//       returned monomorphic symbols, bypassing the fence entirely.
+// Each must take the layout route (or fail closed) rather than return a
+// monomorphic symbol that bypasses the layout fence.
 
 #[test]
 fn vec_contains_eligible_copy_record_compiles_after_w3_032_slice_3() {
-    // W3.032 Slice 3e: equality-eligible Copy records (all integer fields) are
-    // now lifted via `hew_vec_contains_thunk`.  Compiles cleanly with no
-    // diagnostic.
+    // Equality-eligible Copy records (all integer fields) compile cleanly with
+    // no diagnostic.
     let output = typecheck(
         r"type Point {
     x: i32;
@@ -2276,12 +2266,10 @@ fn has_packet(v: Vec<Packet>, needle: Packet) -> bool {
     );
 }
 
-// Vec::remove is now runtime-backed for BitCopy layout elements (W3.003).
-// These tests verify the happy path; the old fail-closed behaviour is gone.
+// Vec::remove is runtime-backed for BitCopy layout elements.
 #[test]
 fn vec_remove_copy_record_element_now_succeeds() {
-    // Vec<T>::remove where T is a Copy record must resolve without errors
-    // after W3.003 lifts the gate.
+    // Vec<T>::remove where T is a Copy record must resolve without errors.
     let output = typecheck(
         r"type Point {
     x: i32;
@@ -2303,8 +2291,7 @@ fn main() {
 
 #[test]
 fn vec_remove_copy_tuple_element_now_succeeds() {
-    // Vec<T>::remove where T is a Copy tuple must resolve without errors
-    // after W3.003 lifts the gate.
+    // Vec<T>::remove where T is a Copy tuple must resolve without errors.
     let output = typecheck(
         r"
         fn main() {
@@ -2368,7 +2355,7 @@ fn vec_clear_tuple_element_is_accepted() {
 
 #[test]
 fn vec_clone_bitcopy_record_element_is_permitted() {
-    // Point has only i32 fields → Copy → clone is allowed via hew_vec_clone_layout.
+    // Point has only i32 fields → Copy → clone is allowed.
     let output = typecheck(
         r"type Point {
     x: i32;
@@ -2386,7 +2373,7 @@ fn main() {
 
 #[test]
 fn vec_clone_bitcopy_tuple_element_is_permitted() {
-    // (i32, f64) has only scalar fields → Copy → clone is allowed via hew_vec_clone_layout.
+    // (i32, f64) has only scalar fields → Copy → clone is allowed.
     let output = typecheck(
         r"
         fn main() {

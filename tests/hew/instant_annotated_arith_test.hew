@@ -1,10 +1,10 @@
 //! Regression tests for instant arithmetic on an ANNOTATED or param-typed operand.
 //!
-//! Before the fix: `lower_type` (the field-type producer in `hew-hir/src/lower.rs`)
+//! Before the fix: `lower_type` (the field-type producer in `hew-hir/src/lower/types.rs`)
 //! had no `instant` arm, so any binding produced from an annotation (`let t: instant`,
 //! `fn f(t: instant)`, `-> instant`) kept `Named{Instant}` instead of `I64`. The
 //! `binary_ty` helper then hit its wildcard and returned `Named{Instant}`, which
-//! MIR rejected with `E_NOT_YET_IMPLEMENTED`. The fix canonicalises `Named{Instant}`
+//! MIR rejected with `E_NOT_YET_IMPLEMENTED`. The fix canonicalizes `Named{Instant}`
 //! to `I64` at the top of `binary_ty` so arithmetic rules fire identically
 //! regardless of how the binding was introduced.
 //!
@@ -15,7 +15,7 @@
 //
 // This is the canonical "utility function" shape that the defect broke.
 // A param typed `instant` arrived at `binary_ty` as Named{Instant}; the fix
-// makes it canonicalise to I64 so `+` and `-` fire the integer path.
+// makes it canonicalize to I64 so `+` and `-` fire the integer path.
 fn add_timeout(base: instant, d: duration) -> instant {
     return base + d;
 }
@@ -63,7 +63,7 @@ fn param_typed_instant_minus_duration_compiles_and_runs() {
 }
 
 // ── instant - instant still yields duration (the original binary_ty fix) ─────
-// Checks that the Named{Instant} canonicalisation does not disturb the
+// Checks that the Named{Instant} canonicalization does not disturb the
 // checker-promotion path that recovers Duration from i64-minus-i64.
 #[test]
 fn annotated_instant_minus_annotated_instant_yields_duration() {

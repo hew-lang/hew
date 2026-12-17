@@ -4,7 +4,7 @@
 //! call-site span must cause HIR lowering to:
 //!   1. Emit `HirDiagnosticKind::MonomorphisationCallTypeArgsViolation`.
 //!   2. Have `LowerOutput::into_result()` return `Err` — the corrupt
-//!      monomorphisation entry must never pass the public pipeline boundary.
+//!      monomorphization entry must never pass the public pipeline boundary.
 //!
 //! This pins the fail-closed contract documented in `HirDiagnosticKind::
 //! MonomorphisationCallTypeArgsViolation` ("Fail-closed per

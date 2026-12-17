@@ -4,7 +4,7 @@ use common::typecheck_isolated as typecheck;
 
 // ── Struct-variant generic inference ─────────────────────────────────────────
 
-// Initialising a generic enum struct-variant should infer the type args from
+// Initializing a generic enum struct-variant should infer the type args from
 // the field values and produce the fully-applied enum type.
 #[test]
 fn struct_variant_init_infers_type_args() {

@@ -117,7 +117,7 @@ fn intrinsic_on_impl_method_in_floor_module_is_rejected() {
     // `#[intrinsic]` on an impl method inside std.math must be REJECTED even
     // though std.math is an allowlisted floor module.  Only top-level free
     // functions in floor modules are valid intrinsic declarations; method
-    // dispatch slots are never wired to compiler intrinsics (A605).
+    // dispatch slots are never wired to compiler intrinsics.
     //
     // The test asserts both legs of the fail-closed guarantee:
     //   1. The method-keyed entry does NOT appear in `intrinsic_declarations`.
@@ -167,10 +167,10 @@ impl MathHelper {
     );
 }
 
-// ── W5.005 (F1b): memory-intrinsic floor (`mem.*`) placement gate (A605) ───
+// ── memory-intrinsic floor (`mem.*`) placement gate ──────────────────
 //
 // `std.mem` joins `std.math` on the `INTRINSIC_FLOOR_MODULES` allowlist. The
-// same A605 gate that governs math intrinsics must accept `mem.*` declarations
+// same gate that governs math intrinsics must accept `mem.*` declarations
 // inside `std.mem` and reject them everywhere else, fail-closed.
 
 #[test]

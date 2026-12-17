@@ -3,9 +3,7 @@ use hew_types::error::TypeErrorKind;
 
 use common::typecheck_isolated as typecheck;
 
-/// Regression: `fn max<T: Ord>(a: T, b: T) -> T` must accept primitive `i32` arguments.
-/// Previously `type_satisfies_trait_bound` fell through to `_ => false` for all non-Named,
-/// non-TraitObject Ty variants, so every call with a primitive was rejected.
+/// `fn max<T: Ord>(a: T, b: T) -> T` must accept primitive `i32` arguments.
 #[test]
 fn primitive_satisfies_ord_bound() {
     let source = r"

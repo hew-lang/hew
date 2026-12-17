@@ -217,7 +217,7 @@ fn main() {}
 fn test_actor_init_and_method_self_field_reads_state() {
     // The `terminate { }` block surface was retired; the equivalent
     // `#[on(stop)]` fn is exercised by the dedicated lifecycle-hook
-    // fixtures (see `hew-types/tests/actor_lifecycle_hooks.rs`).
+    // fixtures (see `hew-types/tests/actor/actor_lifecycle_hooks.rs`).
     //
     // The receiver reaches state from every body that binds the fields, not
     // just from `receive fn`: init and plain actor methods included.
@@ -320,7 +320,7 @@ fn main() {}
     );
 }
 
-// The `.ask()` method form — `actor_ref.ask(msg)` — is not a recognised
+// The `.ask()` method form — `actor_ref.ask(msg)` — is not a recognized
 // receive fn name; actors are called directly by their `receive fn` name.
 // This test pins that such a call fails at type-check (it parses, because
 // method-call syntax is general, but no receive fn named `ask` exists on the
@@ -348,7 +348,7 @@ fn main() {
     );
 }
 
-// D458: an `init` parameter may not share a state field's name, so a spawn
+// An `init` parameter may not share a state field's name, so a spawn
 // key always names exactly one of them.
 #[test]
 fn init_parameter_named_like_a_state_field_is_refused() {

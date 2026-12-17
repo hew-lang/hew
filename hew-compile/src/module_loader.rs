@@ -102,15 +102,9 @@ fn is_builtin_module(module_path: &str) -> bool {
 /// mis-nested path segment) when one exists, else a near-miss typo
 /// (`std.servr` -> `std.net.http.server`).
 ///
-/// Near-miss matching compares leaf names (the last dotted segment), not
-/// full dotted paths: `std.servr` and `std.net.http.server` differ by far more than
-/// [`hew_types::error::find_similar`]'s length-scaled Levenshtein threshold
-/// allows, but `htp` and `http` — the part the user actually mistyped — are
-/// one edit apart. An exact leaf match is checked first because
-/// `find_similar` filters exact matches out entirely (it exists to catch
-/// spelling, not path mistakes) — without this, the single most likely
-/// real-world slip (the right module name, wrong or missing nesting) would
-/// get no suggestion at all. Returns `None` when neither finds anything.
+/// Near-miss matching compares leaf names, since whole dotted paths differ by
+/// more than [`hew_types::error::find_similar`]'s threshold. The exact leaf
+/// match is checked first because `find_similar` filters exact matches out.
 fn nearest_std_module(leaf: &str, search_paths: &[PathBuf]) -> Option<String> {
     let mut modules = Vec::new();
     for root in search_paths {
@@ -136,14 +130,9 @@ fn nearest_std_module(leaf: &str, search_paths: &[PathBuf]) -> Option<String> {
 /// Recursively collect every `std.…` module path reachable under `std_dir`
 /// into `out`.
 ///
-/// Mirrors the two entry-file shapes the import resolver's own per-import
-/// candidate list already assumes (`dir_path`/`rel_path` above: a directory
-/// names its module through a same-named `<dir>/<dir-name>.hew`, or a flat
-/// `<name>.hew` file sits directly at that path) — this walks the whole
-/// tree once instead of probing one path, so "did you mean" has a full
-/// candidate list to compare a typo against. Cold path (only runs once
-/// import resolution has already failed), so no caching: the stdlib tree is
-/// a few hundred files, and this only walks it on a diagnostic.
+/// Recognizes the same two entry-file shapes as the import resolver
+/// (`<dir>/<dir-name>.hew` and flat `<name>.hew`). Runs only on a failed
+/// import, so it is not cached.
 fn collect_std_module_names(std_dir: &Path, out: &mut Vec<ModulePath>) {
     let mut segments = vec!["std".to_string()];
     collect_module_names_at(std_dir, &mut segments, out);
@@ -1297,14 +1286,8 @@ fn check_duplicate_pub_names(
 ) -> Result<(), String> {
     use hew_parser::ast::Visibility;
 
-    // Only `Visibility::Pub` items are checked here — intentionally.
-    //
-    // `Visibility::Package` items are scoped to the package boundary: two
-    // modules within the same package can each define `package fn foo()` in
-    // their own namespace without creating a global API conflict.  The
-    // duplicate-name guard exists to catch clashes in the *globally-exported*
-    // interface (i.e. items a downstream package could import by name), which
-    // only `pub` items contribute to.
+    // Only `pub` items can clash in the exported interface; `package` items
+    // stay within their own module's namespace.
     let mut seen: Vec<(hew_parser::ast::Symbol, &Path)> = Vec::new();
     for ((item, _), source) in items.iter().zip(item_sources) {
         let name = match item {

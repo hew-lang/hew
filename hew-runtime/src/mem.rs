@@ -1,16 +1,9 @@
-//! General-purpose heap allocator for the Hew memory-intrinsic floor (F1b).
+//! General-purpose heap allocator for the Hew memory-intrinsic floor.
 //!
-//! These are the symmetric `alloc`/`realloc`/`dealloc` primitives that back
-//! every future Hew-defined generic container's raw heap storage. They are the
-//! runtime side of the `mem.*` `#[intrinsic]` floor (`std/mem/mem.hew`):
+//! Symmetric `alloc`/`realloc`/`dealloc` primitives backing Hew-defined
+//! containers' raw heap storage: the runtime side of the `mem.*` `#[intrinsic]` floor (`std/mem/mem.hew`):
 //! codegen intercepts the `mem.alloc` / `mem.realloc` / `mem.dealloc`
 //! intrinsic call sites and lowers them to `build_call` of these symbols.
-//!
-//! # Symmetric Heap Semantics
-//!
-//! Unlike region/bump allocators (`std/arena.hew`), these primitives provide a
-//! deterministic, symmetric `alloc`/`realloc`/`dealloc` contract over Rust's
-//! `GlobalAlloc` suitable for backing long-lived heap containers.
 //!
 //! # Relationship to the sized-block family (`buf_alloc`)
 //!
@@ -20,22 +13,21 @@
 //! mailbox payload, a reply value, an actor state wrapper -- use
 //! [`buf_alloc`] / [`buf_realloc`] / [`buf_free`], re-exported here from
 //! `hew-cabi`, which record the size in a header before the payload. Both
-//! families are faces of the one Rust global allocator (D463); neither is a
-//! fallback for the other.
+//! families are faces of the one Rust global allocator; neither is a fallback
+//! for the other.
 //!
 //! # `ALLOCATOR-PAIRING`: `GlobalAlloc`
 //!
 //! `hew_alloc` / `hew_realloc` / `hew_dealloc` all route through
 //! `std::alloc::{alloc, realloc, dealloc}` with a [`Layout`] reconstructed from
-//! the caller-supplied `(size, align)`. The W4.045-class alloc/free symmetry
-//! rule applies to the raw allocator: the **EXACT same** `(size, align)` passed
+//! the caller-supplied `(size, align)`. The **exact same** `(size, align)` passed
 //! to `hew_alloc` MUST be passed to the matching `hew_dealloc`, and the
 //! `old_size` / `align` passed to `hew_realloc` must match the block's original
 //! `hew_alloc`. Mismatched layout is undefined behaviour in `GlobalAlloc`;
 //! callers (the compiler's container lowering) own threading the matching
-//! `(size, align)` through every free edge — see CLAUDE.md §1 drop-safety.
+//! `(size, align)` through every free edge.
 //!
-//! # Fail-closed contract (CLAUDE.md §2)
+//! # Fail-closed contract
 //!
 //! - **Invalid layout** — `Layout::from_size_align` rejects a non-power-of-two
 //!   `align` or a `size` that overflows `isize` when rounded up to `align`. On
@@ -48,11 +40,8 @@
 //!   `hew_dealloc(null, _, _)` are no-ops — the symmetric partner of a null
 //!   alloc.
 //! - **Allocation failure (OOM)** — `hew_alloc` / `hew_realloc` abort via
-//!   [`std::alloc::handle_alloc_error`] (mirrors `rc.rs:101`). This is
-//!   fail-closed: we never return a null that a caller could mistake for a
-//!   valid allocation when the request itself was well-formed. (A null caused
-//!   by an invalid/zero request is distinguishable: the caller passed a
-//!   degenerate `(size, align)`.)
+//!   [`std::alloc::handle_alloc_error`], so a null return always means the
+//!   caller passed a degenerate `(size, align)`.
 //! - **Invalid layout at free** — `hew_dealloc` with a `(size, align)` that
 //!   does not form a valid `Layout` cannot correspond to any block this
 //!   allocator handed out (a valid `hew_alloc` would have returned null for
@@ -60,14 +49,8 @@
 //!   so we abort instead: a mismatched free is a compiler bug, not a
 //!   recoverable condition.
 //!
-//! # WASM parity (CLAUDE.md §4)
-//!
-//! Same source on native and `wasm32`. The runtime links a global allocator on
-//! both targets: native via `ProfilingAllocator` (`lib.rs:241`), wasm32 via the
-//! default Rust allocator backed by wasi-libc/dlmalloc (`lib.rs:238-242`).
-//! `std::alloc::{alloc, realloc, dealloc}` therefore
-//! resolve on wasm32 with no target-specific code, and so there is no wasm
-//! parity gap to track for this module.
+//! The same source serves native and `wasm32`: both targets link a global
+//! allocator, so no target-specific code is needed.
 
 use std::alloc::{alloc, dealloc, realloc, Layout};
 use std::ptr;
@@ -107,7 +90,7 @@ fn floor_layout(size: usize, align: usize) -> Option<Layout> {
 
 /// Allocate `size` bytes aligned to `align` from the general heap.
 ///
-/// Returns a pointer to uninitialised storage, or null when the request is
+/// Returns a pointer to uninitialized storage, or null when the request is
 /// degenerate (`size == 0`, an invalid `(size, align)` layout, or a
 /// size/align that does not fit the host `usize` — see the module fail-closed
 /// contract). On genuine allocation failure (OOM) this aborts via

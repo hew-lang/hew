@@ -995,35 +995,7 @@ export type RuntimeCallFamily =
   | { SupervisorPool: SupervisorPoolOp }
   | { Map: MapValueOp }
   | { Set: SetValueOp }
-  | "VecAppend"
-  | "VecClear"
-  | "VecClone"
-  | "VecCloneLayout"
-  | "VecCloneOwned"
-  | "VecContainsLayout"
-  | "VecContainsOwned"
-  | { VecContainsScalar: VecContainsScalarElem }
-  | { VecGet: VecGetElem }
-  | "VecIsEmpty"
-  | "VecJoinStr"
-  | "VecLen"
   | "VecNew"
-  | "VecPopBool"
-  | "VecPopLayout"
-  | "VecPopOwned"
-  | "VecPushBool"
-  | "VecPushLayout"
-  | "VecPushOwned"
-  | "VecPushOwnedMove"
-  | { VecScalar: { op: VecScalarOp; elem: VecScalarElem } }
-  | "VecRemoveAtBool"
-  | "VecRemoveAtLayout"
-  | "VecRemoveAtOwned"
-  | "VecSetBool"
-  | "VecSetLayout"
-  | "VecSetOwned"
-  | "VecSetOwnedMove"
-  | { VecSliceRange: VecSliceElem }
   | "VtableDispatchPanicOnOob";
 export type RuntimeVariantRole =
   | "CrashKindFault"
@@ -1425,44 +1397,6 @@ export type VariantShape = {
   cases: Array<VariantCase>;
   runtime_tags?: { [key in RuntimeVariantRole]?: number };
 };
-export type VecContainsScalarElem = "F64" | "I32" | "I64" | "Str";
-export type VecGetElem =
-  | "Bool"
-  | "F32"
-  | "F64"
-  | "I8"
-  | "I16"
-  | "I32"
-  | "I64"
-  | "Clone"
-  | "Take"
-  | "Layout"
-  | "Owned"
-  | "Ptr"
-  | "Str"
-  | "U8"
-  | "U16";
-export type VecScalarElem =
-  | "F32"
-  | "F64"
-  | "I8"
-  | "I16"
-  | "I32"
-  | "I64"
-  | "Ptr"
-  | "Str"
-  | "U8"
-  | "U16";
-export type VecScalarOp = "Push" | "Pop" | "Set" | "RemoveAt";
-export type VecSliceElem =
-  | "Bytesize"
-  | "F64"
-  | "I32"
-  | "I64"
-  | "Layout"
-  | "Owned"
-  | "Ptr"
-  | "Str";
 export type VecValueOp =
   | "Swap"
   | "New"

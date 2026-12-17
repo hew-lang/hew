@@ -6,7 +6,7 @@ pub(super) use super::*;
 
 // ── Vec index auto-widening tests ────────────────────────────────────────────
 //
-// A372 / A373: signed integers narrower than i64 are accepted as Vec index
+// Signed integers narrower than i64 are accepted as Vec index
 // arguments (`.get`, `.set`, `.remove`) and as `xs[i]` index expressions.
 // The widening is operand-only: the Vec element return type is NOT changed.
 // Non-integer and unsigned-integer indices remain rejected.
@@ -220,9 +220,8 @@ fn main() {
 
 #[test]
 fn generic_swap_heterogeneous_params_typechecks() {
-    // Heterogeneous concrete args (i64 / bool) expose the aliasing bug most
-    // clearly: before the fix the second field got expected type `A` instead of
-    // `i64`, and the checker emitted "expected `A`, found `i64`".
+    // Heterogeneous concrete args (i64 / bool) expose parameter aliasing most
+    // clearly: the second field must get expected type `i64`, not `A`.
     let output = check_source(
         r"type Pair<A, B> {
     first: A;
@@ -338,7 +337,7 @@ fn get_second_of_swapped<A, B>(p: Pair<B, A>) -> A {
 // `apply_trait_object_bound_substitutions` (generics.rs) substitutes the
 // trait's declared type params into the method signature using the concrete
 // args from the `dyn Trait<...>` bound.  When a generic function is
-// parameterised `<A, B>` and accepts `dyn Mapper<B, A>` (swapped), the
+// parameterized `<A, B>` and accepts `dyn Mapper<B, A>` (swapped), the
 // bound.args are [Named("B"), Named("A")] while type_params are ["A", "B"].
 // Sequential substitution: A→B over the method sig, then B→A aliases the
 // just-renamed B back to A — so `val: A` is expected for the arg instead
@@ -405,10 +404,8 @@ impl Discard for Discarter {
 // ── lambda annotated-param vs expected-fn-type unification (L29) ─────────────
 //
 // When a lambda has an explicit param annotation (`|x: T|`) and is passed
-// where a `fn(U) -> V` is expected, the checker must unify `T` against `U`.
-// Previously the unification was only attempted when the annotation contained
-// a `_` hole — fully-concrete annotations (no holes) were silently accepted
-// regardless of the expected type. Ditto for annotated return types.
+// where a `fn(U) -> V` is expected, the checker must unify `T` against `U`,
+// even when the annotation has no `_` hole. Ditto for annotated return types.
 
 /// A fully-annotated param type that contradicts the expected fn type must be
 /// rejected at the call-site with a Mismatch error.

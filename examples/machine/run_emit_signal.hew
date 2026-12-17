@@ -14,7 +14,7 @@
 // machine's stable type id, and is collected into the step's `MStep.outputs`
 // (see docs/specs/MACHINE-SPEC.md's emit section).
 //
-// `tests/exec/machine_exec.rs::run_emit_signal_fixture_executes` is the
+// The `example-machine-run_emit_signal` core-acceptance case is the
 // end-to-end signal for this fixture.
 machine Signal {
     events {

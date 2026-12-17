@@ -44,7 +44,7 @@ fn main() -> i64 {
         }
     }
     // `sink` is non-zero iff every index read succeeded (guards the loop ran and
-    // the reads are real, not optimised away). It can never be zero here.
+    // the reads are real, not optimized away). It can never be zero here.
     if sink == 0 {
         return 70;
     }

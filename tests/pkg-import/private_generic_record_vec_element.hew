@@ -1,5 +1,5 @@
 // A module-PRIVATE generic record (`Slot<T>`) used only as the element of a
-// pub `Store<T>`'s `Vec<Slot<T>>`, monomorphised across a module boundary to a
+// pub `Store<T>`'s `Vec<Slot<T>>`, monomorphized across a module boundary to a
 // `string` payload (#2755).
 //
 // `Slot<T>` is never nameable by the importer and never emitted as a HIR item,

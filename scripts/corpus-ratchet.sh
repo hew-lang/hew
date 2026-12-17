@@ -1,28 +1,19 @@
 #!/usr/bin/env bash
 # corpus-ratchet.sh — every corpus-versus-expected-failures gate, one driver.
 #
-# A corpus ratchet answers one question: does the set of things that FAIL right
-# now exactly equal the set recorded in tests/expected-failures.tsv (the one
-# ratchet ledger, read through `cargo xtask ratchet rows`)? A new failure is a
-# regression; a listed failure that now passes is a recovery, reported but
-# never blocking (D555 amendment) — its row still needs deleting by hand.
-#
-# Two gates asked that question in two separate scripts:
+# A corpus ratchet checks that the set of things that fail right now equals the
+# set recorded in tests/expected-failures.tsv (read through
+# `cargo xtask ratchet rows`). A new failure is a regression; a listed failure
+# that now passes is a recovery, reported but never blocking — its row still
+# needs deleting by hand.
 #
 #   hew-suite    make test-hew-ratchet    `hew test tests/hew/`
 #   hew-corpus   make hew-check-all       `hew check` over the tracked corpus
 #
-# They differed in how the corpus is enumerated and run, and in the prose they
-# print. The comparison itself — parse the list, diff the two sets, refuse an
-# empty corpus, report both directions — was copied four times, so each copy
-# was one edit away from drifting from the others. It now exists once, and a
-# fifth corpus is a table entry rather than a fifth script.
-#
 # Each corpus supplies:
 #   * a run hook that enumerates its corpus, executes it, and fills ACTUAL_STR
 #     with the newline-delimited set of failing entry names;
-#   * a summary hook that prints its own counts block (the four differ in
-#     labels and column alignment);
+#   * a summary hook that prints its own counts block;
 #   * the strings the shared verdict prints, plus optional hooks for a
 #     per-failure diagnostic, an extra failure class, and a trailing report.
 #
@@ -32,10 +23,6 @@
 # false absence. Every corpus floors its own selection through
 # scripts/lib/corpus-nonempty.sh before anything is compared — an enumeration
 # that matched nothing reports no failures, which agrees with any expected list.
-#
-# WHEN OBSOLETE: per corpus, when its expected-failures list is empty and stays
-# empty. Then that corpus's gate runs the underlying command directly and its
-# entry here is deleted; the driver goes when the last entry does.
 #
 # Usage:
 #   scripts/corpus-ratchet.sh <corpus> [options]
@@ -182,10 +169,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# hew-corpus historically defaulted to a literal target/debug/hew rather than
-# Cargo's resolved output directory. Both entry points are driven by the
-# Makefile with an explicit HEW_BIN, so the resolved default is the correct one
-# for every corpus and the literal is not preserved.
+# Both entry points pass an explicit HEW_BIN from the Makefile; the default is
+# Cargo's resolved output directory.
 HEW_BIN="${HEW_BIN_ARG:-${HEW_BIN:-$(cargo_debug_dir "$REPO_ROOT")/hew}}"
 
 # The platform name the unified ledger (tests/expected-failures.tsv) and
@@ -213,9 +198,8 @@ run_xtask() {
     (cd "$REPO_ROOT" && "${xtask_cmd[@]}" "$@")
 }
 
-# Materialize one suite's rows from the single unified ledger
-# (tests/expected-failures.tsv) in the legacy per-line shape this script
-# already parses, so read_expected_failures needs no format of its own.
+# Materialize one suite's rows from tests/expected-failures.tsv in the
+# per-line shape read_expected_failures parses.
 generate_expected_failures_file() {
     local suite="$1" out
     out="$(mktemp)"
@@ -483,8 +467,7 @@ ratchet_verdict() {
             echo ""
             printf '%s\n' "$RATCHET_NOWPASS_HELP"
             echo ""
-            # D555 amendment: a recovered row is reported for ledger cleanup,
-            # never a blocking failure.
+            # A recovered row is reported for ledger cleanup, never blocking.
             echo "==> ${RATCHET_VERDICT_LABEL}: PASSED (recoveries reported)"
             exit 0
         fi
@@ -642,11 +625,10 @@ run_hew_suite() {
     IFS=$'\t' read -r _ report_total report_failures report_skipped <<<"$summary_line"
     : "$report_skipped"
 
-    # Emit the full per-test outcome set for the O2-differential gate to reuse
-    # as its O0 baseline, reconstructed in the
-    # "test <path>::<name> ... ok|ignored|FAILED[<tab><failure-kind>]" form
-    # consumed by the differential gate. Written before the ratchet verdict is
-    # known — the outcome set is valid either way.
+    # Emit the per-test outcome set for the O2-differential gate to reuse as
+    # its O0 baseline, in its
+    # "test <path>::<name> ... ok|ignored|FAILED[<tab><failure-kind>]" form.
+    # The outcome set is valid whatever the verdict.
     if [[ -n "$EMIT_O0_OUTCOMES_FILE" ]]; then
         printf '%s\n' "$parsed" |
             awk -F'\t' '$1 != "__SUMMARY__" {
@@ -745,14 +727,11 @@ hew_suite_tail() {
 # Return true for intentional rejects or sources owned by another execution gate.
 #
 # Two conventions cover all known reject fixtures in the repo:
-#   1. Path contains /reject/ — files inside reject/ subdirectories, used by
-#      core-acceptance and test-pkg-import. Multi-file reject
-#      cases include helper .hew files in the same directory that pass
-#      `hew check` individually; they are still part of the reject fixture.
-#   2. The basename contains "reject" — single-file reject tests use several
-#      naming conventions (*_reject.hew, *_rejected.hew, reject_*.hew,
-#      lsp_reject_*.hew, *_reject_reversed.hew). Matching on the basename
-#      substring captures all variants without false positives.
+#   1. Path contains /reject/. Multi-file reject cases include helper .hew
+#      files that pass `hew check` individually; they are still part of the
+#      reject fixture.
+#   2. The basename contains "reject" (*_reject.hew, *_rejected.hew,
+#      reject_*.hew, lsp_reject_*.hew, *_reject_reversed.hew).
 is_separately_gated_or_reject_fixture() {
     local path="$1"
     local base

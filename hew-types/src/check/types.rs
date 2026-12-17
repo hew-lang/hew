@@ -125,7 +125,7 @@ pub enum OpaqueResourceLifecycleConflictKind {
     },
 }
 
-/// Structured conflict retained for source diagnostics in the next stage.
+/// Structured conflict retained for source diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpaqueResourceLifecycleConflict {
     pub resource_type: String,
@@ -335,7 +335,7 @@ pub enum ResultReturnKind {
 }
 
 /// How an error crosses one failure edge (`?` or `return error`), chosen by
-/// the checker in rule order (D547, D577): the same type passes through, a
+/// the checker in rule order: the same type passes through, a
 /// trait object target erases, a declared `impl From<E> for F` converts, an
 /// enum with exactly one variant carrying `E` alone wraps it, and a binder
 /// bounded `F: From<E>` converts through its bound.
@@ -351,7 +351,7 @@ pub enum ErrorConversion {
     /// `F: From<E>` as `Self`; each instantiation of `F` supplies the impl.
     Binder(BinderTraitCall),
     /// Construct the target enum's one variant whose sole payload is the
-    /// error, by declaration index (D577).
+    /// error, by declaration index.
     Variant {
         index: u32,
     },
@@ -359,7 +359,7 @@ pub enum ErrorConversion {
 
 /// A static call a generic binder's bound selects, with the binder as
 /// `Self`: `T.make(n)` under `T: Make`, or the `F.from(e)` a failure edge
-/// makes under `F: From<E>`. Each monomorphisation calls the impl its
+/// makes under `F: From<E>`. Each monomorphization calls the impl its
 /// instantiation of the binder provides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinderTraitCall {
@@ -418,7 +418,7 @@ pub(super) struct PreparedSelectInput {
     pub access: PreparedSelectAccess,
 }
 
-/// How one `for` loop binds each `Vec<T>` element (D432).
+/// How one `for` loop binds each `Vec<T>` element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VecIterationMode {
     /// Each iteration owns an independent copy of the element.
@@ -502,7 +502,7 @@ pub struct TypeCheckOutput {
     /// span; elsewhere `none` names the value that bounds the stop.
     pub unbounded_stops: HashSet<SpanKey>,
     /// `==`/`!=`/`<`/`<=`/`>`/`>=` binary expressions whose operand type has
-    /// a user-provided `impl` overriding the derived comparison (D340). See
+    /// a user-provided `impl` overriding the derived comparison. See
     /// [`UserComparisonDispatch`].
     pub user_comparison_dispatch: HashMap<SpanKey, UserComparisonDispatch>,
     /// Explicit widening targets for numeric binary and index operands.
@@ -526,20 +526,20 @@ pub struct TypeCheckOutput {
     /// of the field names, so the two spellings cannot drift apart in one
     /// backend and not another.
     pub actor_self_state_fields: HashSet<SpanKey>,
-    /// Type-annotation spans of actor state fields that `init` initializes
-    /// (D447). Their storage is uninitialized until init's first store.
+    /// Type-annotation spans of actor state fields that `init` initializes.
+    /// Their storage is uninitialized until init's first store.
     pub actor_deferred_field_decls: HashSet<SpanKey>,
     /// Assignment target spans that initialize a local or actor state seat.
     pub first_stores: HashSet<SpanKey>,
     /// Iteration strategy keyed by the complete `Stmt::For` span.
     pub for_loop_plans: HashMap<SpanKey, CheckedForLoop>,
     /// Spans of `xs[i]` reads over a `Vec<T>` whose element has no clone, so
-    /// the read is a loan of the slot the vector still owns (D432).
+    /// the read is a loan of the slot the vector still owns.
     pub borrowed_element_index_reads: HashSet<SpanKey>,
     /// Spans of `get` calls whose element has no semantic clone, so `Some`
     /// carries a loan of the slot the collection still owns.
     pub borrowed_element_option_reads: HashSet<SpanKey>,
-    /// W4.047 P1.1 — the **typed** checker→HIR handoff side-table.
+    /// The **typed** checker→HIR handoff side-table.
     ///
     /// Carries the post-substitution, post-literal-defaulting [`ResolvedTy`]
     /// for every accepted expression span whose type is *concrete*. The value
@@ -653,12 +653,8 @@ pub struct TypeCheckOutput {
     /// Checker-owned machine method dispatch decisions keyed by the method call span.
     ///
     /// Populated for every accepted `.step()` / `.state_name()` call on a
-    /// machine-typed receiver.  HIR lowering checks this table before
-    /// `method_call_rewrites` so machine method calls produce dedicated HIR
-    /// nodes (`MachineStep` / `MachineStateName`) instead of falling through
-    /// to the generic rewrite path (which would emit `MethodCallNoRewrite`).
-    ///
-    /// MIR/codegen consumers: wired in slice 6.
+    /// machine-typed receiver.  The checker consults it to treat such a call
+    /// as already dispatched; HIR lowering does not read it.
     pub machine_method_dispatch: HashMap<SpanKey, MachineMethodKind>,
     /// Function tail expressions the checker Ok-wraps to satisfy an explicit
     /// `-> Result<Ok, Err>` return, keyed by the tail expression's span. A
@@ -736,13 +732,13 @@ pub struct TypeCheckOutput {
     /// for, in its declaring file: the `state`, compound or `events` entry
     /// whose name it carries. The variant's own occurrence is generated.
     pub authored_declarations: HashMap<crate::DefId, Span>,
-    /// The compilation's hygiene contexts (identity plan §3.8).
+    /// The compilation's hygiene contexts.
     pub contexts: super::scope::SyntaxContexts,
     /// The checker-selected process entry and its complete exit contract.
     pub entry_exit_plan: Option<EntryExitPlan>,
     /// Ordered checker-selected test entries and their complete exit contracts.
     pub test_entry_plans: Vec<TestEntryPlan>,
-    /// The compile's single-owner extern contract table (rc1-F1 stage B):
+    /// The compile's single-owner extern contract table:
     /// one C symbol resolves under exactly one [`crate::extern_table::ExternContract`],
     /// minted at the first declaration; later declarations must agree and
     /// adopt the established contract. Also the `unsafe`-gating declaration
@@ -761,7 +757,7 @@ pub struct TypeCheckOutput {
     /// even when the declaration is used as a value rather than called.
     pub source_function_targets: HashMap<crate::DefId, crate::check::dispatch::CallTarget>,
     /// Checked impl bodies keyed by their declaration. Each signature is
-    /// finalised by the checker, and callees retain selected declaration IDs.
+    /// finalized by the checker, and callees retain selected declaration IDs.
     /// Imported-body lowering consumes this fact instead of scanning names.
     pub imported_impl_body_facts: HashMap<crate::DefId, ImportedImplBodyFact>,
     /// Exact possible callees for an accepted indirect call. Unknown origins
@@ -816,8 +812,8 @@ pub struct TypeCheckOutput {
     /// Concrete invocation views selected when quantified values meet monomorphic types.
     pub callable_value_specializations: HashMap<SpanKey, Vec<ResolvedTy>>,
     /// Inferred or explicit type arguments for record / enum-struct-variant
-    /// initialiser sites on user-defined generic types.  Keyed by the
-    /// initialiser expression's span.
+    /// initializer sites on user-defined generic types.  Keyed by the
+    /// initializer expression's span.
     ///
     /// Populated for every accepted `StructInit` against a user `TypeDef` whose
     /// `type_params` is non-empty.  Monomorphic record inits produce no entry.
@@ -831,7 +827,7 @@ pub struct TypeCheckOutput {
     /// at the output boundary, after `subst.resolve` and
     /// `materialize_literal_defaults` have settled.
     ///
-    /// The downstream HIR monomorphisation registry reads this map to build
+    /// The downstream HIR monomorphization registry reads this map to build
     /// per-instantiation record layouts.  Until that consumer lands the
     /// side-table is dormant.
     pub record_init_type_args: HashMap<SpanKey, Vec<Ty>>,
@@ -843,10 +839,9 @@ pub struct TypeCheckOutput {
     /// `info[HEW-PERF-001]` lines; missing or empty means the walker found no
     /// heap allocations to consider.
     ///
-    /// Phase A.0 is intentionally noisy: the walker emits a hint for every
-    /// non-`Stack` allocation class without escape filtering. Subsequent
-    /// slices (A.1/A.2/A.3) progressively suppress false positives by adding
-    /// escape predicates. Hint accuracy is not a stable contract until A.4.
+    /// Intentionally noisy: the walker emits a hint for every non-`Stack`
+    /// allocation class without escape filtering, so hint accuracy is not a
+    /// stable contract.
     pub stack_hints: Vec<StackHint>,
     /// Compile-time slot assignment for supervisor child accesses.
     ///
@@ -893,7 +888,7 @@ pub struct TypeCheckOutput {
     /// diagnostic, not a runtime panic.
     pub dyn_trait_method_calls: HashMap<SpanKey, DynMethodCall>,
     /// The layout of every trait object a coercion or dispatch names, keyed
-    /// by its canonical type: the one slot list (D540).
+    /// by its canonical type: the one slot list.
     pub trait_object_layouts: std::collections::BTreeMap<ResolvedTy, super::TraitObjectLayout>,
     /// Checker-authoritative closure capture facts keyed by the closure literal span.
     ///
@@ -936,12 +931,9 @@ pub struct TypeCheckOutput {
     /// fails closed with `HirDiagnosticKind::UnknownIntrinsic` if the key is
     /// absent.
     ///
-    /// WHY: the catalog previously conjured `CompilerIntrinsic` entries without
-    /// a Hew-side declaration. This table is the checker-owned authority for
-    /// the typed-declaration migration path.
-    /// WHEN-OBSOLETE: when all catalog `CompilerIntrinsic` rows have migrated
-    /// to `#[intrinsic]` declarations (slices 4–7); the table then becomes the
-    /// complete intrinsic registry and the catalog rows can be removed.
+    /// Catalog `CompilerIntrinsic` rows without a Hew-side declaration are
+    /// still migrating to `#[intrinsic]`; once all have, this table is the
+    /// complete intrinsic registry and those catalog rows can go.
     pub intrinsic_declarations: HashMap<String, String>,
     /// Per-arm pattern resolution keyed by the arm's pattern span.
     ///
@@ -959,18 +951,18 @@ pub struct TypeCheckOutput {
     /// output for match semantics downstream.
     pub pattern_resolutions: HashMap<SpanKey, ArmResolution>,
     /// Canonical declaration-order field plans for every accepted record-shaped
-    /// pattern. Omitted fields under `..` are materialised as wildcard entries,
+    /// pattern. Omitted fields under `..` are materialized as wildcard entries,
     /// so downstream consumers never need to distinguish rest syntax from `_`.
     pub pattern_plans: HashMap<SpanKey, PatternPlan>,
     pub variant_constructor_plans: HashMap<SpanKey, VariantConstructorPlan>,
-    /// Compiler-recognised lang-item registry built from `#[lang_item("…")]`
+    /// Compiler-recognized lang-item registry built from `#[lang_item("…")]`
     /// attributes on traits and trait methods during trait registration.
     /// HIR lowering consults this table to discover the trait/method names
     /// for f-string `Display` dispatch instead of hard-coding `"Display"` /
     /// `"fmt"` symbols. See [`crate::LangItemRegistry`].
     pub lang_items: crate::LangItemRegistry,
     /// Checker-authored method dispatch, keyed by call span. HIR and checker
-    /// analyses consume resolved targets and their lifecycle facts.
+    /// analyzes consume resolved targets and their lifecycle facts.
     pub resolved_calls: HashMap<SpanKey, crate::check::dispatch::ResolvedCall>,
     /// Checker-authoritative imported type identities for HIR lowering.
     ///
@@ -1481,8 +1473,8 @@ pub struct DynMethodCall {
     /// `Ty::TraitObject` bound (e.g. `Self::Item -> int`). The receiver
     /// parameter has been filtered out — this is the calling-side shape
     /// MIR / codegen consume to derive the erased indirect-call type
-    /// (see W3.031 Stage 7: drop `params[0]` (Self), prepend a single
-    /// `ptr` data argument). Mirrors the shape stored on
+    /// (drop `params[0]` (Self), prepend a single `ptr` data argument).
+    /// Mirrors the shape stored on
     /// [`DynVtableEntry::signature`] for the corresponding `(trait,
     /// method)` slot at the coercion site.
     pub signature: FnSig,
@@ -1604,8 +1596,8 @@ pub(crate) struct SupervisorChildren {
 /// every accepted non-or arm and every accepted or-pattern leaf.
 ///
 /// This is the top-level kind only — sub-patterns (e.g. the inner pattern of
-/// `Some(x)`) are not recorded separately; per-arm is the granularity the
-/// match-arm HIR lowering lane will consume.
+/// `Some(x)`) are not recorded separately; per-arm is the granularity HIR
+/// match-arm lowering consumes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatternKind {
     /// `_`
@@ -1968,10 +1960,10 @@ impl TypeCheckOutput {
 
     /// Record an expression's checker type, keeping the `Ty`-typed
     /// `expr_types` side-table and the typed `resolved_expr_types` handoff
-    /// map (W4.047) in sync.
+    /// map in sync.
     ///
     /// Mirrors the `check_program` boundary's totality contract: a *concrete*
-    /// type populates both maps (via the single authorised
+    /// type populates both maps (via the single authorized
     /// [`ResolvedTy::from_ty`] conversion); a non-concrete type (a leaked
     /// inference var, an error placeholder, or an unmaterialized literal)
     /// populates only `expr_types`, leaving the typed map correctly absent.
@@ -2046,7 +2038,7 @@ pub enum ActorStateGuard {
 /// Checker-owned classification of an assignment target.
 ///
 /// Populated once during `check_stmt` for `Stmt::Assign` and threaded through
-/// the serialisation boundary so LLVM lowering can consume it fail-closed
+/// the serialization boundary so LLVM lowering can consume it fail-closed
 /// instead of re-examining the AST expression kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssignTargetKind {
@@ -2077,7 +2069,7 @@ pub(super) struct ActorFieldInfo {
     pub decl_span: Span,
     /// Exact authored spelling that would make the field mutable.
     pub mutable_fix: Option<hew_parser::diagnostic::DiagnosticFix>,
-    /// `init` owns the field's first store (D447): no default, assigned in
+    /// `init` owns the field's first store: no default, assigned in
     /// the init body. A spawn cannot name it.
     pub deferred: bool,
 }
@@ -2275,9 +2267,7 @@ pub enum MethodCallRewrite {
     /// `checker-output-boundary` forbids, so it never carries a typed
     /// descriptor. When `Some`, consumers should dispatch on
     /// `descriptor.family()` rather than re-matching `c_symbol`; the `c_symbol`
-    /// field is retained as the concrete linker-edge identifier for now and
-    /// will be retired once every downstream consumer has migrated onto the
-    /// descriptor.
+    /// field remains the concrete linker-edge identifier.
     ///
     /// `consumes_receiver` carries the selected method's receiver ownership
     /// contract. HIR uses it to lower the receiver's transfer intent, including
@@ -2305,8 +2295,8 @@ pub enum MethodCallRewrite {
     /// `c_symbol` here remains an honest open-set string: module-qualified
     /// rewrites can reach user-module pass-throughs whose symbols are not
     /// (and cannot be) enumerated by the typed runtime-call catalog. This
-    /// is the sole legitimate open-set checker-side symbol after the
-    /// typed-descriptor migration (Q182=(b)) and is intentionally NOT
+    /// is the sole legitimate open-set checker-side symbol and is
+    /// intentionally NOT
     /// fronted by a typed descriptor — do not attempt to type it away.
     RewriteModuleQualifiedToFunction {
         /// Checker-selected source declaration or typed runtime endpoint.
@@ -2369,7 +2359,7 @@ pub enum MethodCallRewrite {
     },
     /// User-record `clone` call: `clone p` or `p.clone()` where `p` has a
     /// user-defined record type that passed `record_clone_admissibility`. HIR
-    /// lowers this to a call to the synthesised
+    /// lowers this to a call to the synthesized
     /// `__hew_record_clone_inplace_<record_name>` thunk (non-consuming read of
     /// the source). `record_name` is the canonical (unqualified) name used by
     /// the codegen thunk naming convention.
@@ -2388,7 +2378,7 @@ pub enum MethodCallRewrite {
     /// resolves the concrete callee at monomorphization time.
     StaticTraitDispatch {
         /// Checker-selected canonical trait-method identity.  HIR preserves
-        /// this exact verdict through monomorphisation.
+        /// this exact verdict through monomorphization.
         target: crate::check::dispatch::CallTarget,
         /// The type-parameter name on the enclosing function that carries the bound
         /// (e.g. "T" in `fn foo<T: Show>(x: T)`). Used by MIR to look up the
@@ -2405,8 +2395,8 @@ pub enum MethodCallRewrite {
 /// A `==`/`!=`/`<`/`<=`/`>`/`>=` binary expression whose operand type has a
 /// user-provided `impl` of the corresponding derived marker trait
 /// (`Eq`, or `Ord`/`PartialOrd`) that must be dispatched to instead of the
-/// compiler's structural default (D26 as amended by D340: "a user impl
-/// overrides the derived implementation"). HIR lowering consults
+/// compiler's structural default: a user impl overrides the derived
+/// implementation. HIR lowering consults
 /// [`crate::TypeCheckOutput::user_comparison_dispatch`] at `Expr::Binary`
 /// and emits a call to the resolved impl method — `<type>::eq` for `Eq`,
 /// negated for `!=`, or the exact ordering predicate — rather than the
@@ -2596,13 +2586,7 @@ pub enum ActorMethodKind {
 
 /// Checker-authoritative machine method dispatch discriminator.
 ///
-/// Keyed by the method-call span in `machine_method_dispatch`.  HIR lowering
-/// checks this table before `method_call_rewrites` so that machine method
-/// calls produce dedicated HIR nodes rather than falling through to the generic
-/// rewrite path (which would emit `MethodCallNoRewrite`).
-///
-/// MIR/codegen consumers: `MachineStep` lowers in slice 6; `MachineStateName`
-/// lowers in slice 6 (string-table lookup on the tag).
+/// Keyed by the method-call span in `machine_method_dispatch`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MachineMethodKind {
     /// `.step(event: NameEvent) -> ()` — mutates the machine value in place.
@@ -3311,7 +3295,7 @@ pub struct FnSig {
     /// Populated by the registration pass at FnSig-ingest time from
     /// the `attributes` slot on [`hew_parser::ast::ExternFnDecl`] /
     /// [`hew_parser::ast::FnDecl`] when the parser recorded an
-    /// `extern_symbol` attribute. The Stage-1 attachment validation
+    /// `extern_symbol` attribute. The parser's attachment validation
     /// already rejects the attribute at invalid positions (free fn,
     /// actor, trait fn, type-decl method), so reaching this field
     /// means the declaration is a valid attachment site (`extern "C"`
@@ -3328,7 +3312,7 @@ pub struct FnSig {
     /// receiver (`Param::is_receiver`, published from the `self` token) AND `param.is_mutable` is
     /// set. Consumed by the method-dispatch site to enforce that the call
     /// receiver is a `var`-bound binding (mirrors the precedent in
-    /// `methods.rs::step` — see Q297 Stage 1).
+    /// `methods.rs::step`).
     ///
     /// Default `false` for every signature without a receiver, for
     /// signatures whose receiver was declared by-value, and for free
@@ -3364,6 +3348,11 @@ pub struct FnSig {
     ///
     /// Default `false` for every non-builtin-variant signature.
     pub is_builtin_variant: bool,
+    /// `true` for a C variadic `extern` declaration (`fn printf(fmt: *const
+    /// u8, ...) -> i32;`). A call supplies `params` and then any number of
+    /// C scalar or pointer arguments, which take C's default argument
+    /// promotions.
+    pub variadic: bool,
 }
 
 /// An ordinary function body checked in the parameter declaration's scope.
@@ -3411,6 +3400,7 @@ impl Default for FnSig {
             receiver_update: ReceiverUpdate::Replace,
             consumes_receiver: false,
             is_builtin_variant: false,
+            variadic: false,
         }
     }
 }
@@ -3656,7 +3646,7 @@ pub(super) struct DeferredCastCheck {
 /// (`Checker::report_unresolved_inference_holes`), which is what keeps
 /// `is_identity_capable` the total authority for the allowance set instead of
 /// letting an inferred operand fall through to the codegen front's span-less
-/// backstop (#3134).
+/// backstop.
 #[derive(Debug, Clone)]
 pub(super) struct DeferredIsCheck {
     pub(super) span: Span,
@@ -3786,7 +3776,7 @@ pub struct Checker {
     /// module's items), captured from `ModuleGraph::item_sources` at
     /// `check_program` entry. Item spans are file-relative byte offsets with
     /// no file identity, so this table is the sole sound authority for "which
-    /// file declared item N of directory module M" (rc1-F1 stage C).
+    /// file declared item N of directory module M".
     pub(super) module_item_sources: HashMap<String, Vec<std::path::PathBuf>>,
     /// Defining source file of the item currently being registered or checked.
     /// Per-item attribution wins for directory modules; their primary source
@@ -3808,7 +3798,7 @@ pub struct Checker {
     /// signature declared in the item's own file — or in exactly one sibling
     /// file of its module — resolves to that FILE's minted identity, so the
     /// same declaration reached through peer assembly and through a direct
-    /// submodule import compares equal by identity (rc1-F1 stage C).
+    /// submodule import compares equal by identity.
     pub(super) file_type_decls: HashMap<std::path::PathBuf, HashSet<String>>,
     /// Canonical stdlib owners compiled as the root source unit itself. This
     /// is narrower than `canonical_std_module_sources`, which also contains
@@ -4001,7 +3991,7 @@ pub struct Checker {
     pub(super) trait_method_ids: HashMap<String, (crate::DefId, crate::DefId)>,
     /// Declaration identities for impl methods, keyed by the checker-selected
     /// dispatch symbol. These are allocated while registering the source impl
-    /// and selected at the call site; receiver monomorphisations must not mint
+    /// and selected at the call site; receiver monomorphizations must not mint
     /// new declaration identities.
     pub(super) impl_method_declaration_ids: HashMap<String, crate::DefId>,
     pub(super) consuming_methods: HashSet<crate::DefId>,
@@ -4019,7 +4009,7 @@ pub struct Checker {
     /// single pass before the first lookup — see `ensure_handle_bearing_fresh`.
     pub(super) handle_bearing_dirty: bool,
     /// Incremented inside `refresh_handle_bearing_structs` to let tests verify
-    /// the deferred-refresh optimisation holds (should be O(1) across N
+    /// the deferred-refresh optimization holds (should be O(1) across N
     /// registrations, not O(N)).
     pub(super) refresh_call_count: usize,
     /// Receive handlers declared `receive gen fn`.
@@ -4057,20 +4047,16 @@ pub struct Checker {
     /// Tracks the span and originating module where each function was first defined
     /// (for duplicate detection and dead-code source attribution).
     ///
-    /// rc1-F1 stage A classification: CANONICALIZED with `fn_sigs` — keyed by
-    /// the canonical declaration identity (`{module}.{name}`, root included
-    /// via the minted root identity), so declaration-authority probes share
-    /// one key shape with the signature registry and never miss on
-    /// alignment. The stored module (`None` = root) remains the
-    /// display/provenance axis for diagnostics and the legacy root render.
+    /// Keyed like `fn_sigs`, by the canonical declaration identity
+    /// (`{module}.{name}`, root included via the minted root identity), so
+    /// declaration-authority probes never miss on key shape. The stored
+    /// module (`None` = root) is only for diagnostics and display.
     pub(super) fn_def_spans: HashMap<String, (Span, Option<String>)>,
     /// Declared visibility for each function, keyed by the same registry key used
     /// in `fn_def_spans`.
     /// Populated alongside `fn_def_spans` during `collect_function_item` and when
     /// cross-module functions are registered in the import-surface passes.
-    ///
-    /// rc1-F1 stage A classification: CANONICALIZED with `fn_sigs` (co-minted
-    /// with `fn_def_spans` under the canonical declaration key).
+    /// Keyed like `fn_sigs` and `fn_def_spans`.
     pub(super) fn_visibility: HashMap<String, Visibility>,
     /// Root free functions declared `#[test]`. The test harness enters them
     /// directly, so they are dead-code roots exactly as `main` is.
@@ -4113,13 +4099,13 @@ pub struct Checker {
     ///
     /// Why a separate stack rather than enriching `generic_ctx`: `generic_ctx`
     /// maps name → `Ty` and is consumed by many call sites that only care
-    /// about substitution. Bounds are slice-2-specific. Keeping them apart
+    /// about substitution. Keeping them apart
     /// avoids invalidating every existing reader.
     pub(super) current_type_param_bounds: Vec<ParamBounds>,
     /// Const-generic parameters declared on each machine, keyed by
     /// machine name. Populated during [`register_machine_decl`] from
     /// `MachineDecl::const_params`. Used at instantiation sites
-    /// (Stage 3 — gated on W3.033c Stage 2) for arity matching and
+    /// for arity matching and
     /// to recover declaration-time default values when a call site
     /// omits a const-arg.
     ///
@@ -4249,6 +4235,10 @@ pub struct Checker {
         (SpanKey, super::coerce::ConversionSite),
         super::coerce::DeferredLiteralConversion,
     >,
+    /// Arguments passed through the `...` of a C variadic extern, checked
+    /// once numeric inference has settled their types.
+    pub(super) deferred_variadic_arguments:
+        BTreeMap<SpanKey, super::calls::DeferredVariadicArgument>,
     /// Side-table populated during method-call type-checking on a `dyn Trait`
     /// receiver. Keyed by the `SpanKey` of the method-call expression. Moved
     /// into `TypeCheckOutput::dyn_trait_method_calls` at the end of
@@ -4282,11 +4272,11 @@ pub struct Checker {
     /// When set, records the scope depth at which a lambda was entered.
     /// Variable lookups from scopes below this depth are captures.
     pub(super) lambda_capture_depth: Option<usize>,
-    /// The receiver binding of the `var self` method being checked (A418).
+    /// The receiver binding of the `var self` method being checked.
     pub(super) var_self_receiver: Option<String>,
     /// The machine whose generated body is being checked. Its state names are
     /// written bare inside it (§3.11.3); everywhere else they follow the
-    /// variant spelling rule (D550).
+    /// variant spelling rule.
     pub(super) machine_body_owner: Option<String>,
     /// Captured variable types accumulated during lambda body checking.
     pub(super) lambda_captures: Vec<Ty>,
@@ -4389,7 +4379,7 @@ pub struct Checker {
     pub(super) scope_local_type_params_only: bool,
     /// Every NOMINAL type name declared anywhere in the program and its
     /// `module_graph` — type / type-alias / record / trait / actor / supervisor /
-    /// machine declarations (plus the synthesised `<Machine>Event` companion).
+    /// machine declarations (plus the synthesized `<Machine>Event` companion).
     /// The undefined-named-type guard treats a name in this set as resolvable.
     ///
     /// The guard runs after the root module's `collect_types`, but signatures of
@@ -4476,7 +4466,7 @@ pub struct Checker {
     pub(super) task_scope_depth: u32,
     /// The module currently being processed (enables per-module scoping in future).
     pub(super) current_module: Option<String>,
-    /// The compile's identity interner (rc1-F1 stage A). Minted once in
+    /// The compile's identity interner. Minted once in
     /// `check_program` from the module graph before any registration pass;
     /// moved into [`TypeCheckOutput::defs`] at publication. The root
     /// compilation unit's canonical identity (when it has a source) lives
@@ -4489,7 +4479,7 @@ pub struct Checker {
     /// used by incremental/session seeding and dependency checkpoints.
     pub(super) seed_defs: Option<crate::DefTable>,
     pub(super) session_type_seed: Option<std::sync::Arc<crate::session::SessionTypeSeed>>,
-    /// The compile's single-owner extern contract table (rc1-F1 stage B).
+    /// The compile's single-owner extern contract table.
     /// The ONE authority for extern symbol identity and `unsafe` gating:
     /// contracts are minted at `register_extern_block`, contract-less extern
     /// declarations (registry imports, layout-witness builtins) register as
@@ -4528,7 +4518,7 @@ pub struct Checker {
     /// so the checker owner-qualifies an imported actor's colliding receive-fn
     /// return record to its declaring module identity — and ONLY a colliding
     /// record (a name unique to one module keeps its bare identity, so no
-    /// stdlib `http.Response`/`xml.Node` over-qualification) (#2208).
+    /// stdlib `http.Response`/`xml.Node` over-qualification).
     pub(super) cross_module_colliding_record_names: HashSet<String>,
     /// 1-based index of the non-root module currently being type-checked.
     /// 0 = root; N = N-th non-root module in topo order. Combined with
@@ -4554,7 +4544,7 @@ pub struct Checker {
     /// the field with `var` to write it).
     pub(super) current_actor_fields: Vec<ActorFieldInfo>,
     /// State fields of the current actor that some handler, method or hook
-    /// consumes, with that body's name and first consume site (D524). The
+    /// consumes, with that body's name and first consume site. The
     /// seat is empty from the consume until its replacement is stored, so a
     /// fault in between leaves nothing for `#[on(crash)]` to read.
     pub(super) actor_consumed_state: HashMap<String, (String, Span)>,
@@ -4604,7 +4594,7 @@ pub struct Checker {
     pub(super) impl_alias_scopes: Vec<ImplAliasScope>,
     /// When set, the resolver is inside a trait-body context that gives
     /// meaning to `Self::Bar` as a projection into this trait's associated
-    /// types. Used to materialise a deferred `Ty::AssocType { base: Self,
+    /// types. Used to materialize a deferred `Ty::AssocType { base: Self,
     /// trait_name, assoc_name }` when no impl scope is active (e.g.
     /// registering a trait method signature). The carrier is collapsed at
     /// call sites where `Self` is substituted by a concrete type.
@@ -4686,7 +4676,7 @@ pub struct Checker {
     pub(super) call_type_args: HashMap<SpanKey, Vec<Ty>>,
     pub(super) callable_value_specializations: BTreeMap<SpanKey, Vec<Ty>>,
     /// Inferred or explicit type arguments for record / enum-struct-variant
-    /// initialiser sites on user-defined generic types. Populated by
+    /// initializer sites on user-defined generic types. Populated by
     /// `record_concrete_record_init_type_args` at each emission site.
     ///
     /// Entries are emitted unconditionally (args may still carry a `Ty::Var`
@@ -4708,10 +4698,9 @@ pub struct Checker {
     /// Populated in `register_fn` for functions with `#[intrinsic("key")]`.
     /// Moved into `TypeCheckOutput::intrinsic_declarations` at `check_program` exit.
     ///
-    /// rc1-F1 stage A classification: CANONICAL-BY-CONSTRUCTION — the
-    /// `E_INTRINSIC_OUTSIDE_FLOOR` module-axis gate restricts declarations
-    /// to stdlib-floor modules, so every key is already a module-qualified
-    /// `std.*` path; the root unit cannot mint an entry. No re-keying needed.
+    /// The `E_INTRINSIC_OUTSIDE_FLOOR` gate restricts declarations to
+    /// stdlib-floor modules, so every key is already a module-qualified
+    /// `std.*` path.
     pub(super) intrinsic_declarations: HashMap<String, String>,
     /// Per-arm pattern resolutions accumulated during match checking.
     ///
@@ -4733,7 +4722,7 @@ pub struct Checker {
     /// Spans of previously registered lang-item keys, for duplicate-key
     /// diagnostics. Keyed by lang-item string.
     pub(super) lang_item_spans: HashMap<String, Span>,
-    /// When a `let name = |...| ...` is being synthesised, holds `name` so that
+    /// When a `let name = |...| ...` is being synthesized, holds `name` so that
     /// `synthesize_identifier` can detect a recursive self-reference inside the
     /// closure body and emit `ClosureRecursive` instead of `UndefinedVariable`.
     ///
@@ -4799,7 +4788,7 @@ pub(super) struct IntegerTypeInfo {
 /// Known compile-time numeric literal value (for later coercion checks).
 #[derive(Debug, Clone)]
 pub(super) enum ConstValue {
-    /// Exact mathematical value in the `i128` literal carrier (D421).
+    /// Exact mathematical value in the `i128` literal carrier.
     Integer(i128),
     Float(f64),
 }
@@ -4809,22 +4798,17 @@ pub(super) enum ConstValue {
 /// Mirrors `hew_parser::ast::ConstParam` at the checker layer so the
 /// side table (`machine_const_params` on [`Checker`]) does not pin a
 /// downstream subsystem to the parser AST shape. The default value
-/// is stored as `u64` because R269=A admits `usize` only — when
-/// additional widths are added (deferred work), this evolves into a
-/// tagged value type.
+/// is stored as `u64` because only `usize` is admitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineConstParamDecl {
     pub name: String,
-    /// Resolved const-param width. Currently `usize` is the only
-    /// admitted variant; the kind is retained so widening can extend
-    /// non-breakingly.
+    /// Only `usize` today; kept as a kind so widening is non-breaking.
     pub ty: MachineConstParamTy,
-    /// Optional default value (R270=A). `None` when the parameter
-    /// has no `= value` clause at declaration.
+    /// `None` when the parameter has no `= value` clause.
     pub default: Option<u64>,
 }
 
-/// Resolved const-param element type. R269=A: usize only initially.
+/// Resolved const-param element type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MachineConstParamTy {
     Usize,
@@ -4835,13 +4819,13 @@ pub enum MachineConstParamTy {
 /// [`Checker::validate_const_param_arg`].
 ///
 /// Parallel to `hew_hir::mono::ConstValue` (defined in
-/// `hew-hir/src/mono/machine.rs`) so the checker can resolve const-
-/// args without taking a dependency on `hew-hir`. Stage 3 lowering
+/// `hew-hir/src/mono/mangle.rs`) so the checker can resolve const-
+/// args without taking a dependency on `hew-hir`. Lowering
 /// converts this into the HIR variant when populating
 /// `MachineMonoKey::const_args`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MachineConstArgValue {
-    /// `usize` const-argument (R269=A).
+    /// `usize` const-argument.
     Usize(u64),
 }
 
@@ -4849,7 +4833,7 @@ impl Checker {
     #[must_use]
     #[allow(
         clippy::too_many_lines,
-        reason = "initialises every checker field; splitting would scatter defaults"
+        reason = "initializes every checker field; splitting would scatter defaults"
     )]
     /// Allocate or return the file span index for a compiler-embedded or
     /// non-graph stdlib module so its spans never collide with the root file.
@@ -4872,7 +4856,7 @@ impl Checker {
     #[must_use]
     #[expect(
         clippy::too_many_lines,
-        reason = "initialises all Checker state fields"
+        reason = "initializes all Checker state fields"
     )]
     pub fn new(module_registry: ModuleRegistry) -> Self {
         Self {
@@ -5064,6 +5048,7 @@ impl Checker {
             error_conversions: HashMap::new(),
             from_impls: Vec::new(),
             deferred_literal_conversions: BTreeMap::new(),
+            deferred_variadic_arguments: BTreeMap::new(),
             dyn_trait_method_calls: HashMap::new(),
             closure_capture_facts: HashMap::new(),
             generator_capture_facts: HashMap::new(),

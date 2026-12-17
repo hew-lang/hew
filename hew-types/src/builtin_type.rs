@@ -20,7 +20,7 @@ pub enum BuiltinType {
     Vec,
     HashMap,
     HashSet,
-    /// Compiler-synthesised owned snapshot cursor for `Vec<T>` iteration.
+    /// Compiler-synthesized owned snapshot cursor for `Vec<T>` iteration.
     VecIter,
     /// Standard-library snapshot cursor for `HashMap<K, V>`.
     HashMapIter,
@@ -38,7 +38,7 @@ pub enum BuiltinType {
     SupervisorPool,
     /// The handle of a declared actor: `Ty::Named { name: "Orders", args, builtin:
     /// Some(ActorHandle) }` is the type written `Orders` in source. An actor is
-    /// the type of its handle (D489), so the actor's own name and type arguments
+    /// the type of its handle, so the actor's own name and type arguments
     /// ride the `Named` carrier and there is no separate pid spelling. Runtime
     /// representation is one opaque pointer word (`*mut HewActor`).
     ActorHandle,
@@ -469,8 +469,8 @@ impl BuiltinType {
             | Self::Bool
             | Self::Char => BuiltinTypeMarker::BitCopy,
             Self::ActorState | Self::MachineState => BuiltinTypeMarker::Linear,
-            // `CrashInfo` carries an owned `message: string` (M-5), so it is no
-            // longer a `BitCopy` aggregate. `None` lets the owned-aggregate
+            // `CrashInfo` carries an owned `message: string`, so it is not a
+            // `BitCopy` aggregate. `None` lets the owned-aggregate
             // record machinery classify it as `CowValue` (field-wise clone/drop
             // via `__hew_record_{clone,drop}_inplace_CrashInfo`) rather than
             // forcing a marker-driven `BitCopy`.
@@ -819,10 +819,8 @@ pub struct SourceOwnedLifecycleOwner {
 
 /// The two lifecycle owners, and every declaration each one owns.
 ///
-/// This is the SINGLE authority. The owner set was previously restated in the
-/// checker's identity ladder, in this module's membership match, and in MIR's
-/// synthetic-hook layout catalog; three copies of a closed set drift silently
-/// when a declaration moves. Every consumer reads this table, and
+/// This is the SINGLE authority; copies of a closed set drift silently when
+/// a declaration moves. Every consumer reads this table, and
 /// `every_source_import_builtin_has_exactly_one_owner` proves the table stays
 /// total against the builtin catalog.
 pub const SOURCE_OWNED_LIFECYCLE_OWNERS: &[SourceOwnedLifecycleOwner] = &[

@@ -316,7 +316,6 @@ pub(crate) fn resolve_hew_path_with_inputs(
     }
     let segments: Vec<&str> = module_path.split("::").collect();
 
-    // Build the relative path from segments
     let rel: std::path::PathBuf = segments.iter().collect();
 
     // Try package-directory form first: std/encoding/json/json.hew
@@ -405,7 +404,7 @@ fn extract_module_info(program: &hew_parser::ast::Program, module_short: &str) -
 
     // Pre-collect every extern (C-ABI) function name declared in the module.
     // A pub wrapper may only be collapsed to its inner callee — the trivial
-    // pass-through optimisation in `clean_names` — when that callee is an extern
+    // pass-through optimization in `clean_names` — when that callee is an extern
     // C symbol that exists at link time. A wrapper forwarding to a same-module
     // *Hew* helper (e.g. `pub fn encode(s) { encode_impl(s) }`) must instead map
     // to itself so the wrapper is compiled and called by its qualified name;
@@ -501,7 +500,7 @@ fn extract_module_info(program: &hew_parser::ast::Program, module_short: &str) -
 }
 
 /// Collect the fully-qualified names of every `#[resource]` type declared in
-/// the module (e.g. `process.Child`). Used to recognise inherent `close`
+/// the module (e.g. `process.Child`). Used to recognize inherent `close`
 /// methods on resource handles when scanning `impl` blocks.
 fn collect_resource_type_names(
     program: &hew_parser::ast::Program,
@@ -759,7 +758,7 @@ fn type_expr_to_registry_ty_with_context(
             let name = &named_path.to_string();
             // Primitive types never take type args; delegate entirely to the
             // canonical primitive table so names like `string`, `bool`, `char`,
-            // `bytes`, `duration`, `isize`, `usize` are recognised instead of
+            // `bytes`, `duration`, `isize`, `usize` are recognized instead of
             // falling through to module-qualification.
             let has_args = type_args.as_ref().is_some_and(|a| !a.is_empty());
             if !has_args {
@@ -1036,7 +1035,7 @@ impl WrapperForward<'_> {
     }
 }
 
-/// Recognise a `#[resource]` handle-wrapper method body and return the forwarded
+/// Recognize a `#[resource]` handle-wrapper method body and return the forwarded
 /// C symbol + argument count.
 ///
 /// Complements [`extract_call_target`] for the `#[resource] T { handle: H }`
@@ -1068,7 +1067,7 @@ fn extract_handle_forwarding_target(body: &Block, ctx: &WrapperForward) -> Optio
     None
 }
 
-/// Recognise a fielded resource-wrapper forward guarded by one early return.
+/// Recognize a fielded resource-wrapper forward guarded by one early return.
 ///
 /// A validation guard makes the method non-trivial, so it must not be collapsed
 /// into a direct handle-method rewrite: the real impl body has to run the guard.
@@ -1121,7 +1120,7 @@ fn is_immediate_terminating_guard(block: &Block) -> bool {
 /// symbols, every argument is either a plain pass-through (`is_pass_through_arg`)
 /// or the receiver's own declared field (`self.handle`), and at least one
 /// argument is such a field access. The clone idiom is accepted only when it
-/// constructs the *same* wrapper type and initialises one of its declared fields
+/// constructs the *same* wrapper type and initializes one of its declared fields
 /// with such a forward.
 fn handle_forwarding_call_from_expr(expr: &Expr, ctx: &WrapperForward) -> Option<(String, usize)> {
     hew_parser::stack::ensure_sufficient_stack(|| handle_forwarding_call_from_expr_inner(expr, ctx))
@@ -1173,7 +1172,7 @@ fn handle_forwarding_call_from_expr_inner(
     }
 }
 
-/// Recognise an opaque-handle method that returns a resource wrapper around an
+/// Recognize an opaque-handle method that returns a resource wrapper around an
 /// extern call, e.g. `Request { handle: hew_http_server_recv(server) }`.
 fn extract_wrapper_constructor_target(
     body: &Block,
@@ -1280,7 +1279,6 @@ fn extract_handle_methods(
     wrapper_resource_fields: &HashMap<String, HashSet<String>>,
     extern_fn_names: &HashSet<String>,
 ) {
-    // Get the target type name
     let type_name = match &impl_decl.target_type.0 {
         TypeExpr::Named {
             path: named_path, ..
@@ -1319,7 +1317,7 @@ fn extract_handle_methods(
         // `#[resource] T { handle: H }` wrapper cannot: a borrowing method may
         // not pass the resource itself across the FFI boundary
         // (`E_BOUNDARY_RESOURCE_MUST_CONSUME`), so it forwards the inner
-        // non-resource handle field (`hew_foo(self.handle, ...)`). Recognise that
+        // non-resource handle field (`hew_foo(self.handle, ...)`). Recognize that
         // shape — validated against the receiver, the wrapper's declared field,
         // and the module's extern set — so wrapper methods register into the
         // handle-method table the importer's checker resolves against. Scoped
@@ -1624,7 +1622,7 @@ mod tests {
     fn imported_network_text_reads_preserve_validation_errors() {
         // `net.Connection` no longer carries its own text-read wrappers
         // (`read_string`/`try_read_string`/`ReadStringError`) — a caller
-        // decodes the `bytes` a `Stream<bytes>` yields itself (D506). QUIC's
+        // decodes the `bytes` a `Stream<bytes>` yields itself. QUIC's
         // `recv_string` retains both transport and UTF-8 decoding failures.
         let parsed = parse(
             r"

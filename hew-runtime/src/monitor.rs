@@ -1412,7 +1412,6 @@ fn monitor_shard_for_runtime_test(
     &rt.monitors.table[get_shard_index(actor_id)]
 }
 
-/// Get shard index for an actor ID.
 fn get_shard_index(actor_id: u64) -> usize {
     #[expect(
         clippy::cast_possible_truncation,
@@ -2096,7 +2095,7 @@ pub(crate) fn notify_monitors_on_end(
     // locally-dying actor, fan out a CTRL_MONITOR_DOWN carrying the same
     // terminal reason. The distributed table keys on the actor's serial; the
     // fan-out is fail-closed and no-ops when no remote watcher exists or no
-    // node/conn-mgr is installed (R7), so the local sweep above is unaffected.
+    // node/conn-mgr is installed, so the local sweep above is unaffected.
     crate::platform::host_io::fan_out_remote_monitor_down(remote_watchers, reason, close_fault);
 }
 
@@ -2674,13 +2673,11 @@ mod tests {
         let watcher_ptr = &raw mut watcher;
         let target_ptr = &raw mut target;
 
-        // Create monitor
         // SAFETY: Both pointers are valid stack-allocated test actors.
         let ref_id = unsafe { monitor_for_test(watcher_ptr, target_ptr) };
 
         assert_ne!(ref_id, 0);
 
-        // Verify monitor exists
         let shard_index = get_shard_index(target_id);
         monitor_table_for_test()[shard_index].read_access(|shard| {
             let monitors = shard
@@ -2706,7 +2703,6 @@ mod tests {
         // Remove monitor
         hew_actor_demonitor(ref_id);
 
-        // Verify monitor is removed
         monitor_table_for_test()[shard_index].read_access(|shard| {
             assert!(
                 !shard.monitors.contains_key(&target_id)
@@ -2731,7 +2727,6 @@ mod tests {
         let watcher2_ptr = &raw mut watcher2;
         let target_ptr = &raw mut target;
 
-        // Create two monitors for same target
         // SAFETY: Both pointers are valid stack-allocated test actors.
         let ref_id1 = unsafe { monitor_for_test(watcher1_ptr, target_ptr) };
         // SAFETY: Both pointers are valid stack-allocated test actors.
@@ -2739,7 +2734,6 @@ mod tests {
 
         assert_ne!(ref_id1, ref_id2);
 
-        // Verify both monitors exist
         let shard_index = get_shard_index(20_200);
         monitor_table_for_test()[shard_index].read_access(|shard| {
             let monitors = shard.monitors.get(&20_200).expect("monitors should exist");
@@ -2749,7 +2743,6 @@ mod tests {
         // Remove first monitor
         hew_actor_demonitor(ref_id1);
 
-        // Verify only second monitor remains
         monitor_table_for_test()[shard_index].read_access(|shard| {
             let monitors = shard
                 .monitors
@@ -2762,7 +2755,6 @@ mod tests {
         // Remove second monitor
         hew_actor_demonitor(ref_id2);
 
-        // Verify all monitors removed
         monitor_table_for_test()[shard_index].read_access(|shard| {
             assert!(
                 !shard.monitors.contains_key(&20_200)
@@ -3131,9 +3123,7 @@ mod tests {
     /// to sweep, so both calls must be silent no-ops rather than panicking.
     #[test]
     fn death_path_tolerates_no_runtime() {
-        // Exclude every test that installs a runtime, and install none. Before
-        // the fix the fail-closed `monitor_state` resolver aborted "no runtime
-        // installed" here; both calls must now return silently.
+        // Exclude every test that installs a runtime, and install none.
         let _lock = crate::scheduler::SchedTestLock::acquire();
         assert!(
             crate::runtime::rt_default().is_none(),

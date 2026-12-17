@@ -2,7 +2,7 @@
 // moves into the heap-boxed env and escapes the defining scope, so the env
 // free thunk is the record's sole teardown owner. Previously the thunk's
 // per-field drop declared `__hew_record_drop_inplace_Holder` with no
-// synthesised body and LLVM verify rejected the module. The closure stays
+// synthesized body and LLVM verify rejected the module. The closure stays
 // callable across calls; the captured Vec is released exactly once at the
 // pair's drop (the `closure-capture-owned-*` safety cases pin it).
 type Holder {

@@ -142,7 +142,7 @@ fn _test_literal_rhs_embedding_own_projection_is_exact() {
 //
 // The actor analogue of the same reassignment shape is defended at codegen
 // level, not by the MIR release gate: a record-typed state re-store runs the
-// synthesised collect-neutralise-drop helper
+// synthesized collect-neutralize-drop helper
 // (`__hew_record_overwrite_release_<R>`) — old heap leaves that reappear
 // anywhere in the incoming value are nulled before the drop spine, so
 // aliased leaves flow through and replaced leaves free exactly once; a bare
@@ -208,7 +208,7 @@ actor Swapper {
 }
 
 // Record state reassigned through the alias-carrying callee, 12 messages:
-// every element must survive every neutralise round-trip exactly.
+// every element must survive every neutralize round-trip exactly.
 #[test]
 fn _test_actor_record_state_reassign_accumulates_exact() {
     let a = spawn RecAcc;
@@ -230,7 +230,7 @@ fn _test_actor_record_state_reassign_accumulates_exact() {
 }
 
 // The fresh-callee control: a re-store from a fresh value must RELEASE the
-// old state (the runtime neutralise finds no aliases) and the fresh value
+// old state (the runtime neutralize finds no aliases) and the fresh value
 // must grow independently afterwards.
 #[test]
 fn _test_actor_record_state_fresh_reset_is_exact() {
@@ -264,7 +264,7 @@ fn _test_actor_vec_state_reassign_accumulates_exact() {
     }
 }
 
-// In-record cross-field swap through a callee: the neutralise step compares
+// In-record cross-field swap through a callee: the neutralize step compares
 // old leaves against ALL collected new slots (not same-position), so a swap
 // must flow both Vecs intact through repeated re-stores.
 #[test]

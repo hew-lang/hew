@@ -1220,7 +1220,6 @@ impl Checker {
                         self.record_trait_impl_from_decl(id, trait_ref, span);
                     }
 
-                    // Restore previous self type
                     self.current_self_type = prev_self_type;
                     if scope_pushed {
                         self.exit_impl_scope();

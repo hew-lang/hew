@@ -121,7 +121,7 @@ jobs:
       - name: Execute compiled Hew vector bounds on both word widths
         if: ${{ !cancelled() }}
         run: make check-vector-widths
-      - name: Compare compiled machine behavior across native and WASI at O0 and O2
+      - name: Compare compiled machine behaviour across native and WASI at O0 and O2
         if: ${{ !cancelled() }}
         run: make prove-machine-codegen
       - name: Execute compiled failure scenarios on native and WASI

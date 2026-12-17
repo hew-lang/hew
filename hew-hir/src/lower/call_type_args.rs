@@ -119,7 +119,7 @@ impl LowerCtx<'_> {
             return;
         };
         if entry.type_params.is_empty() {
-            // Non-generic callee — nothing to monomorphise.
+            // Non-generic callee — nothing to monomorphize.
             return;
         }
         let linker_symbol = registry_name.to_string();

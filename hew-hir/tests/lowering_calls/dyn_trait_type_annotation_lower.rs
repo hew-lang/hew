@@ -2,10 +2,9 @@
 //! through `lower_type`, producing `ResolvedTy::TraitObject` with no
 //! `diagnostics` diagnostic.
 //!
-//! These tests pin the `TypeExpr::TraitObject` arm added to `lower_type`
-//! (hew-hir/src/lower.rs). Prior to that arm the catch-all `_` emitted
-//! `unsupported(…, "type-expression", "slice-2")` and returned `Unit`,
-//! preventing any `dyn Trait` annotation from reaching MIR.
+//! These tests pin the `TypeExpr::TraitObject` arm of `lower_type`
+//! (`hew-hir/src/lower/types.rs`), so a `dyn Trait` annotation lowers to a
+//! trait-object type rather than an unsupported `Unit`.
 
 use crate::support;
 

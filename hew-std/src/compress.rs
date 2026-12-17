@@ -536,16 +536,14 @@ pub unsafe extern "C" fn hew_compress_free(ptr: *mut u8) {
 // ---------------------------------------------------------------------------
 // BytesTriple-ABI wrappers (used by std/compress.hew)
 //
-// All `_hew` entry points follow the v0.5 BytesTriple ABI:
+// All `_hew` entry points follow the BytesTriple ABI:
 //   - `bytes` input args are passed as `*const BytesTriple` (by-pointer consumer).
 //   - `bytes` return values are returned as `BytesTriple` by value, with a
 //     matching `_raw` sibling that writes through a caller-supplied `*mut BytesTriple`
 //     for use in the compiler's call-site out-pointer path.
 //
-// WHEN OBSOLETE: when codegen emits the correct C-ABI coercion for by-value
-// struct arguments/returns (via `byval`/coerced-int lowering), the by-pointer
-// consumer convention and `_raw` sidecars can be removed and the Rust functions
-// can use `BytesTriple` directly in all positions.
+// The by-pointer convention and `_raw` sidecars exist because codegen does not
+// yet emit C-ABI coercion for by-value struct arguments and returns.
 // ---------------------------------------------------------------------------
 
 /// Extract a byte slice from a `BytesTriple` by-pointer consumer argument.

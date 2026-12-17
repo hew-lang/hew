@@ -116,7 +116,7 @@ pub(super) unsafe fn install_test_auth(node: *mut HewNode, route_slot: u16) {
     assert_eq!(unsafe { hew_node_set_auth_snapshot(node, snapshot) }, 0);
 }
 
-/// Initialise a real, worker-backed scheduler for a node test (delegates to
+/// Initialize a real, worker-backed scheduler for a node test (delegates to
 /// the scheduler-side helper, which sees the module-private `stealers` and
 /// safely retires a `runtime_test_guard()` placeholder before init).
 #[must_use]
@@ -724,17 +724,9 @@ fn remote_call_for_test(
 
 // ── Distributed multi-node integration tests ──────────────────────────
 //
-// These tests exercise the real TCP transport path end-to-end in a
-// single process using two HewNode instances:
-//
-//  • `two_node_remote_send_delivery` — proves fire-and-forget message
-//    delivery from node1 to an actor registered on node2.
-//  • `two_node_remote_ask_reply` — proves the full ask/reply round-trip
-//    over the real transport: node1 sends an ask, node2's actor replies,
-//    and node1 receives the reply.
-//
-// Both tests run under the shared runtime test lock to ensure this runtime's
-// CURRENT_NODE / local_node_id pair is not perturbed by concurrent node tests.
+// Two HewNode instances in one process over the real TCP transport, under the
+// shared runtime test lock so concurrent node tests cannot perturb
+// CURRENT_NODE / local_node_id.
 
 // ── Shared helpers for distributed node tests ─────────────────────────
 
@@ -807,7 +799,7 @@ unsafe fn wait_for_handshake(node1: *mut HewNode, node2: *mut HewNode) {
 /// `min_state`, where membership states are ordered
 /// `MEMBER_ALIVE` (0) < `MEMBER_SUSPECT` (1) < `MEMBER_DEAD` (2).
 ///
-/// This synchronises on an asynchronous SWIM transition instead of racing
+/// This synchronizes on an asynchronous SWIM transition instead of racing
 /// it; the test runner's timeout is the hang guard for a transition that
 /// never happens.
 unsafe fn wait_for_member_state_at_least(observer: *mut HewNode, subject: u16, min_state: i32) {

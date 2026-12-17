@@ -1,6 +1,6 @@
 //! Session-scoped reset-hook registry.
 //!
-//! Provides a centralised list of cleanup callbacks that must run whenever the
+//! Provides a centralized list of cleanup callbacks that must run whenever the
 //! runtime resets between JIT redefinition cycles.  Each subsystem registers a
 //! `ResetHook` once (guarded by a `std::sync::Once`) at init time.  When a
 //! session boundary is crossed — i.e. `session_reset()` is called from
@@ -71,23 +71,23 @@ pub(crate) use native::{register_reset_hook, session_reset};
 
 // ── Cross-module test helpers ────────────────────────────────────────────
 //
-// Exposed so tests in other modules (e.g. tracing) can serialise with
+// Exposed so tests in other modules (e.g. tracing) can serialize with
 // session-global-touching operations and reset the hook list to a known
 // state before asserting on `session_reset()` behaviour.
 
-/// Serialisation lock for the global `RESET_HOOKS` list.
+/// Serialization lock for the global `RESET_HOOKS` list.
 ///
 /// Any test that modifies or reads `RESET_HOOKS` must hold this lock for the
 /// duration of the test.  Acquiring it from outside `session::tests` ensures
 /// safe cross-module test isolation.
 ///
 /// INTENTIONAL: `SESSION_TEST_LOCK` uses raw Mutex (not `PoisonSafe`) because it
-/// is a test-serialisation barrier — the guard is held across the test body
+/// is a test-serialization barrier — the guard is held across the test body
 /// and the closure API provides no benefit here.
 #[cfg(test)]
 pub(crate) static SESSION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Clear all registered reset hooks and return the serialisation guard.
+/// Clear all registered reset hooks and return the serialization guard.
 ///
 /// Callers receive the `SESSION_TEST_LOCK` guard; drop it to release.
 #[cfg(test)]
@@ -130,7 +130,7 @@ mod tests {
     }
 
     // Hold the runtime test guard first, then the session lock. The runtime
-    // guard serialises these tests against every scheduler/bridge/node test
+    // guard serializes these tests against every scheduler/bridge/node test
     // whose `hew_sched_shutdown` / teardown fires production `session_reset()`
     // over the shared `RESET_HOOKS` list — without it, a concurrent teardown
     // re-fires `hook_a`/`hook_b`/`hook_c` mid-assertion and corrupts the

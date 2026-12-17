@@ -81,9 +81,8 @@ const _: () = {
 
 pub(crate) fn prefix_bp(op: &Token) -> Option<u8> {
     match op {
-        // `*expr` is a raw-pointer dereference.  v0.5 parses it only so
-        // the type checker can reject it deterministically — no codegen
-        // path is reached.  Same binding power as the other unary prefixes.
+        // `*expr` (raw-pointer dereference) parses only so the checker can
+        // reject it with a precise diagnostic.
         Token::Bang | Token::Minus | Token::Tilde | Token::Star => Some(UNARY_BP),
         Token::Await => Some(TASK_PREFIX_BP),
         _ => None,

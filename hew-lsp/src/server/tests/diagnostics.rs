@@ -26,7 +26,6 @@ fn diagnostic_data_encodes_kind_and_suggestions() {
 
 #[test]
 fn diagnostic_data_all_error_kinds() {
-    // Verify that all error kinds produce a non-empty string
     let kinds = [
         TypeErrorKind::UndefinedVariable,
         TypeErrorKind::UndefinedType,
@@ -142,7 +141,6 @@ fn diagnostics_include_suggestions_in_message() {
         !diags.is_empty(),
         "expected diagnostics for misspelled variable"
     );
-    // Verify that data field is populated for type errors
     let type_diags: Vec<_> = diags
         .iter()
         .filter(|d| d.source.as_deref() == Some("hew-types"))
@@ -605,7 +603,7 @@ fn symlinked_open_import_preserves_related_locations_and_refreshes_dependents() 
 /// way back to A, not just to B (the direct importer).
 ///
 /// Before the BFS fix, `refresh_open_importers` was single-hop: saving C
-/// re-analysed B but left A with stale diagnostics.
+/// re-analyzed B but left A with stale diagnostics.
 #[test]
 fn typecheck_transitive_importer_chain_a_b_c_all_refreshed() {
     // C exports `provided`.
@@ -629,7 +627,7 @@ fn typecheck_transitive_importer_chain_a_b_c_all_refreshed() {
         "A should have UnresolvedImport before B is open"
     );
 
-    // Open B — C is still missing, but A should now be re-analysed.
+    // Open B — C is still missing, but A should now be re-analyzed.
     refresh_document_and_dependents(&b_url, b_source, &documents, &[]);
     // B itself will have an UnresolvedImport (c.hew not open yet).
     assert!(

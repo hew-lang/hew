@@ -12,12 +12,6 @@
 //! `schemas/envelope.cddl` and `schemas/node-controls.generated.cddl` describe
 //! the wire contract. Checked Hew declarations own generated control structure;
 //! this module owns domain validation and the remaining frame codecs.
-//!
-//! # Wire format history
-//!
-//! The HBF (Hew Binary Format) era closed when the CBOR-native wire format landed. This module is the
-//! CBOR-native replacement: `EnvelopeFrame` owns the payload as a `Vec<u8>`,
-//! CDDL documents its structure, and there is no fallback HBF path.
 
 use std::collections::BTreeMap;
 
@@ -379,7 +373,7 @@ pub struct EnvelopeFrame {
     /// Granted request, reply status or withdrawal (CDDL key 5).
     pub message: EnvelopeMessage,
 
-    /// Serialised message body. May be empty for zero-payload messages.
+    /// Serialized message body. May be empty for zero-payload messages.
     ///
     /// Collapses the legacy `(payload_size: u32, payload: *mut u8)` C-FFI
     /// pair into a single owned byte string. See `schemas/README.md`.
@@ -476,7 +470,7 @@ pub struct SwimGossipEntry {
 ///   self-refutation).
 /// - `target` is the probe subject and durable session for indirect probing;
 ///   absent for direct PING / ACK.
-/// - `gossip` is the bounded piggybacked membership batch (C6).
+/// - `gossip` is the bounded piggybacked membership batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwimControlPayload {
     /// SWIM message type (`SWIM_MSG_PING` / `_ACK` / `_PING_REQ`).
@@ -526,7 +520,7 @@ pub struct MonitorReqPayload {
 /// - `ref_id` echoes the watcher's monitor-registration id from the request, so
 ///   the watcher matches the DOWN to its `MonitorRef`.
 /// - `reason` is the carried terminal reason: the target's terminal
-///   `HewActorState` value for a clean exit / crash (verbatim, R4 fidelity).
+///   `HewActorState` value for a clean exit / crash, verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorDownPayload {
     /// Watcher's monitor-registration id (echoed from the request).
@@ -1135,7 +1129,7 @@ impl EnvelopeFrame {
 ///
 /// # Errors
 ///
-/// Never fails for valid in-memory frames; retains [`EncodeError`] for API symmetry.
+/// Never fails for valid in-memory frames. Retains [`EncodeError`] for API symmetry.
 pub fn encode_control_frame(frame: &ControlFrame) -> Result<Vec<u8>, EncodeError> {
     let mut sink = Sink::new(Format::Cbor);
     frame.write(&mut sink);
@@ -1294,7 +1288,7 @@ pub fn decode_service_retract_payload(bytes: &[u8]) -> Result<ServiceRetractPayl
 /// # Errors
 ///
 /// Returns [`RegistryGossipPayloadError`] if `payload` is not schema-valid, is
-/// too large, or CBOR serialisation fails.
+/// too large, or CBOR serialization fails.
 pub fn encode_registry_gossip_payload(
     payload: &RegistryGossipPayload,
 ) -> Result<Vec<u8>, RegistryGossipPayloadError> {
@@ -1501,7 +1495,7 @@ pub fn decode_registry_gossip_payload(
 ///
 /// Returns [`SwimPayloadError`] if the gossip batch exceeds
 /// [`MAX_SWIM_GOSSIP_ENTRIES`], the encoded payload exceeds
-/// [`MAX_SWIM_PAYLOAD_BYTES`], or CBOR serialisation fails.
+/// [`MAX_SWIM_PAYLOAD_BYTES`], or CBOR serialization fails.
 pub fn encode_swim_payload(payload: &SwimControlPayload) -> Result<Vec<u8>, SwimPayloadError> {
     if payload.gossip.len() > MAX_SWIM_GOSSIP_ENTRIES {
         return Err(SwimPayloadError::TooManyGossipEntries {
@@ -1694,7 +1688,7 @@ pub fn decode_monitor_req_payload(bytes: &[u8]) -> Result<MonitorReqPayload, Mon
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if CBOR serialisation fails or the encoded
+/// Returns [`MonitorPayloadError`] if CBOR serialization fails or the encoded
 /// payload exceeds [`MAX_TERMINAL_PAYLOAD_BYTES`], or its cleanup fault has a
 /// zero code or diagnostic exceeding [`MAX_TERMINAL_FAULT_MESSAGE_BYTES`].
 pub fn encode_monitor_down_payload(

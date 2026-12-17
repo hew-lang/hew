@@ -546,19 +546,9 @@ fn cross_file_goto_named_import_resolves_to_open_document() {
 
 #[test]
 fn goto_definition_handler_named_import_usage_jumps_to_imported_file_not_import_line() {
-    // Regression test for the bug this helper-level test above cannot catch:
-    // `cross_file_goto_named_import_resolves_to_open_document` calls
-    // `find_cross_file_definition` directly, bypassing the actual
-    // `goto_definition` LSP handler entirely. The handler used to return
-    // any `Resolution::def_location()` immediately -- and
-    // `Resolution::ImportedItem::def_location()` used to point at the
-    // *import statement*, not the real definition -- so this path was
-    // never exercised end-to-end and the regression shipped silently.
-    //
-    // Cursor sits on a *usage* of `Counter` inside `main()`, not on the
-    // import line, so this only passes if `goto_definition` actually
-    // chases the import across files instead of stopping at the import
-    // span.
+    // Goes through the `goto_definition` handler, which the helper-level test
+    // above bypasses: from a usage of `Counter` in `main()`, the handler must
+    // chase the import to the defining file rather than stop at the import.
     let main_source = "import counter.{ Counter };\nfn main() -> Counter { Counter { value: 1 } }";
     let counter_source = "type Counter {\n    value: i32;\n}\n";
 

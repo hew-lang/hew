@@ -121,8 +121,6 @@ fn posix_signals_still_map_to_signal_variant() {
     assert_eq!(ExitReason::from_error_code(11), ExitReason::Signal(11)); // SIGSEGV
 }
 
-/// `HEW_TRAP_HEAP_EXCEEDED` mapping is unchanged by this fix — the
-/// `#[max_heap]` precedent that the per-kind work mirrors.
 #[test]
 fn heap_exceeded_code_still_maps_to_heap_exceeded_variant() {
     assert_eq!(

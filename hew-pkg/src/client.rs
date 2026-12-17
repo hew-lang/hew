@@ -34,7 +34,7 @@ impl fmt::Display for ApiError {
             Self::Http(msg) => write!(f, "HTTP error: {msg}"),
             Self::Server { status, message } => write!(f, "registry error ({status}): {message}"),
             Self::Parse(msg) => write!(f, "parse error: {msg}"),
-            Self::NotAuthenticated => write!(f, "not authenticated; run `hew login`"),
+            Self::NotAuthenticated => write!(f, "not authenticated; run `hew pkg login`"),
         }
     }
 }

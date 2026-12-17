@@ -424,7 +424,7 @@ Use if/else as an expression to produce a value; the last expression of each blo
 
 Short conditional values use the same spelling on one line: `let sign = if x < 0 { -1 } else { 1 };`. Only the selected branch runs. The formatter keeps short, comment-free expression branches compact; statements, comments and longer expressions use expanded blocks. Hew uses this expression form instead of a separate `?:` operator.
 
-A block-like form that starts a statement — a block, `unsafe { }`, `scope`, `select`, `race`, `fork { }`, `gen { }`, `if`, `match`, a loop or `defer` — ends the statement at its closing `}`. A `.Ok(value)` on the next line is therefore the function's tail, not a method call on the block. To use such a block as an operand at the start of a statement, parenthesize it: `(unsafe { f() }) != 0`; without the parentheses the compiler reports `E_BLOCK_STATEMENT_OPERAND`. A block statement that is not the tail and has no `;` must produce `()`: a value it would drop is `E_BLOCK_STATEMENT_VALUE`, so `unsafe { f() }` followed by `- 1` on the next line fails instead of quietly returning `-1`.
+A block-like form that starts a statement — a block, `unsafe { }`, `scope`, `select`, `fork { }`, `gen { }`, `if`, `match`, a loop or `defer` — ends the statement at its closing `}`. A `.Ok(value)` on the next line is therefore the function's tail, not a method call on the block. To use such a block as an operand at the start of a statement, parenthesize it: `(unsafe { f() }) != 0`; without the parentheses the compiler reports `E_BLOCK_STATEMENT_OPERAND`. A block statement that is not the tail and has no `;` must produce `()`: a value it would drop is `E_BLOCK_STATEMENT_VALUE`, so `unsafe { f() }` followed by `- 1` on the next line fails instead of quietly returning `-1`.
 
 ### match on literals with wildcard
 
@@ -1998,10 +1998,13 @@ view; use `fork target.m(..)` for a concurrent completion call. If a submitted
 text and its supervisor decides.
 
 A view with no `on_full:` takes the destination's declared admission: an actor
-declaring `mailbox N overflow fail` gives its senders `.Reject`, and every
-other declaration — including no `mailbox` clause at all — gives them `.Wait`.
-Write `on_full:` only to override that, as `mailbox(target, on_full:
-.DropNewest)` does to discard this sender's own submission at a full mailbox.
+declaring `mailbox N overflow fail` refuses a submission when it is full, and
+`block` makes the sender wait for room. Every mailbox has a limit unless its
+actor writes `mailbox unbounded`. A sender can only tighten admission:
+`mailbox(target, on_full: .Reject)` fails at once where the declaration would
+wait, and no sender can turn a refusal into waiting. To treat a full mailbox
+as a quiet discard, pass the result through the standard `shed` helper, which
+maps a `Full` refusal to `Delivery.Discarded` and keeps every other failure.
 
 The declaration decides first. An actor declaring `drop_new` discards the
 arriving submission itself; one declaring `drop_old` admits it over the queued
@@ -2016,10 +2019,10 @@ submission: completion calls and stream starts wait for a slot, and queued
 requests of either kind are never evicted. The destination owns cleanup of
 every payload its declaration displaces.
 
-`policy(target)` is the other view: its calls still complete — the handler result wrapped in `Result<R, ActorError<E, Req>>`, with `Req` inferred for rejected requests — and the policy chooses only what happens when the destination mailbox is full. `.Wait` is what a bare handle does. `.Reject` refuses instead of parking and reports `ActorError.Rejected(failure)`. Read `failure.reason` for the refusal reason. The owned request remains in `failure.message`: `.retry()` consumes it and resubmits to the original actor; `.to(other)` consumes it and resubmits to a compatible handler. Both wait for completion. Dropping the request releases its payload. Only a rejection returns the request to retry. For any other error, `error.outcome()` says whether the handler ran: `CallOutcome.NotRun` means a repeated call cannot run it twice, while `Ran` and `Unknown` mean it may already have taken effect. `policy` completes, `mailbox` submits.
+`policy(target)` is the other view: its calls still complete — the handler result wrapped in `Result<R, ActorError<E, Req>>`, with `Req` inferred for rejected requests — and the policy chooses only what happens when the destination mailbox is full. A bare handle waits for room; `policy(target, on_full: .Reject)` refuses instead of parking and reports `ActorError.Rejected(failure)`. Read `failure.reason` for the refusal reason. The owned request remains in `failure.message`: `.retry()` consumes it and resubmits to the original actor; `.to(other)` consumes it and resubmits to a compatible handler. Both wait for completion. Dropping the request releases its payload. Only a rejection returns the request to retry. For any other error, `error.outcome()` says whether the delivery ran, counting the actor's interceptors as well as the handler: `CallOutcome.NotRun` means nothing ran and a repeated call cannot run it twice, while `Ran` and `Unknown` mean it may already have taken effect. `policy` completes, `mailbox` submits.
 
 Use a mailbox view when submission must not wait for handler completion.
-Admission may still wait under `.Wait`. A callback into an actor whose handler
+Admission may still wait when the destination declares `block`. A callback into an actor whose handler
 is waiting needs submission semantics to avoid a completion-call cycle.
 
 ### Ask / request-reply
@@ -2472,7 +2475,7 @@ fn main() {
 ```
 
 The first crash waits 100 milliseconds. Repeated crashes double the delay up
-to five seconds. Each child role, nested supervisor or pool member keeps its
+to five seconds. Each child role, nested supervisor or member of a `children` set keeps its
 own delay. After a replacement runs without failure for the existing restart
 window, its next crash starts at the initial delay again. Waiting for recovery
 does not count as healthy execution, and the restart budget still applies.
@@ -2638,7 +2641,7 @@ snapshot. To use an affine resource, call the method directly on the
 actor's turn and pass its result to the callback. If you explicitly move a
 resource field into a closure, evaluate any fallible arguments first so
 `?` cannot leave the field empty. For a stored or returned closure, a fork,
-a generator, a lambda actor, a `race` branch or a `select` source, compute
+a generator, a lambda actor or a `select` source, compute
 the method's result on the turn and capture that result.
 
 Inside the actor the bare name is the method, even when the module declares or imports a function with that name. A method may not take the name of one of the actor's fields; a `receive fn` may.
@@ -2769,10 +2772,11 @@ terminal cleanup, including a stop someone else requested.
 Both delivery views apply to a lambda handle. `mailbox(handle)` submits one
 way, so it accepts only a lambda that owes its caller nothing; a lambda that
 returns a value is refused there, and the handle itself is how you wait for
-the reply. `handle(msg)` and the secondary spelling `handle.send(msg)` both
-wait for completion and return the same `Result`. `policy(handle)` completes
-like the handle and chooses only how a full mailbox is answered. A lambda
-actor declares no mailbox, so both views default to `.Wait`.
+the reply. `handle(msg)` waits for completion and returns the `Result`; a
+lambda handle has no `.send` method. `policy(handle, on_full: .Reject)`
+completes like the handle but refuses instead of waiting for room. A lambda
+actor declares no mailbox, so it has the default bounded mailbox and both
+views wait for room unless they say `.Reject`.
 
 ```hew
 fn main() {
@@ -5033,8 +5037,8 @@ what the error means, a small program that triggers it, and how to fix it.
 
 ### Applying diagnostic fixes
 
-Preview safe edits with `hew check --fix --dry-run main.hew`, then apply them
-with `hew check --fix main.hew`. The compiler rechecks changed sources. Automatic
+Preview safe edits with `hew fix --dry-run main.hew`, then apply them
+with `hew fix main.hew`. The compiler rechecks changed sources. Automatic
 application selects only a single `machine_applicable` alternative per diagnostic
 and stays within the selected package or loose module. Dependencies, the standard
 library and generated files are left for their owners.
@@ -5932,13 +5936,13 @@ Review `store/hew.toml` before publishing. Set the version, `authors` and
 just as `hew init` does. The generated `include` list limits the archive to
 the manifest, public module, README and operation identities.
 
-To try the handoff locally, run `hew publish --local` from `store/` with
+To try the handoff locally, run `hew pkg publish --local` from `store/` with
 a local signing key. In a separate project using the same local registry,
 add `store = "0.1.0"` under `[dependencies]`, using your chosen version.
-Run `hew install --offline` to create the lock file. You can install the
-locked version again with `hew install --locked --offline` and build without
+Run `hew pkg install --offline` to create the lock file. You can install the
+locked version again with `hew pkg install --locked --offline` and build without
 the provider’s source. For development, you can also use
-`store = { path = "../store" }` and run `hew install`.
+`store = { path = "../store" }` and run `hew pkg install`.
 
 The module is the source of truth for compatibility checks. A generic
 operation receives its wire identity when the compiler knows the concrete

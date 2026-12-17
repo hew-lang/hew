@@ -29,6 +29,7 @@ pub mod string;
 pub mod time;
 pub mod value;
 pub mod vec;
+pub mod wasm_side;
 
 /// wasm-ld arguments for an executable or component that calls Hew code.
 /// The shadow stack must leave room above the runtime's recovery reserve.

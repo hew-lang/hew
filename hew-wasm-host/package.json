@@ -1,0 +1,40 @@
+{
+  "name": "@hew-lang/wasm-host",
+  "version": "0.15.0",
+  "description": "Runs compiled Hew programs in browsers, WebViews and Node against the shared Hew runtime module",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    },
+    "./worker": "./src/worker.js"
+  },
+  "bin": {
+    "hew-wasm-run": "./bin/hew-wasm-run.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "hew",
+    "wasi",
+    "webassembly"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hew-lang/hew.git",
+    "directory": "hew-wasm-host"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

@@ -17,6 +17,12 @@ This document defines node identity, peer admission, actor locations, routing,
 registry discovery, messaging, monitors, links, and failure handling for Hew's
 distributed runtime.
 
+**Scale.** The distributed core serves small clusters of long-lived services:
+tens of nodes, with a design bound of about 64. Membership, failure detection,
+publication and lookup are specified and tested for clusters up to that bound.
+Larger meshes, service discovery systems and virtual-actor platforms are
+packages built on these primitives, not part of this contract.
+
 ## 1. Conformance language
 
 The terms **MUST**, **MUST NOT**, **SHOULD**, and **MAY** are normative.
@@ -90,10 +96,11 @@ Source code compares complete `Location` values and may read `node_id()` and
 public slot projection.
 
 `Location` is discovery metadata. Moving, storing or duplicating it does not
-grant authority and does not affect actor lifetime. `Node.lookup(name)` obtains
-locations from authenticated registry discovery. An imported actor value `A`
-comes from an authenticated export offer (§7.1), carrying the authority needed
-for calls and observations.
+grant authority and does not affect actor lifetime. Membership and naming
+observation (§7) reports locations from authenticated registry discovery. An
+imported actor value `A` comes from `Node.lookup<A>` through a publication
+that admits the caller (§7), or from an authenticated export offer (§7.1);
+either carries the authority needed for calls and observations.
 
 ### Identity files
 
@@ -497,27 +504,39 @@ length checks and authenticated decoding rules.
 
 ## 7. Registry and names
 
-`Node.register(name, actor: A) -> Result<(), RegisterError>` binds a name to a
-local actor handle and its type, with or without a running node. A running node
-publishes the actor's direct or stable-role `Location` under that name, and a
-node that starts publishes the names registered before it.
-`Node.lookup(name) -> Result<Location, LookupError>` returns discovery metadata
-from the authenticated registry. A location cannot authorize actor operations.
-Obtain an imported actor value from an authenticated export offer (§7.1).
-`whereis<A>(name)` answers from the local names alone (language spec §11).
+`Node.publish(name, actor: A, visibility: ...) -> Result<Publication<A>,
+RegisterError>` binds a name to a local actor handle, its type and its service
+contract, with or without a running node. The visibility is local (this
+process only), cluster (every admitted member) or a peer filter (only the
+members it admits). A running node announces names visible beyond the process
+in the authenticated registry with the actor's direct or stable-role
+`Location`; a node that starts announces the names published before it.
+There is no separate registration verb.
 
-Completed direct actor shutdown withdraws its published names even while
-handles remain. A role name survives worker replacement and is withdrawn when
-its stable owning supervisor completes shutdown. `Node.unregister(name)`
-withdraws a name locally and from the registry. Lookup returns metadata; it
-does not reconstruct an actor handle or compare actor interfaces. Authenticated
-grants validate portable handler declarations.
+`Node.lookup<A>(name) -> Result<A, LookupError>` returns an ordinary actor
+value. A local name returns the local handle. A remote name sends one
+authenticated lookup request, naming the name and the caller's contract for
+`A`, to the publishing node. That node checks the publication's visibility
+against the requesting session and the contract against the published one
+(language spec §7.2), and answers with a grant for the requesting session or a
+refusal. A caller outside the visibility receives `LookupError.NotFound`, the
+same answer as for an unknown name. An incompatible contract receives
+`LookupError.TypeMismatch`. A grant obtained by lookup has the same authority
+rules as an export grant (§7.1).
+
+The `Publication` is a resource. Closing it, or letting it leave scope,
+withdraws the name locally and from the registry and revokes every grant
+issued through it: a later call on a handle obtained by lookup answers
+`ActorError.Dead` within one round trip. Completed direct actor shutdown
+withdraws its publications even while handles remain. A role publication
+survives worker replacement and is withdrawn when its stable owning supervisor
+completes shutdown.
 
 Names are discovery aliases, not identity:
 
-- registering the same name for the same live actor is idempotent;
+- publishing the same name for the same live actor is idempotent;
 - repointing a name changes future lookup results only;
-- unregistering a name does not revoke an already issued location;
+- a `Location` observed in the registry is metadata and grants nothing;
 - direct actor death makes its direct location stale;
 - role worker replacement preserves the role location and existing live grants;
 - registry add and remove operations carry the exact `Location`.
@@ -610,18 +629,19 @@ For example, a client importing an interface annotated with
 do not participate. The owner identifies candidate grants within an
 authenticated session. The client still needs a compatible grant.
 
-Each operation carries its dotted declaration followed by `#1:` and the
-lowercase hexadecimal SHA-256 digest of the compact JSON encoding of
-`hew_types::service_contract::Operation`. Revision 1 compares each required operation exactly.
-The encoding covers the declaration, concrete type arguments, ordered
-parameters, reply, declared failure and a sorted graph of payload schemas.
-A tagged field or variant is identified by its number, a named payload field
-by its encoded key. Local dispatch order, actor state and method bodies do
-not participate. The issuer session and service owner select candidates.
-A provider must offer every operation the client requests with the same
-identity. It may add operations. Among candidates, an exact set wins first,
-then the earliest compatible superset. This comparison
-does not establish that the implementation fulfils its business promises.
+Each operation carries its dotted declaration and its contract: concrete
+type arguments, ordered parameters, reply, declared failure and the graph of
+payload schemas they reach. A tagged field or variant is identified by its
+number, a named payload field by its encoded key. Local dispatch order, actor
+state and method bodies do not participate. The issuer session and service
+owner select candidates. A provider must offer every operation the client
+requests with a contract structurally compatible with the client's (language
+spec §7.2): optional fields added with fresh numbers, optional fields removed
+with their numbers reserved, added operations and added variants of `#[open]`
+enums all pass, and every breaking change fails with the typed incompatibility refusal above.
+Among candidates, an identical set wins first, then the earliest compatible
+one. This comparison does not establish that the implementation fulfils its
+business promises.
 Different generic specializations are incompatible even when
 they share a handler declaration.
 Imported actor methods use ordinary named or positional arguments and the same
@@ -733,8 +753,10 @@ applies if it is lost. It removes queued ownership, while a claimed handler
 remains actor-owned and any late reply is released. No retry is automatic.
 
 A claimed handler carries the remaining expiry through suspension, ordinary
-calls and child tasks. Nested local, local-Node and remote calls cannot extend
-it and report ordinary `ActorError.TimedOut` once exhausted. Required payload
+calls and child tasks. Nested local, local-Node and remote calls and waiting
+I/O cannot extend it, and once it is exhausted each fails with its visible
+deadline error, `ActorError.TimedOut` for a call (language spec §4.5.1). The
+handler itself is never unwound by the caller's expiry. Required payload
 and late-reply cleanup is shielded from the abandoned request expiry; cleanup
 may establish its own explicit deadline. Timeout and
 partition leave the remote outcome uncertain; neither undoes a mutation.
@@ -1079,9 +1101,9 @@ match Node.connect("tcp://127.0.0.1:9000") {
     .Ok(_) => {},
     .Err(e) => println(f"dial refused: {e}"),
 }
-let found: Result<Location, LookupError> = Node.lookup("counter");
+let counter: Result<Counter, LookupError> = Node.lookup<Counter>("counter");
 ```
 
-The peer's signing key determines its `NodeId`. A discovered location
-is metadata. The client receives callable actor authority
-from the server's authenticated export offer (§7.1).
+The peer's signing key determines its `NodeId`. The client receives callable
+actor authority from a publication whose visibility admits it (§7), or from
+the server's authenticated export offer (§7.1).

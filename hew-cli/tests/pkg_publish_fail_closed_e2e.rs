@@ -1,12 +1,12 @@
-//! Exit-code contract for `hew publish`'s fail-closed behaviour.
+//! Exit-code contract for `hew pkg publish`'s fail-closed behaviour.
 //!
-//! `hew publish`'s whole purpose is a remote side effect. Before this test
+//! `hew pkg publish`'s whole purpose is a remote side effect. Before this test
 //! existed, missing credentials, an unreachable registry, and a remote
 //! publish failure all exited 0 after silently writing the package into the
 //! local registry — "Published" printed regardless of whether anything
 //! reached a registry. These tests assert the corrected contract: the
 //! remote leg either completes (exit 0) or the command exits nonzero with no
-//! local copy ever written implicitly. `hew publish --local` is the explicit,
+//! local copy ever written implicitly. `hew pkg publish --local` is the explicit,
 //! opt-in local workflow (test 6); everything else here proves the remote
 //! path never falls back to it.
 //!
@@ -19,7 +19,7 @@
 //! (default-registry) token into `credentials.toml`. Every test that
 //! supplies a token uses a **named** registry pinned to `127.0.0.1`, and
 //! every command points `HEW_REGISTRY` at a loopback server, because
-//! `hew publish` queries the registry before it reads credentials. A bug
+//! `hew pkg publish` queries the registry before it reads credentials. A bug
 //! here can never address `https://registry.hewpkg.com`.
 //!
 //! A successful remote publish, with read-back verification, is covered by
@@ -61,17 +61,18 @@ fn write_publishable_manifest(project: &Path) {
     fs::write(project.join("main.hew"), "fn main() {}\n").expect("write main.hew");
 }
 
-/// Generate a signing keypair under `home/.hew/keys` via `hew key generate`.
+/// Generate a signing keypair under `home/.hew/keys` via `hew pkg key generate`.
 fn generate_signing_key(home: &Path) {
     let mut cmd = support::hew_command();
-    cmd.arg("key")
+    cmd.arg("pkg")
+        .arg("key")
         .arg("generate")
         .env("HOME", home)
         .env("USERPROFILE", home);
-    let output = support::run_bounded_command(cmd, "hew key generate");
+    let output = support::run_bounded_command(cmd, "hew pkg key generate");
     assert!(
         output.status.success(),
-        "hew key generate failed\n{}",
+        "hew pkg key generate failed\n{}",
         support::describe_output(&output)
     );
 }
@@ -107,7 +108,7 @@ fn write_named_registry_token(home: &Path, registry_name: &str, token: &str) {
 
 /// Path the local registry would use if (and only if) a local publish wrote it.
 fn local_package_dir(home: &Path) -> PathBuf {
-    // `hew publish --local` writes into the default registry's namespaced
+    // `hew pkg publish --local` writes into the default registry's namespaced
     // slot, the one `--locked`/`--offline` resolution reads.
     hew_pkg::registry::Registry::with_root(home.join(".hew").join("packages")).package_dir_for(
         &hew_pkg::config::default_registry_identity(),
@@ -121,7 +122,8 @@ fn publish_command(project: &Path, home: &Path, args: &[&str]) -> Command {
     // credentials, which is what these tests observe.
     let absent = spawn_canned_response_server("404 Not Found", r#"{"error":"not_found"}"#);
     let mut cmd = support::hew_command();
-    cmd.arg("publish")
+    cmd.arg("pkg")
+        .arg("publish")
         .args(args)
         .current_dir(project)
         .env("HOME", home)
@@ -131,7 +133,7 @@ fn publish_command(project: &Path, home: &Path, args: &[&str]) -> Command {
 }
 
 fn run_publish(project: &Path, home: &Path, args: &[&str]) -> Output {
-    support::run_bounded_command(publish_command(project, home, args), "hew publish")
+    support::run_bounded_command(publish_command(project, home, args), "hew pkg publish")
 }
 
 fn stderr_of(output: &Output) -> String {
@@ -162,7 +164,7 @@ fn publish_without_credentials_exits_one_and_writes_no_local_copy() {
     );
     let stderr = stderr_of(&output);
     assert!(
-        stderr.contains("run `hew login`"),
+        stderr.contains("run `hew pkg login`"),
         "stderr missing login hint:\n{stderr}"
     );
     assert!(
@@ -241,7 +243,7 @@ fn publish_named_registry_without_token_exits_one() {
     );
     let stderr = stderr_of(&output);
     assert!(
-        stderr.contains("hew publish: not logged in"),
+        stderr.contains("hew pkg publish: not logged in"),
         "stderr missing not-logged-in diagnostic:\n{stderr}"
     );
     assert!(
@@ -323,7 +325,7 @@ fn publish_registry_error_exits_one_and_writes_no_local_copy() {
     );
     let stderr = stderr_of(&output);
     assert!(
-        stderr.contains("hew publish: registry query failed:"),
+        stderr.contains("hew pkg publish: registry query failed:"),
         "stderr missing registry-failure prefix:\n{stderr}"
     );
     assert!(
@@ -437,7 +439,8 @@ fn publish_local_flag_exits_zero_and_writes_local_copy() {
     .unwrap();
     for flag in ["--offline", "--locked"] {
         let mut cmd = support::hew_command();
-        cmd.arg("install")
+        cmd.arg("pkg")
+            .arg("install")
             .arg(flag)
             .current_dir(consumer.path())
             .env("HOME", home.path())

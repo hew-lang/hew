@@ -36,16 +36,16 @@ lib-dirs = ["C:/Program Files/OpenSSL/lib"]
 | `edition`                                                                                                          | The language edition, `"2026"`.                                                                                                                                                                                                                              |
 | `main`                                                                                                             | The entry file relative to `hew.toml`; defaults to `main.hew`. It must lie inside the package: no absolute path, drive or `..` step.                                                                                                                         |
 | `description`, `authors`, `license`, `keywords`, `categories`, `homepage`, `repository`, `documentation`, `readme` | Registry metadata.                                                                                                                                                                                                                                           |
-| `include`, `exclude`                                                                                               | Glob patterns that select the files `hew publish` packs.                                                                                                                                                                                                     |
+| `include`, `exclude`                                                                                               | Glob patterns that select the files `hew pkg publish` packs.                                                                                                                                                                                                 |
 | `hew`                                                                                                              | The compiler versions the package supports, as a semver range such as `">=0.6.1, <0.7.0"`.                                                                                                                                                                   |
 
-`hew check` and `hew publish` refuse a name that an import cannot spell, so
+`hew check` and `hew pkg publish` refuse a name that an import cannot spell, so
 every published package can be imported by its whole name. Packages already on
 a registry under such a name still install.
 
-`hew` is checked against the running compiler. `hew check` and `hew publish`
+`hew` is checked against the running compiler. `hew check` and `hew pkg publish`
 refuse a range that does not parse or that excludes the compiler, with
-`E_PKG_COMPILER_RANGE`. `hew install` skips registry versions whose range
+`E_PKG_COMPILER_RANGE`. `hew pkg install` skips registry versions whose range
 excludes the compiler and picks the highest version that admits it; when every
 matching version is excluded, the error names each version and its range.
 
@@ -99,7 +99,7 @@ A dependency's key also covers the modules inside it: declaring
 Table fields are `version`, `optional`, `features`, `default-features`,
 `registry` and `path`. A `path` dependency needs no `version`; it names the
 directory of a package whose own `hew.toml` carries the dependency's name.
-`hew install` links it into `.hew/packages/`, where the import finds it, and
+`hew pkg install` links it into `.hew/packages/`, where the import finds it, and
 its `[native]` code builds with the program. `[dev-dependencies]` is used by `hew test` and never
 reaches a consumer of the package. `[features]` maps feature names to the
 features they enable.
@@ -124,7 +124,7 @@ hew build --release -g
 ```
 
 Native C, C++ and Rust compilation uses the same prefix mappings. Existing
-Cargo flags remain active. `hew native build` trims the native archive when
+Cargo flags remain active. `hew pkg native build` trims the native archive when
 it is produced; a consumer keeps a signed prebuilt archive unchanged.
 
 ## `[native]`
@@ -149,7 +149,7 @@ crate = "."
 ```
 
 Cargo.toml owns the library's name and crate type. Its `[lib]` table must list
-`"staticlib"` or `"cdylib"` in `crate-type`; `hew check` and `hew publish` read
+`"staticlib"` or `"cdylib"` in `crate-type`; `hew check` and `hew pkg publish` read
 `cargo metadata` and refuse a crate that builds neither with
 `E_INVALID_NATIVE`, before anything builds. The build links the `staticlib`
 Cargo reports, or the `cdylib` when the crate builds no `staticlib`. A
@@ -164,9 +164,9 @@ built by the same rustc release as the Hew runtime, which a
 ### Native prebuilts
 
 Published Rust `staticlib` packages may provide native prebuilts beside their
-source archives. `hew native build` packs the static library Cargo reports
+source archives. `hew pkg native build` packs the static library Cargo reports
 and names that file in the archive's descriptor; a crate that builds no
-`staticlib` has no prebuilt. `hew install` selects the host artifact and
+`staticlib` has no prebuilt. `hew pkg install` selects the host artifact and
 `hew build` selects the requested native target. Compatibility requires the exact compiler
 build version and runtime rustc release/host stamp. The Rust compiler host stamp
 is independent of the selected native target, including for cross-built SDKs.
@@ -356,8 +356,8 @@ a `hew.toml` that declares both `[package]` and `[workspace]` is refused with
 
 A package belongs to a workspace when the nearest ancestor `hew.toml` that
 declares `[workspace]` lists it. Inside a workspace, a plain requirement on
-another member resolves to that member's directory, for `hew install`,
-`hew check` and `hew publish` alike. The requirement must admit the member's
+another member resolves to that member's directory, for `hew pkg install`,
+`hew check` and `hew pkg publish` alike. The requirement must admit the member's
 version, or `E_WORKSPACE_REQUIREMENT` names both sides; it never falls back
 to a registry copy. A dependency with an explicit `path` or `registry` keeps
 that source. `hew.lock` records a member at a path relative to the package.
@@ -369,8 +369,8 @@ root; run them in a member.
 
 ## Publishing
 
-`hew publish` publishes the package in the current directory.
-`hew publish --workspace` publishes every member of the enclosing workspace.
+`hew pkg publish` publishes the package in the current directory.
+`hew pkg publish --workspace` publishes every member of the enclosing workspace.
 Both run the same phases:
 
 1. **Validate**, offline, every member before anything else: the required
@@ -406,8 +406,8 @@ package cache instead of a registry.
 
 ### Credentials
 
-`--auth credentials`, the default, uses the token `hew login` stored and the
-key `hew key generate` wrote.
+`--auth credentials`, the default, uses the token `hew pkg login` stored and the
+key `hew pkg key generate` wrote.
 
 `--auth github-actions` is trusted publishing from a GitHub Actions workflow
 with `permissions: id-token: write`. The publish process generates a signing
@@ -423,7 +423,7 @@ is retried once.
 permissions:
   id-token: write
 steps:
-  - run: hew publish --workspace --auth github-actions
+  - run: hew pkg publish --workspace --auth github-actions
 ```
 
 ## Migrating a Makefile that compiles bridges by hand

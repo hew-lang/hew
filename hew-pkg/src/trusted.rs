@@ -1,4 +1,4 @@
-//! Trusted publishing from GitHub Actions: `hew publish --auth github-actions`.
+//! Trusted publishing from GitHub Actions: `hew pkg publish --auth github-actions`.
 //!
 //! The publish process generates a signing key in memory, asks the runner
 //! for an OIDC token whose audience is the registry's origin, and exchanges

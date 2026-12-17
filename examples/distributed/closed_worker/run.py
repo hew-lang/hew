@@ -175,8 +175,8 @@ def build(hew, root, *, scenario=None, provider_hew=None):
             raise RuntimeError(
                 "contract.hew differs from hew wire emit reference.hew --actor Worker"
             )
-        command(public, "key", "generate", hew_home=publisher)
-        command(public, "publish", "--local", hew_home=publisher)
+        command(public, "pkg", "key", "generate", hew_home=publisher)
+        command(public, "pkg", "publish", "--local", hew_home=publisher)
 
     for role, engine in [
         ("coordinator", None),
@@ -200,7 +200,7 @@ def build(hew, root, *, scenario=None, provider_hew=None):
         else:
             with (package / "hew.toml").open("a", encoding="utf-8") as manifest:
                 manifest.write('[dependencies]\ncontract = "0.1.0"\n')
-            command(package, "install", "--offline")
+            command(package, "pkg", "install", "--offline")
         entry = "worker.hew" if engine else f"{role}.hew"
         shutil.copyfile(HERE / entry, package / "main.hew")
         if engine:

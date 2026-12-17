@@ -69,7 +69,8 @@ Runtime and libraries: `hew-runtime` (actor runtime, also built for WASI),
 `hew-lib` (runtime and std as one native archive, `libhew.a`), `hew-cabi`
 (C ABI), `hew-codec` (serialization formats). Tooling: `hew-pkg`, `hew-lsp`,
 `hew-analysis`, `hew-observe`, `hew-live`, `hew-wasm` and `hew-sandbox-vm`
-(the browser playground), `xtask`.
+(the browser playground), `hew-wasm-host` (runs compiled side modules in
+browsers and Node), `xtask`.
 
 Specifications live in `docs/specs/` (the language is
 `HEW-SPEC-2026.md`), the guide in `docs/hew-language-guide.md`, and

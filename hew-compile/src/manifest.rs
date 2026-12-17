@@ -110,7 +110,7 @@ pub(crate) fn project_context_for_program(
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Whether a `[package] hew` compiler range admits this compiler. The one
-/// reader of that range: the frontend, `hew publish`, `hew check` and the
+/// reader of that range: the frontend, `hew pkg publish`, `hew check` and the
 /// package resolver all ask it.
 /// Ordinary ranges describe the compiler's feature version; explicit
 /// prerelease bounds compare its full release version.
@@ -440,14 +440,14 @@ pub(crate) fn verify_locked_project_package(
 ) -> Result<(), FrontendFailure> {
     let Some(manifest) = load_manifest_from(&check.package_dir, sources)? else {
         return Err(FrontendFailure::message_only(format!(
-            "Error: locked package `{}` resolved through `{}` is missing hew.toml\n  hint: run `hew install` to refresh .hew/packages",
+            "Error: locked package `{}` resolved through `{}` is missing hew.toml\n  hint: run `hew pkg install` to refresh .hew/packages",
             check.name,
             check.package_dir.display()
         )));
     };
     let Some(package) = manifest.package else {
         return Err(FrontendFailure::message_only(format!(
-            "Error: locked package `{}` resolved through `{}` has no [package] section\n  hint: run `hew install` to refresh .hew/packages",
+            "Error: locked package `{}` resolved through `{}` has no [package] section\n  hint: run `hew pkg install` to refresh .hew/packages",
             check.name,
             check.package_dir.display()
         )));
@@ -458,7 +458,7 @@ pub(crate) fn verify_locked_project_package(
             |version| format!("{}@{version}", package.name),
         );
         return Err(FrontendFailure::message_only(format!(
-            "Error: locked package `{}` resolved through `{}` does not match hew.lock (expected {}@{}, found {found})\n  hint: run `hew install` to refresh .hew/packages",
+            "Error: locked package `{}` resolved through `{}` does not match hew.lock (expected {}@{}, found {found})\n  hint: run `hew pkg install` to refresh .hew/packages",
             check.name,
             check.package_dir.display(),
             check.name,

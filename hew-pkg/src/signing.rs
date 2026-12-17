@@ -29,7 +29,7 @@ impl fmt::Display for SignError {
             Self::Io(e) => write!(f, "signing I/O error: {e}"),
             Self::InvalidKey(msg) => write!(f, "invalid key: {msg}"),
             Self::BadSignature => write!(f, "signature verification failed"),
-            Self::NoKey => write!(f, "no signing key found; run `hew key generate`"),
+            Self::NoKey => write!(f, "no signing key found; run `hew pkg key generate`"),
         }
     }
 }

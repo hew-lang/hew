@@ -1091,11 +1091,42 @@ fn wasi_cases() -> Vec<WasiCase> {
     cases
 }
 
+/// How a shard runs its cases: a static module under wasmtime, or a side
+/// module linked by the browser host against the shared runtime module.
+#[derive(Clone, Copy, PartialEq)]
+enum WasiEngine {
+    Wasmtime,
+    Host,
+}
+
+/// The shared runtime module `make wasm-runtime-debug` stages beside the
+/// WASI runtime archive.
+fn shared_runtime_module() -> PathBuf {
+    let archive = hew_testutil::ensure_wasm_runtime_built().expect("WASI runtime archive");
+    let module = archive.with_file_name("hew_runtime.wasm");
+    assert!(
+        module.is_file(),
+        "{} is missing; run `make wasm-runtime-debug`",
+        module.display()
+    );
+    module
+}
+
+fn host_command(runtime: &Path) -> Command {
+    let mut command = Command::new("node");
+    command
+        .arg(repo_root().join("hew-wasm-host/bin/hew-wasm-run.mjs"))
+        .arg("--runtime")
+        .arg(runtime);
+    command
+}
+
 /// Check stdout, exit status and program-end reports for one shard at one
 /// optimization level. Report all mismatches together.
-fn assert_wasi_shard(shard: usize, shards: usize, level: &str) {
+fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngine) {
     require_codegen();
     require_wasi_runner();
+    let runtime = (engine == WasiEngine::Host).then(shared_runtime_module);
     let output_dir = tempdir();
     let mut failures = Vec::new();
     let mut ran = 0;
@@ -1107,7 +1138,10 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str) {
             continue;
         }
         ran += 1;
-        let label = format!("{} wasm32-wasi O{level}", case.id);
+        let label = match engine {
+            WasiEngine::Wasmtime => format!("{} wasm32-wasi O{level}", case.id),
+            WasiEngine::Host => format!("{} wasm32-wasi side module O{level}", case.id),
+        };
         let binary = output_dir.path().join(format!("{}-{level}.wasm", case.id));
         let mut build = support::hew_command();
         build.current_dir(repo_root()).args([
@@ -1120,9 +1154,15 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str) {
             "-o",
             binary.to_str().expect("binary path"),
         ]);
+        if engine == WasiEngine::Host {
+            build.arg("--link=dynamic");
+        }
         let compiled = support::run_bounded_command(build, format!("build {label}"));
         support::assert_success(&compiled, &format!("build {label}"));
-        let mut run = support::wasmtime::run_command().expect("WASI runner");
+        let mut run = match &runtime {
+            Some(runtime) => host_command(runtime),
+            None => support::wasmtime::run_command().expect("WASI runner"),
+        };
         for (key, value) in &case.env {
             run.args(["--env", &format!("{key}={value}")]);
         }
@@ -1173,29 +1213,41 @@ macro_rules! wasi_shards {
         const WASI_SHARDS: &[&str] = &[$(stringify!($name)),*];
         $(
             mod $name {
-                fn check(level: &str) {
+                use super::WasiEngine::{Host, Wasmtime};
+
+                fn check(level: &str, engine: super::WasiEngine) {
                     let index = super::WASI_SHARDS.iter()
                         .position(|name| *name == stringify!($name))
                         .expect("registered WASI shard");
-                    super::assert_wasi_shard(index, super::WASI_SHARDS.len(), level);
+                    super::assert_wasi_shard(index, super::WASI_SHARDS.len(), level, engine);
                 }
 
                 #[test]
                 fn o0() {
-                    check("0");
+                    check("0", Wasmtime);
                 }
 
                 #[test]
                 fn o2() {
-                    check("2");
+                    check("2", Wasmtime);
+                }
+
+                #[test]
+                fn host_o0() {
+                    check("0", Host);
+                }
+
+                #[test]
+                fn host_o2() {
+                    check("2", Host);
                 }
             }
         )*
     };
 }
 
-// Both levels use the same case assignment. Give each its own nextest
-// deadline: running both in sequence can exhaust the 300-second watchdog
+// Every level and engine uses the same case assignment. Give each its own
+// nextest deadline: running them in sequence can exhaust the 300-second watchdog
 // on a busy runner even when every program meets its own deadline.
 wasi_shards!(
     wasi_manifest_shard_0,
@@ -2050,4 +2102,107 @@ fn main() {
         wasi_stdout, native_stdout,
         "WASI stdout must match native\nWASI stderr:\n{wasi_stderr}"
     );
+}
+
+fn build_side_module(dir: &Path, name: &str, source: &str) -> PathBuf {
+    let path = dir.join(format!("{name}.hew"));
+    fs::write(&path, source).expect("write host probe");
+    let module = dir.join(format!("{name}.wasm"));
+    let mut build = support::hew_command();
+    build.current_dir(dir).args([
+        "build",
+        path.to_str().expect("source path"),
+        "--target",
+        "wasm32-wasi",
+        "--link=dynamic",
+        "-o",
+        module.to_str().expect("module path"),
+    ]);
+    let output = support::run_bounded_command(build, format!("build {name}"));
+    support::assert_success(&output, &format!("build {name}"));
+    module
+}
+
+/// The browser host gives a program its stdin buffer, an in-memory copy of the
+/// preopened directory, and a clock that sleeps by moving forward.
+#[test]
+fn host_supplies_stdin_files_and_virtual_time() {
+    require_codegen();
+    require_wasi_runner();
+    let runtime = shared_runtime_module();
+    let dir = tempdir();
+    let module = build_side_module(
+        dir.path(),
+        "host_io",
+        r#"import std.fs;
+import std.io;
+
+fn main() {
+    var count = 0;
+    loop {
+        match io.read_line().expect("stdin") {
+            .Some(line) => {
+                count = count + 1;
+                println(f"line {count}: {line}");
+            },
+            .None => break,
+        }
+    }
+    println(fs.read("given.txt").expect("read fixture"));
+    fs.write("made.txt", "written in memory").expect("write");
+    println(fs.read("made.txt").expect("read back"));
+    for name in fs.list_dir(".").expect("list") {
+        println(name);
+    }
+    let start = instant.now();
+    sleep(3600s);
+    println(start.elapsed() >= 3600s);
+}
+"#,
+    );
+    let inputs = tempdir();
+    fs::write(inputs.path().join("given.txt"), "from the host").expect("write fixture");
+    let stdin = dir.path().join("stdin.txt");
+    fs::write(&stdin, "first\nsecond").expect("write stdin");
+    let mut run = host_command(&runtime);
+    run.args(["--dir", "."])
+        .arg("--stdin")
+        .arg(&stdin)
+        .arg(&module)
+        .current_dir(inputs.path());
+    let output = support::run_bounded_command(run, "host I/O probe".to_owned());
+    support::assert_success(&output, "host I/O probe");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "line 1: first\nline 2: second\nfrom the host\nwritten in memory\n\
+         given.txt\nmade.txt\ntrue\n"
+    );
+    assert!(
+        !inputs.path().join("made.txt").exists(),
+        "the program's writes stay in memory"
+    );
+}
+
+/// A program that never yields is stopped by the time budget.
+#[test]
+fn host_stops_a_program_at_its_time_budget() {
+    require_codegen();
+    require_wasi_runner();
+    let runtime = shared_runtime_module();
+    let dir = tempdir();
+    let module = build_side_module(
+        dir.path(),
+        "host_spin",
+        "fn main() {\n    println(\"spinning\");\n    var n = 0;\n    loop {\n        n = n + 1;\n    }\n}\n",
+    );
+    let mut run = host_command(&runtime);
+    run.args(["--time-limit-ms", "300"]).arg(&module);
+    let output = support::run_bounded_command(run, "host budget probe".to_owned());
+    assert_eq!(
+        output.status.code(),
+        Some(124),
+        "{}",
+        support::describe_output(&output)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "spinning\n");
 }

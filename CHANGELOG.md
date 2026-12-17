@@ -4,6 +4,12 @@
 
 ### Added
 
+- `hew build --target wasm32-wasi --link=dynamic` builds a side module of a
+  few kilobytes that imports its runtime from the release's shared
+  `hew_runtime.wasm` (the runtime and standard library as one module, now in
+  the WASI SDK). The new `hew-wasm-host` package runs such a program in a
+  browser, WebView or Node: in-memory files, a stdin buffer, a virtual
+  clock, a time budget, and cancellation through a worker.
 - `extern "C"` blocks declare and call C variadic functions such as
   `printf` with C's own spelling, `fn printf(fmt: *const u8, ...) -> i32;`.
   Arguments after the named parameters take C's default argument
@@ -103,6 +109,13 @@
   `hew machine diagram` drops `--dot` and the `graphviz` name for
   `--format dot`, and `hew doc` drops `-f` and the `md` name for
   `--format markdown`. See [the migration guide](BREAKING.md#unreleased).
+- `hew --help` lists 28 commands in six groups. Registry and package
+  commands moved under `hew pkg` (`hew pkg install`, `hew pkg publish`, …);
+  `hew watch` became `--watch` on `check`, `build`, `run` and `test`;
+  `hew check --fix` became `hew fix`; `hew debug --attach` and
+  `hew symbolize` became `hew debug attach` and `hew debug symbolize`; the
+  compiler-internal `hew tool` is hidden. See
+  [the migration guide](BREAKING.md#unreleased).
 - The variadic marker of an `extern` function is written `, ...` after the
   last named parameter. The old `..` spelling is refused with a fix. See
   [the migration guide](BREAKING.md#unreleased).

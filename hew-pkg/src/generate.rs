@@ -289,14 +289,14 @@ pub fn generator_entry(
     .map_or_else(
         || {
             let lock = crate::lockfile::read_lockfile(&root.join("hew.lock"))
-                .map_err(|error| format!("{error}; run `hew install` before generation"))?;
+                .map_err(|error| format!("{error}; run `hew pkg install` before generation"))?;
             let locked = lock
                 .packages
                 .iter()
                 .find(|package| package.name == step.run)
                 .ok_or_else(|| {
                     format!(
-                        "generator `{}` is absent from hew.lock; run `hew install`",
+                        "generator `{}` is absent from hew.lock; run `hew pkg install`",
                         step.run
                     )
                 })?;
@@ -307,7 +307,7 @@ pub fn generator_entry(
     )?;
     let package = package.canonicalize().map_err(|error| {
         format!(
-            "generator package {} is unavailable: {error}; run `hew install`",
+            "generator package {} is unavailable: {error}; run `hew pkg install`",
             package.display()
         )
     })?;

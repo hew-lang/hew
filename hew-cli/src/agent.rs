@@ -29,8 +29,8 @@ agent dialect.
 2. `hew explain <CODE>` prints the reference page for any `error[E_...]`
    code: cause, a failing example and the fix. `hew explain` alone lists
    every code; both take `--format json`.
-3. `hew check --fix` applies the machine-checked fixes; add `--dry-run` to
-   preview them.
+3. `hew fix` applies the machine-checked fixes; add `--dry-run` to preview
+   them.
 4. `hew test --format json` runs tests; `hew fmt --check` exits 1 when a file
    is unformatted.
 5. `hew build` writes a native binary; `hew run FILE -- ARGS` builds and runs.

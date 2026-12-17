@@ -256,7 +256,7 @@ fn a_package_module_is_the_same_checked_out_installed_or_linked() {
     write(&linked, "main.hew", CONSUMER);
     for args in [
         &["add", "acme.http", "--path", "../my-http"][..],
-        &["install"][..],
+        &["pkg", "install"][..],
     ] {
         let output = Command::new(hew_binary())
             .args(args)

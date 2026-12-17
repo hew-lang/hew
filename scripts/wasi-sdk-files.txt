@@ -2,3 +2,4 @@ libhew_runtime.a
 libhew_std.a
 libwasi_libc.a
 WASI-LIBC-LICENSES
+hew_runtime.wasm

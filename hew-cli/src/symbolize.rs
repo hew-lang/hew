@@ -1,4 +1,4 @@
-//! `hew symbolize`: name the Hew function and source position of addresses
+//! `hew debug symbolize`: name the Hew function and source position of addresses
 //! in a built binary, from its own debug information or the split debug file,
 //! `.dSYM` bundle or `.pdb` beside it.
 

@@ -10,4 +10,4 @@ copy has no such file.
 
 If you maintain the package, add the root module and publish a new version.
 Otherwise, check that the dependency names a library package and reinstall it
-with `hew install`.
+with `hew pkg install`.

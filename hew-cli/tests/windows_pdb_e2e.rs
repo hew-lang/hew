@@ -62,7 +62,7 @@ fn recorded_failure_address_resolves_through_the_generated_pdb() {
     for input in [binary.clone(), binary.with_extension("pdb")] {
         let mut command = Command::new(hew_binary());
         command
-            .arg("symbolize")
+            .args(["debug", "symbolize"])
             .arg(input)
             .arg(pc)
             .arg(format!("--base={base}"))
@@ -130,7 +130,7 @@ fn imported_failure_address_resolves_to_its_own_source_in_the_pdb() {
     let base = record["build"]["image_base"].as_str().expect("image base");
     let mut command = Command::new(hew_binary());
     command
-        .arg("symbolize")
+        .args(["debug", "symbolize"])
         .arg(binary.with_extension("pdb"))
         .arg(pc)
         .arg(format!("--base={base}"))

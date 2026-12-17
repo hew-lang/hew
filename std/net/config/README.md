@@ -25,7 +25,8 @@ to override them. Lists use TOML arrays, including `[]` to clear a list.
 `HEW_LISTEN` also accepts a single URI. File paths are relative to the
 configuration directory. Environment paths are relative to the working directory.
 
-Errors retain their `source`, `field` and `message` in `ConfigError`, with a
+Errors are returned as typed `ConfigError` variants (`Io`, `Parse`,
+`UnknownField`, `InvalidValue` and `MissingRequired`), each with a
 human-readable `Display` implementation. Configuration loading never creates
 an identity or starts networking. Use `hew node identity --key node.key` to
 load or create the same signing identity used by `Node.start` and print its public

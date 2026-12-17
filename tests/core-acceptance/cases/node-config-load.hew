@@ -3,10 +3,45 @@ import std.fs;
 import std.os;
 import std.path;
 
-fn rejected(source: string, field: string) -> bool {
+fn rejected_io_not_found(expected_source: string) -> bool {
     match NodeConfig.load() {
-        .Ok(_) => false,
-        .Err(error) => error.source == source && error.field == field && !error.message.is_empty(),
+        .Err(.Io { source, cause }) => match cause {
+            fs.IoError.NotFound(_) => source == expected_source,
+            _ => false,
+        }
+        _ => false,
+    }
+}
+
+fn rejected_parse(expected_source: string) -> bool {
+    match NodeConfig.load() {
+        .Err(.Parse { source, detail }) => source == expected_source && !detail.is_empty(),
+        _ => false,
+    }
+}
+
+fn rejected_unknown(expected_source: string, expected_field: string) -> bool {
+    match NodeConfig.load() {
+        .Err(.UnknownField { source, field }) => source == expected_source && field == expected_field,
+        _ => false,
+    }
+}
+
+fn rejected_invalid(expected_source: string, expected_field: string) -> bool {
+    match NodeConfig.load() {
+        .Err(.InvalidValue { source, field, expected }) => {
+            source == expected_source && field == expected_field && !expected.is_empty()
+        }
+        _ => false,
+    }
+}
+
+fn rejected_missing(expected_source: string, expected_field: string) -> bool {
+    match NodeConfig.load() {
+        .Err(.MissingRequired { source, field }) => {
+            source == expected_source && field == expected_field
+        }
+        _ => false,
     }
 }
 
@@ -18,7 +53,7 @@ fn main() -> i64 {
     fs.mkdir(directory).expect("create configuration directory");
     let file = path.combine(directory, "cluster.toml");
     os.set_env("HEW_NODE_CONFIG", file).expect("select file");
-    if !rejected(file, "") {
+    if !rejected_io_not_found(file) {
         return 1;
     }
     fs.write(file, "[cluster]\nlisten = ['tcp://127.0.0.1:0', 'unix:///run/hew/test.sock']\nkey = 'node.key'\ncluster = 'node.enrollment'\nseeds = ['tcp://127.0.0.1:1']\n").expect("write config");
@@ -48,41 +83,41 @@ fn main() -> i64 {
         return 5;
     }
     os.set_env("HEW_LISTEN", "[1]").expect("invalid listener");
-    if !rejected("HEW_LISTEN", "cluster.listen[0]") {
+    if !rejected_invalid("HEW_LISTEN", "cluster.listen[0]") {
         return 7;
     }
     os.set_env("HEW_LISTEN", "quic://127.0.0.1:8888").expect("listener");
     os.set_env("HEW_NODE_SEEDS", "[1]").expect("wrong seed type");
-    if !rejected("HEW_NODE_SEEDS", "cluster.seeds[0]") {
+    if !rejected_invalid("HEW_NODE_SEEDS", "cluster.seeds[0]") {
         return 8;
     }
     os.set_env("HEW_NODE_SEEDS", "[]\nextra = true").expect("trailing document");
-    if !rejected("HEW_NODE_SEEDS", "cluster.seeds") {
+    if !rejected_invalid("HEW_NODE_SEEDS", "cluster.seeds") {
         return 9;
     }
     os.remove_env("HEW_NODE_SEEDS").expect("clear seeds");
     fs.write(file, "[cluster]\ncluster = 42\n").expect("invalid overridden enrolment field");
-    if !rejected(file, "cluster.cluster") {
+    if !rejected_invalid(file, "cluster.cluster") {
         return 19;
     }
     fs.write(file, "[cluster]\nlisten = 42\n").expect("invalid overridden field");
-    if !rejected(file, "cluster.listen") {
+    if !rejected_invalid(file, "cluster.listen") {
         return 10;
     }
     fs.write(file, "[cluster]\nunknown = true\n").expect("unknown field");
-    if !rejected(file, "cluster.unknown") {
+    if !rejected_unknown(file, "cluster.unknown") {
         return 11;
     }
     fs.write(file, "[cluster]\nseeds = 'endpoint'\n").expect("wrong list kind");
-    if !rejected(file, "cluster.seeds") {
+    if !rejected_invalid(file, "cluster.seeds") {
         return 12;
     }
     fs.write(file, "cluster = 1").expect("wrong table kind");
-    if !rejected(file, "cluster") {
+    if !rejected_invalid(file, "cluster") {
         return 13;
     }
     fs.write(file, "[cluster").expect("invalid TOML");
-    if !rejected(file, "") {
+    if !rejected_parse(file) {
         return 14;
     }
     os.remove_env("HEW_NODE_CONFIG").expect("use missing default file");
@@ -96,7 +131,7 @@ fn main() -> i64 {
         return 17;
     }
     os.remove_env("HEW_NODE_KEY").expect("missing key");
-    if !rejected("hew.toml", "cluster.key") {
+    if !rejected_missing("hew.toml", "cluster.key") {
         return 18;
     }
     os.set_env("HEW_NODE_CONFIG", file).expect("restore file");

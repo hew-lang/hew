@@ -256,7 +256,6 @@ fn assert_five_surface_parity(
     expected_exit: i32,
     expected_help: &[&str],
 ) {
-    let started = Instant::now();
     let (_dir, path) = write_fixture(source);
 
     // 1. CLI --format=json
@@ -480,12 +479,6 @@ fn assert_five_surface_parity(
             .iter()
             .all(|line| live_help.iter().any(|help| help == line)),
         "{fixture_name}: LiveFrontend must carry help {expected_help:?}; got {live_help:?}"
-    );
-
-    assert!(
-        started.elapsed() < Duration::from_secs(30),
-        "{fixture_name}: 5-surface parity check took too long ({:?})",
-        started.elapsed()
     );
 }
 

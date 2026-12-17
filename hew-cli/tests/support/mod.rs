@@ -36,12 +36,8 @@ pub fn require_codegen() {
 
 /// Panics when the WASI toolchain or the `wasmtime` runtime is unavailable.
 ///
-/// There is deliberately no non-panicking variant. A `try_require_wasi_runner`
-/// used to exist and returned `false` with a stderr SKIP notice; the callers
-/// early-returned green having asserted nothing, so on a runner without
-/// wasmtime — which is what the Windows job was until it was given one — those
-/// tests reported success while executing no WASM at all. A missing runner is a
-/// provisioning failure, and it must be reported as a failure.
+/// There is deliberately no non-panicking variant: a skip that returns green
+/// asserts nothing, and a missing runner is a provisioning failure.
 ///
 /// A caller that genuinely wants to skip on an unsupported host must say so at
 /// its own site, where the condition is visible and reviewable, rather than

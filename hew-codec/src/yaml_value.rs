@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn nested_alias_fan_out_is_refused_before_expansion() {
-        // 64 million nodes from 4.4 KB; this used to exhaust memory.
+        // 64 million nodes from 4.4 KB.
         let doc = nested_fan_out(400, 400);
         assert!(
             validate_yaml_input_limits(&doc).is_ok(),

@@ -724,17 +724,9 @@ fn remote_call_for_test(
 
 // ── Distributed multi-node integration tests ──────────────────────────
 //
-// These tests exercise the real TCP transport path end-to-end in a
-// single process using two HewNode instances:
-//
-//  • `two_node_remote_send_delivery` — proves fire-and-forget message
-//    delivery from node1 to an actor registered on node2.
-//  • `two_node_remote_ask_reply` — proves the full ask/reply round-trip
-//    over the real transport: node1 sends an ask, node2's actor replies,
-//    and node1 receives the reply.
-//
-// Both tests run under the shared runtime test lock to ensure this runtime's
-// CURRENT_NODE / local_node_id pair is not perturbed by concurrent node tests.
+// Two HewNode instances in one process over the real TCP transport, under the
+// shared runtime test lock so concurrent node tests cannot perturb
+// CURRENT_NODE / local_node_id.
 
 // ── Shared helpers for distributed node tests ─────────────────────────
 

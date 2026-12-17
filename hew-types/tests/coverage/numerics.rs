@@ -4,7 +4,7 @@
 //! - All 8 explicit integer widths + 2 floats admitted as types.
 //! - Aliases `i64 = i64`, `u64 = u64`, `byte = u8`, `float = f64`.
 //! - `isize`/`usize` resolve to distinct `Ty::Isize`/`Ty::Usize` (not aliases
-//!   for I64/U64) — platform-sized per Q42 ratification.
+//!   for I64/U64) — platform-sized.
 //! - Mixed-width arithmetic is rejected by the type-checker (unifier).
 
 use hew_types::ty::{Substitution, Ty};
@@ -54,7 +54,7 @@ fn width_aliases_canonical_aliases_resolve_correctly() {
 
 #[test]
 fn width_aliases_isize_usize_are_distinct_platform_sized_types() {
-    // isize and usize are distinct from fixed-width i64/u64 (Q42 ratification).
+    // isize and usize are distinct from fixed-width i64/u64.
     let isize_ty = Ty::from_name("isize").expect("isize must resolve");
     let usize_ty = Ty::from_name("usize").expect("usize must resolve");
 

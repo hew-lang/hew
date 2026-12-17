@@ -86,15 +86,10 @@ unsafe fn read_foreign_cstr<'a>(p: *const c_char) -> &'a str {
 
 /// Free a header-aware Hew `String` producer result.
 ///
-/// Every `-> string` C-ABI producer (`concat`, `slice`, case, `trim`,
-/// `replace`, `repeat`, `clone`, numeric-to-string, `substring_utf8`,
-/// `reverse_utf8`, `from_char`, ...) now returns a header-aware allocation
-/// (`[CStringHeader][data]`, data pointer = `base+16`). Such results MUST be
-/// released through the public `hew_string_drop` consumer (which recovers the
-/// base via `data-16`, validates the magic sentinel, and skips static strings)
-/// — never via `buf_free`, which would treat `base+16` as the sized-block
-/// header and corrupt the heap. Sized-block allocator payloads (e.g.
-/// `hew_reply_wait` results) are freed with `buf_free` instead.
+/// `-> string` C-ABI producers return a header-aware allocation (data pointer
+/// = `base+16`), which must go through `hew_string_drop`; `buf_free` would
+/// misread the header and corrupt the heap. Sized-block payloads (e.g.
+/// `hew_reply_wait` results) use `buf_free` instead.
 unsafe fn free_hew_string(p: *mut HewString) {
     unsafe { hew_string_drop(p) };
 }
@@ -439,11 +434,8 @@ unsafe extern "C-unwind" fn test_dispatch(
 #[test]
 fn actor_spawn_and_free_no_scheduler() {
     let _guard = DISPATCH_LOCK.lock().unwrap();
-    // Spawning records the actor in the runtime-owned live-actor registry
-    // (`rt_current().live_actors`), so a default runtime must be installed even
-    // though this test never dispatches a message. `ensure_scheduler` installs
-    // the idempotent process-wide default runtime; the test still exercises the
-    // spawn-allocates / free-deallocates path in isolation from dispatch.
+    // Spawning records the actor in the live-actor registry, so a runtime
+    // must be installed even though nothing is dispatched.
     ensure_scheduler();
     unsafe {
         // Spawn an actor and free it without driving any dispatch — exercises
@@ -471,9 +463,7 @@ fn actor_spawn_and_free_no_scheduler() {
 
 #[test]
 fn actor_spawn_null_state() {
-    // Spawn/free record + clear the actor in the runtime-owned live-actor
-    // registry, so a default runtime must be installed; `ensure_scheduler` does
-    // so idempotently.
+    // Spawn/free touch the live-actor registry, so a runtime must be installed.
     ensure_scheduler();
     unsafe {
         let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(test_dispatch));
@@ -572,7 +562,6 @@ fn actor_send_multiple_messages() {
             Some(multi_dispatch),
         );
 
-        // Send 10 messages.
         for i in 0..10 {
             let val: i32 = i;
             hew_actor_send(
@@ -583,7 +572,6 @@ fn actor_send_multiple_messages() {
             );
         }
 
-        // Wait for all to be dispatched.
         let done = {
             let mut count = MULTI_SIGNAL.0.lock().unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -1462,8 +1450,8 @@ mod generic_vec_tests {
         unsafe {
             let v = hew_vec_new_with_layout(&raw const layout);
             assert!(!v.is_null());
-            // layout is copied into the vec's inline storage; the pointer
-            // no longer equals the caller's address but the values are identical.
+            // The layout is copied into the vec's inline storage, so compare
+            // values rather than addresses.
             assert!(!(*v).layout.is_null());
             assert_eq!((*(*v).layout).size, layout.size);
             assert_eq!((*(*v).layout).align, layout.align);
@@ -1915,7 +1903,6 @@ mod file_io_tests {
             let s = read_cstr_and_free(got);
             assert_eq!(s, "hello hew\n");
 
-            // Cleanup.
             hew_file_delete(c_path.as_ptr());
         }
     }
@@ -1930,7 +1917,6 @@ mod file_io_tests {
             // File doesn't exist yet.
             assert_eq!(hew_file_exists(c_path.as_ptr()), 0);
 
-            // Create it.
             assert_eq!(hew_file_write(c_path.as_ptr(), content.as_ptr()), 0);
             assert_eq!(hew_file_exists(c_path.as_ptr()), 1);
 

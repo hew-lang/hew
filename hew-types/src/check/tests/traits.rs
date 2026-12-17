@@ -826,8 +826,7 @@ fn structural_satisfies_e1_guard_generic_methods() {
 
 #[test]
 fn structural_satisfies_e1_guard_method_only_trait_unknown_type_returns_false() {
-    // In E2, the placeholder is replaced with real method-presence matching.
-    // An unregistered type still returns false because no methods are found.
+    // An unregistered type returns false because no methods are found.
     let (mut checker, trait_id) = make_checker_with_trait("Greet", &["hello"], false, false);
     assert!(
         !checker.type_structurally_satisfies(&checker.test_named("MyType", vec![]), trait_id),
@@ -876,7 +875,7 @@ fn type_satisfies_trait_bound_nominal_path_unchanged() {
 #[test]
 fn type_satisfies_trait_bound_missing_impl_still_fails() {
     // A type that has no impl and no structural match must still fail the
-    // bound — E1 must not silently accept it.
+    // bound.
     let source = r"
         trait Greet {
             fn hello(self);
@@ -911,9 +910,6 @@ fn type_satisfies_trait_bound_missing_impl_still_fails() {
 //
 // Guard the path where a primitive type (i64, f64, bool, string) satisfies a
 // user-defined trait bound via an explicit `impl Trait for <primitive>`.
-// Before the fix, the `_` arm in `type_satisfies_trait_bound` only consulted
-// the `MarkerTrait` table and never checked `trait_impls_set`, causing all
-// user-trait bounds on primitives to be falsely rejected.
 // -------------------------------------------------------------------------
 
 #[test]
@@ -1157,10 +1153,9 @@ fn unbounded_generic_ordering_requires_partial_ord_bound() {
 }
 
 // -------------------------------------------------------------------------
-// E2 structural method-presence tests
+// Structural method-presence tests
 //
-// These exercises the live structural-satisfaction logic that replaced the
-// E1 placeholder.  Programs use `impl Type { fn method }` (no trait) so
+// Programs use `impl Type { fn method }` (no trait) so
 // the method is registered in `type_defs.methods` without a nominal impl.
 // -------------------------------------------------------------------------
 
@@ -1299,8 +1294,7 @@ fn structural_e2_method_with_non_self_param_satisfies_bound() {
 
 #[test]
 fn structural_e2_nominal_impl_still_preferred_over_structural() {
-    // Positive: an explicit `impl Trait for Type` still works; E2 must not
-    // break the nominal path.
+    // An explicit `impl Trait for Type` still takes the nominal path.
     let source = r"
         trait Area {
             fn area(self) -> i64;
@@ -1474,7 +1468,7 @@ fn structural_e2_missing_one_of_two_methods_does_not_satisfy_bound() {
 #[test]
 fn structural_e2_all_default_methods_still_requires_explicit_impl() {
     // Negative (conservative): a trait whose every method has a default body
-    // has no required methods.  E2 returns false in that case — an explicit
+    // has no required methods, so structural matching returns false: an explicit
     // `impl Trait for Type` is still needed, keeping explicit impls authoritative
     // for default-only and marker-like traits.
     let source = r#"
@@ -1522,7 +1516,7 @@ fn structural_e2_all_default_methods_still_requires_explicit_impl() {
 //   • missing method(s)
 //   • arity mismatch
 //   • return-type / signature mismatch
-//   • E1 guard requiring an explicit `impl` declaration
+//   • a trait shape requiring an explicit `impl` declaration
 // -------------------------------------------------------------------------
 
 #[test]
@@ -1659,7 +1653,7 @@ fn bound_diagnostic_return_type_mismatch_hint() {
 
 #[test]
 fn bound_diagnostic_e1_associated_type_requires_explicit_impl_hint() {
-    // A trait that declares an associated type triggers the E1 guard.
+    // A trait that declares an associated type needs an explicit impl.
     // The diagnostic hint should tell the user an explicit impl is needed.
     let source = r"
         trait Container {
@@ -2736,8 +2730,7 @@ fn structural_hardening_prefers_builtin_method_surface_for_imported_handle() {
 #[test]
 fn structural_hardening_super_trait_methods_required() {
     // If trait B extends A, a type must provide A's required methods to
-    // structurally satisfy B.  Before the fix, only B's own methods were
-    // checked and A's were silently skipped.
+    // structurally satisfy B.
     let source = r"
         trait Printable {
             fn print(self);
@@ -2920,7 +2913,7 @@ fn structural_hardening_diamond_sibling_shadowing_merges_across_supers() {
 
 #[test]
 fn structural_hardening_super_trait_e1_guard_propagates() {
-    // If a super-trait has an associated type, the E1 guard must veto the
+    // If a super-trait has an associated type, that must veto the
     // entire structural check — even if the immediate trait has no assoc types.
     use hew_parser::ast::{Param, Path, TraitDecl, TraitItem, TraitMethod, TypeExpr};
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
@@ -3031,7 +3024,7 @@ fn structural_hardening_super_trait_e1_guard_propagates() {
 
 #[test]
 fn structural_hardening_super_trait_generic_method_guard_propagates() {
-    // If a super-trait has a generic method, the E1 guard must veto the whole
+    // If a super-trait has a generic method, that must veto the whole
     // structural check for the child trait too.
     use hew_parser::ast::{Param, Path, TraitDecl, TraitItem, TraitMethod, TypeExpr, TypeParam};
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
@@ -3183,7 +3176,7 @@ fn cyclic_trait_hierarchy_bound_check_surfaces_diagnostic() {
     );
 }
 
-// ── Generator formally implements Iterator (#2352) ───────────────────────────
+// ── Generator formally implements Iterator ───────────────────────────
 //
 // `Generator<Y, R>` satisfies the `Iterator` trait bound through the real
 // `impl Iterator for Generator<Y, R>` block in `std/builtins.hew`, not a checker-level special
@@ -3415,7 +3408,7 @@ fn main() {}
     );
 }
 
-// ── D429: an impl block naming a trait that does not exist ────────────────────
+// ── an impl block naming a trait that does not exist ─────────────────────────
 
 #[test]
 fn impl_of_undeclared_trait_is_rejected() {
@@ -3687,7 +3680,7 @@ fn shout(t: dyn Tick) { println(t); }
     );
 }
 
-/// R11: a trait object in a `receive fn` signature cannot cross the actor
+/// A trait object in a `receive fn` signature cannot cross the actor
 /// boundary; the hint points at a declared failure enum.
 #[test]
 fn receive_fn_refuses_a_trait_object_in_its_signature() {

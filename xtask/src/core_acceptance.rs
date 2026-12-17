@@ -1027,10 +1027,8 @@ fn validate_engines(case: &Case) -> Result<()> {
     Ok(())
 }
 
-/// Resolve a case's `source` against `tests/core-acceptance/`. A migrated
-/// case points at the fixture where it already lives
-/// (`../vertical-slice/accept/x.hew`, `../../examples/y.hew`) instead of
-/// carrying a second copy of it.
+/// Resolve a case's `source` against `tests/core-acceptance/`; a case may
+/// point at a fixture elsewhere instead of carrying a second copy.
 fn case_source(root: &Path, case: &Case) -> PathBuf {
     root.join("tests/core-acceptance").join(&case.source)
 }
@@ -2415,10 +2413,8 @@ mod tests {
 
     #[test]
     fn run_case_requires_expected_stdout_and_exit() {
-        // `stdout`/`exit` are `Option`, not default-empty/default-zero:
-        // a run case that forgets one must fail validation rather than
-        // silently comparing against "" / 0 and passing when the program
-        // happens to match by coincidence.
+        // `stdout`/`exit` are `Option`, so a run case that forgets one fails
+        // validation instead of matching "" / 0 by coincidence.
         let directory = manifest_root_with_source("cases/case.hew");
         let case = make_case(CaseKind::Run, Vec::new(), &["acceptance"], "cases/case.hew");
         let manifest = Manifest { cases: vec![case] };

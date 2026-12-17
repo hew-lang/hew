@@ -22,7 +22,7 @@ pub(super) struct QualifiedProjectionCheck {
 /// The two owners are enumerated, not derived: an identity the checker minted
 /// is never re-parsed to recover its parts, because reading
 /// `std.failure.CrashKind` as `binding.tail` finds a lexical binding named
-/// `std` and rejects the checker's own canonical spelling (rc1-F1 stage D).
+/// `std` and rejects the checker's own canonical spelling.
 fn canonical_lifecycle_owner_binding(name: &str) -> Option<&'static str> {
     let (owner, _) = crate::source_owned_lifecycle_owner(name)?;
     // Only the CANONICAL spelling is an identity the checker minted. The short
@@ -141,8 +141,8 @@ impl Checker {
         &self,
         name: &str,
     ) -> Option<(String, String)> {
-        // An ALREADY-MINTED identity is never re-parsed as `binding.tail`
-        // (rc1-F1 stage D). Once a whole-module alias has been resolved to
+        // An ALREADY-MINTED identity is never re-parsed as `binding.tail`.
+        // Once a whole-module alias has been resolved to
         // `std.failure.CrashKind`, splitting it again reads `std` as a lexical
         // module binding, finds none, and rejects the checker's own canonical
         // spelling. Credit the binding that PROVED the identity instead; with no
@@ -315,7 +315,7 @@ impl Checker {
     /// registry. The C1 layout authority shortens the qualifier back to bare on
     /// a non-colliding lookup, so a single-module reference is unaffected.
     /// The declaration a SOURCE type spelling mints in the module being
-    /// checked (rc1-F1 stage D, source producer).
+    /// checked.
     ///
     /// One answer, used both by the scope gates that guard the mint and by the
     /// mint itself, so a gate can never be computed from a different rung than
@@ -461,7 +461,7 @@ impl Checker {
     /// not resolving a fresh reference.
     ///
     /// Why the checker canonicalizes here instead of trusting a context-free
-    /// suffix compare (issue #2651): a bare name and a module-qualified name
+    /// suffix compare: a bare name and a module-qualified name
     /// sharing a final segment may name the SAME definition (a prelude stdlib
     /// type reached bare — `MonitorRef` ↔ `link_monitor.MonitorRef` — or a
     /// single-publisher import) or DIFFERENT ones (a root-local `Widget` vs an
@@ -839,7 +839,7 @@ impl Checker {
     }
 
     /// The strict owner-qualified identity a concrete `Ty::Named` name denotes
-    /// for the #2651 collision check. Prefers the resolved canonical owner
+    /// for the owner-collision check. Prefers the resolved canonical owner
     /// (`canonical_nominal_name`); otherwise strips a redundant *current-module*
     /// self-qualifier so a type referenced both bare (`Lifecycle`) and through
     /// its OWN module (`lifecycle.Lifecycle`) — the same definition — compares
@@ -860,14 +860,14 @@ impl Checker {
     /// Whether a bare (unqualified) nominal name is a root-local / current-module
     /// declaration — its own bare spelling IS its canonical identity, and it is a
     /// DISTINCT definition from any imported `owner.Name` that merely shares the
-    /// final segment. This is the discriminator the #2651 collision turns on.
+    /// final segment. This is the discriminator the owner collision turns on.
     fn is_root_local_nominal(&self, id: &str) -> bool {
         !id.contains('.')
             && (self.local_type_defs.contains(id) || self.source_type_defs.contains(id))
     }
 
     /// Whether two concrete nominal names denote the SAME definition for the
-    /// #2651 owner-identity gate. This is the STRICT side of
+    /// owner-identity gate. This is the STRICT side of
     /// `nominal_owner_conflict`: it returns `false` ONLY when the pairing is a
     /// PROVABLE root-local↔foreign-owner collision (`Widget` vs
     /// `widgeti8.Widget`), and `true` everywhere else.
@@ -913,7 +913,7 @@ impl Checker {
         }
         // Suffix-equal but distinct spellings that both resolved to a canonical
         // owner are a genuine cross-owner difference; but the *only* collision
-        // #2651 is chartered to reject is a root-local declaration conflated with
+        // to reject is a root-local declaration conflated with
         // a foreign import. Require that exact shape — a root-local bare identity
         // on one side and a foreign-owner qualifier on the other — so an
         // unresolved bare↔qualified alias (neither side provably distinct) stays
@@ -934,7 +934,7 @@ impl Checker {
     /// scope; the gate exists for a reference to ANOTHER module's type a plain
     /// `import` did not publish unqualified, so gating a module against its own
     /// declaration is the over-fire. A genuinely cross-module bare reference
-    /// matches this not at all and stays gated, so #1919's tightening is intact.
+    /// matches this not at all and stays gated.
     fn bare_type_reference_in_own_scope(&self, owner_modules: &[&str]) -> bool {
         self.current_module
             .as_deref()
@@ -1635,7 +1635,7 @@ impl Checker {
         // the expression was checked (a closure body checked before its call
         // site unified the parameter types). Unification has settled by now, so
         // the same decision runs against concrete types and the checker stays
-        // the total authority for the `is` allowance set (#3134). An operand
+        // the total authority for the `is` allowance set. An operand
         // that is *still* unresolved after unification is a program this
         // re-check must refuse itself: a separate general scan over unresolved
         // expression types may or may not run over this exact span, and `is`
@@ -2691,7 +2691,7 @@ impl Checker {
     /// Rewrite every written actor name in a resolved type to the actor's
     /// handle carrier.
     ///
-    /// An actor is the type of its handle (D489): a field, parameter, return,
+    /// An actor is the type of its handle: a field, parameter, return,
     /// element or type argument written `Orders` holds the actor, so the one
     /// place that decides it is here, from the declaration the checker already
     /// registered. Downstream stages read the `ActorHandle` discriminator and
@@ -2809,7 +2809,6 @@ impl Checker {
                     );
                     return Ty::Error;
                 }
-                // Handle `Self` type
                 if single == Some("Self") {
                     if let Some((_, self_ty)) = &self.current_self_type {
                         return self_ty.clone();
@@ -2968,8 +2967,7 @@ impl Checker {
                     }
                 }
                 if let Some((base_name, assoc_name)) = single.and_then(|s| s.split_once("::")) {
-                    // Reject multi-segment projections (`T::Iter::Bar`)
-                    // explicitly — deferred per the precursor plan.
+                    // Multi-segment projections (`T::Iter::Bar`) are not supported.
                     if assoc_name.contains("::") {
                         self.report_error(
                             TypeErrorKind::InvalidOperation,
@@ -3138,7 +3136,6 @@ impl Checker {
                     }
                     _ => {}
                 }
-                // Check for primitive types first
                 if let Some(prim) = single.and_then(Ty::from_name) {
                     return prim;
                 }

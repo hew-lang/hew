@@ -982,14 +982,13 @@ fn foo(t: Tri) -> i64 {
         );
     }
 
-    // ── Issue #2116: resolution-based constructor vs binder detection ─────────
+    // ── resolution-based constructor vs binder detection ──────────────────────
 
     #[test]
     fn uppercase_binder_not_constructor_records_binding_kind() {
         // An uppercase plain identifier that does NOT resolve to a unit variant
         // of the scrutinee type must be classified as `PatternKind::Binding`,
-        // not as `PatternKind::VariantCtor`. The old case heuristic mis-classified
-        // `INF` as a constructor and then failed to resolve it.
+        // not as `PatternKind::VariantCtor`.
         let resolutions = pattern_resolutions(
             r"
 fn foo(x: i64) -> i64 {
@@ -1105,12 +1104,10 @@ fn record_case(p: Point) -> i64 {
 
     #[test]
     fn top_level_uppercase_binder_over_option_compiles() {
-        // Concrete repro for issue #2116 follow-up: a bare uppercase identifier
+        // A bare uppercase identifier
         // that does NOT resolve as a variant of the scrutinee type (here
         // `Option<i64>` has variants `Some` / `None`, neither of which is `INF`)
         // must be treated as a binding catch-all, making the match exhaustive.
-        // The old code used a casing heuristic which caused a false
-        // NonExhaustiveMatch error for this shape.
         let output = check_source(
             r"fn foo(opt: Option<i64>) -> i64 {
     match opt { INF => 0 }
@@ -1123,18 +1120,16 @@ fn record_case(p: Point) -> i64 {
         );
     }
 
-    // ── Struct-variant field position binders (#2116 closing sweep) ──────────
+    // ── Struct-variant field position binders ──────────
 
     #[test]
     fn struct_variant_field_uppercase_binder_compiles() {
-        // The concrete repro from issue #2116:
+        // Repro:
         //   enum Packet { Data { value: i64 }; Empty }
         //   match p { Packet::Data { value: MAX } => MAX, .Empty => 0 }
         //
         // `MAX` does not resolve as a variant of `i64`, so it must be classified
-        // as a binder rather than a "nested constructor".  The old casing heuristic
-        // in `unsupported_payload_subpattern_label` caused a false
-        // `UnsupportedPayloadSubpattern` error for this shape.
+        // as a binder rather than a "nested constructor".
         let output = check_source(
             r"enum Packet {
     Data { value: i64;  }
@@ -1631,7 +1626,7 @@ fn foo(s: Shape) -> i64 {
     );
 }
 
-// ── Generic machine transition-body inference (Lane B S8 prerequisite) ────
+// ── Generic machine transition-body inference ────
 
 /// HEW-SPEC-2026 §3.11.9: a depth-1 composite flattens to its substates
 /// before checking, so its transitions are ordinary transitions between

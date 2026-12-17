@@ -99,7 +99,7 @@ mod tests {
 
     /// Every endpoint this module admits reaches SIR as a runtime family with
     /// a semantic contract. Admitting one without a contract is what left the
-    /// identity accessors refusing at the SIR boundary (#3442).
+    /// identity accessors refusing at the SIR boundary.
     #[test]
     fn every_admitted_identity_endpoint_has_a_runtime_contract() {
         for endpoint in [

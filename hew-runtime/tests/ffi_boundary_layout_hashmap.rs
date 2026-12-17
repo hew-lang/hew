@@ -1,8 +1,8 @@
 //! FFI boundary integration tests for the layout-backed `HewLayoutHashMap`
-//! C ABI (W3.003 slice C-1b).
+//! C ABI.
 //!
 //! Each test drives the runtime through the same `#[no_mangle] extern "C"`
-//! entry points that C-3 codegen will emit. Synthetic key/value layouts and
+//! entry points codegen emits. Synthetic key/value layouts and
 //! hash/eq thunks stand in for codegen-synthesized identity.
 
 #![expect(
@@ -527,7 +527,7 @@ fn layout_hashmap_free_null_is_noop() {
 }
 
 // ---------------------------------------------------------------------------
-// Fail-closed gates (council Rev 2/3)
+// Fail-closed gates
 //
 // `should_panic` tests target the `pub` validator helpers rather than the
 // `extern "C"` entry points: panics cannot unwind across an `extern "C"`
@@ -557,9 +557,8 @@ fn layout_hashmap_null_val_layout_aborts() {
 #[test]
 #[should_panic]
 fn layout_hashmap_managed_key_without_drop_aborts() {
-    // W4.001 Stage C0a: LayoutManaged is admitted by validate_key_layout
-    // (it is a legitimate ownership kind). The new fail-closed gate fires
-    // in validate_descriptor_ownership when drop_fn is missing.
+    // LayoutManaged is admitted by validate_key_layout; the gate fires in
+    // validate_descriptor_ownership when drop_fn is missing.
     let kl = HewMapKeyLayout {
         value: HewValueLayout {
             code_owner: core::ptr::null(),

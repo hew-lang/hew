@@ -339,7 +339,7 @@ pub(super) fn handle_swim_control_frame(
         return;
     }
 
-    // Cross-attribution defence + D9/D12 control-plane gate: the frame's
+    // Cross-attribution defence and control-plane gate: the frame's
     // claimed sender must equal the *authenticated* (`Strict`) handshake
     // identity of the connection it arrived on. An `Unverified` (delivery-only)
     // connection resolves to 0 here and is rejected — it cannot inject SWIM

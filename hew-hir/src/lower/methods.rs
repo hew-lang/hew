@@ -214,12 +214,9 @@ impl LowerCtx<'_> {
         }
     }
 
-    /// Lower `receiver.method(args)` using the checker's method-call side-tables.
-    ///
-    /// Fail-closed per `checker-output-boundary` (LESSONS P0): a missing entry for
-    /// this call site's span is a hard diagnostic — HIR never re-infers the runtime
-    /// symbol from the receiver type.  Only `RewriteToFunction` is recognized
-    /// here; every other rewrite kind is handled by its own lowering path.
+    /// Lower `receiver.method(args)` from the checker's method-call side
+    /// tables. A missing entry is a diagnostic; HIR never infers the target
+    /// from the receiver type.
     #[allow(
         clippy::too_many_lines,
         reason = "single linear lowering path with three exclusive branches \
@@ -235,11 +232,8 @@ impl LowerCtx<'_> {
         span: Span,
         site: SiteId,
     ) -> (HirExprKind, ResolvedTy) {
-        // Static-pool accessor method: `sup.pool.get(i)` / `sup.pool.len()`.
-        // The checker recorded the resolved accessor for this method-call span;
-        // lower to a `Call` whose args carry the `sup.pool` receiver (and the
-        // index for `get`). MIR intercepts by site (`pool_accessor_sites`) and
-        // emits the pool ABI — the synthetic callee is never resolved.
+        // `sup.pool.get(i)` / `sup.pool.len()` lower to a `Call` that later
+        // stages route by site through `pool_accessor_sites`.
         let pool_key = self.mk_key(&span);
         if let Some(accessor) = self.pool_accessor_sites_checker.get(&pool_key).cloned() {
             let Some(ty) = self.checked_expr_type(&pool_key) else {
@@ -283,12 +277,8 @@ impl LowerCtx<'_> {
                 let (expr, sp) = arg.expr();
                 call_args.push(self.lower_expr(&(expr.clone(), sp.clone()), IntentKind::Read));
             }
-            // The callee names the pool runtime symbol so the HIR call-shape
-            // gate (`build_callable_set` includes these names) accepts it. MIR
-            // routes by SITE (`pool_accessor_sites`), never by this callee, so
-            // the name only has to be a recognized callable — the args carry the
-            // real `sup.pool` receiver + index. The `Item` ref keeps the verifier
-            // (which rejects only `Unresolved` BindingRefs) happy.
+            // The callee only has to pass the call-shape gate and the verifier;
+            // routing is by site, never by this name.
             let callee_symbol = match accessor.kind {
                 hew_types::PoolAccessorKind::Len => "hew_supervisor_pool_len",
                 _ => "hew_supervisor_pool_child_get",
@@ -549,11 +539,7 @@ impl LowerCtx<'_> {
                 ResolvedTy::Unit,
             );
         }
-        // `dyn Trait` receivers take precedence: the checker's
-        // `dyn_trait_method_calls` side-table pins the trait/method/slot
-        // resolution authoritatively, and these calls do NOT have a
-        // `method_call_rewrites` entry (a direct-call rewrite would
-        // collapse the dispatch indirection that the vtable provides).
+        // `dyn Trait` calls have no `method_call_rewrites` entry.
         if let Some(dyn_call) = self.dyn_trait_method_calls.get(&key).cloned() {
             let preserves_receiver = dyn_call.signature.returns_receiver_identity
                 && self.method_call_preserves_receiver_identity.contains(&key);
@@ -637,11 +623,6 @@ impl LowerCtx<'_> {
         // an inconsistent verdict cannot choose a different dispatch path.
         if !runtime_rewrite_selected {
             if let Some(resolved) = self.resolved_calls.get(&key).cloned() {
-                // The checker's `expr_types` is the authoritative source for
-                // the call-site result type (LESSONS `checker-authority`).
-                // A missing or non-convertible entry is a checker boundary
-                // violation — we record it eagerly so the gap is visible
-                // long before the consumer is wired.
                 let ret_ty = match self
                     .checked_expr_type(&key)
                     .map(Cow::into_owned)
@@ -876,31 +857,16 @@ impl LowerCtx<'_> {
                         ret_ty,
                     );
                 }
-                // Lower receiver + args, then prepend receiver as first argument.
-                // A consuming handle-release call (`.close()`-family: the
-                // checker set `consumes_receiver` from the resolved runtime
-                // symbol) takes ownership of the receiver, so lower it with
-                // `IntentKind::Consume`. The MIR move-checker then marks the
-                // handle moved-out and excludes it from the function-exit drop
-                // set — a second close at scope exit would double-free the
-                // underlying resource (LESSONS: raii-null-after-move,
-                // cleanup-all-exits). Borrowing methods (`send`/`recv`) keep
-                // `IntentKind::Read`.
+                // A consuming handle release (`.close()`) moves the receiver,
+                // so the scope-exit drop does not close it a second time.
                 let preserves_receiver = returns_receiver_identity
                     && self.method_call_preserves_receiver_identity.contains(&key);
                 let receiver_intent =
                     self.method_receiver_intent(&key, consumes_receiver, preserves_receiver);
                 let lowered_receiver = self.lower_expr(receiver, receiver_intent);
-                // `c_symbol` is either projected from the exact selected impl
-                // declaration above or carried by a typed runtime/user target.
-                // Never rediscover an imported owner from receiver/name leaf
-                // equality: same-named types in sibling modules can both have
-                // registered methods, making that fallback select a real but
-                // wrong body.
-                // Preserve receiver and method arguments for a generic impl
-                // call, just as the mutable-receiver branch does above. SIR
-                // substitutes enclosing template arguments before requesting
-                // the exact callable instance.
+                // Never find an imported owner by matching receiver and method
+                // names: same-named types in sibling modules would select a
+                // real but wrong body.
                 if matches!(target, CallTarget::ImplMethod(_)) {
                     self.record_call_type_args(&span, site);
                 }
@@ -970,11 +936,7 @@ impl LowerCtx<'_> {
             Some(MethodCallRewrite::RewriteModuleQualifiedToFunction {
                 target, c_symbol, ..
             }) => {
-                // Module-qualified direct call: the receiver expression is the
-                // module identifier, not a value. Lower the args only — do NOT
-                // prepend the receiver (LESSONS `module-qualified-rewrite-authority`).
-                // The namespaced `module::fn(args)` Call form routes through the
-                // same helper from `lower_regular_call`.
+                // The receiver is a module, not a value: it is not an argument.
                 if let Some(assertion) = self.lower_assert_call(args, &span) {
                     assertion
                 } else {
@@ -1032,27 +994,10 @@ impl LowerCtx<'_> {
                     .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
                     .unwrap_or(ResolvedTy::Unit);
 
-                // Trait default method body — concrete Self interception.
-                //
-                // When a trait default method body is lowered as a concrete
-                // impl method (e.g. `Person::greet` instantiated from the
-                // `Greeter::greet` default), the checker recorded
-                // `StaticTraitDispatch { receiver_type_param: "Self" }` for
-                // every `self.sibling_method()` call inside that body.  MIR
-                // then tries to resolve "Self" through its monomorphization
-                // substitution map — but there is no substitution for a
-                // concrete function, causing `UnresolvedStaticDispatchSubstitution`.
-                //
-                // When `current_impl_self_ty` is set (we are inside
-                // `lower_impl_block`) and `receiver_type_param.is_receiver()`,
-                // the receiver is concretely known.  Derive the qualified
-                // symbol `<ConcreteType>::<method>` and emit a direct `Call`
-                // — the same shape a non-default trait-impl method would emit.
-                // This bypasses `CallTraitMethodStatic` entirely for the
-                // default-body context and lets MIR treat it as an ordinary
-                // concrete call.
-                // The checker-selected trait method declaration names the
-                // member; its `Owner::method` path carries the method leaf.
+                // In a trait default body lowered for a concrete impl, the
+                // checker recorded `self.sibling()` as static dispatch on
+                // `Self`, which has no substitution in a concrete function.
+                // The receiver type is known here, so emit a direct call.
                 let trait_method_leaf = match &target {
                     CallTarget::StaticTraitMethod { method, .. } => {
                         Some(self.defs.name(*method).to_string())
@@ -1077,13 +1022,9 @@ impl LowerCtx<'_> {
                                     ret_ty,
                                 );
                             }
-                            // The identity path locates the declaration; it is
-                            // not the symbol the body was emitted under. An
-                            // impl written through a module binding
-                            // (`impl Tagged for json.Value`) emits under the
-                            // spelling the source wrote, so project the
-                            // emitted symbol from the declaration rather than
-                            // rebuilding it from the identity.
+                            // The emitted symbol can differ from the identity
+                            // path (`impl Tagged for json.Value`), so project
+                            // it from the declaration.
                             let c_symbol = match &concrete_target {
                                 CallTarget::ImplMethod(declaration) => {
                                     let Some(symbol) =
@@ -1244,11 +1185,7 @@ impl LowerCtx<'_> {
                     ret_ty,
                 )
             }
-            // `clone x` or `x.clone()` on a Copy/BitCopy type: lower as a plain
-            // read of the receiver — BitCopy semantics already duplicate on use.
-            // The checker emitted a `StyleSuggestion` warning at check time.
-            // Unwrap the receiver's inner kind directly; we do not insert any
-            // new HIR node — the "result" is the operand itself.
+            // Cloning a Copy value is just a read of it.
             Some(MethodCallRewrite::CopyCloneNoop) => {
                 let lowered_receiver = self.lower_expr(receiver, IntentKind::Read);
                 let ty = lowered_receiver.ty.clone();

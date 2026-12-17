@@ -249,7 +249,7 @@ fn collection_method_desc(kind: CollectionKind, method: &str) -> Option<Collecti
             // `m[k]` read is the trapping `Index::at` (`-> V`).
             //
             // `remove` is likewise intentionally ABSENT: it projects
-            // `Option<V>` (A233), so `check_hashmap_method` has an explicit
+            // `Option<V>`, so `check_hashmap_method` has an explicit
             // `remove` arm — mirroring `get` — that records the
             // `hew_hashmap_remove_take_layout` move-out call (drop the key,
             // MOVE the value out into the `Some` payload).
@@ -336,16 +336,12 @@ pub(super) fn int_method_width(ty: &Ty) -> Option<IntMethodWidth> {
     }
 }
 
-/// Test/inspection accessor for the Stage B `HashMap` / `HashSet` dispatch
-/// registry seed (W4.001 Stage B). Returns the same `ImplRegistry` the
+/// Test/inspection accessor for the `HashMap` / `HashSet` dispatch
+/// registry seed. Returns the same `ImplRegistry` the
 /// checker consumes internally; exposed so the
 /// `resolved_call_kernel_symbols` and `resolved_call_hashmap_scalar_k_unit`
 /// gates can enumerate `MethodTarget.symbol_name` strings without
 /// constructing a full typecheck pipeline.
-///
-/// **Stable across C0b only.** This accessor exists for the duration of
-/// the Stage B transitional registry; it dies with that registry at
-/// Stage C (DI-017 combined-commit).
 #[must_use]
 #[doc(hidden)]
 pub fn collection_dispatch_registry_for_tests() -> ImplRegistry {
@@ -422,7 +418,7 @@ fn collection_dispatch_registry_impl() -> ImplRegistry {
             (
                 "remove".to_string(),
                 MethodTarget {
-                    // `remove(k) -> Option<V>` moves the value out (A233); the
+                    // `remove(k) -> Option<V>` moves the value out; the
                     // kernel drops the key and MOVES the value into the `Some`
                     // payload (the bool-returning `hew_hashmap_remove_layout`
                     // that drops BOTH K and V remains for HashSet / callers that

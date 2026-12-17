@@ -132,8 +132,7 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "examples/sandbox-graduation/map_reads.hew",
     },
     ParityCase {
-        // A map literal's storage and lookup, which the VM now models with a
-        // value kind of its own rather than approximating with a record.
+        // A map literal's storage and lookup, modelled by its own VM value kind.
         test_name: "map_literal",
         source_rel: "examples/sandbox-graduation/map_literal.hew",
     },
@@ -254,15 +253,13 @@ const PARITY_CASES: &[ParityCase] = &[
     },
     ParityCase {
         // Non-finite f64 equality: NaN never equal, ±Infinity compare by sign,
-        // -0.0 == 0.0. `==` mirrors native `fcmp OEQ` and `!=` mirrors `fcmp UNE`
-        // (true whenever a NaN operand is present), proving the sandbox no longer
-        // collapses NaN/±Infinity through the canonical-JSON path.
+        // -0.0 == 0.0. `==` mirrors native `fcmp OEQ` and `!=` mirrors `fcmp UNE`.
         test_name: "float_nonfinite_compare",
         source_rel: "examples/playground/basics/float_nonfinite_compare.hew",
     },
     ParityCase {
-        // Integer (checked i64.*) and float (f64.*) arithmetic in one program,
-        // proving the emitter dispatches the opcode family per operand type.
+        // Integer (checked i64.*) and float (f64.*) arithmetic in one program:
+        // the emitter picks the opcode family per operand type.
         test_name: "mixed_numeric",
         source_rel: "examples/playground/basics/mixed_numeric.hew",
     },
@@ -289,23 +286,19 @@ const PARITY_CASES: &[ParityCase] = &[
     ParityCase {
         test_name: "counter_actor",
         source_rel: "examples/playground/concurrency/counter_actor.hew",
-        // Actor/supervisor/machine support now emits bytecode; no profile divergence.
     },
     ParityCase {
         test_name: "actor_pipeline",
         source_rel: "examples/playground/concurrency/actor_pipeline.hew",
-        // Actor support now emits bytecode; no profile divergence.
     },
     ParityCase {
         test_name: "supervisor",
         source_rel: "examples/playground/concurrency/supervisor.hew",
-        // Supervisor source rewritten to not use supervisor_stop (native-only);
-        // the supervisor decl, spawn, and child method calls are all sandbox-admitted.
+        // Avoids supervisor_stop, which is native-only.
     },
     ParityCase {
         test_name: "traffic_light",
         source_rel: "examples/playground/machines/traffic_light.hew",
-        // Machine support now emits bytecode; no profile divergence.
     },
     ParityCase {
         test_name: "stmt_if",
@@ -320,9 +313,8 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "examples/playground/basics/stmt_if_let.hew",
     },
     ParityCase {
-        // Value-position if-let (`let v = if let Value(n) = w { n } else { d }`):
-        // the matched arm value is joined on a result local, so the expression
-        // yields the matched value, not unit. Proves the value-position lowering.
+        // Value-position if-let: the matched arm's value is joined on a result
+        // local, so the expression yields that value, not unit.
         test_name: "if_let_value",
         source_rel: "examples/playground/basics/if_let_value.hew",
     },
@@ -360,38 +352,24 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "examples/enums/match_guard_catch_all_fallthrough.hew",
     },
     ParityCase {
-        // Fieldless-enum `==`/`!=`: `BinaryOp::Equal`/`NotEqual` on a fieldless
-        // enum emits `cmp.eq`/`cmp.ne`; the VM's `compare` handler uses
-        // `canonicalComparable` which serializes `{ type, tag, payload: [] }` to
-        // JSON, making same-tag variants equal and different-tag variants unequal.
-        // Admitted by the checker in #1987. Source lives outside the curated
-        // playground set so the playground manifest is not affected.
+        // Fieldless-enum `==`/`!=`. The source lives outside the curated
+        // playground set so the playground manifest is unaffected.
         test_name: "fieldless_enum_eq",
         source_rel: "examples/enums/run_colour_eq.hew",
     },
     ParityCase {
-        // Structural `==`/`!=` on records (user-defined struct types) and
-        // payload enums (enums with data-carrying variants). The profile now
-        // admits these; `lower_binary` already emits `cmp.eq`/`cmp.ne` for all
-        // types; the VM's `canonicalComparable` serializes record fields and
-        // enum payloads recursively to a canonical JSON string, giving
-        // structural field-by-field equality that mirrors native Hew semantics.
+        // Structural `==`/`!=` on records and payload enums.
         test_name: "record_equality",
         source_rel: "examples/playground/types/record_equality.hew",
     },
     ParityCase {
-        // `clone expr` produces an independent deep copy. The emitter lowers
-        // `Expr::Clone` by evaluating the operand then emitting `local.set`
-        // into a fresh temp, which calls `cloneValue` in the VM — a deep
-        // recursive copy. Proves vector aliasing safety: push to the original
-        // does not affect the clone.
+        // `clone expr` is a deep copy: pushing to the original does not affect
+        // the clone.
         test_name: "clone_value",
         source_rel: "examples/playground/basics/clone_value.hew",
     },
     ParityCase {
-        // Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`) for both i64 and
-        // f64. The emitter reads the current binding, applies the type-directed
-        // opcode family (i64.checked_* or f64.*), and writes the result back.
+        // Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`) for i64 and f64.
         test_name: "compound_assign",
         source_rel: "examples/playground/language/compound_assign.hew",
     },
@@ -414,17 +392,13 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "examples/playground/language/f64_finite_render.hew",
     },
     ParityCase {
-        // Tuples lowered as anonymous records with positional fields _0, _1, …
-        // so record.new / record.get handle construction and let-destructure.
+        // Tuples are anonymous records with positional fields _0, _1, …
         test_name: "tuple_values",
         source_rel: "examples/playground/types/tuple_values.hew",
     },
     ParityCase {
-        // `==` on generic records and aggregates containing Vec<T>: the checker
-        // now resolves equality eligibility after substituting the generic
-        // arguments, so Pair<i64, string> compares structurally. The emitter
-        // already routes `==` through `cmp.eq`; the VM's `canonicalComparable`
-        // handles records, enums, and vectors recursively.
+        // `==` on generic records and aggregates containing Vec<T>, compared
+        // structurally after substituting the generic arguments.
         test_name: "generic_aggregate_eq",
         source_rel: "examples/playground/types/generic_aggregate_eq.hew",
     },
@@ -435,10 +409,8 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "examples/playground/types/option_result_methods.hew",
     },
     ParityCase {
-        // f-string interpolation (`{x}`) for integer and char types that gained
-        // Display impls: i8/i16/i32, u8/u16/u32, u64, isize, usize, char. The
-        // VM stores all integers as i64/u64 BigInt and renders them via
-        // renderStdout, so the interpolated output matches native output.
+        // f-string interpolation of i8/i16/i32, u8/u16/u32, u64, isize, usize
+        // and char.
         test_name: "display_scalars",
         source_rel: "examples/playground/basics/display_scalars.hew",
     },
@@ -449,52 +421,33 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "examples/sandbox-graduation/pointer_width_native64.hew",
     },
     ParityCase {
-        // `#[wire]` is now the sole canonical declaration surface for wire types
-        // (bare `wire`/`wire type`/`wire enum` keyword forms removed in 60c50dae;
-        // the `struct` keyword itself later removed in favour of `#[wire] type`).
-        // Verifies the sandbox profile and emitter treat a `#[wire] type` with
-        // tagged fields as a plain record without rejecting the attribute or the
-        // optional-field tag annotation.
+        // A `#[wire] type` with tagged fields runs as a plain record.
         test_name: "wire_types_declaration",
         source_rel: "examples/playground/types/wire_types.hew",
     },
     ParityCase {
-        // Vec<T>::contains (linear equality scan via canonical comparison) and
-        // v[start..end] (exclusive range slice) map to new sandbox VM opcodes
-        // `vector.contains` / `vector.range_slice` added in this parity sweep.
+        // Vec<T>::contains and the exclusive range slice v[start..end].
         test_name: "vec_operations",
         source_rel: "examples/playground/types/vec_operations.hew",
     },
     ParityCase {
-        // v[start..=end] inclusive range slice. The emitter computes the
-        // exclusive end by adding 1 and delegates to the existing
-        // `vector.range_slice` opcode. Pins end-inclusive vs end-exclusive
-        // semantics against native `hew run`.
+        // The inclusive range slice v[start..=end].
         test_name: "vec_inclusive_slice",
         source_rel: "examples/playground/types/vec_inclusive_slice.hew",
     },
     ParityCase {
-        // `rec.clone()` method on a user-defined record type. The emitter lowers
-        // it via `local.set` which calls `cloneValue` in the VM — a deep
-        // recursive copy — so the clone and the original are independent
-        // objects with no aliased fields, matching native structural copy semantics.
+        // `rec.clone()` on a user record yields an independent deep copy.
         test_name: "record_clone",
         source_rel: "examples/playground/types/record_clone.hew",
     },
     ParityCase {
-        // `(rec.f)(args)` fn-field call. The emitter materializes the function
-        // value stored in the record field via `const.function` / `record.get`
-        // and invokes it via `call.indirect`. Pins the indirect-call routing
-        // against direct `call.direct` results for the same function.
+        // `(rec.f)(args)` calls the function stored in a record field indirectly.
         test_name: "fn_field_call",
         source_rel: "examples/playground/types/fn_field_call.hew",
     },
     ParityCase {
-        // Vec<f64>::contains with NaN and +-Infinity: the sandbox VM now routes
-        // element equality through valuesEqual (which uses JS === for f64 pairs),
-        // matching native fcmp-OEQ semantics.  Pre-fix the VM collapsed NaN and
-        // +-Infinity to JSON null so [NaN].contains(NaN) returned true instead
-        // of false -- a silent wrong-result divergence.
+        // Vec<f64>::contains with NaN and ±Infinity uses f64 equality, so
+        // [NaN].contains(NaN) is false.
         test_name: "vec_f64_nonfinite_contains",
         source_rel: "examples/playground/types/vec_f64_nonfinite_contains.hew",
     },
@@ -603,26 +556,20 @@ const PARITY_CASES: &[ParityCase] = &[
     },
     ParityCase {
         // Wrapping ops at the overflow boundary: the VM truncates `&+`/`&-`/`&*`
-        // to two's-complement 64 bits to match native (#2341).
+        // to two's-complement 64 bits to match native.
         test_name: "wrapping_binary_operators",
         source_rel: "examples/sandbox-graduation/wrapping_binary_operators.hew",
     },
     ParityCase {
-        // `.clone()` method-call syntax on Vec/String/Array/Slice. The
-        // emitter's generic clone arm (`local.set` → `cloneValue`) already
-        // handled these receiver types; the profile allowlist was the gap.
-        // Proves independence: mutating the original after clone leaves the
-        // copy unaffected, for every newly-admitted receiver type.
+        // `.clone()` on Vec/String/Array/Slice: mutating the original leaves
+        // the copy unaffected.
         test_name: "method_clone",
         source_rel: "examples/playground/types/method_clone.hew",
     },
     ParityCase {
-        // `regex.Pattern::clone()` — same profile-allowlist gap as
-        // `method_clone`, covered by a source file outside the curated
-        // playground manifest scope: `std::text::regex` FFI is unresolvable
-        // by the hew-wasm browser analyzer (dev-tooling world, distinct from
-        // this sandbox VM), so a regex-importing fixture cannot live under
-        // `examples/playground/` without failing the analyzer smoke test.
+        // `regex.Pattern::clone()`. Kept outside `examples/playground/`: the
+        // browser analyzer cannot resolve `std::text::regex` FFI, so a
+        // regex-importing fixture there would fail the analyzer smoke test.
         test_name: "regex_clone",
         source_rel: "examples/sandbox-graduation/regex_clone.hew",
     },

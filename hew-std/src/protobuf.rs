@@ -333,10 +333,6 @@ pub unsafe extern "C" fn hew_proto_msg_free(msg: *mut HewProtoMsg) {
     drop(unsafe { Box::from_raw(msg) });
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;

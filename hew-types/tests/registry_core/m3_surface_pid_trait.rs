@@ -48,7 +48,7 @@ fn main() {
     );
 }
 
-// D489 retired the erased `Pid` trait as user-nameable surface: an actor is
+// The erased `Pid` trait is not user-nameable surface: an actor is
 // the type of its handle, so generic dispatch over "any actor handle" has no
 // bound left to spell. `<P: Pid>` must fail closed as an unknown trait rather
 // than silently reviving the old erasure path or the Serializable fail-closed

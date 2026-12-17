@@ -389,7 +389,6 @@ unsafe fn require_index(index: i64, len: usize, operation: &str) -> usize {
     })
 }
 
-/// Abort on pop of empty vec.
 unsafe fn abort_pop_empty() -> ! {
     // SAFETY: writing to stderr and trapping is always safe on this failure path.
     unsafe {
@@ -448,7 +447,7 @@ unsafe fn abort_null_eq_fn() -> ! {
     }
 }
 
-/// Fail closed for Stage 1 layout-aware Vec operations.
+/// Abort when a layout-aware Vec reaches an operation without layout support.
 ///
 /// # Safety
 ///
@@ -799,23 +798,12 @@ pub unsafe extern "C" fn hew_vec_new_with_layout(layout: *const HewTypeLayout) -
 }
 
 // ---------------------------------------------------------------------------
-// String-element ownership (W5.011 P2b-vec)
+// String-element ownership
 // ---------------------------------------------------------------------------
 //
-// Vec string *elements* are migrated off the legacy headerless `libc::strdup`
-// onto the managed immutable `String` discipline. Ingress and internal
-// propagation both retain one explicit owner of the supplied managed handle.
-// Foreign C strings must be copied through the named carrier adapter before
-// reaching this container.
-//
-// Dropping an element (`free`/`truncate`/`set` old/`pop` transfer) is a VWT
-// `destroy` (release: `hew_string_drop`, which decrements the header refcount
-// and frees at zero). The single source of truth is the managed carrier in
-// `hew-cabi::string`.
-//
-// Because stored elements are header-bearing, a Vec string element is safe
-// to reach `hew_string_drop`. HashMap/HashSet string keys are header-aware
-// too (`hew_layout_key_string`).
+// Elements are managed `String` handles: ingress and propagation retain one
+// owner, dropping an element releases one via `hew_string_drop`. Foreign C
+// strings must be copied through the carrier adapter before reaching a Vec.
 
 /// Retain one managed string owner for vec ingress (`push`/`set`).
 ///
@@ -828,10 +816,8 @@ unsafe fn copy_string_element_in(val: *const HewString) -> *mut HewString {
     unsafe { crate::string::hew_string_clone(val) }
 }
 
-/// Retain one owner of an already-stored managed string element for
-/// internal propagation (VWT `copy`: `clone`/`slice`/`append`/`get`). Delegates
-/// to the universal `String` retain (`hew_string_clone`): a refcount bump that
-/// returns the same opaque handle.
+/// Retain one owner of a stored string element for internal propagation
+/// (`clone`/`slice`/`append`/`get`).
 ///
 /// # Safety
 ///
@@ -843,9 +829,8 @@ unsafe fn retain_string_element(s: *const HewString) -> *mut HewString {
     unsafe { crate::string::hew_string_clone(s) }
 }
 
-/// Release one owner of a string element removed from or dropped with a string
-/// `HewVec` (VWT `destroy`). Delegates to the universal `String` consumer
-/// (`hew_string_drop`): decrements the refcount and frees at zero.
+/// Release one owner of a string element removed from or dropped with a
+/// string `HewVec`.
 ///
 /// # Safety
 ///
@@ -877,9 +862,8 @@ unsafe extern "C-unwind" fn vec_string_drop_inplace(slot: *mut c_void) {
 
 /// Retain `count` string elements from `src` into `dst` (one VWT `copy` per
 /// element). `src`/`dst` point at the first managed-handle slot of each region;
-/// the regions must not overlap. This is the single shared element-retain path
-/// for `clone`/`clone_managed`/`slice`/`append` (CLAUDE §6: one mechanism, no
-/// per-site `strdup` loops).
+/// the regions must not overlap. Shared by `clone`/`clone_managed`/`slice`/
+/// `append`.
 ///
 /// # Safety
 ///
@@ -1091,7 +1075,7 @@ pub unsafe extern "C-unwind" fn hew_vec_get_ptr(v: *mut HewVec, index: i64) -> *
 }
 
 // ---------------------------------------------------------------------------
-// Range-slice (C-3)
+// Range-slice
 //
 // `hew_vec_slice_range_T(v, start, end)` allocates a fresh `HewVec<T>` and
 // populates it with elements from `v` in the half-open range `[start, end)`.
@@ -1320,8 +1304,7 @@ pub unsafe extern "C-unwind" fn hew_vec_slice_range_str(
             return out;
         }
         ensure_cap_raw(out, count);
-        // Retain one owner per element into the slice (VWT copy); handles
-        // null/static. Shared element-retain path (CLAUDE §6).
+        // Retain one owner per element into the slice; handles null/static.
         retain_string_elements_into(
             (*v).data.cast::<*const HewString>().add(start_u),
             (*out).data.cast::<*mut HewString>(),
@@ -2803,7 +2786,7 @@ pub unsafe extern "C" fn hew_vec_pop_layout(
 }
 
 // ---------------------------------------------------------------------------
-// Owned-element Vec operations (W5.016)
+// Owned-element Vec operations
 // ---------------------------------------------------------------------------
 //
 // These ops back `Vec<T>` where `T` owns heap (strings, owned-payload or
@@ -2824,13 +2807,12 @@ pub unsafe extern "C" fn hew_vec_pop_layout(
 // `clone_fn` REQUIRES the caller to have memcpy'd `dst <- src` first so the
 // BitCopy fields and any enum tag/inactive bytes are correct; the thunk
 // deep-clones only the owned fields. Every owned op below satisfies this
-// precondition before calling `clone_fn` (`container-ingress-ownership-is-
-// per-container` / `lifecycle-symmetry` P0).
+// precondition before calling `clone_fn`.
 
 /// Abort fail-closed when an owned Vec op is reached without a stamped owned
 /// descriptor. A null `layout` on an owned op means codegen routed a
 /// non-owned vec into the owned path — a substrate invariant violation that
-/// must never silently bit-copy owned handles (`boundary-fail-closed` P0).
+/// must never silently bit-copy owned handles.
 unsafe fn abort_owned_descriptor_missing() -> ! {
     // SAFETY: writing to stderr and aborting is always safe.
     unsafe {
@@ -2842,7 +2824,7 @@ unsafe fn abort_owned_descriptor_missing() -> ! {
 
 /// Abort fail-closed when an owned descriptor is missing a required thunk. A
 /// `None` clone/drop thunk on a non-Plain descriptor is a silent UAF/leak
-/// channel; reject it at first use (`boundary-fail-closed` P0).
+/// channel; reject it at first use.
 unsafe fn abort_owned_thunk_missing(which: &str) -> ! {
     // SAFETY: writing to stderr and aborting is always safe.
     unsafe {
@@ -3139,10 +3121,9 @@ pub unsafe extern "C-unwind" fn hew_vec_get_owned(
 /// `Some(out)`). This is the single drop-safe Vec-get site: the payload handed
 /// to `Some` is always a freshly retained/cloned owner, never a borrow into the
 /// live buffer, so dropping the `Option` balances exactly one owner and never
-/// double-frees the element the Vec still holds (`by-value-heap-params-are-borrows`
-/// P0 — the whole reason this implementation exists).
+/// double-frees the element the Vec still holds.
 ///
-/// Element-class dispatch (exhaustive, fail-closed — GAP-2):
+/// Element-class dispatch (exhaustive, fail-closed):
 /// - `String` → `retain_string_element` (refcount bump), write the retained ptr.
 /// - owned (`elem_layout` non-null) → memcpy the slot bytes then run `clone_fn`
 ///   (deep-copy the owned heap; the clone-fn contract requires the memcpy first
@@ -3555,7 +3536,7 @@ pub unsafe extern "C-unwind" fn hew_vec_clone_owned(v: *const HewVec) -> *mut He
     unsafe { clone_vec_descriptor(v) }
 }
 
-/// Stage 1 fail-closed stub for layout-descriptor equality/contains.
+/// Fail-closed stub for layout-descriptor equality/contains.
 ///
 /// # Safety
 ///
@@ -4250,7 +4231,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // String-element COW ownership (W5.011 P2b-vec)
+    // String-element COW ownership
     //
     // These exercise the migrated retain/release element discipline and assert
     // the refcount transitions directly, so each test FAILS if `hew_string_clone`
@@ -4716,7 +4697,7 @@ mod tests {
 }
 
 // ---------------------------------------------------------------------------
-// Owned-element op tests (W5.016) — substrate-level no-leak / no-double-free
+// Owned-element op tests: substrate-level no-leak / no-double-free
 // oracle with hand-written clone/drop thunks, before any Hew code exists.
 // ---------------------------------------------------------------------------
 #[cfg(test)]
@@ -5466,10 +5447,8 @@ mod vec_owned_tests {
     /// set-move drops the old element exactly once and MOVES the new one in
     /// WITHOUT a clone: the source temp's heap transfers into the slot, so the
     /// caller must NOT free the source (it is dead after the move). The moved-in
-    /// element is freed exactly once by `hew_vec_free_owned`. This is the fix for
-    /// the unbound-temp COPY-IN leak: with `hew_vec_set_owned` the source temp's
-    /// heap would leak (deep-clone allocates a second copy, source never freed);
-    /// the move-in transfers the single owner and leaks nothing.
+    /// element is freed exactly once by `hew_vec_free_owned`. Using
+    /// `hew_vec_set_owned` for an unbound temp would leak the source.
     #[test]
     fn set_move_drops_old_once_and_moves_new_without_clone() {
         let _guard = reset_counters();

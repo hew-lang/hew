@@ -152,7 +152,7 @@ extern "C" {
     pub fn hew_vec_new_with_elem_size(elem_size: i64) -> *mut HewVec;
     pub fn hew_vec_new_generic(elem_size: i64, elem_kind: i64) -> *mut HewVec;
     pub fn hew_vec_new_with_layout(layout: *const HewTypeLayout) -> *mut HewVec;
-    // Owned-element constructor (W5.016). Stamps `elem_layout` from the
+    // Owned-element constructor. Stamps `elem_layout` from the
     // descriptor; the owned ops below read the clone/drop thunks from it.
     pub fn hew_vec_new_with_elem_layout(layout: *const HewValueLayout) -> *mut HewVec;
 
@@ -171,7 +171,7 @@ extern "C" {
     pub fn hew_vec_push_ptr(v: *mut HewVec, val: *mut c_void);
     pub fn hew_vec_push_generic(v: *mut HewVec, data: *const c_void);
     pub fn hew_vec_push_layout(v: *mut HewVec, data: *const c_void, layout: *const HewTypeLayout);
-    // Owned-element push (W5.016): memcpy + clone_fn (deep copy in).
+    // Owned-element push: memcpy + clone_fn (deep copy in).
     pub fn hew_vec_push_owned(v: *mut HewVec, data: *const c_void);
     // Owned-element push by MOVE: memcpy only, no clone_fn. For a fresh,
     // single-use element source (the array-literal desugar) whose heap
@@ -197,12 +197,12 @@ extern "C" {
         index: i64,
         layout: *const HewTypeLayout,
     ) -> *const c_void;
-    // Owned-element get (W5.016): borrow into the live buffer (no clone/drop).
+    // Owned-element get: borrow into the live buffer (no clone/drop).
     pub fn hew_vec_get_owned(v: *const HewVec, index: i64) -> *const c_void;
     // Trait-routed `Vec::get` choke point: fresh-owner `Option<T>` getter.
     // Bounds-checks, writes a freshly retained/cloned owner into `out` and
     // returns `true` on hit; `false` (out untouched) on OOB. The single
-    // drop-safe Vec-get site (`by-value-heap-params-are-borrows` P0).
+    // drop-safe Vec-get site.
     pub fn hew_vec_get_clone(v: *const HewVec, index: i64, out: *mut c_void) -> bool;
 
     // Set
@@ -224,7 +224,7 @@ extern "C" {
         data: *const c_void,
         layout: *const HewTypeLayout,
     );
-    // Owned-element set (W5.016): drop_fn old, then memcpy + clone_fn new.
+    // Owned-element set: drop_fn old, then memcpy + clone_fn new.
     pub fn hew_vec_set_owned(v: *mut HewVec, index: i64, data: *const c_void);
 
     // Pop
@@ -245,7 +245,7 @@ extern "C" {
         out: *mut c_void,
         layout: *const HewTypeLayout,
     ) -> i32;
-    // Owned-element pop (W5.016): memcpy to `out` (move out), NO drop.
+    // Owned-element pop: memcpy to `out` (move out), NO drop.
     pub fn hew_vec_pop_owned(v: *mut HewVec, out: *mut c_void) -> i32;
 
     // Queries
@@ -260,10 +260,8 @@ extern "C" {
     pub fn hew_vec_sort_f64(v: *mut HewVec);
     pub fn hew_vec_clone(v: *const HewVec) -> *mut HewVec;
     pub fn hew_vec_clone_layout(v: *const HewVec, layout: *const HewTypeLayout) -> *mut HewVec;
-    // Descriptor-driven clone/free pair. Both symbols use the same recursive
-    // protocol as `hew_vec_clone`/`hew_vec_free`; the `_owned` names remain for
-    // existing owned-element call sites while context-specific managed and
-    // closure-pair variants are retired.
+    // Descriptor-driven clone/free pair, using the same recursive protocol as
+    // `hew_vec_clone`/`hew_vec_free`.
     pub fn hew_vec_clone_owned(v: *const HewVec) -> *mut HewVec;
     pub fn hew_vec_free_owned(v: *mut HewVec);
     pub fn hew_vec_append(dst: *mut HewVec, src: *const HewVec);

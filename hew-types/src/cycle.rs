@@ -1822,10 +1822,8 @@ mod tests {
 
         let (capable, cycles) = actor_cycles(&type_defs);
 
-        // A→Wrapper<C>→C→A cycle must be detected. Before the fix, the
-        // Tuple traversal visited Wrapper<B> first, poisoning the bare-name
-        // key and skipping Wrapper<C>, so C's actor handle was never recorded
-        // and no cycle was found.
+        // A→Wrapper<C>→C→A cycle must be detected even though the tuple
+        // traversal visits Wrapper<B> first under the same bare name.
         assert!(capable.contains("A"));
         assert!(capable.contains("C"));
         assert!(!capable.contains("B"));

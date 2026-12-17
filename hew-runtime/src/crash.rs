@@ -49,7 +49,6 @@ impl CrashStats {
         self.total_crashes = self.total_crashes.saturating_add(1);
         self.last_signal = signal;
 
-        // Add to circular buffer
         let idx = (self.recent_head as usize) % 8;
         self.recent_timestamps[idx] = timestamp_ns;
         self.recent_head = self.recent_head.wrapping_add(1);

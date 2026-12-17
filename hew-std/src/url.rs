@@ -230,10 +230,6 @@ pub unsafe extern "C" fn hew_url_free(url: *mut HewUrl) {
     drop(unsafe { Box::from_raw(url) });
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;

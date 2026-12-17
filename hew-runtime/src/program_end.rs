@@ -813,7 +813,7 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
     changed();
 }
 
-/// M2: a termination signal that finds work remaining says what it waits for
+/// A termination signal that finds work remaining says what it waits for
 /// and how to end the program now.
 fn announce_signal_stop() {
     let (main, bound) = {
@@ -1866,7 +1866,7 @@ pub(crate) fn suspended_turn_holds_work(actor: &crate::actor::HewActor) -> bool 
         }
 }
 
-/// M1: what holds the program open. Printed on SIGQUIT, SIGINFO and
+/// What holds the program open. Printed on SIGQUIT, SIGINFO and
 /// Ctrl-Break, where the program carries on, and when a deterministic run
 /// spends its step budget. Exactly the counted actor lines follow the heading.
 pub(crate) fn write_held_open_report() {

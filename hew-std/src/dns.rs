@@ -76,10 +76,6 @@ pub unsafe extern "C" fn hew_dns_lookup_host(hostname: *const HewString) -> *mut
         })
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;

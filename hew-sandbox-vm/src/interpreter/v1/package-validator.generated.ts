@@ -1455,7 +1455,7 @@ const schema19 = {
         {
           const: "FromBits",
           description:
-            "`f64.from_bits(u64) -> f64`: reinterpret the bit pattern (`bitcast`,\nnot a real LLVM intrinsic call — codegen special-cases it like the\nlibm symbols above). Spelled `math.from_bits`, not the primitive\ntype-path call `f64.from_bits` the brief for this looked for: the\nchecker does not admit a bare builtin type name (`f64`, `i32`, …) as\na call receiver today (`error: type f64 cannot be used as a value`),\nand adding that surface is out of scope for one function.",
+            "`f64.from_bits(u64) -> f64`: reinterpret the bit pattern (`bitcast`,\nnot a real LLVM intrinsic call — codegen special-cases it like the\nlibm symbols above). Spelled `math.from_bits` because the checker does\nnot admit a bare builtin type name (`f64`) as a call receiver.",
           type: "string",
         },
       ],
@@ -6646,7 +6646,7 @@ const schema19 = {
     },
     VecGetElem: {
       description:
-        "Element-type discriminator for `Vec<T>::get` runtime entries\n(`hew_vec_get_*`). One variant per monomorphic-element C-ABI symbol\nemitted today by `hew-runtime/src/vec.rs`.\n\n`Layout` covers the layout-descriptor path for `BitCopy` Named records\nand tuples; `Owned` is the W5.016 borrow-getter for non-Copy owned\nelements. The pending Vec genericisation work will collapse most of\nthese onto a single `Generic` variant that reads the descriptor's\n`elem` field — out of scope here.",
+        "Element-type discriminator for `Vec<T>::get` runtime entries\n(`hew_vec_get_*`). One variant per monomorphic-element C-ABI symbol\nemitted today by `hew-runtime/src/vec.rs`.\n\n`Layout` covers the layout-descriptor path for `BitCopy` Named records\nand tuples; `Owned` is the borrow-getter for non-Copy owned\nelements. The pending Vec genericisation work will collapse most of\nthese onto a single `Generic` variant that reads the descriptor's\n`elem` field — out of scope here.",
       oneOf: [
         {
           enum: [
@@ -59621,7 +59621,7 @@ const schema94 = {
     {
       const: "FromBits",
       description:
-        "`f64.from_bits(u64) -> f64`: reinterpret the bit pattern (`bitcast`,\nnot a real LLVM intrinsic call — codegen special-cases it like the\nlibm symbols above). Spelled `math.from_bits`, not the primitive\ntype-path call `f64.from_bits` the brief for this looked for: the\nchecker does not admit a bare builtin type name (`f64`, `i32`, …) as\na call receiver today (`error: type f64 cannot be used as a value`),\nand adding that surface is out of scope for one function.",
+        "`f64.from_bits(u64) -> f64`: reinterpret the bit pattern (`bitcast`,\nnot a real LLVM intrinsic call — codegen special-cases it like the\nlibm symbols above). Spelled `math.from_bits` because the checker does\nnot admit a bare builtin type name (`f64`) as a call receiver.",
       type: "string",
     },
   ],
@@ -61420,7 +61420,7 @@ function validate313(
 validate313.evaluated = { dynamicProps: false, dynamicItems: false };
 const schema106 = {
   description:
-    "Element-type discriminator for `Vec<T>::get` runtime entries\n(`hew_vec_get_*`). One variant per monomorphic-element C-ABI symbol\nemitted today by `hew-runtime/src/vec.rs`.\n\n`Layout` covers the layout-descriptor path for `BitCopy` Named records\nand tuples; `Owned` is the W5.016 borrow-getter for non-Copy owned\nelements. The pending Vec genericisation work will collapse most of\nthese onto a single `Generic` variant that reads the descriptor's\n`elem` field — out of scope here.",
+    "Element-type discriminator for `Vec<T>::get` runtime entries\n(`hew_vec_get_*`). One variant per monomorphic-element C-ABI symbol\nemitted today by `hew-runtime/src/vec.rs`.\n\n`Layout` covers the layout-descriptor path for `BitCopy` Named records\nand tuples; `Owned` is the borrow-getter for non-Copy owned\nelements. The pending Vec genericisation work will collapse most of\nthese onto a single `Generic` variant that reads the descriptor's\n`elem` field — out of scope here.",
   oneOf: [
     {
       enum: [

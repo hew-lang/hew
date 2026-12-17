@@ -1,13 +1,9 @@
-//! Property tests for the deterministic in-process `SimTransport`,
-//! anchoring the first two `HEW-DIST-SPEC` v0 §14 invariants.
+//! Property tests for the deterministic in-process `SimTransport`
+//! (`HEW-DIST-SPEC` §14).
 //!
-//! This integration test crate is gated behind the dev-only
-//! `sim-transport` feature and on `not(target_family = "wasm")` per
-//! `HEW-DIST-SPEC` §15. It does **not** mutate `hew_simtime_*` or any other
-//! process-global testing primitive — every property test runs against an
-//! independently-owned [`SimTransport`] instance, sidestepping the
-//! `global-test-isolation` hazard entirely. Determinism comes from the
-//! per-instance seeded PRNG that drives drop decisions.
+//! No process-global testing primitive (`hew_simtime_*` included) is touched:
+//! every case runs against its own [`SimTransport`], and determinism comes
+//! from the per-instance seeded PRNG.
 //!
 //! ## Invariants
 //!
@@ -16,30 +12,19 @@
 //!   transport-error variant ([`SimSendOutcome::Partitioned`] /
 //!   [`SimRecvOutcome::Partitioned`]). The classifier enumerates every
 //!   variant explicitly so a future addition that maps to "silent success"
-//!   trips the exhaustive match (`match-fail-closed`).
+//!   trips the exhaustive match.
 //!
 //! - **Invariant 2 — live-session FIFO (`HEW-DIST-SPEC` §14.3):** within a
 //!   single negotiated `(client, server)` session and with `drop_rate_ppm = 0`,
 //!   the receiver observes payloads in the same order the sender enqueued
-//!   them. The assertion does not extend across reconnect — that is the
-//!   §14.4 invariant, intentionally deferred.
-//!
-//! ## Why this stays at the transport seam
-//!
-//! The §14.1 and §14.3 invariants are observable at the `HewTransportOps`
-//! boundary. A partition surfaces as a typed transport error, and FIFO is
-//! a property of the per-connection queue. The test-only simulator needs
-//! no public endpoint scheme.
+//!   them. The assertion does not extend across reconnect (§14.4).
 //!
 //! ## Determinism reproducibility
 //!
 //! `proptest` reseeds itself per case. Every case also constructs a fresh
 //! `SimTransport` whose own [`SimConfig::seed`] is a function of the
 //! property-test input, so re-running with `PROPTEST_CASES=… PROPTEST_SEED=…`
-//! reproduces a failure deterministically. We do **not** rely on
-//! `hew_simtime_*` for these two invariants because neither depends on
-//! simulated time — wiring it would expand the lock-isolation surface
-//! without buying any coverage.
+//! reproduces a failure deterministically.
 
 #![cfg(all(feature = "sim-transport", not(target_family = "wasm")))]
 

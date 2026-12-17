@@ -1,14 +1,9 @@
-//! Slice-4 poll/resume executor guards.
+//! Poll/resume executor guards for parked continuations.
 //!
-//! Slice 3 (`cont.rs`) delivered the continuation REPRESENTATION — the
-//! `HewCont` heap frame plus the `resume`/`done`/`poll`/`destroy` C ABI. That
-//! substrate is fail-closed on a NULL handle but holds no scheduler state, so
-//! it cannot detect a *double-resume*, a *destroy-after-destroy*, or a
-//! *concurrent resume+destroy* on a non-null dangling handle. Those are the
-//! executor's responsibility, and they live here rather than in `cont.rs`
-//! (which the slice keeps read-only).
-//!
-//! This module is the EXECUTOR's serialization layer. It owns:
+//! `cont.rs` provides the continuation frame and its C ABI but holds no
+//! scheduler state, so it cannot detect a double resume, a double destroy, or
+//! a concurrent resume and destroy on a dangling handle. This module
+//! serializes those operations:
 //!
 //! - **FG1 — single teardown owner.** [`destroy_parked`] transitions the
 //!   per-continuation [`ContTag`] to `Destroyed` exactly once; a second
@@ -27,17 +22,11 @@
 //!   transition, so no later activation reads the freed handle. [`resume_park`]
 //!   refuses a null / non-`Parked` slot.
 //!
-//! Every transition defaults to REFUSE on an unexpected current tag
-//! (`boundary-fail-closed`): the functions return an [`ExecGuard`] outcome the
-//! caller branches on; an out-of-contract transition is a `Refused`, never a
-//! silent success. In debug builds a `debug_assert` additionally trips so the
-//! contract violation is loud in tests; release builds still fail closed by
-//! refusing the operation (no UB, no double-free).
+//! Every transition refuses on an unexpected current tag and returns
+//! [`ExecGuard::Refused`]; internal-invariant transitions also `debug_assert`.
 //!
-//! WASM parity: identical source on native and `wasm32`. The native scheduler
-//! drives these from any worker thread (the atomics serialize cross-thread
-//! resume/destroy); the wasm cooperative scheduler drives them single-threaded
-//! on the drain tick. Both go through this one ABI.
+//! The same code runs on native (any worker thread) and on the single-threaded
+//! wasm scheduler.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -89,44 +78,32 @@ impl Drop for ResumingWindowHookGuard {
     }
 }
 
-/// Outcome of an executor guard transition. A `Refused` is fail-closed: the
-/// caller must NOT proceed with the guarded operation (resume / destroy).
+/// Outcome of an executor guard transition. On `Refused` the caller must not
+/// proceed with the guarded resume or destroy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecGuard {
     /// The CAS succeeded; the caller owns the guarded operation.
     Ok,
-    /// The current tag was not the expected one; the operation is refused.
-    /// The caller leaves the handle untouched (no resume, no destroy).
     Refused,
 }
 
 impl ExecGuard {
-    /// `true` when the guarded operation may proceed.
     #[must_use]
     pub fn is_ok(self) -> bool {
         matches!(self, ExecGuard::Ok)
     }
 }
 
-/// Load the current [`ContTag`] of an actor's parked continuation.
-///
-/// A raw value outside the legal range decodes to `Destroyed` (the most
-/// conservative tag: every further operation refuses), so a corrupted tag
-/// fails closed rather than aliasing onto a live state.
+/// A raw value outside the legal range decodes to `Destroyed`, on which every
+/// further operation refuses.
 fn load_tag(a: &HewActor) -> ContTag {
     let raw = a.cont_tag.load(Ordering::Acquire);
     ContTag::from_i32(raw).unwrap_or(ContTag::Destroyed)
 }
 
-/// CAS the continuation tag from `expected` to `next`, returning `Ok` only on
-/// success and `Refused` (fail-closed) on any other current tag.
-///
-/// This is the EXTERNAL-misuse guard path: a refusal here is the guard doing
-/// its job (catching a double-resume / double-destroy / concurrent
-/// resume+destroy), NOT an internal logic error, so it does NOT trip a
-/// `debug_assert`. The caller branches on the returned [`ExecGuard`] and
-/// refuses the guarded operation (no resume, no destroy) — fail-closed in both
-/// debug and release builds, never UB.
+/// Guard against external misuse: a refusal here is the guard catching a
+/// double resume or destroy, not an executor bug, so it does not
+/// `debug_assert`.
 fn cas_tag(a: &HewActor, expected: ContTag, next: ContTag) -> ExecGuard {
     match a.cont_tag.compare_exchange(
         expected as i32,
@@ -139,11 +116,9 @@ fn cas_tag(a: &HewActor, expected: ContTag, next: ContTag) -> ExecGuard {
     }
 }
 
-/// CAS the continuation tag from `expected` to `next` for an INTERNAL-invariant
-/// transition the executor's own logic must uphold (e.g. settling a resume the
-/// executor itself just started). A refusal here indicates a bug in the
-/// executor, not external misuse, so it trips a `debug_assert` in debug builds
-/// (loud in tests) while still failing closed by refusing in release builds.
+/// Like [`cas_tag`], for transitions the executor's own logic must uphold
+/// (such as settling a resume it just started): a refusal is an executor bug,
+/// so it also trips a `debug_assert`.
 fn cas_tag_strict(a: &HewActor, expected: ContTag, next: ContTag) -> ExecGuard {
     let outcome = cas_tag(a, expected, next);
     if !outcome.is_ok() {
@@ -160,31 +135,21 @@ fn cas_tag_strict(a: &HewActor, expected: ContTag, next: ContTag) -> ExecGuard {
 
 // ── FG3: two-phase park ───────────────────────────────────────────────────
 
-/// Phase 1 of the suspend edge: publish the park INTENT before storing the
-/// handle, so a wake firing mid-park is not lost.
+/// Phase 1 of the suspend edge: publish the park intent (`Parked`) before
+/// storing the handle, so a wake firing mid-park is not lost.
 ///
-/// Moves the tag to `Parked`. The expected prior tag is `Empty` (first suspend
-/// of a fresh actor) or `Resuming` (the actor was resumed, ran to a non-final
-/// suspend, and is parking again). Any other prior tag refuses — a park cannot
-/// begin on a `Done`/`Destroyed` handle.
+/// The prior tag must be `Empty` (first suspend) or `Resuming` (parking again
+/// after a non-final resume).
 ///
-/// W6.010 lost-wake fix: `begin_park` does NOT clear `pending_wake`. The
-/// readiness source (an actor-ask send) is armed INSIDE the coroutine body —
-/// which runs during the ramp call, BEFORE this park edge — so a reply can fire
-/// (and `mark_pending_wake`) in the window between the send and `begin_park`. A
-/// clear here would wipe that valid wake and the caller would hang forever (the
-/// pre-park lost-wake race). The flag is instead kept monotonic within a cycle
-/// and CONSUMED by `take_pending_wake` (a swap-to-false) at every drain (the
-/// park-edge drain and the resume drain), so it never goes stale across cycles
-/// — every set is drained exactly once, whether the wake arrived before or
-/// after the park published `Parked`. This is Go's `pdReady`-before-`pdWait`
-/// case: a readiness that beats the park is still observed.
+/// This does not clear `pending_wake`: the readiness source is armed inside
+/// the coroutine body, before this park edge, so a reply can already have
+/// marked a wake. Clearing it would lose that wake and hang the caller. Each
+/// drain consumes the flag instead, so it never goes stale across cycles
+/// (Go's `pdReady`-before-`pdWait` case).
 #[must_use]
 pub fn begin_park(a: &HewActor) -> ExecGuard {
     let cur = load_tag(a);
     match cur {
-        // First park of a fresh actor (internal invariant: the executor only
-        // begins a park from a quiescent or just-resumed continuation).
         ContTag::Empty => cas_tag_strict(a, ContTag::Empty, ContTag::Parked),
         ContTag::Resuming => cas_tag_strict(a, ContTag::Resuming, ContTag::Parked),
         _ => {
@@ -206,13 +171,10 @@ pub unsafe fn finish_park(a: &HewActor, cont: *mut c_void) {
     a.suspended_cont.store(cont, Ordering::Release);
 }
 
-/// Drain the FG3 lost-wake flag set by a wake that fired in the park window.
-///
-/// Called by the suspend edge AFTER [`finish_park`]: if a readiness source
-/// woke the actor between `begin_park` and now, `pending_wake` is set and the
-/// suspend edge must re-enqueue the actor itself (the wake's own
-/// `Suspended → Runnable` CAS failed because the park was not yet published).
-/// Returns `true` if a wake was pending (and consumes it).
+/// Consume the FG3 lost-wake flag. Called by the suspend edge after
+/// [`finish_park`]: when it returns `true` the suspend edge must re-enqueue the
+/// actor itself, because the wake's own `Suspended → Runnable` CAS failed
+/// before the park was published.
 #[must_use]
 pub fn take_pending_wake(a: &HewActor) -> bool {
     a.pending_wake.swap(false, Ordering::AcqRel)
@@ -235,44 +197,36 @@ pub fn mark_pending_wake(a: &HewActor) {
 /// Begin a resume: CAS the tag `Parked → Resuming`, refusing if the handle is
 /// not currently parked (already resuming, done, destroyed, or empty).
 ///
-/// FG2: a handle being destroyed (`Done`/`Destroyed`) cannot be resumed, and a
-/// second concurrent resume (`Resuming`) refuses. FG4: the caller must also
-/// verify the slot is non-null (see [`resume_park`]).
+/// The caller must also verify the slot is non-null (FG4; see
+/// [`resume_park`]).
 #[must_use]
 pub fn begin_resume(a: &HewActor) -> ExecGuard {
     cas_tag(a, ContTag::Parked, ContTag::Resuming)
 }
 
-/// Settle a resume that observed [`ResumePoll::Pending`]: the continuation
-/// suspended again, so the tag returns to `Parked`. Internal invariant: the
-/// caller just won `begin_resume` and holds the only `Resuming` permit, so a
-/// refusal is an executor bug (strict CAS).
+/// Settle a resume that observed [`ResumePoll::Pending`]: the tag returns to
+/// `Parked`. The caller holds the only `Resuming` permit.
 #[must_use]
 pub fn settle_pending(a: &HewActor) -> ExecGuard {
     cas_tag_strict(a, ContTag::Resuming, ContTag::Parked)
 }
 
-/// Settle a resume that observed [`ResumePoll::Ready`]: the continuation
-/// reached its final suspend, so the tag advances to `Done` and awaits exactly
-/// one [`destroy_parked`]. Internal invariant (strict CAS): the caller holds
-/// the only `Resuming` permit.
+/// Settle a resume that observed [`ResumePoll::Ready`]: the tag advances to
+/// `Done` and awaits exactly one [`destroy_parked`]. The caller holds the only
+/// `Resuming` permit.
 #[must_use]
 pub fn settle_ready(a: &HewActor) -> ExecGuard {
     cas_tag_strict(a, ContTag::Resuming, ContTag::Done)
 }
 
-/// Resume the actor's parked continuation exactly once and report the poll
-/// outcome, enforcing FG2 (no concurrent resume/destroy) and FG4 (no
-/// use-after-destroy).
+/// Resume the actor's parked continuation once and report the poll outcome.
 ///
 /// Returns:
-/// - `Some(ResumePoll::Pending)` — the continuation suspended again; the tag is
-///   back to `Parked` and the handle remains live for the next resume.
-/// - `Some(ResumePoll::Ready)` — the continuation completed; the tag is `Done`
-///   and the caller MUST [`destroy_parked`] exactly once.
-/// - `None` — the resume was refused (FG2/FG4): the slot was null, or the tag
-///   was not `Parked` (already resuming / done / destroyed). The caller leaves
-///   the handle untouched.
+/// - `Some(ResumePoll::Pending)` — suspended again; the tag is back to
+///   `Parked`.
+/// - `Some(ResumePoll::Ready)` — completed; the tag is `Done` and the caller
+///   must [`destroy_parked`] exactly once.
+/// - `None` — refused: the slot was null or the tag was not `Parked`.
 ///
 /// # Safety
 ///
@@ -281,18 +235,15 @@ pub fn settle_ready(a: &HewActor) -> ExecGuard {
 /// park/destroy discipline.
 #[must_use]
 pub unsafe fn resume_park(a: &HewActor) -> Option<ResumePoll> {
-    // FG4: a null slot means no live handle — refuse (do not resume).
     let handle = a.suspended_cont.load(Ordering::Acquire);
     if handle.is_null() {
         return None;
     }
-    // FG2: only a Parked handle may be resumed; refuse otherwise.
     if !begin_resume(a).is_ok() {
         return None;
     }
-    // Test-only: pause deterministically inside the Resuming window when a
-    // rendezvous hook is armed for this actor so a concurrent `destroy_parked`
-    // is guaranteed to observe `ContTag::Resuming`. Compiled out in production.
+    // Pause inside the Resuming window so a concurrent test `destroy_parked`
+    // observes `ContTag::Resuming`.
     #[cfg(test)]
     {
         let hook = {
@@ -335,14 +286,9 @@ pub unsafe fn resume_park(a: &HewActor) -> Option<ResumePoll> {
 /// Destroy the actor's parked continuation exactly once (FG1) and null the
 /// slot in the same critical section (FG4).
 ///
-/// Legal from `Done` (a completed continuation) or `Parked` (abandoning a
-/// still-suspended continuation, e.g. cancellation — the cancellation FLOW is
-/// NEW-6, but the single-teardown GUARD lands here). Refuses if the tag is
-/// `Resuming` (a resume is in progress — FG2) or already `Destroyed` (a second
-/// destroy — FG1) or `Empty` (nothing parked).
-///
-/// Returns `Ok` when this call performed the single destroy; `Refused`
-/// otherwise (the caller did not own the teardown).
+/// Legal from `Done` or `Parked` (abandoning a suspended continuation, such
+/// as on cancellation). Refuses on `Resuming` (FG2), `Destroyed` (FG1) or
+/// `Empty`. Returns `Ok` when this call performed the single destroy.
 ///
 /// # Safety
 ///
@@ -359,23 +305,16 @@ pub unsafe fn destroy_parked(a: &HewActor) -> ExecGuard {
         // The owning adapter clears this borrow only after terminal cleanup.
         return ExecGuard::Refused;
     }
-    // FG1: win the single transition to Destroyed from Done or Parked.
     let won = match cur {
         ContTag::Done => cas_tag(a, ContTag::Done, ContTag::Destroyed),
         ContTag::Parked => cas_tag(a, ContTag::Parked, ContTag::Destroyed),
-        // Resuming (FG2: concurrent resume holds the handle), Destroyed (FG1:
-        // second destroy), or Empty (nothing parked) all REFUSE. This is the
-        // guard doing its job (catching external misuse), not an internal bug,
-        // so it returns Refused without a debug_assert — fail-closed in both
-        // debug and release builds.
         _ => return ExecGuard::Refused,
     };
     if !won.is_ok() {
         return ExecGuard::Refused;
     }
-    // FG4: read + null the slot in the SAME critical section as the Destroyed
-    // transition (we are the sole winner of the CAS) so no later activation
-    // can read the freed handle. Swap to null BEFORE destroying the frame.
+    // FG4: null the slot before destroying the frame, so no later activation
+    // can read the freed handle.
     let handle = a.suspended_cont.swap(ptr::null_mut(), Ordering::AcqRel);
     // SAFETY: we won the single `… -> Destroyed` CAS, so we are the sole owner
     // of this teardown; `handle` (if non-null) is the live, not-yet-destroyed
@@ -386,39 +325,25 @@ pub unsafe fn destroy_parked(a: &HewActor) -> ExecGuard {
 
 /// Reclaim a continuation abandoned mid-resume by a caught language unwind.
 ///
-/// When a Hew `panic()` / hard trap fires inside the `.resume` outline, the
-/// scheduler's `catch_unwind` boundary regains control without running the
-/// coroutine's suspend/settle machinery, so
-/// the tag is left at `Resuming` (set by [`begin_resume`]) and the slot still
-/// holds the frame. This transitions `Resuming → Destroyed`, nulls the slot, and
-/// reclaims the frame's HEAP BLOCK directly via [`cont::hew_cont_frame_free`].
+/// When a Hew `panic()` or trap fires inside the `.resume` outline, the
+/// scheduler's `catch_unwind` regains control with the tag still `Resuming`
+/// and the slot still holding the frame. This transitions
+/// `Resuming → Destroyed`, nulls the slot, and frees the frame's heap block
+/// with [`cont::hew_cont_frame_free`].
 ///
-/// It deliberately does NOT run [`cont::hew_cont_destroy`] (the `coro.destroy`
-/// cleanup outline). The crash interrupted the body BETWEEN suspend points — the
-/// coroutine is RUNNING, not cleanly suspended — and `coro.destroy` on a running
-/// coroutine is undefined: it would run the cleanup keyed to the LAST suspend
-/// point, whose own resume (`bind`) edge already released that suspend's
-/// registrations. For `sleep_ms`, the bind edge calls
-/// `hew_await_cancel_complete` + `hew_await_cancel_free`; re-running the abandon
-/// cleanup would double-free that registration (surfaced under
-/// `MallocGuardEdges` + the `await cancel release on released registration`
-/// debug-assert). Before this raw free, reply-swap crash unwind invokes the
-/// resumed root's registered typed field drops exactly once. This function
-/// therefore owns only the frame allocation, matching the fresh-dispatch
-/// branch's typed-unwind ordering.
+/// It does not run [`cont::hew_cont_destroy`]: the crash interrupted the body
+/// between suspend points, and `coro.destroy` would run the cleanup keyed to
+/// the last suspend point, whose resume edge already released that suspend's
+/// registrations (for `sleep_ms`, a double free of the await-cancel
+/// registration). Crash unwind has already run the root's typed field drops,
+/// so this owns only the frame allocation.
 ///
-/// This is DISTINCT from [`destroy_parked`], which REFUSES a `Resuming` tag to
-/// protect a LIVE concurrent resume (FG2 — see
-/// `fg2_destroy_refused_in_resuming_window_with_real_free`). The crash edge has
-/// the opposite invariant: the resume is provably dead (unwinding left it)
-/// and the worker owns the actor exclusively (Running CAS held), so there is no
-/// concurrent resume to UAF. Without this, the actor-free path's
-/// `has_live_parked_cont` + `destroy_parked` would find the tag `Resuming`,
-/// REFUSE, spin the quiescence wait to its deadline, and leak the frame box.
+/// [`destroy_parked`] refuses `Resuming` to protect a live resume (FG2); here
+/// the resume is dead and the worker owns the actor exclusively, so without
+/// this the free path would spin to its deadline and leak the frame.
 ///
-/// Returns `Ok` when this call reclaimed the frame; `Refused` if the tag was not
-/// `Resuming` (no crash-abandoned frame — the normal settle already moved it to
-/// `Parked`/`Done`, handled by the standard paths).
+/// Returns `Refused` if the tag was not `Resuming`, meaning the resume settled
+/// normally and the standard paths own teardown.
 ///
 /// # Safety
 ///
@@ -430,15 +355,9 @@ pub unsafe fn destroy_parked(a: &HewActor) -> ExecGuard {
 /// activation stack).
 #[must_use]
 pub unsafe fn abandon_resuming_after_crash(a: &HewActor) -> ExecGuard {
-    // Win the single `Resuming → Destroyed` transition. Refuse any other tag:
-    // a non-`Resuming` tag means the resume settled normally (no crash-abandoned
-    // frame) and the standard `destroy_parked`/free paths own teardown.
     if !cas_tag(a, ContTag::Resuming, ContTag::Destroyed).is_ok() {
         return ExecGuard::Refused;
     }
-    // Read + null the slot in the same critical section as the Destroyed
-    // transition (we are the sole winner) so no later activation reads the freed
-    // handle. Swap to null BEFORE reclaiming the frame.
     let handle = a.suspended_cont.swap(ptr::null_mut(), Ordering::AcqRel);
     // SAFETY: we won the single `Resuming -> Destroyed` CAS, so we are the sole
     // owner of this teardown; `handle` (if non-null) is the heap-allocated
@@ -452,8 +371,8 @@ pub unsafe fn abandon_resuming_after_crash(a: &HewActor) -> ExecGuard {
 }
 
 /// Whether the actor currently has a live (non-`Empty`, non-`Destroyed`)
-/// parked continuation — used by teardown paths to decide whether the free
-/// path must destroy a parked frame before reclaiming the box (R7).
+/// parked continuation that the free path must destroy before reclaiming the
+/// box.
 #[must_use]
 pub fn has_live_parked_cont(a: &HewActor) -> bool {
     matches!(
@@ -462,50 +381,29 @@ pub fn has_live_parked_cont(a: &HewActor) -> bool {
     )
 }
 
-// ── P1-B: quiescent re-arm for multi-await actors ─────────────────────────
+// ── Quiescent re-arm for multi-await actors ───────────────────────────────
 
-/// Re-arm a fully-reclaimed continuation slot so the actor can park AGAIN.
+/// Re-arm a reclaimed continuation slot (`Destroyed → Empty`) so the actor can
+/// park again.
 ///
-/// `ContTag::Empty` is set ONLY at actor init; `destroy_parked` leaves the tag
-/// at terminal `Destroyed`. Without this transition an actor that `await`s,
-/// completes, then `await`s a SECOND time would hit [`begin_park`] from
-/// `Destroyed` (which accepts only `Empty`/`Resuming`) and be refused — the new
-/// handle would be neither parked nor destroyed: a leak plus a dropped
-/// activation (fail-OPEN). This closes that loop for a multi-await actor.
-///
-/// The transition is `Destroyed → Empty`, run on the QUIESCENT edge: after
-/// [`destroy_parked`] has reclaimed the continuation and nulled the slot (FG4)
-/// and the resumed activation has settled. It is fail-closed in two ways:
-///
-/// - It only fires when the slot is already null (the post-`destroy_parked`
-///   invariant): re-arming while a handle is still parked would orphan that
-///   handle. A non-null slot refuses (no transition).
-/// - It only CASes from `Destroyed`. Any other current tag (`Empty` — already
-///   armed, the no-op steady state; `Parked`/`Resuming`/`Done` — a live
-///   continuation, must NOT be discarded) refuses without touching the tag.
-///
-/// Returns `Ok` when this call performed the re-arm (`Destroyed → Empty`);
-/// `Refused` when no re-arm was needed or was unsafe (already `Empty`, a live
-/// continuation present, or a non-null slot). A `Refused` is not an error: the
-/// common steady state (an actor that never suspended, or one already re-armed)
-/// returns `Refused` and the caller proceeds normally.
+/// `destroy_parked` leaves the tag at `Destroyed`, which [`begin_park`]
+/// refuses, so without this an actor's second `await` would leak its handle
+/// and drop the activation. Runs on the quiescent edge, after the slot is
+/// nulled. Refuses when the slot is non-null (re-arming would orphan a parked
+/// handle) or the tag is not `Destroyed`; `Refused` is the normal steady state
+/// for an actor that never suspended.
 #[must_use]
 pub fn re_arm(a: &HewActor) -> ExecGuard {
-    // The slot must already be null (destroy_parked's FG4 swap). A non-null
-    // slot means a live handle is still parked — re-arming would orphan it.
     if !a.suspended_cont.load(Ordering::Acquire).is_null() {
         return ExecGuard::Refused;
     }
-    // Only a terminal Destroyed tag re-arms; every other tag refuses. This is
-    // the external-state guard path (a Refused is the steady state, not a bug),
-    // so it does NOT trip a debug_assert.
     cas_tag(a, ContTag::Destroyed, ContTag::Empty)
 }
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    //! A scratch switched-resume coroutine the executor can drive without the
-    //! codegen / surface lowering (D-A.1 seed driver). The frame mirrors the
+    //! A scratch switched-resume coroutine the executor can drive without
+    //! codegen. The frame mirrors the
     //! `{ resume_fn, destroy_fn, ... }` layout `CoroSplit` commits to (see
     //! `cont.rs`): slot 0 is the resume fn-ptr (nulled at the final suspend,
     //! which is exactly what `coro.done` tests), slot 1 is the destroy fn-ptr.
@@ -528,72 +426,47 @@ pub(crate) mod test_support {
 
     /// `#[repr(C)]` prefix matching the `CoroFramePrefix` `cont.rs` drives:
     /// resume fn-ptr, destroy fn-ptr, then scratch state.
-    ///
-    /// `heap_guard` is placed after the prefix fields to preserve the C ABI
-    /// layout that `cont.rs` drives (the first two slots are the fn-ptrs).
     #[repr(C)]
     pub struct ScratchFrame {
         pub resume: Option<unsafe extern "C-unwind" fn(*mut c_void)>,
         pub destroy: Option<unsafe extern "C-unwind" fn(*mut c_void)>,
-        /// Resumes observed so far.
         pub resumes: AtomicU32,
         /// Resumes before the frame nulls its resume slot (reaches `done`).
         pub suspends_before_done: u32,
         /// Set to 1 by the destroy outline so a double-destroy is observable.
         pub destroyed: AtomicU32,
-        /// A REAL heap allocation (`Box<u64>` leaked as a raw pointer) that
-        /// the destroy outline FREES via `Box::from_raw`. The resume outline
-        /// reads from it so that `MallocScribble`/`MallocGuardEdges` can
-        /// surface a genuine UAF when FG2 is violated (destroy runs while the
-        /// tag is `Resuming` and resume is still touching this slot). An
-        /// `AtomicPtr<u64>` so the destroy outline can null it in the same
-        /// step it drops the box (not strictly needed for soundness, but
-        /// avoids a double-free if the probe leaks past cleanup).
+        /// A real heap allocation the destroy outline frees and the resume
+        /// outline reads, so allocator guards surface a use-after-free when
+        /// FG2 is violated.
         pub heap_guard: AtomicPtr<u64>,
     }
 
-    /// The scratch resume outline: count the resume, touch `heap_guard`
-    /// (so `MallocScribble` surfaces a UAF if destroy freed it concurrently),
-    /// and on the final resume null the resume slot so `coro.done` flips.
+    /// Count the resume, touch `heap_guard`, and on the final resume null the
+    /// resume slot so `coro.done` flips.
     unsafe extern "C-unwind" fn scratch_resume(frame: *mut c_void) {
         // SAFETY: `frame` is a live ScratchFrame the test owns.
         let f = unsafe { &*frame.cast::<ScratchFrame>() };
         let n = f.resumes.fetch_add(1, Ordering::AcqRel) + 1;
-        // Touch `heap_guard`: read through the pointer. If destroy freed it
-        // first (FG2 broken), this dereference hits freed memory and
-        // `MallocScribble`/`MallocGuardEdges` abort the process.
         let g = f.heap_guard.load(Ordering::Acquire);
         if !g.is_null() {
-            // When FG2 holds, `g` is a live `Box<u64>`; the tag is `Resuming`
-            // and `destroy_parked` refuses against `Resuming`, so no concurrent
-            // destroy can free `g`. If FG2 is BROKEN, `g` may already be freed
-            // when this read executes — which is the UAF the probe detects via
-            // allocator guards (`MallocScribble`/`MallocGuardEdges`).
-            // SAFETY: under the correct guard `g` is live (see above). This
+            // SAFETY: while FG2 holds, `destroy_parked` refuses `Resuming`, so
+            // `g` is live. This
             // unsafe block is intentionally the UAF-detection surface: when
             // FG2 is broken, touching `g` here is the expected fault point.
             let _ = unsafe { g.read_volatile() };
         }
         if n >= f.suspends_before_done {
-            // Reaching the final suspend: null the resume slot (CoroSplit's
-            // done signal). The frame stays live for the executor to destroy.
+            // CoroSplit's done signal; the frame stays live for destroy.
             // SAFETY: single-owner Resuming tag; no concurrent access.
             unsafe { (*frame.cast::<ScratchFrame>()).resume = None };
         }
     }
 
-    /// The scratch destroy outline: FREES `heap_guard` (the real allocation)
-    /// and records teardown in `destroyed`. The free is what lets
-    /// `MallocScribble`/`MallocGuardEdges` surface a UAF if a concurrent
-    /// resume is still reading through `heap_guard`.
+    /// Free `heap_guard` and record teardown in `destroyed`.
     unsafe extern "C-unwind" fn scratch_destroy(frame: *mut c_void) {
         // SAFETY: `frame` is a live ScratchFrame the test owns; we are the
         // sole winner of the `… → Destroyed` CAS (FG1).
         let f = unsafe { &*frame.cast::<ScratchFrame>() };
-        // Swap out the heap_guard pointer before freeing: any concurrent
-        // resume that loads null skips the dereference, so we only catch the
-        // race when the resume loads the non-null pointer BEFORE the swap
-        // and dereferences AFTER the drop — exactly the UAF window.
         let g = f.heap_guard.swap(std::ptr::null_mut(), Ordering::AcqRel);
         if !g.is_null() {
             // SAFETY: `g` was allocated by `Box::new(0u64)` in `ScratchFrame::new`
@@ -688,18 +561,9 @@ pub(crate) mod test_support {
         }
     }
 
-    /// Destroy outline for a scratch frame whose raw handle is owned by the
-    /// executor rather than by a `Box<ScratchFrame>` retained in the test.
-    ///
-    /// Real `CoroSplit` destroy outlines run their cleanup and then free the
-    /// coroutine frame allocation. Most executor unit tests retain a
-    /// [`ScratchFrameOwner`] so they can inspect `destroyed` after cleanup, and
-    /// therefore use [`scratch_destroy`] directly. Dispatch tests cannot retain
-    /// that owner:
-    /// their trampoline hands the raw handle to the scheduler exactly as
-    /// production code does. Those handles use this outline so the mock also
-    /// models `CoroSplit`'s final frame-free edge instead of leaking the outer
-    /// `ScratchFrame` allocation.
+    /// Destroy outline for an executor-owned scratch frame. Like a real
+    /// `CoroSplit` destroy outline it also frees the frame, since dispatch
+    /// tests hand the raw handle to the scheduler and retain no owner.
     unsafe extern "C-unwind" fn scratch_destroy_and_free(frame: *mut c_void) {
         // SAFETY: `frame` is the live executor-owned ScratchFrame and this is
         // its sole destroy call under the executor's FG1 transition.
@@ -715,10 +579,8 @@ pub(crate) mod test_support {
 
     impl ScratchFrame {
         /// A scratch frame that completes after `suspends_before_done` resumes.
-        ///
-        /// The caller initializes this in a [`ScratchFrameOwner`] so the handle
-        /// has the allocator header, alignment, and stable address required by
-        /// the continuation ABI.
+        /// Initialize it in a [`ScratchFrameOwner`] so the handle has the
+        /// allocator header the continuation ABI requires.
         pub fn new(suspends_before_done: u32) -> Self {
             ScratchFrame {
                 resume: Some(scratch_resume),
@@ -730,13 +592,8 @@ pub(crate) mod test_support {
             }
         }
 
-        /// Allocate a scratch frame whose raw handle is transferred to the
-        /// continuation executor.
-        ///
-        /// Unlike a [`ScratchFrameOwner`] retained by a unit test for
-        /// post-destroy assertions, this handle has no outside owner. Its destroy outline
-        /// therefore frees both the frame-owned guard and the outer frame,
-        /// matching the ownership contract of a real `CoroSplit` frame.
+        /// Allocate a scratch frame whose raw handle is owned by the executor;
+        /// its destroy outline frees the outer frame too.
         pub fn into_executor_owned_handle(suspends_before_done: u32) -> *mut c_void {
             // SAFETY: allocate the exact payload using the coroutine allocator.
             let frame = unsafe { cont::hew_cont_frame_alloc(std::mem::size_of::<Self>() as u64) }
@@ -752,11 +609,7 @@ pub(crate) mod test_support {
     }
 
     impl Drop for ScratchFrame {
-        /// Safety net: if a test creates a `ScratchFrame` but the executor
-        /// never calls `destroy_parked` (e.g. the test aborts early or
-        /// only exercises the park path), free `heap_guard` here so the
-        /// test does not leak the allocation. If `destroy_parked` already
-        /// freed it, `heap_guard` is null and this is a no-op.
+        /// Free `heap_guard` if the destroy outline never ran.
         fn drop(&mut self) {
             let g = self.heap_guard.swap(std::ptr::null_mut(), Ordering::AcqRel);
             if !g.is_null() {
@@ -774,8 +627,6 @@ mod tests {
     use crate::internal::types::HewActorState;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64};
 
-    /// Build a minimal `HewActor` for executor-guard tests. Only the fields the
-    /// guards touch matter; the rest are inert nulls/zeros.
     fn exec_test_actor() -> Box<HewActor> {
         Box::new(HewActor {
             sched_link_next: AtomicPtr::new(ptr::null_mut()),
@@ -827,18 +678,14 @@ mod tests {
         })
     }
 
-    /// R2 discriminator-carried probe (the Lane-B root cause). The resume
-    /// re-entry keys behaviour off "is this activation a resume?" — the
-    /// `suspended_cont` slot non-null AND tag `Parked`. This proves the park
-    /// edge actually CARRIES that discriminator before any branch reads it: a
-    /// branch keyed off a property nothing sets is a silent no-op.
+    /// The resume re-entry keys off a non-null `suspended_cont` slot and a
+    /// `Parked` tag; the park edge must set both.
     #[test]
     fn park_carries_resume_discriminator() {
         let a = exec_test_actor();
         let frame = ScratchFrameOwner::new(1);
         let handle = frame.handle();
 
-        // Before park: discriminator absent.
         assert!(a.suspended_cont.load(Ordering::Acquire).is_null());
         assert_eq!(load_tag(&a), ContTag::Empty);
         assert!(!has_live_parked_cont(&a));
@@ -847,7 +694,6 @@ mod tests {
         // SAFETY: scratch frame outlives this scope.
         unsafe { finish_park(&a, handle) };
 
-        // After park: BOTH halves of the discriminator are carried.
         assert_eq!(
             a.suspended_cont.load(Ordering::Acquire),
             handle,
@@ -860,7 +706,6 @@ mod tests {
         );
         assert!(has_live_parked_cont(&a));
 
-        // Destroy to keep the scratch accounting clean.
         // SAFETY: parked handle is live and not yet destroyed.
         assert!(unsafe { destroy_parked(&a) }.is_ok());
     }
@@ -878,19 +723,16 @@ mod tests {
         // SAFETY: scratch frame outlives this scope.
         unsafe { finish_park(&a, handle) };
 
-        // First resume: Pending (1 of 2 suspends).
         // SAFETY: parked handle is live.
         let p1 = unsafe { resume_park(&a) };
         assert_eq!(p1, Some(ResumePoll::Pending));
         assert_eq!(load_tag(&a), ContTag::Parked);
 
-        // Second resume: Ready (final suspend reached).
         // SAFETY: parked handle is live.
         let p2 = unsafe { resume_park(&a) };
         assert_eq!(p2, Some(ResumePoll::Ready));
         assert_eq!(load_tag(&a), ContTag::Done);
 
-        // Destroy exactly once.
         // SAFETY: Done handle, single owner.
         assert!(unsafe { destroy_parked(&a) }.is_ok());
         assert_eq!(load_tag(&a), ContTag::Destroyed);
@@ -917,16 +759,13 @@ mod tests {
         assert!(begin_park(&a).is_ok());
         // SAFETY: scratch frame outlives this scope.
         unsafe { finish_park(&a, handle) };
-        // Drive to Ready.
         // SAFETY: parked handle is live.
         assert_eq!(unsafe { resume_park(&a) }, Some(ResumePoll::Ready));
 
-        // First destroy wins.
         // SAFETY: Done handle.
         assert!(unsafe { destroy_parked(&a) }.is_ok());
         assert_eq!(frame.destroyed.load(Ordering::Acquire), 1);
 
-        // Second destroy refuses (tag already Destroyed) — no second teardown.
         // SAFETY: tag is Destroyed; destroy_parked refuses without touching it.
         assert_eq!(unsafe { destroy_parked(&a) }, ExecGuard::Refused);
         assert_eq!(
@@ -952,8 +791,6 @@ mod tests {
         assert_eq!(unsafe { resume_park(&a) }, Some(ResumePoll::Ready));
         assert_eq!(load_tag(&a), ContTag::Done);
 
-        // A resume against a Done continuation refuses; the frame is not
-        // re-driven (resume count stays at 1).
         // SAFETY: tag is Done; resume_park refuses without resuming.
         assert_eq!(unsafe { resume_park(&a) }, None);
         assert_eq!(
@@ -962,7 +799,6 @@ mod tests {
             "FG2: a completed continuation must not be resumed again"
         );
 
-        // Clean up.
         // SAFETY: Done handle, single owner.
         assert!(unsafe { destroy_parked(&a) }.is_ok());
     }
@@ -980,12 +816,10 @@ mod tests {
         // SAFETY: scratch frame outlives this scope.
         unsafe { finish_park(&a, handle) };
 
-        // Manually drive into the Resuming window (begin_resume without settle)
-        // to model the instant a worker is inside hew_cont_resume.
+        // Model a worker inside hew_cont_resume.
         assert!(begin_resume(&a).is_ok());
         assert_eq!(load_tag(&a), ContTag::Resuming);
 
-        // A destroy now must refuse — the resume holds the handle.
         // SAFETY: tag is Resuming; destroy_parked refuses without teardown.
         assert_eq!(unsafe { destroy_parked(&a) }, ExecGuard::Refused);
         assert_eq!(
@@ -994,7 +828,6 @@ mod tests {
             "FG2: no teardown may run while a resume is in progress"
         );
 
-        // Settle the resume back to Parked, then a destroy is allowed.
         assert!(settle_pending(&a).is_ok());
         // SAFETY: Parked handle, single owner (abandon path).
         assert!(unsafe { destroy_parked(&a) }.is_ok());
@@ -1011,21 +844,17 @@ mod tests {
         let frame = ScratchFrameOwner::new(1);
         let handle = frame.handle();
 
-        // Begin park (phase 1) — wake fires HERE, before finish_park.
         assert!(begin_park(&a).is_ok());
-        mark_pending_wake(&a); // a readiness source fired mid-park
-                               // SAFETY: scratch frame outlives this scope.
+        mark_pending_wake(&a);
+        // SAFETY: scratch frame outlives this scope.
         unsafe { finish_park(&a, handle) };
 
-        // The suspend edge drains the pending wake after publishing the park.
         assert!(
             take_pending_wake(&a),
             "FG3: a wake in the park window must be observed, not lost"
         );
-        // And it is delivered exactly once — a second drain sees nothing.
         assert!(!take_pending_wake(&a), "the wake is delivered exactly once");
 
-        // Clean up.
         // SAFETY: Parked handle, single owner.
         assert!(unsafe { destroy_parked(&a) }.is_ok());
     }
@@ -1047,13 +876,10 @@ mod tests {
         // SAFETY: Done handle, single owner.
         assert!(unsafe { destroy_parked(&a) }.is_ok());
 
-        // FG4: the slot is null and the tag terminal.
         assert!(a.suspended_cont.load(Ordering::Acquire).is_null());
         assert_eq!(load_tag(&a), ContTag::Destroyed);
         assert!(!has_live_parked_cont(&a));
 
-        // A resume re-entry now reads the null slot and refuses — no
-        // dereference of the freed frame.
         // SAFETY: slot is null; resume_park returns None without resuming.
         assert_eq!(unsafe { resume_park(&a) }, None);
         assert_eq!(
@@ -1063,15 +889,12 @@ mod tests {
         );
     }
 
-    /// P1-B — multi-await re-arm: an actor that parks, completes, is destroyed,
-    /// then RE-ARMS can `begin_park` a SECOND continuation. Without `re_arm`,
-    /// the second `begin_park` from `Destroyed` refuses (leak + dropped
-    /// activation). The two continuations park/wake/destroy exactly once each.
+    /// An actor that parks, completes and is destroyed can park a second
+    /// continuation after `re_arm`; each is destroyed exactly once.
     #[test]
     fn p1b_re_arm_allows_a_second_park_after_destroy() {
         let a = exec_test_actor();
 
-        // ── First await lifecycle: park → resume(Ready) → destroy. ──
         let frame1 = ScratchFrameOwner::new(1);
         let handle1 = frame1.handle();
         assert!(begin_park(&a).is_ok());
@@ -1084,8 +907,6 @@ mod tests {
         assert_eq!(load_tag(&a), ContTag::Destroyed);
         assert_eq!(frame1.destroyed.load(Ordering::Acquire), 1);
 
-        // Without the re-arm a second begin_park would refuse from Destroyed.
-        // Re-arm on the quiescent edge: Destroyed → Empty (slot already null).
         assert!(
             re_arm(&a).is_ok(),
             "re_arm must transition Destroyed -> Empty once the slot is null"
@@ -1093,7 +914,6 @@ mod tests {
         assert_eq!(load_tag(&a), ContTag::Empty);
         assert!(!has_live_parked_cont(&a));
 
-        // ── Second await lifecycle: park → resume(Ready) → destroy. ──
         let frame2 = ScratchFrameOwner::new(1);
         let handle2 = frame2.handle();
         assert!(
@@ -1116,12 +936,10 @@ mod tests {
             1,
             "the second continuation is destroyed exactly once"
         );
-        // The first frame was destroyed exactly once across the whole test.
         assert_eq!(frame1.destroyed.load(Ordering::Acquire), 1);
     }
 
-    /// P1-B fail-closed: `re_arm` refuses while a handle is still parked (a
-    /// non-null slot). Re-arming there would orphan the live continuation.
+    /// `re_arm` refuses while a handle is still parked.
     #[test]
     fn p1b_re_arm_refuses_with_a_live_parked_handle() {
         let a = exec_test_actor();
@@ -1133,7 +951,6 @@ mod tests {
         unsafe { finish_park(&a, handle) };
         assert_eq!(load_tag(&a), ContTag::Parked);
 
-        // A live Parked continuation (non-null slot) must NOT be re-armed.
         assert_eq!(
             re_arm(&a),
             ExecGuard::Refused,
@@ -1141,13 +958,11 @@ mod tests {
         );
         assert_eq!(load_tag(&a), ContTag::Parked, "tag untouched on refusal");
 
-        // Clean up.
         // SAFETY: Parked handle, single owner.
         assert!(unsafe { destroy_parked(&a) }.is_ok());
     }
 
-    /// P1-B fail-closed: `re_arm` is a no-op refusal on an already-`Empty`
-    /// actor (the steady state for an actor that never suspended).
+    /// `re_arm` is a no-op refusal on an already-`Empty` actor.
     #[test]
     fn p1b_re_arm_refuses_when_already_empty() {
         let a = exec_test_actor();
@@ -1160,9 +975,7 @@ mod tests {
         assert_eq!(load_tag(&a), ContTag::Empty);
     }
 
-    /// FG1 — abandoning a still-`Parked` continuation (cancellation) destroys
-    /// it exactly once; the GUARD lands here even though the cancellation FLOW
-    /// is NEW-6.
+    /// FG1 — abandoning a still-`Parked` continuation destroys it exactly once.
     #[test]
     fn fg1_abandon_parked_continuation_destroys_once() {
         let a = exec_test_actor();
@@ -1174,32 +987,21 @@ mod tests {
         unsafe { finish_park(&a, handle) };
         assert_eq!(load_tag(&a), ContTag::Parked);
 
-        // Abandon: destroy a still-suspended continuation exactly once.
         // SAFETY: Parked handle, single owner.
         assert!(unsafe { destroy_parked(&a) }.is_ok());
         assert_eq!(frame.destroyed.load(Ordering::Acquire), 1);
         assert!(a.suspended_cont.load(Ordering::Acquire).is_null());
 
-        // A second abandon refuses.
         // SAFETY: tag is Destroyed; refuses.
         assert_eq!(unsafe { destroy_parked(&a) }, ExecGuard::Refused);
         assert_eq!(frame.destroyed.load(Ordering::Acquire), 1);
     }
 }
 
-/// Forced-ordering concurrency probe for the suspend/resume/destroy lifecycle.
-///
-/// This is the cross-model security harness (`feedback_cross_model_review_for_
-/// concurrent_safety`): passing the single-threaded FG suite is NOT a proof of
-/// safety against a real OS-thread race. These tests genuinely contend two
-/// worker threads on ONE parked handle and assert the contract holds, with the
-/// suite run under `MallocScribble`/`MallocPreScribble`/`MallocGuardEdges` to
-/// surface any UAF / double-free the cont-tag serialization would otherwise
-/// hide.
-///
-/// The two reactor UAFs that motivated splitting this slice from Slice 3 hid in
-/// exactly this window — a heap frame's lifecycle across a suspend/resume on a
-/// different worker than the one that parked it.
+/// Forced-ordering concurrency probes for the suspend/resume/destroy
+/// lifecycle: two OS threads contend on one parked handle, run under allocator
+/// guards to surface any use-after-free or double free the single-threaded FG
+/// tests cannot.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod forced_ordering_probe {
     use super::test_support::ScratchFrameOwner;
@@ -1208,10 +1010,6 @@ mod forced_ordering_probe {
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64};
     use std::sync::{Arc, Barrier};
 
-    /// A `Send` wrapper carrying a raw `*const HewActor` across the probe's
-    /// worker-thread boundary. The actor box outlives both threads (it is
-    /// joined before drop), and every field the guards touch is atomic, so
-    /// sharing the pointer is sound for the duration of the race.
     #[derive(Clone, Copy)]
     struct ActorPtr(*const HewActor);
     // SAFETY: the actor box outlives the joined threads; all touched fields are
@@ -1269,10 +1067,8 @@ mod forced_ordering_probe {
         })
     }
 
-    /// FG2 / cross-worker: a continuation parked on one thread is resumed on a
-    /// DIFFERENT thread (the M:N "resume on any worker" model). The resume
-    /// drives the frame and the parking thread observes the published tag
-    /// transition — no torn read of the slot, no UAF.
+    /// A continuation parked on one thread can be resumed on another, and the
+    /// parking thread observes the published tag transition.
     #[test]
     fn cross_worker_park_then_resume_on_other_thread() {
         let actor = probe_actor();
@@ -1284,12 +1080,10 @@ mod forced_ordering_probe {
             "forced-ordering handles must match production frame alignment"
         );
 
-        // Park on THIS thread.
         assert!(begin_park(&actor).is_ok());
         // SAFETY: scratch frame outlives the join.
         unsafe { finish_park(&actor, handle) };
 
-        // Resume on ANOTHER thread.
         let ap = ActorPtr(&raw const *actor);
         let resume_h = std::thread::spawn(move || {
             let ap = ap;
@@ -1303,7 +1097,6 @@ mod forced_ordering_probe {
         assert_eq!(frame.resumes.load(Ordering::Acquire), 1);
         assert_eq!(load_tag(&actor), ContTag::Done);
 
-        // Destroy on the original thread — exactly once.
         // SAFETY: Done handle, single owner (resume thread joined).
         assert!(unsafe { destroy_parked(&actor) }.is_ok());
         assert_eq!(frame.destroyed.load(Ordering::Acquire), 1);
@@ -1313,22 +1106,11 @@ mod forced_ordering_probe {
     /// FG2 forced-ordering: destroy is deterministically REFUSED while the tag
     /// is `Resuming`.
     ///
-    /// 1. `RESUMING_WINDOW_HOOK` holds the resume thread at a two-barrier
-    ///    rendezvous between the `Parked → Resuming` CAS and `hew_cont_resume`,
-    ///    guaranteeing the destroy thread observes `ContTag::Resuming` on every
-    ///    round with zero yield/sleep timing dependence.
-    ///
-    /// 2. `ScratchFrame::heap_guard` is a real `Box<u64>` the destroy outline
-    ///    FREES. If FG2 regresses (a `Resuming → Destroyed` arm is added to
-    ///    `destroy_parked`), the destroy outline drops `heap_guard` before the
-    ///    resume thread is released into `scratch_resume`, surfacing a UAF.
-    ///
-    /// Under the correct guard:
-    /// - Resume wins `Parked → Resuming` and parks on `entered`.
-    /// - Destroy wakes after `entered`, observes `Resuming`, and returns
-    ///   `ExecGuard::Refused` on every single round without freeing `heap_guard`.
-    /// - Destroy releases `release`; resume completes `hew_cont_resume` cleanly
-    ///   and settles back to `Parked`.
+    /// `RESUMING_WINDOW_HOOK` holds the resume thread between the
+    /// `Parked → Resuming` CAS and `hew_cont_resume`, so the destroy thread
+    /// observes `Resuming` on every round without timing dependence. If a
+    /// `Resuming → Destroyed` arm were added to `destroy_parked`, the destroy
+    /// outline would free `heap_guard` before the resume reads it.
     #[test]
     fn fg2_destroy_refused_in_resuming_window_with_real_free() {
         const ROUNDS: usize = 100;
@@ -1352,8 +1134,6 @@ mod forced_ordering_probe {
             );
             let ap = ActorPtr(&raw const *actor);
 
-            // Resume thread: transitions Parked → Resuming, pauses at `entered`
-            // inside the Resuming window, then drives hew_cont_resume after `release`.
             let resume_h = std::thread::spawn(move || {
                 let ap = ap;
                 // SAFETY: actor outlives the join; guards are atomic.
@@ -1362,11 +1142,9 @@ mod forced_ordering_probe {
                 unsafe { resume_park(a) }
             });
 
-            // Wait until resume_park is guaranteed to be inside the Resuming window.
             entered.wait();
             assert_eq!(load_tag(&actor), ContTag::Resuming);
 
-            // Attempt destroy while tag is guaranteed to be Resuming — FG2 MUST refuse.
             // SAFETY: FG2: tag is Resuming, so destroy_parked must return Refused.
             let destroy_outcome = unsafe { destroy_parked(&actor) };
             assert_eq!(
@@ -1380,7 +1158,6 @@ mod forced_ordering_probe {
                 "round {round}: refused destroy must not reclaim frame"
             );
 
-            // Release resume_park to finish hew_cont_resume and settle back to Parked.
             release.wait();
             let resume_outcome = resume_h.join().expect("resume thread panicked");
             assert_eq!(

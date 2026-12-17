@@ -182,9 +182,8 @@ impl Checker {
     ///
     /// The place is the root binding plus the projection steps taken from it,
     /// so a field transfer (`await a.take(h.sock)`) records that `h.sock`
-    /// specifically is gone while `h`'s siblings stay usable. Consuming a
-    /// projection used to no-op here, which is how a transferred field could be
-    /// detached a second time through the same projection.
+    /// specifically is gone while `h`'s siblings stay usable, so the field
+    /// cannot be detached a second time through the same projection.
     ///
     /// Deliberately reports nothing: every site that consumes an expression
     /// also SYNTHESIZES it first, and the read paths ([`Self::check_field_access`]
@@ -857,7 +856,7 @@ impl Checker {
         }
     }
 
-    /// D524: an `#[on(crash)]` hook runs on the crashing incarnation's state,
+    /// An `#[on(crash)]` hook runs on the crashing incarnation's state,
     /// and a handler that faulted between consuming a copy-less field and
     /// storing its replacement left that seat empty. The hook may not read a
     /// field any body of the actor consumes.

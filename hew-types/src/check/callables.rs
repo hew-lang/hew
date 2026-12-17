@@ -482,7 +482,7 @@ impl Checker {
     /// Whether this body owns the place `root.path` names, so an arm may take
     /// it: not a borrowed receiver or parameter or a closure capture. Over
     /// those the arm's names read through the loan. An actor state field is
-    /// owned by its handler like a local (D634(4)); a take leaves it empty
+    /// owned by its handler like a local; a take leaves it empty
     /// until the arm refills it.
     pub(super) fn owns_scrutinee_place(
         &self,

@@ -1066,10 +1066,6 @@ pub extern "C" fn hew_json_from_null() -> *mut HewJsonValue {
     boxed_value(serde_json::Value::Null)
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 #[expect(
     clippy::approx_constant,

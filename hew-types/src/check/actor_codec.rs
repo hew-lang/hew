@@ -1,6 +1,6 @@
 //! The receive members an imported actor handle addresses and whether their payloads cross
 //! the wire. A remote payload is data whose every record and enum is
-//! `#[wire]` (D524).
+//! `#[wire]`.
 
 use super::Checker;
 use crate::runtime_call::ServiceOp;

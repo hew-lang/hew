@@ -161,7 +161,7 @@ fn registry_gossip_broadcast_targets_only_active_gossip_peers() {
             conns.push(old_peer);
             conns.push(draining_peer);
         });
-        // issue #2652 (item 2): outbound gossip goes only to authenticated
+        // Outbound gossip goes only to authenticated
         // (`Strict` + published-owner) peers, so each candidate needs a
         // published claim. Only conn 10 also supports gossip and is ACTIVE,
         // so it remains the sole recipient.
@@ -241,7 +241,7 @@ fn swim_ping_is_acked_and_cross_attribution_is_rejected() {
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(peer));
         // Model node 2 as the admitted, published owner of its NodeId so the
-        // issue #2652 exact-owner control gate accepts its SWIM frames.
+        // exact-owner control gate accepts its SWIM frames.
         let conn10_token = test_publish_claim(&*mgr, 2, 10);
 
         // Honest PING from node 2 (matches the conn's authenticated id).
@@ -360,7 +360,7 @@ fn swim_frame_imports_piggybacked_gossip() {
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
         (&*mgr).connections.access(|conns| conns.push(peer));
         // Model node 2 as the admitted, published owner of its NodeId so the
-        // issue #2652 exact-owner control gate accepts its gossip.
+        // exact-owner control gate accepts its gossip.
         let conn10_token = test_publish_claim(&*mgr, 2, 10);
         // A relay's membership allegation may update an already authenticated
         // origin session; it cannot enrol an unknown origin by itself.

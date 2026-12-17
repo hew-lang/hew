@@ -757,10 +757,9 @@ fn handle_inbound_ask_capture_safe_for_secondary_node_freed_connmgr() {
     let stop_rc = unsafe { hew_node_stop(node2.as_ptr()) };
     assert_eq!(stop_rc, 0, "hew_node_stop(node2) should succeed");
 
-    // node2's conn_mgr is now FREED. Release the wedged worker: with the fix
-    // it observes node2's `shutdown_started == true` and returns `None`
-    // WITHOUT dereferencing the freed manager. (ASan would fire here on the
-    // old `*guard == 0`-only capture.)
+    // node2's conn_mgr is now FREED. Release the wedged worker: it must
+    // observe node2's `shutdown_started == true` and return `None` WITHOUT
+    // dereferencing the freed manager.
     INBOUND_ASK_REPLY_ADMISSION_HOOK.release();
     worker_handle
         .join()

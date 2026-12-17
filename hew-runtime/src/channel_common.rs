@@ -11,7 +11,7 @@ use hew_cabi::vec::{HewTypeOwnershipKind, HewValueLayout};
 //
 // The channel and stream queue cores carry opaque `Vec<u8>` envelopes; the
 // `*_layout` runtime entries use a `HewValueLayout` witness (the same
-// descriptor W5.016 production-proved for `Vec<owned-T>`) to decide how a
+// descriptor `Vec<owned-T>` uses) to decide how a
 // typed element is serialized into and decoded out of that envelope:
 //
 // | ownership_kind  | envelope contents                       | thunks      |
@@ -33,7 +33,7 @@ use hew_cabi::vec::{HewTypeOwnershipKind, HewValueLayout};
 
 /// Abort fail-closed on a malformed element witness or a broken envelope
 /// invariant. A wrong witness on an owned element is a silent UAF/leak
-/// channel — never proceed past it (`boundary-fail-closed` P0).
+/// channel — never proceed past it.
 pub(crate) fn abort_elem_witness(context: &str, reason: &str) -> ! {
     eprintln!("PANIC: {context}: {reason}");
     std::process::abort();
@@ -183,8 +183,8 @@ pub(crate) unsafe fn encode_elem_envelope(
         HewTypeOwnershipKind::LayoutManaged => {
             let mut env = vec![0u8; layout.size];
             // Memcpy first so BitCopy fields / enum tag bytes are correct, then
-            // run the clone thunk to deep-copy the owned heap (the W5.016
-            // clone-fn contract — the thunk REQUIRES `dst <- src` memcpy'd).
+            // run the clone thunk to deep-copy the owned heap (the clone-fn
+            // contract requires `dst <- src` memcpy'd).
             // SAFETY: caller guarantees `size` readable bytes at `data`; `env`
             // was just allocated with `size` writable bytes.
             unsafe {

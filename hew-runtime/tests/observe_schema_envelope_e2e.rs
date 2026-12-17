@@ -7,9 +7,8 @@
 //! the assertion covers the real hyper Response surface
 //! end-to-end — not just the `envelope_json` helper.
 //!
-//! Per R58 Q136 (Option B), the envelope is the ONLY new surface; the
-//! `#[repr(C)]` payloads crossing the FFI boundary (`CrashReport`,
-//! `CrashStats`) are untouched.
+//! Only the envelope wraps the response; the `#[repr(C)]` payloads crossing
+//! the FFI boundary (`CrashReport`, `CrashStats`) are unchanged.
 
 #![cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
 

@@ -6,9 +6,6 @@
 //! iff the type maps to a non-`Nested` primitive wire kind), and
 //! `from_ty_strict_generic_args` (the fail-closed conversion for checker-output→MIR
 //! layer transitions that must not silently accept un-arged generic types).
-//!
-//! LESSONS upheld: `checker-output-boundary`, `checker-authority`,
-//! `type-info-survival`, `boundary-fail-closed`.
 
 use crate::resolved_ty::{BoundaryError, ResolvedTy};
 use crate::ty::Ty;
@@ -250,7 +247,7 @@ impl ResolvedTy {
     ///
     /// Like [`ResolvedTy::from_ty`] but additionally validates that a
     /// `Ty::Named` type has exactly `expected_arity` type arguments. This
-    /// enforces the post–PR-#1767 invariant: an absent `type_args` on a
+    /// enforces the invariant that an absent `type_args` on a
     /// generic-typed call site is a [`BoundaryError::GenericArityMismatch`],
     /// not a silent empty-args default.
     ///

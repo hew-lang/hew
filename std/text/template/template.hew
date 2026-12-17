@@ -347,7 +347,6 @@ fn render_segment(tmpl: string, ctx: Ctx, range_elem: string, in_range: bool) ->
                 return .Ok(out);
             }
         };
-        // Append literal text before `{{`.
         out = out + tmpl[pos..open];
         let tag_start = open + 2;
         let close = match tmpl.find_from("}}", tag_start) {

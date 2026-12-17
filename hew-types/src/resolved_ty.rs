@@ -206,13 +206,13 @@ pub enum ResolvedTy {
     Task(Box<ResolvedTy>),
     /// An abstract generic type parameter, e.g. the `T` in `fn id<T>(x: T) -> T`.
     ///
-    /// This is the single type-identity authority for an abstract parameter
-    /// (A622 / DI-020): an unsubstituted `T` is represented *structurally*
+    /// This is the single type-identity authority for an abstract parameter:
+    /// an unsubstituted `T` is represented *structurally*
     /// here rather than via a parallel side-table. A `ResolvedTy::TypeParam`
     /// is a concrete, boundary-legal type — it carries no inference or
     /// error state — but it stands for a type that is not yet known. It is
     /// produced when a polymorphic body is lowered without a concrete
-    /// monomorphization substitution (the generic-origin / pre-W5.008 form);
+    /// monomorphization substitution (the generic-origin form);
     /// monomorphization later replaces it with a concrete `ResolvedTy`.
     ///
     /// Construction from a checker-internal [`Ty`] requires the declared
@@ -995,8 +995,8 @@ impl ResolvedTy {
                 args,
             } if args.is_empty() => Ok(ResolvedTy::I64),
             // A bare, non-builtin `Named` whose name is a declared generic
-            // parameter of the enclosing item is the abstract-parameter form
-            // (A622). The unscoped `from_ty` passes an empty scope, so it
+            // parameter of the enclosing item is the abstract-parameter form.
+            // The unscoped `from_ty` passes an empty scope, so it
             // never reaches this branch and its behaviour is unchanged.
             Ty::Named {
                 head: TypeHead::Param(param),
@@ -1102,8 +1102,7 @@ impl ResolvedTy {
     }
 
     /// Lift a `ResolvedTy` back to a `Ty` for contexts that still consume
-    /// the internal form during the co-existence window of the full
-    /// checker-output cutover. It is structurally total because
+    /// the internal form. It is structurally total because
     /// `ResolvedTy` has strictly fewer variants than `Ty`.
     #[must_use]
     #[expect(
@@ -1467,9 +1466,9 @@ impl fmt::Display for UserFacingResolvedTy<'_> {
 //
 // When two `impl Trait for Wrapper<i64>` and `impl Trait for Wrapper<string>`
 // blocks coexist, their methods are registered and looked up under the bare
-// key `"Wrapper::method"` which causes the second registration to clobber the
-// first, and codegen to emit two LLVM functions with the same name (the
-// linkage error that #2270 surfaced). The fix: for concrete specialized impls
+// key `"Wrapper::method"` the second registration would clobber the first,
+// and codegen would emit two LLVM functions with the same name. So for
+// concrete specialized impls
 // (no generic type params on the impl, non-empty target type args), use a
 // mangled self-type name that embeds the concrete args — e.g. `"Wrapper$$i64"`
 // — so `"Wrapper$$i64::describe"` and `"Wrapper$$string::describe"` are
@@ -2441,7 +2440,7 @@ mod tests {
         assert_eq!(resolved.to_string(), "<task<User>>");
     }
 
-    // --- TypeParam variant tests (A622) ---
+    // --- TypeParam variant tests ---
 
     #[test]
     fn from_ty_preserves_declared_parameter_identity() {

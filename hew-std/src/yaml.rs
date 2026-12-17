@@ -1133,10 +1133,6 @@ pub extern "C" fn hew_yaml_from_null() -> *mut HewYamlValue {
     boxed_value(yaml::Value::Null)
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 #[expect(
     clippy::approx_constant,
@@ -2103,7 +2099,6 @@ copy_three: *release
     fn parse_accepts_url_heavy_config_with_many_ampersands() {
         // 40 mapping entries each with a URL containing `&param=val`.
         // Each `&p` is counted as an anchor-like token by the pre-parser.
-        // With the old limit of 32 this would be rejected; with 200 it passes.
         let mut yaml = String::new();
         for i in 0..40 {
             writeln!(
@@ -2152,14 +2147,9 @@ description: a language runtime
 
     #[test]
     fn parse_accepts_block_scalar_with_ampersands() {
-        // A literal block scalar (`|`) whose lines contain `&token`.
-        // The scanner does not yet skip block-scalar context structurally;
-        // these are counted. With 40 such tokens they stay under the new
-        // limit of 200 and the document is accepted.
-        //
-        // NOTE: a future `yaml-tokenizer-context-rewrite` lane can add true
-        // block-scalar skipping. For now this test documents that practical
-        // inputs (< 200 tokens) are accepted even without structural skipping.
+        // A literal block scalar (`|`) whose lines contain `&token`. The
+        // scanner does not skip block-scalar context, so these are counted;
+        // 40 stay under the limit of 200 and the document is accepted.
         let mut content = String::from("prose: |\n");
         for i in 0..40 {
             writeln!(content, "  line {i} has &token_here and some text").unwrap();

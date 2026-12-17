@@ -1283,7 +1283,7 @@ fn reassigning_a_closure_binding_still_rejects_a_different_shape() {
     );
 }
 
-/// A collection loan is decided at check time (#3503): `get` over a value with
+/// A collection loan is decided at check time: `get` over a value with
 /// no copy operation lends the slot the map keeps, so every shape that takes
 /// ownership of the loan is refused here rather than at the SIR verifier, and
 /// every shape that only reads through it stays accepted.

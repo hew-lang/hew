@@ -18,38 +18,21 @@ use hew_parser::ast::Ident;
 use hew_parser::ast::WireMetadata;
 
 impl Checker {
-    /// Ingest a `#[extern_symbol("…")]` attribute (Stage 2 of W3.001).
+    /// Ingest a `#[extern_symbol("…")]` attribute.
     ///
-    /// Stage 1 already validated the attribute's **attachment position**
-    /// (parser rejects it on free fns, actors, trait fns,
-    /// type-decl methods). This helper runs at FnSig-ingest time on
-    /// the surviving attachment sites (extern `"C"` block fns,
-    /// inherent impl methods, trait-impl methods) and:
-    ///
-    /// 1. Finds the (at most one) `extern_symbol` attribute.
-    /// 2. Parses its template via
-    ///    [`crate::extern_symbol::ExternSymbolTemplate::parse`].
-    /// 3. On success returns a populated
-    ///    [`crate::extern_symbol::ExternSymbolSpec`].
-    /// 4. On failure emits a span-anchored
-    ///    [`TypeErrorKind::InvalidExternSymbolTemplate`] diagnostic
-    ///    and returns `None` (fail-closed: the `FnSig` records no
-    ///    template, so Stage-3 monomorphic dispatch will surface the
-    ///    same call site as an unresolved-symbol diagnostic rather
-    ///    than silently routing through a malformed template).
-    ///
-    /// Returns `None` when no `extern_symbol` attribute is present —
-    /// the normal case for ordinary functions and methods.
+    /// The parser already validated the attachment position. On a malformed
+    /// template this emits [`TypeErrorKind::InvalidExternSymbolTemplate`]
+    /// and returns `None`, so the `FnSig` records no template and the call
+    /// site surfaces as an unresolved symbol rather than silently routing
+    /// through a malformed template.
     pub(in crate::check) fn ingest_extern_symbol_attrs(
         &mut self,
         attrs: &[Attribute],
     ) -> Option<crate::extern_symbol::ExternSymbolSpec> {
         let attr = attrs.iter().find(|a| a.name == "extern_symbol")?;
-        // Stage 1 parser accepts only a single positional string argument
-        // for `#[extern_symbol("...")]` (see hew-parser tests at
-        // `extern_symbol_attribute_on_*_is_captured`). If a future
-        // parser regression lets a malformed shape through, fail closed
-        // with a precise diagnostic rather than panic.
+        // The parser accepts only a single positional string argument; if a
+        // malformed shape slips through, fail closed with a diagnostic
+        // rather than panic.
         let raw_payload = match attr.args.as_slice() {
             [AttributeArg::Positional(s)] => s.as_str(),
             [] => {
@@ -193,8 +176,8 @@ impl Checker {
         .or_else(|| self.current_module.clone())
     }
 
-    /// Resolve one extern declaration against the single-owner table
-    /// (rc1-F1 stage B): mint the symbol's contract, or run the canonicalized
+    /// Resolve one extern declaration against the single-owner table:
+    /// mint the symbol's contract, or run the canonicalized
     /// structural compare against the established one — adopt on agreement,
     /// register-then-report on conflict. The compare ALWAYS runs for a
     /// further declaration of an established symbol (no span-based
@@ -226,7 +209,7 @@ impl Checker {
             return Some(declaration);
         }
         // Resolve the candidate signature's nominal identities NOW, in the
-        // declaring item's own lexical context (rc1-F1 stage C). The
+        // declaring item's own lexical context. The
         // contract stores resolved signatures, so every later comparison is
         // identity equality — no compare-time spelling repair, whose context
         // would be the SECOND declaration's, not the declarer's.
@@ -308,7 +291,7 @@ impl Checker {
         // spelling conflicting with itself.
         let conflicting =
             extern_signature_description(resolved_params, resolved_return, f.is_variadic);
-        // File-accurate attribution (rc1-F1 stage C): item spans are
+        // File-accurate attribution: item spans are
         // file-relative byte offsets, so a declaration living in a peer
         // file of a directory module must route to THAT file, never the
         // module's primary source. The routing token is the declaring

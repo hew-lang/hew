@@ -32,16 +32,10 @@ impl LowerCtx<'_> {
         }
     }
 
-    /// #2372: fold `-<int-literal>` into a single signed literal instead of
-    /// negating an already-narrowed-to-width literal at runtime.
-    ///
-    /// Mirrors the `Expr::Literal(lit)` arm of `lower_expr_inner` exactly
-    /// (same `expr_types` lookup, same `unwrap_or(default_ty)` fallback):
-    /// after the fold this expression IS semantically a literal, so it
-    /// inherits the literal contract rather than the compound-expression one.
-    /// `value` is always non-negative here -- the parser hands
-    /// `lower_unary_expr` a bare `Literal` operand under `Negate` and every
-    /// literal magnitude fits the `i128` carrier, so `-value` cannot overflow.
+    /// Fold `-<int-literal>` into one signed literal, typed as a literal is,
+    /// so `-2147483648` fits `i32` instead of negating an out-of-range
+    /// `2147483648`. `value` is a non-negative magnitude that fits `i128`, so
+    /// negating it cannot overflow.
     pub(super) fn lower_negated_int_literal(
         &mut self,
         value: i128,

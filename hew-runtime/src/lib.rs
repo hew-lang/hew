@@ -271,11 +271,11 @@ pub(crate) fn run_in_isolated_test_process(test_name: &str, env_key: &str, body:
     );
 }
 
-/// Shared stub actors for the wake-edge tests (#3069).
+/// Shared stub actors for the wake-edge tests.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod test_actor;
 
-/// Wake-edge incarnation tests, one readiness family each (#3069).
+/// Wake-edge incarnation tests, one readiness family each.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod wake_incarnation_tests;
 
@@ -293,11 +293,9 @@ pub mod xnode_serial;
 pub mod codec;
 
 /// Test-only RAII guard that serializes runtime-touching tests AND installs a
-/// default `RuntimeInner` so the de-globalized authority resolvers
-/// (`crate::runtime::rt_current`) have a runtime to read.
+/// default `RuntimeInner` so `crate::runtime::rt_current` has a runtime to read.
 ///
-/// Under the explicit-install model (Q119/A119) there is no lazy auto-create
-/// and no silent `None` fallback: any test that exercises a runtime authority
+/// There is no lazy auto-create and no silent `None` fallback: any test that exercises a runtime authority
 /// (the live-actor registry, name registry, shutdown phase, timers, node slot)
 /// must have a runtime installed. This guard is that install point for the ~100
 /// shutdown/registry/actor test sites — acquiring it installs a worker-less
@@ -455,12 +453,12 @@ pub mod callable;
 pub mod cancel_token;
 /// Monotonic clock, blocking sleep and duration arithmetic on every target.
 pub mod clock;
-/// Stackless continuation substrate: `HewCont` heap-frame + C ABI (W6.007).
+/// Stackless continuation substrate: `HewCont` heap-frame + C ABI.
 /// The runtime side of the unified suspension representation — the coro frame
 /// allocator and the resume/done/poll/destroy verbs the poll/resume executor
 /// drives. Target-agnostic (routes through `mem`); no wasm cfg gate.
 pub mod cont;
-/// Slice-4 poll/resume executor guards: the per-continuation lifecycle tag
+/// Poll/resume executor guards: the per-continuation lifecycle tag
 /// transitions (FG1/FG2/FG4) and the two-phase park (FG3) that serialize
 /// resume vs destroy on a parked `HewCont`. Target-agnostic; drives the
 /// `cont` ABI, holds no scheduler queue state.

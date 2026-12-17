@@ -153,15 +153,12 @@ pub unsafe fn cstr_to_string_lossy(ptr: *const c_char) -> String {
 // Header-aware C-string allocator
 // ---------------------------------------------------------------------------
 //
-// This is the unified allocator/free pair that Hew's C-string plumbing is
-// migrating onto. As of P2a the refcount header is **LIVE for `String`**:
-// [`cstring_retain`] adds an owner (refcount bump), [`free_cstring`] releases
-// one owner and frees only at zero, and [`cstring_ensure_unique`] forks a
-// shared string copy-on-write. Memory ordering matches `std::sync::Arc` /
-// `hew-runtime/src/bytes.rs`: retain `fetch_add(Relaxed)`, release
-// `fetch_sub(Release)` then `fence(Acquire)` before free. A freshly produced
-// string still starts at `rc == 1`, so a producer→single-drop round trip is
-// behaviour-identical to the inert-header era.
+// The refcounted allocator/free pair for Hew strings: [`cstring_retain`] adds
+// an owner, [`free_cstring`] releases one owner and frees only at zero, and
+// [`cstring_ensure_unique`] forks a shared string copy-on-write. Memory
+// ordering matches `std::sync::Arc` / `hew-runtime/src/bytes.rs`: retain
+// `fetch_add(Relaxed)`, release `fetch_sub(Release)` then `fence(Acquire)`
+// before free. A freshly produced string starts at `rc == 1`.
 //
 // Container string *elements*: `vec<string>` elements are header-aware and
 // refcounted (`hew_vec_push_str`/`set_str` copy in a header-bearing element
@@ -177,8 +174,8 @@ pub unsafe fn cstr_to_string_lossy(ptr: *const c_char) -> String {
 // ```
 //
 // The pointer returned by [`alloc_cstring`] points to `data[0]`; the header
-// lives at `data - CSTRING_HEADER_SIZE`. `data` is suitable for use as a
-// NUL-terminated `*mut c_char` exactly like the legacy `malloc_cstring` result.
+// lives at `data - CSTRING_HEADER_SIZE`. `data` is a NUL-terminated
+// `*mut c_char`.
 //
 // ## Provenance and integrity
 //
@@ -199,8 +196,7 @@ pub unsafe fn cstr_to_string_lossy(ptr: *const c_char) -> String {
 // (`BUF_ALIGN`), so `base` is 16-byte aligned and `data = base + 16` is
 // therefore 16-byte aligned — more than enough for `c_char` and for the
 // header's own fields. `bytes.rs` keeps its own 8-byte `[rc|cap]` layout
-// because it needs a live capacity field, not a magic; unifying the two
-// headers is deferred.
+// because it needs a live capacity field, not a magic.
 
 /// Size of the header preceding the data region, in bytes. Equals
 /// `size_of::<CStringHeader>()`; chosen so `data` (= `base + CSTRING_HEADER_SIZE`)
@@ -555,10 +551,8 @@ pub unsafe fn cstring_ensure_unique(data: *mut c_char) -> *mut c_char {
 ///
 /// Resolves `base` through the live-allocation registry, verifies the magic
 /// sentinel, then **releases one owner**: decrements the refcount and frees `base` only
-/// when the count reaches zero. As of P2a the refcount is LIVE — a retained
-/// (`rc > 1`) string is not freed until every owner has released it. A string
-/// that was never shared starts at `rc == 1`, so a single release frees it,
-/// behaviour-identical to the inert-header era.
+/// when the count reaches zero. A string that was never shared starts at
+/// `rc == 1`, so a single release frees it.
 ///
 /// Memory ordering matches `std::sync::Arc` / `hew-runtime/src/bytes.rs`:
 /// `fetch_sub(Release)` then, on the final release, `fence(Acquire)` before
@@ -772,7 +766,7 @@ mod tests {
             assert_eq!(*raw.add(3), 0u8, "missing NUL terminator");
             assert_eq!(CStr::from_ptr(data).to_str().unwrap(), "ABC");
 
-            // Header lives at data - HEADER_SIZE with magic + inert rc == 1.
+            // Header lives at data - HEADER_SIZE with magic and rc == 1.
             let base = data.cast::<u8>().sub(CSTRING_HEADER_SIZE);
             #[expect(
                 clippy::cast_ptr_alignment,
@@ -922,7 +916,7 @@ mod tests {
         );
     }
 
-    // ── P2a: live refcount (retain / release / copy-on-write) ─────────────
+    // ── refcount (retain / release / copy-on-write) ───────────────────────
 
     /// Read the current refcount of a live header-aware string (test-only
     /// observation of the now-live `rc`).

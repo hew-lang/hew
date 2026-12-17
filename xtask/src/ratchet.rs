@@ -7,13 +7,11 @@
 //! suite's observed failures against its rows and refuses a new unlisted
 //! failure, a row whose id no longer exists, or a row with the wrong
 //! `expect` kind. A row whose test now passes is reported for ledger
-//! cleanup, never a blocking failure (D555 amendment): a lane that fixes a
-//! test deletes its row in the same change, but the ratchet itself never
-//! goes red over a recovery.
+//! cleanup, never a blocking failure: the change that fixes a test deletes
+//! its row, but the ratchet never goes red over a recovery.
 //!
-//! Policy (D574): rows get no per-row issues. A row cites an issue only when
-//! it needs a design decision or is a real defect; ledger-cleanup PRs carry
-//! `Fixes #N`.
+//! A row cites an issue only when it needs a design decision or is a real
+//! defect.
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -379,9 +377,8 @@ fn run_check(args: &[String]) -> Result<()> {
 #[derive(Debug, Default)]
 struct Evaluation {
     matched: Vec<String>,
-    /// A listed row whose test now passes. Reported only: the D555
-    /// amendment makes a recovery non-blocking everywhere. The row still
-    /// needs deleting by hand.
+    /// A listed row whose test now passes. Reported only, never blocking;
+    /// the row still needs deleting by hand.
     recoveries: Vec<String>,
     failures: Vec<String>,
     errors: Vec<String>,
@@ -404,9 +401,8 @@ fn same_path(left: &Path, right: &Path) -> bool {
 // ── results-file suites (hew-suite, corpus) ───────────────────────────────
 //
 // A results file lists only the ids that currently fail, one per line:
-// `id<TAB>outcome[<TAB>code]`. An id absent from the file is assumed to
-// have passed. This mirrors the set-difference model corpus-ratchet.sh and
-// compiled-hew-shards.py already run.
+// `id<TAB>outcome[<TAB>code]`. An id absent from the file passed, the same
+// set-difference model corpus-ratchet.sh and compiled-hew-shards.py use.
 
 fn parse_results(text: &str) -> Result<BTreeMap<String, Expect>> {
     let mut out = BTreeMap::new();

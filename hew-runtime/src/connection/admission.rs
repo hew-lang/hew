@@ -591,7 +591,6 @@ pub(super) unsafe fn add_connection_on_transport(
     let accept_span = crate::tracing::io_accept_span_begin();
     actor.accept_span = accept_span;
 
-    // Spawn reader thread.
     let stop = Arc::clone(&actor.reader_stop);
     let transport_send = transport;
     let router = mgr.inbound_router;
@@ -625,7 +624,7 @@ pub(super) unsafe fn add_connection_on_transport(
     } else {
         // SAFETY: actor.transport is valid per caller contract of hew_connmgr_add.
         unsafe { actor.close_transport() };
-        // Abort the reservation (issue #2652, D3 step 2): restore the superseded
+        // Abort the reservation: restore the superseded
         // claim (if any) or remove our Reserved entry, and wake any waiter.
         abort_identity_claim(mgr, peer_hs.node_id, conn_id, claim_token, superseded_claim);
         set_last_error(format!(

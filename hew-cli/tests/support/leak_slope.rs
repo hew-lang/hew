@@ -14,23 +14,15 @@
 //! constant baseline noise; a genuine per-iteration leak shows as a positive
 //! slope that scales with the iteration count.
 //!
-//! This module consolidates the previously per-file copies of `compile_to_native`
-//! / `measure_leaks` / `assert_frame_slope_below_tolerance` into one place so the
-//! slope logic cannot drift between oracles. The poisoned-allocator scribble
+//! One copy of `compile_to_native` / `measure_leaks` /
+//! `assert_frame_slope_below_tolerance` keeps the slope logic from drifting
+//! between oracles. The poisoned-allocator scribble
 //! primitive ([`run_under_malloc_scribble`]) is shared for the double-free /
 //! use-after-free correctness pins that accompany the slope assertions.
 //!
 //! ## No configuration may report success without measuring
 //!
-//! This harness used to early-return green three separate ways: on a non-macOS
-//! host, on a macOS host with no `leaks(1)` on `PATH`, and whenever `leaks`
-//! declined to attach or timed out. Every one of them logged `skip:` to stderr
-//! and returned, so the caller's `#[test]` reported PASS having asserted
-//! nothing — the same absent-capability-reads-as-success shape deleted from
-//! `try_require_wasi_runner` (see [`super::require_wasi_runner`]).
-//!
-//! The property this module now holds is: **a leak oracle either measures
-//! something or it does not report success.** Concretely:
+//! A leak oracle either measures something or it does not report success:
 //!
 //!   * Host platform is a COMPILE-TIME fact, so it is gated at compile time.
 //!     Every test that reaches this harness carries
@@ -237,10 +229,8 @@ pub fn run_probe_witness(bin: &Path, args: &[&str]) -> usize {
 ///
 /// Panics when `leaks(1)` cannot produce a usable measurement — it declined to
 /// attach, exceeded [`LEAKS_TIMEOUT`], or emitted no
-/// `Process <pid>: N leak(s) for B total leaked bytes.` summary. Each of those
-/// used to return `None` and let the caller early-return green; an oracle that
-/// could not measure has established nothing, and reporting that as success is
-/// how a leak bar goes quietly hollow.
+/// `Process <pid>: N leak(s) for B total leaked bytes.` summary: an oracle that
+/// could not measure has established nothing.
 pub fn measure_leaks(bin: &Path) -> usize {
     measure_leaks_with_args(bin, &[])
 }

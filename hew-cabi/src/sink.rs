@@ -502,7 +502,7 @@ struct SinkState {
     inner: Option<Box<dyn SinkOps>>,
     finished: bool,
     /// Opaque borrow of the suspending channel core (`ChannelCore`) when this
-    /// sink is the write half of an in-memory pipe (NEW-7). Null for every
+    /// sink is the write half of an in-memory pipe. Null for every
     /// other sink kind. The runtime sets this so a suspending write can
     /// reach the shared queue + the parked-consumer wake without downcasting
     /// the `dyn SinkOps` backing. The pointer borrows the `Arc<ChannelCore>`
@@ -650,7 +650,7 @@ impl HewSink {
             .map_or_else(PendingBytes::default, |inner| inner.take_pending())
     }
 
-    /// Attach an opaque suspending-channel-core borrow (NEW-7). Called by the
+    /// Attach an opaque suspending-channel-core borrow. Called by the
     /// runtime pipe constructor after building the channel sink backing.
     pub fn set_channel_core(&mut self, core: *const std::ffi::c_void) {
         let state = self.state_mut();
@@ -1066,11 +1066,8 @@ mod tests {
     #[test]
     fn free_cstring_aborts_on_raw_malloc_provenance() {
         if std::env::var("HEW_SINK_RUN_ABORT_PROBE").is_ok() {
-            // Simulate the OLD hew_stream_last_error allocator's output: a
-            // pointer with no CStringHeader sentinel, as free_cstring expects.
-            // Allocated via the sized-block allocator here (raw libc calls
-            // aren't used anymore) — the hazard is the missing CStringHeader,
-            // not which allocator produced the pointer.
+            // A pointer with no CStringHeader sentinel; the hazard is the
+            // missing header, not which allocator produced it.
             let msg = b"simulated old-path error\0";
             // SAFETY: allocating len bytes via the sized-block allocator;
             // buf_try_alloc returns a valid pointer or null.

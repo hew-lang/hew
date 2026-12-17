@@ -90,14 +90,14 @@ pub struct HewReplyChannel {
     fail_reason: AtomicI32,
     /// Immutable facts for a handler fault, published before the ready flag.
     failure: Mutex<Option<Arc<crate::failure_snapshot::FailureSnapshot>>>,
-    /// The waiter-kind discriminator (W6.010), as the caller's incarnation.
+    /// The waiter-kind discriminator, as the caller's incarnation.
     /// When set, the waiter is a PARKED CONTINUATION belonging to that exact
     /// incarnation: a reply wakes it through
     /// `scheduler::enqueue_resume_by_incarnation` (the suspend edge owns the
     /// `suspended_cont` handle; the FG3 two-phase park inside the wake covers a
     /// reply that fires mid-park). Actor id `0` (the default) means the waiter
     /// is a CONDVAR-blocked foreign/main thread woken by `cond.notify_one()`
-    /// (E6 - the foreign-thread ask path stays on the condvar). Set BEFORE the
+    /// Set BEFORE the
     /// ask is submitted (so before any possible reply) by
     /// [`hew_reply_channel_set_parked_waiter`], with `Release`, and read with
     /// `Acquire`.
@@ -297,14 +297,13 @@ pub(crate) unsafe fn native_request_state(
 }
 
 /// Record that the waiter on this reply channel is a PARKED CONTINUATION
-/// belonging to `actor` (W6.010), so [`hew_reply`] wakes it via
+/// belonging to `actor`, so [`hew_reply`] wakes it via
 /// `scheduler::enqueue_resume` instead of the condvar.
 ///
 /// Called by the suspendable-caller ask emission BEFORE submitting the ask, so
 /// the waiter-kind is visible to any reply (no race: the set happens-before the
 /// send, the send happens-before the handler can reply). A null `actor` is a
-/// no-op that leaves the channel on the condvar path (the foreign-thread
-/// default, E6).
+/// no-op that leaves the channel on the condvar path.
 ///
 /// # Safety
 ///
@@ -455,7 +454,7 @@ pub unsafe extern "C" fn hew_reply_channel_retain(ch: *mut HewReplyChannel) {
 /// reclaiming any heap embedded in `R` before the producer's stack slot is
 /// discarded.
 ///
-/// #1739: the registered `reply_drop_fn` is the **single canonical release
+/// The registered `reply_drop_fn` is the **single canonical release
 /// path for every non-consume edge** — consumed (the waiter drops it) XOR
 /// never-consumed/cancelled/OOM (the channel drops it). This is the cancel/OOM
 /// analog of the never-consumed leg in [`hew_reply_channel_free`].
@@ -489,7 +488,7 @@ unsafe fn release_sender_ref_if_cancelled(ch: *mut HewReplyChannel, value: *mut 
     // SAFETY: caller guarantees `ch` is a live sender-side reply channel reference.
     unsafe {
         if (*ch).cancelled.load(Ordering::Acquire) {
-            // #1739 cancelled-before-delivery leg: the reply buffer was never
+            // Cancelled-before-delivery leg: the reply buffer was never
             // published, so the producer's `value` is the only live copy of the
             // reply. Reclaim its embedded heap via the registered destructor
             // before releasing this sender reference.
@@ -516,7 +515,7 @@ unsafe fn publish_reply_from_sender_ref(
         (*ch).value_size = value_size;
         // Release barrier ensures value writes are visible to the waiter.
         (*ch).ready.store(true, Ordering::Release);
-        // NEW-6b exactly-one-waker: the reply only owns the wake if it WINS the
+        // Exactly one waker: the reply only owns the wake if it WINS the
         // completion arbiter. When a deadline registration is attached,
         // `hew_await_cancel_complete` returns 1 iff this reply won the one-shot
         // CAS (claiming the reply and cancelling the timer); it returns 0 if the
@@ -537,11 +536,11 @@ unsafe fn publish_reply_from_sender_ref(
             won
         };
 
-        // Waiter-kind branch (W6.010, E5/E6). A parked-continuation waiter
+        // Waiter-kind branch. A parked-continuation waiter
         // (`caller_actor` set) is woken by re-enqueuing its actor; the
         // resumed continuation reads the now-ready reply value from `ch` on its
         // resume edge. A condvar-blocked foreign/main thread (`caller_actor`
-        // null — the default, E6) is woken by `cond.notify_one()`. The load is
+        // null, the default) is woken by `cond.notify_one()`. The load is
         // Acquire-paired with the Release store in
         // `hew_reply_channel_set_parked_waiter`, which happens-before the ask
         // submission and therefore before any reply can fire.
@@ -560,7 +559,7 @@ unsafe fn publish_reply_from_sender_ref(
                 waker.wake();
             }
         } else if caller_actor.is_none() {
-            // Foreign/main-thread condvar waiter (E6 — unchanged). Release the
+            // Foreign/main-thread condvar waiter. Release the
             // mutex before `notify_one` to avoid a lock-handoff bounce; the
             // sender reference keeps `ch` live until `hew_reply_channel_free`.
             let guard = (*ch).lock.lock_or_recover();
@@ -777,7 +776,7 @@ pub(crate) unsafe fn hew_reply_channel_retire_orphaned_ask_sender_ref(ch: *mut H
 /// was not delivered: the channel was cancelled, or the per-reply
 /// allocation failed.
 ///
-/// #1739 single-reaper contract: when a typed reply destructor is registered
+/// Single-reaper contract: when a typed reply destructor is registered
 /// on the channel (via [`hew_reply_channel_set_reply_drop_fn`], as codegen
 /// does at the ask-caller site for every owned `R`), the `false` legs run that
 /// destructor on `value` here, so the channel is the **single canonical
@@ -1062,7 +1061,7 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_free(ch: *mut HewReplyChannel)
             return;
         }
         if !(*ch).value.is_null() {
-            // #1739: a non-null `value` at the final release is the
+            // A non-null `value` at the final release is the
             // delivered-but-never-consumed leg — `take_ready_reply` nulls
             // `value` on consume, so reaching here with it set means no waiter
             // ever took the buffer. Run the reply type's registered destructor
@@ -1452,7 +1451,7 @@ mod tests {
         );
     }
 
-    /// cut-select-waitset abandon-edge drop-safety. Mirrors the codegen abandon
+    /// Select abandon-edge drop safety. Mirrors the codegen abandon
     /// arm of `emit_suspending_select_terminator`: a parked `select{}` whose
     /// continuation is dropped before any arm fires (shutdown / parent-scope
     /// cancel mid-select) must cancel the shared arbiter (no wake), deregister +
@@ -1584,22 +1583,14 @@ mod tests {
         }
     }
 
-    // NEW-6b regression: exactly-one-waker under the deadline-vs-reply split-brain
-    // race. The reviewer's P1 was the loser-stale-wake: a reply that passes the
-    // pre-publish `cancelled` check just before the timer's cleanup, then reaches
-    // `publish_reply_from_sender_ref` and LOSES the completion arbiter, used to
-    // re-enqueue the caller UNCONDITIONALLY. That spurious wake survived as a
-    // `pending_wake` into the caller's NEXT park and could resume a SECOND await
-    // before its own source was ready. The fix gates the parked-continuation wake
-    // on winning the arbiter (or carrying no registration). This test drives the
-    // exact split-brain ordering deterministically — no timing, no flake — by
-    // terminalising the registration as `TimedOut` (the timer won) and then
-    // calling `publish_reply_from_sender_ref` directly (the reply that already
-    // passed the pre-publish check). The observable is the caller's
-    // `pending_wake`: the loser edge must leave it FALSE (so a following park /
-    // second await is not spuriously resumed), while a winning reply and a
-    // no-registration (plain ask) reply must each set it TRUE (the legitimate,
-    // sole waker still fires).
+    // Exactly one waker under the deadline-vs-reply race: a reply that passes
+    // the pre-publish `cancelled` check, then loses the completion arbiter to
+    // the timer, must not wake the caller, or the stale `pending_wake` would
+    // resume its next await early. The ordering is driven deterministically by
+    // terminalising the registration as `TimedOut` and then calling
+    // `publish_reply_from_sender_ref` directly. The loser must leave
+    // `pending_wake` false; a winning reply and a plain (unregistered) ask
+    // reply must each set it.
     #[test]
     #[allow(
         clippy::too_many_lines,
@@ -1757,18 +1748,9 @@ mod tests {
 
     #[test]
     fn loser_cleanup_sequence_does_not_leak_channel() {
-        // Pins the ABI sequence codegen will emit when a select{}
-        // actor-ask arm loses: allocate the reply channel, then
-        // (because the ask either failed to dispatch or the arm lost
-        // the race) cancel + free without ever waiting for a reply.
-        // The pair must be a net-zero on `ACTIVE_CHANNELS`: the
-        // single `new` increments it by 1, and the matching `free`
-        // must decrement it by 1 once the last reference drops.
-        //
-        // COUNTER_LOCK serializes the measurement window. Without it,
-        // a concurrent test allocating or freeing a channel between the
-        // pre/post observations can shift the counter and produce a
-        // spurious failure.
+        // A losing select{} actor-ask arm allocates the reply channel, then
+        // cancels and frees it without waiting; the pair must be net-zero on
+        // `ACTIVE_CHANNELS`.
         let _guard = crate::runtime_test_guard();
         let pre_new = active_channel_count();
 
@@ -2242,7 +2224,7 @@ mod tests {
         }
     }
 
-    // ── #1739: delivered-but-never-consumed owned-reply typed destructor ──────
+    // ── Delivered-but-never-consumed owned-reply typed destructor ────────
 
     /// Counts invocations of [`test_reply_string_dtor`] so the exactly-once
     /// contract is observable without a sanitizer (the ASan/LSan leak is the
@@ -2296,7 +2278,7 @@ mod tests {
         }
     }
 
-    /// Regression (#1739): a delivered owned reply that is NEVER consumed (the
+    /// Regression: a delivered owned reply that is NEVER consumed (the
     /// waiter timed out / cancelled / shut down before reaching
     /// `hew_reply_wait`) must run its registered typed destructor on the channel
     /// teardown leg, reclaiming the embedded heap the byte-copy aliased into
@@ -2404,7 +2386,7 @@ mod tests {
         }
     }
 
-    /// Regression (#1739): a reply CANCELLED BEFORE DELIVERY (the waiter
+    /// Regression: a reply CANCELLED BEFORE DELIVERY (the waiter
     /// abandoned the channel before the handler called `hew_reply`) must run
     /// the registered destructor on the producer's `value` — the only live copy
     /// of the reply, since nothing was ever published into the channel buffer.
@@ -2467,7 +2449,7 @@ mod tests {
         }
     }
 
-    /// Regression (#1739): the OOM leg mirrors the cancel leg. When the channel
+    /// Regression: the OOM leg mirrors the cancel leg. When the channel
     /// buffer allocation fails, the reply is never published, so the producer's
     /// `value` is the only live copy. The registered destructor reclaims its
     /// embedded heap; the caller must NOT also free it.

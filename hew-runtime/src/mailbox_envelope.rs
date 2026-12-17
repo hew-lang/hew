@@ -3,7 +3,7 @@
 //! Provides the [`MailboxPayloadClass`] discriminant that tags [`crate::mailbox::HewMsgNode`]
 //! message payloads for routing, serialization gating, and cross-node enforcement.
 //!
-//! # W3.037 ownership invariant
+//! # Ownership invariant
 //!
 //! Each `HewMsgNode` carries a `payload_class: u8` field. The runtime owns the
 //! classification for the message's lifetime: the class is set at enqueue time
@@ -15,8 +15,8 @@
 /// [`crate::mailbox::HewMsgNode`].
 ///
 /// Stored as `u8` in `HewMsgNode::payload_class` for ABI stability.
-/// Zero-init maps to [`MailboxPayloadClass::Unit`], which is backward
-/// compatible with every existing node allocator that predates this field.
+/// Zero-init maps to [`MailboxPayloadClass::Unit`], so node allocators that
+/// never set the field stay valid.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailboxPayloadClass {

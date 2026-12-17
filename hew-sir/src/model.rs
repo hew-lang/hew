@@ -135,13 +135,9 @@ pub enum Provenance {
     Derived(Vec<SiteId>),
 }
 
-/// Proven source attribution for a semantic function body.
-///
-/// SIR carries this independently of raw MIR so the eventual direct SIR → MIR
-/// path owns diagnostic attribution instead of borrowing it from a legacy
-/// lowered function template.  The variants deliberately match the proven
-/// attribution model in HIR: absence is `Unknown`, never an inferred root.
-/// The order puts the root unit first, so reports read root file first.
+/// Proven source attribution for a semantic function body. As in HIR,
+/// absence is `Unknown`, never an inferred root. The order puts the root unit
+/// first, so reports read root file first.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum FunctionSourceOrigin {
     RootUnit,
@@ -183,13 +179,9 @@ pub struct OperandSlot(pub u32);
 
 /// Stable position of an outgoing semantic CFG edge within one terminator.
 ///
-/// A successor slot names the edge's *role*, rather than its target. This is
-/// important because a branch may legitimately carry two distinct edges to
-/// the same target block. The initial terminator vocabulary assigns slot `0`
-/// to a `goto` edge and slots `0` and `1` to the then and else edges of a
-/// branch, respectively. Future terminators with several resume edges must
-/// extend this deterministic ordinal convention instead of identifying an
-/// edge by its target.
+/// A successor slot names the edge's role, not its target, because a branch
+/// may carry two distinct edges to the same block: `goto` is slot `0`, a
+/// branch's then and else edges are `0` and `1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SuccessorSlot(pub u32);
 
@@ -464,10 +456,9 @@ pub enum SemParamPassing {
 pub struct SemAbiParam {
     pub ty: ResolvedTy,
     pub passing: SemParamPassing,
-    /// Positive authority for a parameter whose storage projection is visible
-    /// to its caller. Scalar v1 direct calls always set this to `false`; later
-    /// ownership/layout slices must make any `true` fact explicit here rather
-    /// than borrowing a legacy raw-MIR decision.
+    /// The parameter's storage projection is visible to its caller. Scalar
+    /// direct calls set it `false`; a `true` must be stated here, never
+    /// inferred downstream.
     pub caller_visible_projection: bool,
 }
 
@@ -1345,11 +1336,9 @@ impl SemOp {
 
 /// Derived semantic effects for a value-producing SIR operation.
 ///
-/// Effects deliberately live on operation *kinds*, not on [`SemOp`]: rewrites
-/// can clone or synthesize operations without maintaining a second source of
-/// truth.  The initial bit set is intentionally small; it gives early
-/// canonicalization passes a sound motion/CSE barrier without committing SIR
-/// to memory SSA or effect tokens.
+/// Effects live on operation kinds, not on [`SemOp`], so rewrites can clone or
+/// synthesize operations without a second source of truth. The small bit set
+/// is a sound motion/CSE barrier without committing SIR to memory SSA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct EffectSet(u8);
 
@@ -1509,11 +1498,8 @@ pub struct CheckedFailure {
     pub edge: Edge,
 }
 
-/// Value-producing, non-suspending operations in the first SIR slice.
-///
-/// Effects are derived by [`Self::effects`] rather than stored redundantly on
-/// each operation. Suspension and control flow belong in terminators, not
-/// ordinary SSA operations.
+/// Value-producing, non-suspending operations. Suspension and control flow
+/// belong in terminators.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SemOpKind {
     /// Transfer a nullary owning callable into a lazy generator.
@@ -1829,10 +1815,8 @@ impl SemOpKind {
     }
     /// Visit operands in their deterministic source order.
     ///
-    /// This is intentionally the single structural operand traversal for the
-    /// initial operation vocabulary. Extending `SemOpKind` therefore requires
-    /// choosing its operand order once, instead of teaching every analysis and
-    /// rewrite the new shape independently.
+    /// The one structural operand traversal, so a new `SemOpKind` chooses its
+    /// operand order once rather than in every analysis and rewrite.
     ///
     /// # Panics
     ///
@@ -2246,12 +2230,10 @@ impl SemOpKind {
 
 /// Semantic control-flow terminator.
 ///
-/// Value-producing operations retain their own [`Provenance`] today. A
-/// terminator can be caused by several source sites (for example, a synthesized
-/// short-circuit edge plus a branch expression), so this first rewrite
-/// foundation deliberately does not invent one misleading `SiteId` field for
-/// it. A future control-provenance design must use the existing multi-origin
-/// [`Provenance`] model rather than collapsing that attribution during a pass.
+/// It carries no `SiteId`: one terminator can have several source causes (a
+/// synthesized short-circuit edge plus a branch), and a single site would
+/// misattribute it. Attribution for it should use the multi-origin
+/// [`Provenance`] model.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SemTerminator {
     /// Acquire managed storage before publishing results or consuming inputs.

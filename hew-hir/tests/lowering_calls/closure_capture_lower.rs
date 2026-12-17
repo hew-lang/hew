@@ -1,15 +1,5 @@
-//! HIR-level closure capture probe tests.
-//!
-//! These tests verify that the HIR lowering pass correctly materializes
-//! binding-accurate capture facts from the checker's `closure_capture_facts`
-//! side-table into `HirExprKind::Closure::captures`. The checker-level
-//! equivalents live in `hew-types/src/check/tests/`; this file pins the
-//! producer-to-HIR boundary so a regression in `lower_closure` or
-//! `materialize_closure_captures` surfaces here before reaching MIR.
-//!
-//! LESSONS trigger: `feedback_verify_ast_carries_discriminator_before_codegen_fix`
-//! — verify the HIR closure node carries non-empty captures for a closure that
-//! references an outer binding before relying on capture facts downstream.
+//! The checker's `closure_capture_facts` reach `HirExprKind::Closure::captures`.
+//! Checker-level equivalents live in `hew-types/src/check/tests/`.
 
 use hew_hir::{lower_program, HirExprKind, HirItem, HirStmtKind, ResolutionCtx};
 use hew_types::Checker;

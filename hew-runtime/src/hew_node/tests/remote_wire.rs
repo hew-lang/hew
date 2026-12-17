@@ -629,11 +629,8 @@ fn two_node_inbound_ask_after_reclamation_reports_dead() {
 
 /// A remote ask targeting an actor id that was never spawned at all (a
 /// bogus serial under the peer's real node identity and session) must
-/// report `StaleRef`/`Dead`, the same as a genuinely freed one below.
-/// Before the fix, the connection reader's `location_matches_local` gate
-/// silently dropped ANY envelope whose target wasn't a tracked live actor
-/// — never spawned or already freed alike — before `node_inbound_router`
-/// ever ran, so the asking peer only ever observed a bare `Timeout`.
+/// report `StaleRef`/`Dead`, the same as a genuinely freed one below, not a
+/// bare `Timeout` from the connection reader silently dropping the envelope.
 #[cfg(feature = "quic")]
 #[test]
 fn two_node_inbound_ask_to_never_spawned_actor_reports_dead() {
@@ -711,9 +708,8 @@ fn two_node_inbound_ask_to_never_spawned_actor_reports_dead() {
 /// A remote ask targeting an actor that is genuinely dead — fully freed on
 /// its own node, not merely stopped-but-still-tracked (the scenario above)
 /// — must report the same reason a local ask to a dead target reports
-/// (D526's `ActorError.Dead`), not `DecodeFailure`. Before this fix, a
-/// freed actor had no tracked dispatch pointer at all, and
-/// `handle_inbound_ask` read that absence as a codec-lookup failure.
+/// (`ActorError.Dead`), not `DecodeFailure`: a freed actor has no tracked
+/// dispatch pointer, which must not read as a codec-lookup failure.
 #[cfg(feature = "quic")]
 #[test]
 fn two_node_inbound_dead_actor_ask_reports_dead_not_decode_failure() {
@@ -934,7 +930,7 @@ fn two_node_remote_ask_timeout_reports_timeout() {
     let _real_sched;
     crate::registry::hew_registry_clear();
 
-    // Authenticated pair (issue #2652): a genuine timeout requires the ask to
+    // Authenticated pair: a genuine timeout requires the ask to
     // be sent to an authorized peer and left unanswered — an unverified target
     // would instead fail closed with Unauthorized before the send.
     let (node1, _node1_port, node2, node2_port) = start_authorized_tcp_pair(328, 329);
@@ -1090,7 +1086,7 @@ fn node_stop_wakes_pending_remote_ask() {
     let _real_sched;
     crate::registry::hew_registry_clear();
 
-    // Authenticated pair (issue #2652): the pending ask under test must reach
+    // Authenticated pair: the pending ask under test must reach
     // the reply table, which only happens when the outbound ask is authorized.
     let (node1, _node1_port, node2, node2_port) = start_authorized_tcp_pair(315, 316);
 
@@ -1144,7 +1140,7 @@ fn connection_drop_wakes_pending_remote_ask() {
     let _real_sched;
     crate::registry::hew_registry_clear();
 
-    // Authenticated pair (issue #2652): the pending ask must register against
+    // Authenticated pair: the pending ask must register against
     // the outbound connection, which requires an authorized target.
     let (node1, _node1_port, node2, node2_port) = start_authorized_tcp_pair(320, 321);
 
@@ -1239,7 +1235,7 @@ fn swim_dead_wakes_pending_remote_ask_with_partition() {
     let _real_sched;
     crate::registry::hew_registry_clear();
 
-    // Authenticated pair (issue #2652): the pending ask must reach the reply
+    // Authenticated pair: the pending ask must reach the reply
     // table so the SWIM-DEAD fan-out can resolve it with Partition; that only
     // happens for an authorized outbound target.
     let (node1, _node1_port, node2, node2_port) = start_authorized_tcp_pair(330, 331);

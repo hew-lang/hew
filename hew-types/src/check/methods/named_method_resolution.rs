@@ -79,8 +79,7 @@ impl Checker {
                     // from `std.net.http`) comes back at the legacy short
                     // owner while source resolution mints the complete one.
                     // Re-resolve through the shared ladder so a method
-                    // signature and the source around it name one owner
-                    // (rc1-F1 stage D, registry producer).
+                    // signature and the source around it name one owner.
                     FnSig {
                         params: params
                             .iter()
@@ -570,8 +569,7 @@ impl Checker {
         // and record a `RecordCloneInplace` rewrite when the record is admissible
         // (no opaque fields, not a generic record, not an enum/actor/machine).
         // Fail closed with a named diagnostic for unclonable shapes (opaque fields,
-        // generic params). LESSONS: `checker-authority`, `admit-only-what-you-lower`,
-        // `unclonable-leaf-fails-closed-transitively`.
+        // generic params).
         if method_name == "clone" && args.is_empty() {
             if let Ty::Named {
                 head: head @ (crate::TypeHead::Nominal(_) | crate::TypeHead::Param(_)),

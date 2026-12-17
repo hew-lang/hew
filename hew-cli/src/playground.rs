@@ -78,7 +78,6 @@ pub fn cmd_playground_verify(args: &crate::args::PlaygroundVerifyArgs) {
         std::process::exit(1);
     });
 
-    // Resolve manifest path.
     let manifest_path = args
         .manifest
         .clone()
@@ -89,7 +88,6 @@ pub fn cmd_playground_verify(args: &crate::args::PlaygroundVerifyArgs) {
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
 
-    // Parse manifest.
     let manifest_src = std::fs::read_to_string(&manifest_path).unwrap_or_else(|e| {
         eprintln!(
             "Error: cannot read manifest '{}': {e}",
@@ -237,7 +235,6 @@ fn verify_entry(entry: &ManifestEntry, manifest_dir: &Path, timeout: Duration) -
 
     let source_path_str = source_path.display().to_string();
 
-    // Run the source file and capture its stdout.
     let actual = match crate::eval::repl::eval_file_captured(&source_path_str, timeout, None) {
         Ok(out) => out,
         Err(crate::eval::repl::CliEvalError::Message(msg)) => {
@@ -322,10 +319,6 @@ fn format_output_inline(s: &str) -> String {
         format!("{trimmed:?}")
     }
 }
-
-// ---------------------------------------------------------------------------
-// Unit tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -580,11 +573,7 @@ mod tests {
 
     #[test]
     fn verify_entry_passes_for_a_file_defining_its_own_main() {
-        // Regression test: a playground file's sole item is `fn main` itself
-        // (the shape every real playground entry has). Before the
-        // session-eval fix this hit "main is defined multiple times"
-        // because the whole-file eval path always appended a synthetic
-        // `fn main() {}` after the file's own definition.
+        // Every real playground entry's sole item is its own `fn main`.
         if !require_toolchain() {
             return;
         }

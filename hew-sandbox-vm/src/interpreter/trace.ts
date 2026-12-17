@@ -273,7 +273,7 @@ export class TraceBuilder {
   }
 }
 
-/** Native D440 keeps named process statuses and reports unrecovered faults as 1. */
+/** Native keeps named process statuses and reports unrecovered faults as 1. */
 export function processExitCode(trace: SandboxTrace): number {
   return trace.final_state.exit_code ?? 1;
 }

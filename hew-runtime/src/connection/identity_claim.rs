@@ -22,7 +22,7 @@ use super::{HewConnMgr, ReconnectOwner};
 /// handshake timeout ceiling: a stuck reservation must not wedge admission.
 pub(super) const CLAIM_RESERVE_WAIT_MS: u64 = 5_000;
 
-/// Outcome of reserving a `NodeId` claim during admission (issue #2652, D3).
+/// Outcome of reserving a `NodeId` claim during admission.
 pub(super) enum ClaimReservation {
     /// The reservation succeeded. Carries the superseded same-credential
     /// `Published` claim (if any) to demote after our publish, and whether
@@ -174,8 +174,8 @@ pub(super) fn select_route_alias(
     (1..=u16::MAX).find(|candidate| !occupied.contains(candidate))
 }
 
-/// Reserve a `NodeId` claim for a connection mid-admission (issue #2652, D3
-/// step 1). Runs under the claims mutex; the condvar coordinates the
+/// Reserve a `NodeId` claim for a connection mid-admission. Runs under the
+/// claims mutex; the condvar coordinates the
 /// reserve/publish handoff.
 ///
 /// On an existing entry for `node_id`:
@@ -398,7 +398,7 @@ pub(super) fn replacing_owner(
     }
 }
 
-/// Abort a reservation on install failure (issue #2652, D3 step 2). If
+/// Abort a reservation on install failure. If
 /// `claims[node_id]` is still our exact `Reserved` claim, restore the superseded
 /// claim (if any) or remove it, then wake any waiter.
 pub(super) fn abort_identity_claim(
@@ -429,7 +429,7 @@ pub(super) fn abort_identity_claim(
     condvar.notify_all();
 }
 
-/// Transition our reservation `Reserved → Published` (issue #2652, D3 step 3).
+/// Transition our reservation `Reserved → Published`.
 /// Returns `true` iff `claims[node_id]` is still our exact reservation (so the
 /// caller may write route + cluster token under the same lock). A superseding
 /// claim arriving meanwhile ⇒ `false` (abort publish, write nothing).
@@ -496,7 +496,7 @@ fn notify_claim(mgr: &HewConnMgr, result: Option<bool>) -> bool {
     result.is_some()
 }
 
-/// Retire our published claim (issue #2652, D3 retire). Removes `claims[node_id]`
+/// Retire our published claim. Removes `claims[node_id]`
 /// iff it exactly matches this connection's `(conn_id, publication_token)`,
 /// then wakes any waiter. Returns `true` iff this connection was the exact owner
 /// (drives the real route removal / `MonitorLost` fan-out). A non-matching /
@@ -665,7 +665,7 @@ pub(super) fn test_reserve_unverified(
 /// Test helper: reserve **and** publish a claim binding `node_id` to `conn_id`,
 /// modelling a fully-admitted authenticated peer. Unit tests that construct a
 /// [`ConnectionActor`](super::ConnectionActor) by hand (bypassing `hew_connmgr_add`) must seed this so
-/// the issue #2652 exact-owner gate ([`authenticated_peer_node_id_for_conn`](super::peer::authenticated_peer_node_id_for_conn))
+/// the exact-owner gate ([`authenticated_peer_node_id_for_conn`](super::peer::authenticated_peer_node_id_for_conn))
 /// recognizes the connection as the current published owner of its `NodeId`.
 #[cfg(any(test, feature = "fuzzing"))]
 pub(super) fn test_publish_claim(mgr: &HewConnMgr, route_slot: u16, conn_id: c_int) -> u64 {
@@ -725,7 +725,7 @@ pub(super) fn refuse_established_publication(
 )]
 #[expect(
     clippy::too_many_arguments,
-    reason = "publication threads route/cluster/gossip metadata plus the issue #2652 superseded claim; bundling them would obscure the call site"
+    reason = "publication threads route/cluster/gossip metadata plus the superseded claim; bundling them would obscure the call site"
 )]
 pub(super) fn publish_identity_connection_established(
     mgr: &HewConnMgr,
@@ -745,7 +745,7 @@ pub(super) fn publish_identity_connection_established(
         return false;
     }
 
-    // Transition our reservation Reserved → Published (issue #2652, D3 step 3),
+    // Transition our reservation Reserved → Published,
     // or to Refuting for a buried peer, which publishes nothing until it
     // refutes. A superseding admission arriving in the reserve window ⇒ we are
     // no longer the map owner ⇒ abort publish (write no route / cluster token /
@@ -836,9 +836,9 @@ pub(super) fn publish_identity_connection_established(
         );
     }
 
-    // Same-credential reconnect (issue #2652, D3 step 3): our claim overwrote a
+    // Same-credential reconnect: our claim overwrote a
     // live Published claim from the same peer credential. The superseded
-    // connection already lost its authority at the map overwrite (D9 owner
+    // connection already lost its authority at the map overwrite (owner
     // check); close its transport so it can no longer emit SWIM/gossip/control
     // frames. Its actor tears down via the normal reader-exit path.
     if let Some(superseded) = superseded {
@@ -1240,7 +1240,7 @@ pub(super) fn retire_identity_connection_publication(
         return;
     };
 
-    // Retire our claim iff we are still the exact owner (issue #2652, D3 retire).
+    // Retire our claim iff we are still the exact owner.
     // A superseded / non-matching connection removes nothing and must NOT drive
     // route removal, a cluster-lost notification, or a MonitorLost fan-out — the
     // peer is still live under a newer claim.

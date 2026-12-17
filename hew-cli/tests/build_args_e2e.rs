@@ -174,10 +174,8 @@ fn wasm_rejects_native_node_transport_requests() {
 
 /// `--link-lib` must accept values that begin with a dash, such as `-lMagickWand-7.Q16`.
 ///
-/// Before the fix, clap interpreted the leading `-` as an unknown flag and
-/// rejected the argument before the file was even opened. The test uses a
-/// non-existent input path so it never reaches the linker, but the error must
-/// be about the missing file, not about an unexpected argument or unknown flag.
+/// The input path does not exist, so the error must be about the missing
+/// file, not an unexpected argument or unknown flag.
 #[test]
 fn link_lib_hyphen_value_is_not_rejected_as_unknown_flag() {
     for command in ["run", "debug", "build"] {
@@ -234,19 +232,11 @@ fn net_parameter_surface_fixture_checks_clean_after_resource_qualification() {
         .expect("run hew check");
     let stderr = String::from_utf8_lossy(&output.stderr);
 
-    // This fixture exercises a wide net parameter surface (tls, smtp,
-    // websocket, quic, net.connect_timeout). It is valid Hew — it typechecks,
-    // compiles, and runs. Historically `hew check` still rejected it at a deep
-    // gate: smtp and websocket each define a distinct `Conn` type with a
-    // `close` method, and once both became close resources those two impls
-    // lowered to the same unqualified `Conn::close` symbol, tripping the #2400
-    // duplicate-unqualified-symbol fail-closed guard at codegen-front. That was
-    // a compiler limitation, not a defect in this program.
-    //
-    // The free->close migration qualifies colliding resource wrappers, so the
-    // two `Conn::close` impls now lower to distinct symbols and the fixture
-    // checks clean. The resource-wrapper case of #2400 is closed by that
-    // qualification; the guard itself still fences other same-name collisions.
+    // A wide net parameter surface (tls, smtp, websocket, quic,
+    // net.connect_timeout). smtp and websocket each define a `Conn` with a
+    // `close` method; colliding resource wrappers are qualified so the two
+    // impls lower to distinct symbols rather than tripping the
+    // duplicate-unqualified-symbol guard (#2400).
     assert!(
         output.status.success(),
         "net parameter surface fixture should now check clean after resource \

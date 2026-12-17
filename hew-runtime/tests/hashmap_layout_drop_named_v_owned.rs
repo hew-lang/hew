@@ -1,6 +1,4 @@
-//! W4.001 Stage C0a — Named/LayoutManaged V drop-plan witness test.
-//!
-//! Plan rev6 §4 "Scope bounds": `LayoutManaged` value ownership covers
+//! Named/LayoutManaged V drop-plan witness: `LayoutManaged` value ownership covers
 //! `Named` records whose drop plan is expressible as a single
 //! `extern "C" fn(*mut c_void)` thunk. This test simulates a multi-field
 //! record with a single owned `string` field and asserts the sentinel
@@ -157,7 +155,7 @@ fn named_v_overwrite_remove_free_drops_each_owned_field_exactly_once() {
         assert_eq!(V_FIELD_DROP_COUNT.load(Ordering::SeqCst), 0);
 
         // Overwrite K=1 with V having owned string "beta". OLD V "alpha"
-        // is dropped exactly once at insert-overwrite (plan §4 invariant 5).
+        // is dropped exactly once at insert-overwrite.
         let v1_new = make_value("beta", 101);
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
@@ -188,8 +186,7 @@ fn named_v_overwrite_remove_free_drops_each_owned_field_exactly_once() {
         });
         assert_eq!(V_FIELD_DROP_COUNT.load(Ordering::SeqCst), 1);
 
-        // Remove K=2 → "gamma" dropped exactly once at remove (plan §4
-        // invariant 3).
+        // Remove K=2 → "gamma" dropped exactly once at remove.
         let removed = map_status::success(|result_out, fault_out| {
             hew_hashmap_remove_layout(m, (&raw const k2).cast::<c_void>(), result_out, fault_out)
         });

@@ -63,20 +63,11 @@ pub enum BuiltinLinkage {
     /// gate treats them like `CompilerIntrinsic` (no C-ABI symbol to
     /// classify).
     CalleeNameDispatchOnly,
-    /// Catalog row that *declares* a `#[no_mangle] pub static` runtime symbol
-    /// (a `HewMapKeyLayout` or `HewValueLayout` instance) rather than a
-    /// function. Used by W4.001 Stage C0b layout-descriptor entries.
-    ///
-    /// **Not a callable**: codegen does not predeclare an LLVM function for
-    /// this linkage, and MIR `module_fn_names` does not include the symbol —
-    /// the symbol is consulted at Stage C call-site materialization, where
-    /// codegen takes the address of the corresponding extern static through
-    /// `hew-cabi::map`.
-    ///
-    /// **Why this lives in the catalog at all (C0b boundary, plan §4):** to
-    /// give checker-visible code a single source of truth for which descriptor
-    /// symbols the runtime exports, and to drive the
-    /// `stdlib_catalog_layout_descriptor_coverage` coverage gate.
+    /// A `#[no_mangle] pub static` runtime layout descriptor
+    /// (`HewMapKeyLayout` or `HewValueLayout`), not a function: codegen takes
+    /// its address at the call site. It is listed here so the catalog is the
+    /// one inventory of exported descriptors, which the
+    /// `stdlib_catalog_layout_descriptor_coverage` test checks.
     LayoutDescriptorSymbol {
         symbol: &'static str,
         role: LayoutDescriptorRole,
@@ -220,13 +211,9 @@ pub enum BuiltinTy {
     HashMapAny,
     /// Erased `HashSet<T>` receiver placeholder; see `HashMapAny`.
     HashSetAny,
-    /// Raw pointer placeholder (`*mut u8`) for the `mem.*` memory-intrinsic
-    /// floor rows (W5.005 / F1b).  These rows use `CalleeNameDispatchOnly`
-    /// linkage and are compiler-internal-only (A605); their concrete element
-    /// type is recovered at the codegen interceptor from the MIR call-site
-    /// operand types, so the catalog models the pointer monomorphically as
-    /// `*mut u8`.  Typecheck of `mem.*` calls is driven by the floor module's
-    /// surface declarations, not by these params.
+    /// `*mut u8` placeholder for the compiler-internal `mem.*` rows. Codegen
+    /// recovers the element type from the call's operands, and type checking
+    /// uses the `std.mem` declarations, not these parameters.
     Pointer,
     /// `duration` — i64 nanoseconds at the ABI, distinct from bare `i64`.
     Duration,
@@ -911,17 +898,10 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinTy::Unit,
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
-    // `bytes.get(index) -> Option<u8>` — the non-trapping `Index::get` accessor,
-    // de-aliased from the trapping `b[i]` sugar (`hew_bytes_index`). This row
-    // exists only to REGISTER the `hew_bytes_get` symbol name so the HIR
-    // method-call rewrite resolves at the import boundary; `CalleeNameDispatchOnly`
-    // means the params/return here are NOT consulted by typecheck — checker
-    // authority drives the `Option<u8>` result type (read from `expr_types` at
-    // the `RewriteToFunction` lowering site). `hew_bytes_get` carries no runtime
-    // export: the MIR producer arm emits a `Terminator::Call` and codegen
-    // intercepts the callee, bounds-checks the `BytesTriple`, and materializes
-    // `Some(byte)` / `None`. (`U8` below is the element class, not the wrapped
-    // return — there is no `BuiltinTy::Option`.)
+    // `bytes.get(index) -> Option<u8>`, the non-trapping sibling of `b[i]`.
+    // There is no runtime export: codegen intercepts the callee and does the
+    // bounds check. (`U8` is the element class; there is no
+    // `BuiltinTy::Option`.)
     direct(
         "hew_bytes_get",
         BuiltinClass::ClassA,
@@ -1019,14 +999,8 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
             symbol: "hew_vec_push_str",
         },
     ),
-    // Pointer-shaped element family (a `Vec` of actor handles): the actor-handle
-    // builtin lowers to a single pointer-sized word (`*mut HewActor`) and the
-    // checker classifies an actor head as `"ptr"`. The runtime ABI
-    // (`hew_vec_new_ptr` + `hew_vec_{push,get,set,pop}_ptr`) already exists;
-    // these rows register the symbols with the HIR callable set and codegen's
-    // `fn_symbols` so the constructor (`hew_vec_new_ptr`) and the element ops
-    // agree on the pointer-shaped path instead of tripping the runtime
-    // layout-aware abort.
+    // Pointer-shaped elements (a `Vec` of actor handles), so the constructor
+    // and the element operations agree on the pointer path.
     direct(
         "hew_vec_push_ptr",
         BuiltinClass::ClassA,
@@ -1367,12 +1341,9 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinTy::VecAny,
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
-    // W3.032 Slice 3: `Vec<Record/Tuple>::contains` for equality-eligible Copy
-    // record/tuple elements routes through `hew_vec_contains_thunk`.  The
-    // hidden third operand (a codegen-emitted per-type `__hew_eq_thunk_*`
-    // function pointer) is synthesized by `lower_layout_vec_direct_call`;
-    // checker authority is the sole eligibility gate (see
-    // `hew-types/src/eq_eligibility.rs` and `check_vec_method` `contains`).
+    // `Vec<Record/Tuple>::contains` for equality-eligible Copy elements. The
+    // hidden third operand is a per-type `__hew_eq_thunk_*` emitted by
+    // codegen.
     direct(
         "hew_vec_contains_thunk",
         BuiltinClass::ClassA,
@@ -1380,14 +1351,8 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinTy::Bool,
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
-    // `Vec<T>::remove(index) -> T` for BitCopy layout-backed elements. Routes
-    // through `hew_vec_remove_at_layout`, which moves the removed element into
-    // a codegen-supplied out slot (mirroring `pop_layout`) and shifts the tail;
-    // the hidden `out` and `HewTypeLayout*` operands are synthesized by codegen
-    // from the Vec element type. Arity: receiver Vec + explicit index = 2
-    // source-level parameters. The return is the removed element, materialized
-    // by the codegen dispatch (`CalleeNameDispatchOnly`) exactly like
-    // `pop_layout`.
+    // `Vec<T>::remove(index) -> T` for BitCopy layout-backed elements. Like
+    // `pop_layout`, codegen supplies the hidden out slot and `HewTypeLayout*`.
     direct(
         "hew_vec_remove_at_layout",
         BuiltinClass::ClassA,
@@ -1395,10 +1360,8 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinTy::VecAny,
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
-    // W3.003: `Vec<T>::clone()` for BitCopy layout-backed elements.
-    // Routes through `hew_vec_clone_layout`; the hidden `HewTypeLayout*`
-    // operand is synthesized by codegen from the Vec element type.
-    // Arity: receiver Vec only — returns a freshly allocated `*mut HewVec`.
+    // `Vec<T>::clone()` for BitCopy layout-backed elements; codegen supplies
+    // the hidden `HewTypeLayout*` operand.
     direct(
         "hew_vec_clone_layout",
         BuiltinClass::ClassA,
@@ -1408,14 +1371,10 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
     ),
     // ── Layout-backed HashMap<K, V> entries ──────────────────────────────────
     //
-    // W3.041 sub-lane A: 7 layout HashMap rows for Copy named-record keys with
-    // any admitted value type (scalar or layout).  All use
-    // `CalleeNameDispatchOnly` because the runtime ABI takes hidden
-    // `HewMapKeyLayout*` / `HewValueLayout*` operands synthesized by codegen
-    // from the checker-authoritative `HashMapLoweringFact`.  The `params` here
-    // are placeholder shape metadata only — typecheck routes through
-    // `check_hashmap_method` which performs full K/V validation; HIR/MIR/codegen
-    // consume `HashMapLoweringFact` for the real ABI.
+    // HashMap rows for Copy named-record keys. They are
+    // `CalleeNameDispatchOnly` because codegen supplies hidden
+    // `HewMapKeyLayout*` / `HewValueLayout*` operands from
+    // `HashMapLoweringFact`; the `params` here are placeholders.
     //
     // `_free_layout` is the drop-path entry: it appears in this catalog so the
     // symbol resolves through the same path as the other six operations, even
@@ -1482,10 +1441,8 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
     ),
     // ── Layout-backed HashSet<T> entries ─────────────────────────────────────
     //
-    // 6 layout HashSet rows mirroring the HashMap shape.  HashSet<T> is
-    // layout-equivalent to HashMap<T, ()> per the runtime substrate (C-1c);
-    // the elem layout takes the same `HewMapKeyLayout*` descriptor that the
-    // HashMap key path consumes.
+    // `HashSet<T>` is laid out as `HashMap<T, ()>`, so its element takes the
+    // same `HewMapKeyLayout*` descriptor as a map key.
     direct(
         "hew_hashset_new_with_layout",
         BuiltinClass::ClassA,
@@ -1535,24 +1492,11 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinTy::Unit,
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
-    // ── Layout descriptor symbols (W4.001 Stage C0b) ─────────────────────────
+    // ── Layout descriptor symbols ────────────────────────────────────────────
     //
-    // `#[no_mangle] pub static` instances of `HewMapKeyLayout` /
-    // `HewValueLayout` exported by `hew-runtime/src/layout_intrinsics.rs`
-    // and re-declared by `hew-cabi/src/map.rs`. Catalog rows here are
-    // checker-visible declarations only — Stage C is the first production
-    // reader (plan §4 Stage C0b boundary).
-    //
-    // Non-callable: `LayoutDescriptorSymbol` linkage skips both LLVM
-    // pre-declaration and MIR `module_fn_names` insertion. The `name` slot
-    // mirrors the runtime symbol so the symbol-linkage gate
-    // (`resolved_call_kernel_symbols`) and the coverage gate
-    // (`stdlib_catalog_layout_descriptor_coverage`) can enumerate the
-    // ABI surface from one place.
-    //
-    // Named-record descriptors are *not* listed: per plan §4 Stage C0b they
-    // are materialized on demand by the existing Named-record Layout
-    // machinery (Stage C-1c), not shipped as fixed statics.
+    // Statics exported by `hew-runtime/src/layout_intrinsics.rs` and
+    // re-declared by `hew-cabi/src/map.rs`. Named-record descriptors are not
+    // listed: they are synthesized on demand.
     direct(
         "hew_layout_key_i32",
         BuiltinClass::ClassA,
@@ -2284,7 +2228,7 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
             symbol: "hew_random_randint",
         },
     ),
-    // Class B: Node namespace — distributed-node lifecycle builtins (A7 S1).
+    // Class B: Node namespace — distributed-node lifecycle builtins.
     //
     // Node::start consumes the complete NodeConfig by pointer. A successful
     // transaction publishes every listener and seed together, including the
@@ -2471,12 +2415,10 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinTy::String,
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
-    // ── W5.005 (F1b): memory-intrinsic floor (`mem.*`) ────────────────────
+    // ── Memory intrinsics (`mem.*`) ──────────────────────────────────────────
     //
-    // The general-purpose heap allocator + typed-pointer primitives that back
-    // the (upcoming) generic containers.  These are compiler-internal-only
-    // (A605): declarable/callable ONLY from the `std.mem` floor module (gated
-    // by `INTRINSIC_FLOOR_MODULES`), never from user surface.
+    // Heap allocation and typed-pointer primitives, callable only from the
+    // `std.mem` module (`INTRINSIC_FLOOR_MODULES`), never from user code.
     //
     // Linkage is `CalleeNameDispatchOnly` (NOT `CompilerIntrinsic`): the call
     // must reach `Terminator::Call` so codegen can intercept it by callee name

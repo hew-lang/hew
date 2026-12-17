@@ -1,4 +1,4 @@
-//! Shared stub actors for the wake-edge incarnation tests (#3069).
+//! Shared stub actors for the wake-edge incarnation tests.
 //!
 //! Every readiness source records its wake target while the target actor is
 //! alive and fires it later, when the target may already be gone. The hazard

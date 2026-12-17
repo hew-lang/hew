@@ -42,14 +42,9 @@ DEFAULT_CORPUS="$ROOT/tests/ll-oracle/corpus"
 VERIFIED_FLOOR=15
 MIN_VERIFIED="${COMPILE_DETERMINISM_MIN_VERIFIED:-$VERIFIED_FLOOR}"
 
-# SHORTCUT: a fixed repeat count is a sampling approximation of "this compile is
-# deterministic", not a proof of it.  Six runs is what the retired shadow
-# harness used and what the corpus can afford in a CI shard; a genuine proof
-# would be a hash-seed-perturbing run (deterministic iteration order enforced by
-# construction, e.g. ordered maps on every fact stream), which is the direction
-# the ordered `BTreeMap` fact tables in SIR are already taking.  Raise this, or
-# retire it for the by-construction proof, when the ownership fact streams stop
-# passing through hashed containers.
+# A fixed repeat count samples determinism rather than proving it; the proof
+# would be ordered containers on every fact stream. Raise or retire this when
+# the ownership fact streams stop passing through hashed containers.
 DETERMINISM_RUNS=6
 
 detect_default_jobs() {

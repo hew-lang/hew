@@ -609,7 +609,7 @@ impl Checker {
             // Static method calls on type names: e.g. Point.new(1, 2)
             // Look up "TypeName.method" in fn_sigs (registered by wire types
             // etc.). The surface spelling resolves to its canonical
-            // declaration identity first (A316): the wire codec surface
+            // declaration identity first: the wire codec surface
             // registers under `{module}.{Name}.{method}` only, so the bare
             // binding an import published (or an `as`-alias) must consult the
             // canonical key of ITS owner. The surface key remains the lookup
@@ -1448,7 +1448,7 @@ impl Checker {
             // Numeric opt-out arithmetic methods: .wrapping_*, .checked_*, .saturating_*
             // for every integer width. Floats are excluded (is_integer() ≠ is_numeric()).
             // Only add/sub/mul are in scope here; div/mod/shift are separate slices.
-            // Every one of these rewrites to `RuntimeCallFamily::IntArith` (D465):
+            // Every one of these rewrites to `RuntimeCallFamily::IntArith`:
             // wrapping is a plain, non-trapping LLVM add/sub/mul; saturating add/sub
             // is `llvm.{s,u}{add,sub}.sat`; saturating multiply is built from
             // `llvm.{s,u}mul.with.overflow` plus a saturating select (no direct
@@ -1625,7 +1625,7 @@ impl Checker {
                     let handler =
                         self.actor_member(*head, method, crate::DeclarationKind::ActorReceive);
                     // A private actor `fn` has no mailbox-handler shape; MIR has
-                    // no `ActorHandlerLayout` row for it (#2366). Refuse it here,
+                    // no `ActorHandlerLayout` row for it. Refuse it here,
                     // fail-closed.
                     if handler.is_none()
                         && self
@@ -1657,9 +1657,8 @@ impl Checker {
                             // parameters freshened and inferred from the arguments,
                             // and its instantiation recorded so structural-equality
                             // obligations raised in the handler body are discharged.
-                            // The hand-rolled loop that used to live here skipped
-                            // both, so a generic handler reported `expected T` at
-                            // every call site.
+                            // Without both, a generic handler reports `expected T`
+                            // at every call site.
                             let applied_sig = self.apply_instantiated_call_signature_with_assoc(
                                 &sig,
                                 None,
@@ -2263,7 +2262,7 @@ impl Checker {
                         span,
                         &self.subst.resolve(&receiver_ty),
                     );
-                    // W3.042 S2-S2: user-defined methods on named types (both
+                    // User-defined methods on named types (both
                     // inherent `impl Type { fn m(...) }` and trait `impl T for
                     // Type { fn m(...) }`) must record a `RewriteToFunction`
                     // entry naming the qualified `Type::method` symbol so HIR
@@ -2299,7 +2298,7 @@ impl Checker {
                         if selected_declaration.is_some()
                             || self.impl_method_declaration_ids.contains_key(&method_key)
                             || (!type_args.is_empty() && {
-                                // Concrete-specialized-impl check (#2270): the
+                                // Concrete-specialized-impl check: the
                                 // type_args may resolve to a mangled key even
                                 // when the bare key is absent (e.g. after the
                                 // first concrete impl was registered and the bare
@@ -2384,7 +2383,7 @@ impl Checker {
                                     // does not enumerate user method keys.
                                     descriptor: None,
                                     extern_identity: None,
-                                    // #1295: a `#[resource]` type's inherent
+                                    // A `#[resource]` type's inherent
                                     // `close(self)` is a terminal handle-release
                                     // consume — HIR lowers the receiver with
                                     // `IntentKind::Consume` so MIR marks it
@@ -2610,7 +2609,7 @@ impl Checker {
                     return Ty::Error;
                 };
                 // Every slot of that name, as the static-bound path collects
-                // them for `T: A + B` (plan §4 V14).
+                // them for `T: A + B`.
                 let mut matching: Vec<_> = layout
                     .into_iter()
                     .filter(|slot| slot.method_name == method)
@@ -2778,7 +2777,7 @@ impl Checker {
                         span,
                     );
                 }
-                // Stage A2: before reporting "no method on X", consult the
+                // Before reporting "no method on X", consult the
                 // user-impl side table for primitive / compiler-builtin
                 // generic receivers.  This catches `Ty::I64`, `Ty::Bool`,
                 // `Ty::Char`, the integer/float width aliases, and bare
@@ -2799,7 +2798,6 @@ impl Checker {
                 // `clone` on a Copy/BitCopy type: warn (non-fatal) and return
                 // the operand type. The value is already a copy — no extra work
                 // needed. HIR lowers this as a plain read via `CopyCloneNoop`.
-                // LESSONS: `fail-closed-never-fail-open` (exit 0, not Ty::Error).
                 if method == "clone" && args.is_empty() {
                     let is_copy_ty = matches!(
                         &resolved,

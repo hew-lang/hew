@@ -493,12 +493,9 @@ pub unsafe extern "C" fn hew_regex_capture(
     let Ok(idx) = usize::try_from(capture_idx) else {
         return std::ptr::null_mut();
     };
-    // `capture_idx` is the 1-based regex group index (group 0 is the whole
-    // match). We use `caps.get(idx)` directly — no +1 offset — because the
-    // compiler now stores the real group position, not the named-only ordinal.
-    // This correctly handles patterns where unnamed groups precede named ones:
-    // e.g. `(foo)(?P<bar>bar)` → group 1 is `foo` (unnamed), group 2 is `bar`
-    // (named); the compiler passes idx=2 for `bar` so `caps.get(2)` is correct.
+    // `capture_idx` is the real regex group index (group 0 is the whole
+    // match), not the named-only ordinal: for `(foo)(?P<bar>bar)` the compiler
+    // passes 2 for `bar`.
     let Some(caps) = regex.inner.captures(text_str) else {
         return std::ptr::null_mut();
     };
@@ -1012,9 +1009,7 @@ mod tests {
         assert!(!re.is_null());
 
         let text = ManagedString::new("foobar");
-        // Group 2 is the named capture `bar`. The old code used idx+1=1 which
-        // returns `foo` (wrong). The corrected code passes idx=2 → `bar`.
-        // SAFETY: re and text pointers are valid.
+        // Group 2 is the named capture `bar`; group 1 is the unnamed `foo`.
         // SAFETY: re and text pointers are valid; capture_idx 2 is in-bounds.
         let bar_raw = unsafe { hew_regex_capture(re, text.as_ptr(), 2) };
         assert!(

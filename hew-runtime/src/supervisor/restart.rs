@@ -1355,7 +1355,6 @@ pub(crate) unsafe fn dispatch_child_lifecycle_event(
         return;
     };
 
-    // Free the old child.
     if !child.is_null() {
         // Explicit provenance plus the retiring incarnation's atomic
         // `state_drop_consumed` bit are the typed-drop authority.

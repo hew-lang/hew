@@ -6,13 +6,9 @@
 //! Exit status is not a leak oracle. An actor that is spawned and never
 //! reclaimed still lets its program produce the right output and return the
 //! right code, so a corpus that only builds a fixture, runs it and diffs
-//! `exit status + stdout` is structurally blind to a leaked actor — which is
-//! exactly how an ask-race fixture kept a leaked loser through both the
-//! MIR-text gate and the execution gate.
-//!
-//! `leaks --atExit` is not the answer either: it deadlocks (0% CPU, tracee
-//! wedged in `T`, still stuck after its target is killed), and it does not
-//! exist on Linux, FreeBSD or under `wasmtime`.
+//! `exit status + stdout` is structurally blind to a leaked actor.
+//! `leaks --atExit` can deadlock, and does not exist on Linux, FreeBSD or
+//! under `wasmtime`.
 //!
 //! What does work is an exact allocation-count balance instrumented at the
 //! REAL alloc/free sites. [`record_actor_box_alloc`] is called at the

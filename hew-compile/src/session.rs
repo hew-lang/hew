@@ -480,7 +480,7 @@ pub enum SessionError {
         callable: Option<hew_sir::CallableId>,
         error: hew_sir::SirLoweringError,
         /// The provoking construct's span and the file it indexes, when SIR
-        /// could attribute one (#3384). `None` for a session-level refusal
+        /// could attribute one. `None` for a session-level refusal
         /// with no declaration of its own (a missing entry, an unresolved
         /// root).
         site: Option<hew_sir::SourceSite>,

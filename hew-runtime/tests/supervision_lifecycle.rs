@@ -364,7 +364,6 @@ fn supervised_actor_crash_and_restart() {
         assert_eq!(sup.start(), 0);
         assert_eq!(hew_supervisor_child_count(sup.as_ptr()), 1);
 
-        // Get the child actor and record its ID.
         let child = hew_supervisor_get_child_wait(sup.as_ptr(), 0, 5_000);
         assert!(!child.is_null(), "child must be spawned");
         let original_id = (*child).id;
@@ -383,7 +382,6 @@ fn supervised_actor_crash_and_restart() {
         // Send another message — this should trigger the crash.
         hew_actor_send(child, 1, std::ptr::null_mut(), 0);
 
-        // Wait for restart cycle.
         let restart_count = test_wait_for_restart(sup.as_ptr(), 1, 5_000);
         assert!(
             restart_count >= 1,
@@ -410,7 +408,6 @@ fn supervised_actor_crash_and_restart() {
             DISPATCH_COUNT.load(Ordering::SeqCst)
         );
 
-        // Verify crash was logged.
         assert!(
             hew_crash_log_count() > 0,
             "crash log should have at least one entry"
@@ -926,7 +923,6 @@ fn monitor_detects_crash() {
     hew_deterministic_reset();
 }
 
-/// Demonitoring before a crash suppresses the watcher DOWN notification.
 #[test]
 fn demonitor_before_crash_suppresses_down() {
     let _guard = TEST_LOCK

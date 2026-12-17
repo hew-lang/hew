@@ -189,8 +189,7 @@ fn flip(op: BinaryOp) -> Option<BinaryOp> {
 ///   variant and the `HashMap` method registry has no `is_empty` entry.  The
 ///   descriptor table accepts the call for type-checking purposes, but
 ///   `HashMap::is_empty` fails at MIR lowering because no runtime shim exists.
-///   Tracked as a stdlib gap (rc1 candidate); lint suppressed until the method
-///   is fully registered.
+///   Lint suppressed until the method is fully registered.
 fn type_has_is_empty(ty: &Ty) -> bool {
     matches!(ty, Ty::String)
         || matches!(

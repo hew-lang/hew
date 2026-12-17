@@ -232,10 +232,6 @@ pub unsafe extern "C" fn hew_xml_free(node: *mut HewXmlNode) {
     drop(unsafe { Box::from_raw(node) });
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;

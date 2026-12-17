@@ -125,7 +125,7 @@ pub(crate) fn peer_node_id_for_conn(mgr: &HewConnMgr, conn_id: c_int) -> u16 {
 }
 
 /// The *authenticated* peer `NodeId` for a control frame arriving on `conn_id`
-/// (issue #2652, D9/D12). Returns `Some(node_id)` only when the connection is
+///. Returns `Some(node_id)` only when the connection is
 /// ACTIVE and advertised a nonzero `NodeId`, and is the exact current owner
 /// of a published, credential-bound claim. Any other connection carries no
 /// control-plane authority, so it can never inject registry/SWIM/cluster
@@ -147,9 +147,9 @@ pub(crate) fn authenticated_peer_node_id_for_conn(mgr: &HewConnMgr, conn_id: c_i
         return 0;
     };
     // (b)+(c) the connection must be the *exact current owner* of the published
-    // claim for its NodeId (issue #2652, D9 / BLOCK-4 point 2): the claim must be
-    // `Published` AND owned by THIS `conn_id`. A superseded connection (D3 point
-    // 2) is still ACTIVE but its `conn_id` no longer matches the claim owner,
+    // claim for its NodeId: the claim must be
+    // `Published` AND owned by THIS `conn_id`. A superseded connection
+    // is still ACTIVE but its `conn_id` no longer matches the claim owner,
     // so it loses control authority the instant the map is overwritten —
     // before its actor is even closed.
     let (lock, _condvar) = &mgr.claims;
@@ -304,7 +304,7 @@ pub(crate) fn wait_admitted_peer_node_id_for_conn(
 
 /// Deposit an inbound reply envelope (`request_id > 0`, `source_node_id == 0`)
 /// into the reply routing table, bypassing the normal inbound router. The
-/// completion validates the originating `(conn_mgr, conn_id)` (issue #2652 D12)
+/// completion validates the originating `(conn_mgr, conn_id)`
 /// so a peer cannot complete or reject another peer's ask.
 pub(super) fn deposit_reply_envelope(
     mgr: *mut HewConnMgr,

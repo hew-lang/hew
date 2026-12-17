@@ -140,7 +140,7 @@ mod node_builtin_catalog_tests {
 mod failure_surface_lockstep_tests {
     use super::FAILURE_HEW;
 
-    /// R4 lockstep (M-5/M-7): the embedded `FAILURE_HEW` must declare the same
+    /// The embedded `FAILURE_HEW` must declare the same
     /// type surface as the on-disk `std/failure.hew`, or module-graph and
     /// inline-test checking diverge. Pins the four type names the on-disk file
     /// declares — `CrashInfo`, `CrashAction`, `CrashNotification`, `CrashKind` —
@@ -171,8 +171,8 @@ mod failure_surface_lockstep_tests {
         }
     }
 
-    /// M-5: `CrashInfo` carries `kind: CrashKind` AND `message: string` in the
-    /// embedded copy (the field-presence half of `wire-contract-test-presence`).
+    /// `CrashInfo` carries `kind: CrashKind` AND `message: string` in the
+    /// embedded copy.
     #[test]
     fn embedded_crash_info_has_kind_and_message_fields() {
         let parsed = hew_parser::parse(FAILURE_HEW);

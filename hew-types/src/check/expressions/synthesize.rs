@@ -162,7 +162,6 @@ impl Checker {
             Expr::MacroInvocation { name, args } => {
                 self.check_macro_invocation(name.name.as_str(), args, span)
             }
-            // Literals
             Expr::Literal(Literal::String(_)) => Ty::String,
             Expr::RegexLiteral(pattern) => {
                 // The implicit `use std::text::regex` injected by the CLI is the
@@ -230,19 +229,12 @@ impl Checker {
             Expr::Literal(Literal::Duration(_)) => Ty::Duration,
 
             // Builtin `None`: synthesize `Option<fresh>` and fall through to the
-            // universal `record_type` tail (line ~505) like every other arm.
-            // The fresh tyvar is resolved by the surrounding context (fn return,
-            // let-binding, match scrutinee) during unification; the
-            // `check_program` boundary resolve (mod.rs:262/364) then writes back
-            // the post-substitution concrete `Option<T>` at this span. Recording
-            // here — instead of the old early `return`, which bypassed
-            // `record_type` and left HIR's unit-ctor fallback to stamp a bare
-            // `Named{Option, args:[]}` (→ codegen D10) — converges builtin `None`
-            // onto the same record-and-resolve substrate as the user-`TypeDecl`
-            // unit-variant path (`check_against`, expressions.rs:2453). A
-            // genuinely-unconstrained `None` still fails closed: the recorded
+            // universal `record_type` tail like every other arm, so the
+            // `check_program` boundary resolve writes back the concrete
+            // `Option<T>` at this span. A genuinely-unconstrained `None` still
+            // fails closed: the recorded
             // `Option<Var>` stays unresolved and `validate_expr_output_contract`
-            // (admissibility.rs) surfaces it as an inference error. See W4.042.
+            // (admissibility.rs) surfaces it as an inference error.
             Expr::Ident(name) if name.name.as_str() == "None" => {
                 self.report_bare_variant_expr(name.name.as_str(), "Option.None", span);
                 Ty::option(Ty::Var(TypeVar::fresh()))
@@ -310,10 +302,8 @@ impl Checker {
             } => self.check_record_init_suffix(target, fields, base.as_deref(), span),
             Expr::QualifiedAssoc(path) => self.synthesize_qualified_assoc(path, span),
 
-            // Binary ops
             Expr::Binary { first, steps } => self.synthesize_binary_steps(first, steps, None),
 
-            // Unary ops
             Expr::Unary { op, operand } => self.synthesize_unary_op(*op, operand, span),
 
             // `clone <operand>` — explicit duplication. Resolved exactly like
@@ -325,7 +315,6 @@ impl Checker {
             // clone diagnostic.
             Expr::Clone(operand) => self.check_method_call(operand, "clone", None, &[], span),
 
-            // Call
             Expr::Call {
                 function,
                 type_args,
@@ -345,7 +334,6 @@ impl Checker {
                 ty
             }
 
-            // Method call
             Expr::MethodCall {
                 receiver,
                 method,
@@ -358,7 +346,6 @@ impl Checker {
                 }
             }
 
-            // Field access
             Expr::FieldAccess { object, field } => {
                 let ty = self
                     .qualified_constant_type(object, field, span)
@@ -373,10 +360,8 @@ impl Checker {
                 ty
             }
 
-            // Block
             Expr::Block(block) => self.check_block(block, None),
 
-            // If expression
             Expr::If {
                 condition,
                 then_block,
@@ -413,13 +398,11 @@ impl Checker {
                 else_body,
             } => self.synthesize_iflet(conditions, body, else_body.as_deref(), span),
 
-            // Match
             Expr::Match { scrutinee, arms } => {
                 let scr_ty = self.synthesize(&scrutinee.0, &scrutinee.1);
                 self.check_match_expr(&scr_ty, scrutinee, arms, span, None)
             }
 
-            // Tuple
             Expr::Tuple(elems) => {
                 if elems.is_empty() {
                     Ty::Unit
@@ -436,13 +419,11 @@ impl Checker {
                 }
             }
 
-            // Array
             Expr::Array(elems) => self.synthesize_array_literal(elems, span),
             Expr::ArrayRepeat { value, count } => self.synthesize_array_repeat(value, count, span),
 
             Expr::MapLiteral { entries } => self.synthesize_map_literal(entries, span),
 
-            // Struct init
             Expr::StructInit {
                 path,
                 fields,
@@ -513,7 +494,6 @@ impl Checker {
                 ty
             }
 
-            // Spawn
             Expr::Spawn {
                 target,
                 type_args,
@@ -541,7 +521,6 @@ impl Checker {
                 false,
             ),
 
-            // Await
             Expr::Await(inner) => {
                 // Locate a directly awaited method through a transparent block
                 // so suspension permission belongs to the call's exact span.
@@ -699,16 +678,14 @@ impl Checker {
                 body,
             } => self.check_local_recovery(operand, body, Some(error), span),
 
-            // Yield
             Expr::Yield(value) => self.synthesize_yield(value.as_deref(), span),
 
             // `return [expr]` in expression position. A `return` diverges, so
             // the construct itself synthesizes to `Ty::Never` (which unifies
             // with any expected type). The operand is checked against the
-            // enclosing function's declared return type via the SAME shared
-            // shell as statement-position `Stmt::Return`
-            // (LESSONS `one-construct-one-lowering-shell`) — never against this
-            // expression's expected type, so a mismatched `return` operand is
+            // enclosing function's declared return type via the same shell as
+            // `Stmt::Return`, never against this expression's expected type,
+            // so a mismatched `return` operand is
             // attributed to the return, not the surrounding expression.
             Expr::Return(value) => {
                 self.check_return_operand(value.as_deref(), span);
@@ -777,12 +754,10 @@ impl Checker {
                 Ty::Never
             }
 
-            // Index
             Expr::Index { object, index } => {
                 self.synthesize_index(object, index, span, IndexContext::Read)
             }
 
-            // Range
             Expr::Range {
                 start,
                 end,
@@ -802,7 +777,7 @@ impl Checker {
                 ty: type_expr,
             } => self.synthesize_cast(inner, type_expr, span),
 
-            // Identity comparison: `lhs is rhs` (slice D-2).
+            // Identity comparison: `lhs is rhs`.
             //
             // Allowed receivers: actors/actor refs and heap-backed
             // `Vec`/`HashMap`/`HashSet`/`bytes`.
@@ -815,7 +790,7 @@ impl Checker {
             // `<actor handle> is Vec<int>`) collapse into a single
             // `TypeErrorKind::Mismatch` diagnostic that requires the operands
             // share the same resolved type. Move/consumed-self semantics
-            // follow the existing use-after-move rule (plan §D-D4, Q-N3).
+            // follow the existing use-after-move rule.
             Expr::Is { lhs, rhs } => self.synthesize_is(lhs, rhs, span),
 
             _ => self.synthesize_concurrency(expr, span),
@@ -1628,7 +1603,7 @@ impl Checker {
         // lexical spelling stays available for the surfaces that must split a
         // `module.Type::Variant` path into its parts. Splitting the minted
         // identity instead would read `std` as a module binding — a rendered
-        // identity is never parsed back into one (rc1-F1 stage D).
+        // identity is never parsed back into one.
         let surface_name = name;
         let name = canonical_lifecycle_name.as_deref().unwrap_or(name);
         if self.report_bare_const_scope_error(name, span) {
@@ -1847,11 +1822,11 @@ impl Checker {
                         Ty::Error
                     }
                 }
-                // W3 collections-sugar S2: `s[a..b]` over `string` returns a
+                // `s[a..b]` over `string` returns a
                 // fresh owned `string`. Codepoint-bounds slice, O(n), panic on
                 // invalid bounds. Endpoints are i64 (validated above).
                 Ty::String => Ty::String,
-                // W3 collections-sugar S2: `b[a..b]` over `bytes` returns a
+                // `b[a..b]` over `bytes` returns a
                 // refcounted `bytes` slice. Byte-bounds, O(1), panic on
                 // invalid bounds. Endpoints are i64 (validated above).
                 Ty::Bytes => Ty::Bytes,
@@ -1941,8 +1916,7 @@ impl Checker {
             //
             // Implicit index-site widening: accept a signed integer narrower
             // than i64 (i8/i16/i32) as a Vec index.  The operand widens to i64
-            // at the call site; the element result type is NOT changed (LESSONS
-            // `widen-operands-not-result-when-tightening-int-coercion`).
+            // at the call site; the element result type is NOT changed.
             // Publish the operand widening so HIR inserts an explicit cast
             // before the runtime bounds check.
             Ty::Named {
@@ -1952,7 +1926,7 @@ impl Checker {
             } if !args.is_empty() => {
                 self.check_numeric_index(&index.0, &index.1);
                 if matches!(ctx, IndexContext::Read) {
-                    // D432: an element with no clone is read as a loan of the
+                    // An element with no clone is read as a loan of the
                     // slot the vector still owns, never copied out.
                     match self.vec_iteration_element_mode(&args[0], span) {
                         Some(super::types::VecIterationMode::Borrow) => {
@@ -2039,14 +2013,14 @@ impl Checker {
                     }
                 }
             }
-            // W3 collections-sugar S2: `s[i]` over `string` returns a `char`
+            // `s[i]` over `string` returns a `char`
             // at a scalar offset in O(1), fault on OOB. Index is i64. The
             // checker is authoritative; MIR will route to `hew_string_index`.
             Ty::String => {
                 self.check_numeric_index(&index.0, &index.1);
                 Ty::Char
             }
-            // W3 collections-sugar S2: `b[i]` over `bytes` returns a `u8`
+            // `b[i]` over `bytes` returns a `u8`
             // at byte offset, O(1), panic on OOB. Index is i64. MIR will
             // route to `hew_bytes_index`.
             Ty::Bytes => {
@@ -2243,7 +2217,7 @@ impl Checker {
         }
     }
 
-    /// Type-check `lhs is rhs` (identity comparison, slice D-2).
+    /// Type-check `lhs is rhs` (identity comparison).
     ///
     /// See the doc comment on the `Expr::Is` arm in [`Self::synthesize_inner`]
     /// for the allowance set, rejection rules, and cross-class behaviour.
@@ -2279,7 +2253,7 @@ impl Checker {
         // `is_identity_capable` entirely and die in the codegen front on the
         // span-less `IdentityCompare lhs must be a pointer or integer value`.
         // Record the obligation and re-run the same decision once inference
-        // has settled (`report_unresolved_inference_holes`) — #3134.
+        // has settled (`report_unresolved_inference_holes`).
         if matches!(lhs_resolved, Ty::Var(_)) || matches!(rhs_resolved, Ty::Var(_)) {
             let key = SpanKey::in_module(span, self.current_module_idx);
             let check = DeferredIsCheck {

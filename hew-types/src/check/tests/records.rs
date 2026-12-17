@@ -469,7 +469,6 @@ fn main() {
 }
 
 /// Tests for functional-update syntax `R { field: v, ..base }`.
-/// Slice A-5 of the primitives surface plan.
 #[cfg(test)]
 mod record {
     mod functional_update {
@@ -626,7 +625,7 @@ fn f(other: Color) {
 }
 
 /// Tests for numeric opt-out arithmetic: `.wrapping_*`, `.checked_*`, `.saturating_*`
-/// on every integer width. Slice B-3 of the primitives surface plan.
+/// on every integer width.
 #[cfg(test)]
 mod methods {
     use super::*;
@@ -715,7 +714,7 @@ mod methods {
     }
 }
 
-// ── Associated-types — slice 1 (bounds + defaults end-to-end) ──────────────
+// ── Associated types: bounds and defaults ──────────────────────────────────
 //
 // Trait-side `type Bar [: Bound] [= default]` declarations flow through
 // `trait_info_from_decl_with_diagnostics` into `TraitInfo.associated_types`.
@@ -723,7 +722,7 @@ mod methods {
 // bound-checked by `check_assoc_type_bounds` in `enter_impl_scope` when
 // `enforce = true`.
 //
-// These tests pin the user-visible behaviour of slice 1:
+// These tests pin:
 //   1. defaults fill missing impl bindings;
 //   2. trait-side bounds on assoc types reject violating impls;
 //   3. impl-side type params satisfy assoc-type bounds via the impl's own
@@ -983,13 +982,10 @@ impl Iterator for Counter {
     fn assoc_type_composite_generic_binding_fails_closed() {
         // `impl<T: Display> Show for Container<T> { type Out = Option<T>; }`
         // — the RHS is a composite generic (`Option<T>`), not a bare impl
-        // type-param. Slice 1 deliberately does *not* yet propagate bounds
-        // through composite shapes, so `Option<T>` falls through to
-        // `type_satisfies_trait_bound`, which (correctly) reports that
-        // `Option<T>` does not implement `Display`. This test pins the
-        // fail-closed behaviour: we'd rather reject a maybe-valid impl than
-        // silently accept an unverified bound. Slice 2 (composite bound
-        // propagation) is the proper home for the relaxation.
+        // type-param. Bounds are not propagated through composite shapes,
+        // so `Option<T>` falls through to `type_satisfies_trait_bound`, which
+        // reports that `Option<T>` does not implement `Display`. Fail closed:
+        // reject a maybe-valid impl rather than accept an unverified bound.
         let (errors, _warnings) = parse_and_check_with_stdlib(
             r"trait Show {
     type Out: Display;
@@ -1022,12 +1018,11 @@ impl<T: Display> Show for Container<T> {
     }
 }
 
-// ── Associated-types — slice 2 (T::Bar projection in generic signatures) ──
+// ── Associated types: `T::Bar` projection in generic signatures ───────────
 //
-// Slice 1 closed `Self::Bar` end-to-end. Slice 2 adds the load-bearing piece:
 // `T::Bar` projections where `T` is a generic type parameter with a trait
-// bound that declares `Bar`. The parser already stringifies `T::Bar` into
-// `TypeExpr::Named { name: "T::Bar" }`; this slice teaches the resolver to
+// bound that declares `Bar`. The parser stringifies `T::Bar` into
+// `TypeExpr::Named { name: "T::Bar" }`; the resolver must
 // (a) materialize a deferred `Ty::AssocType` carrier, (b) collapse it at
 // call-site monomorphization when `T` becomes concrete, and (c) reject
 // surfaces where `T` has no bound declaring `Bar`.
@@ -1469,7 +1464,7 @@ fn caller() -> Option<i64> {
         );
     }
 
-    // ── gen{} / await in machine transition bodies (Machine Lane B S6) ─────
+    // ── gen{} / await in machine transition bodies ─────
 
     #[test]
     fn genblock_inside_machine_transition_is_rejected() {

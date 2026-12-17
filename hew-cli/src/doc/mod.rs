@@ -210,7 +210,6 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
         std::process::exit(1);
     }
 
-    // Collect .hew files with fully-qualified module names
     let mut entries: Vec<(std::path::PathBuf, String)> = Vec::new();
     for path_str in &input_paths {
         let path = std::path::Path::new(path_str);
@@ -249,7 +248,6 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
 
     entries.sort_by(|a, b| a.1.cmp(&b.1));
 
-    // Parse and extract docs from each file
     let mut modules = Vec::new();
     let mut had_errors = false;
 
@@ -307,14 +305,12 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
         module_outputs.push((filename, output_path));
     }
 
-    // Create output directory
     if let Err(e) = std::fs::create_dir_all(out) {
         eprintln!("Error creating output directory: {e}");
         std::process::exit(1);
     }
 
     if use_markdown {
-        // Render Markdown
         let index_md = markdown::render_index(&modules, &site_config);
         if let Err(e) = std::fs::write(out.join("README.md"), &index_md) {
             eprintln!("Error writing README.md: {e}");
@@ -335,7 +331,6 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
             }
         }
     } else {
-        // Render HTML
         let reference_index = build_reference_index(&modules);
         let index_body = render_index(&modules, &site_config);
         let index_sidebar = render_sidebar(&modules, &site_config, None);

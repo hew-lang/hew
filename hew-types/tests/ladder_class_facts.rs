@@ -538,12 +538,12 @@ fn main() -> i64 {
     );
 }
 
-/// #3239: an imported declaration's recursive member occurrence is spelled
+/// An imported declaration's recursive member occurrence is spelled
 /// bare inside its own source (`Tree`), while an importer reaches the
 /// declaration through its qualified key (`probe_mod.deep.rec.Tree`). The
 /// class rule's recursion cut (`walk.on_path`) keys by whatever spelling
-/// reached it, so the two spellings for the SAME declaration used to miss
-/// each other and the walk never terminated. `hew-types/tests/fixtures/
+/// reached it, so the two spellings for the SAME declaration must meet or
+/// the walk never terminates. `hew-types/tests/fixtures/
 /// probe_mod/deep/rec.hew` is the module fixture; every case here type-checks
 /// an importer of it and asserts a published row rather than a hang or an
 /// unclassified type.

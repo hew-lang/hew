@@ -519,7 +519,6 @@ fn render_methods_list(
     out
 }
 
-/// Render a function item.
 fn render_function(f: &DocFunction, index: &TypeIndex) -> String {
     let mut out = String::from("<div class=\"item\">\n<h3 id=\"fn.");
     out.push_str(&html_escape(&f.name));
@@ -660,7 +659,6 @@ fn render_type(t: &DocType, index: &TypeIndex, module_traits: &[DocTrait]) -> St
     out
 }
 
-/// Render an actor item.
 fn render_actor(a: &DocActor, index: &TypeIndex) -> String {
     let mut out = String::from("<div class=\"item\">\n<h3 id=\"actor.");
     out.push_str(&html_escape(&a.name));
@@ -720,7 +718,6 @@ fn render_machine(machine: &DocMachine, index: &TypeIndex) -> String {
     out
 }
 
-/// Render a trait item.
 fn render_trait(t: &DocTrait, index: &TypeIndex) -> String {
     let mut out = String::from("<div class=\"item\">\n<h3 id=\"trait.");
     out.push_str(&html_escape(&t.name));
@@ -770,7 +767,6 @@ fn render_impl(
     out
 }
 
-/// Render a constant item.
 fn render_const(c: &DocConst, index: &TypeIndex) -> String {
     let mut out = String::from("<div class=\"item\">\n<h3 id=\"const.");
     out.push_str(&html_escape(&c.name));
@@ -787,7 +783,6 @@ fn render_const(c: &DocConst, index: &TypeIndex) -> String {
     out
 }
 
-/// Render a type-alias item.
 fn render_type_alias(ta: &DocTypeAlias, index: &TypeIndex) -> String {
     let mut out = String::from("<div class=\"item\">\n<h3 id=\"typealias.");
     out.push_str(&html_escape(&ta.name));

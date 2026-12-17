@@ -562,8 +562,8 @@ impl ProfilerClient {
     /// Fetch JSON from an endpoint. Does NOT affect connection status.
     ///
     /// Parses the canonical observe envelope
-    /// (`{"schema_version":"v1","data":<T>}`) — bare bodies emitted by a
-    /// pre-envelope producer fail with `ClientError::Parse`. The envelope's
+    /// (`{"schema_version":"v1","data":<T>}`); a bare body fails with
+    /// `ClientError::Parse`. The envelope's
     /// `schema_version` field is checked against [`OBSERVE_SCHEMA_VERSION`];
     /// a mismatch surfaces as `ClientError::BadStatus` so the caller's
     /// `last_error` flags the version drift instead of silently returning
@@ -873,10 +873,9 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Mutex};
 
-    /// Bind a listener on `path`, accept one connection, send `response`,
-    /// then close.  Spawned on a background thread so the test's
-    /// `ProfilerClient` can connect from the main thread.
-    /// Serve one response. The socket is bound before this returns, so a
+    /// Serve one response from a background thread. The socket is bound
+    /// before this returns, so a client may connect at once: the kernel
+    /// queues it for the accept.
     /// client may connect at once: the kernel queues it for the accept.
     fn serve_once(path: &Path, response: &'static str) {
         let listener = UnixListener::bind(path).expect("bind");
@@ -1008,19 +1007,13 @@ mod tests {
     // ── crash entry deserialization ──────────────────────────────────────
 
     /// Pins the `/api/crashes` JSON contract from the consumer side: the
-    /// `trap_kind` field MUST land on `CrashEntry` populated with the
-    /// canonical Hew trap-kind slug (e.g. `"DivideByZero"`), not silently
-    /// dropped or defaulted to the empty string when the producer supplies
-    /// it. Producer-side coverage lives in
-    /// `hew-runtime/tests/crashinfo_observe_event.rs`, which round-trips a
-    /// real actor trap through `snapshot_crashes_json`.
+    /// `trap_kind` slug (e.g. `"DivideByZero"`) lands on `CrashEntry` rather
+    /// than defaulting to empty. Producer-side coverage lives in
+    /// `hew-runtime/tests/crashinfo_observe_event.rs`.
     #[test]
     fn crash_entry_deserialises_trap_kind_from_profiler_payload() {
-        // Shape mirrors what `hew_runtime::crash::snapshot_crashes_json`
-        // emits for an actor that trapped with `HEW_TRAP_DIVIDE_BY_ZERO`
-        // (202). The runtime test asserts the exact same shape is
-        // produced by a live trap; this test asserts the observe consumer
-        // parses it correctly.
+        // The shape `hew_runtime::crash::snapshot_crashes_json` emits for an
+        // actor that trapped with `HEW_TRAP_DIVIDE_BY_ZERO` (202).
         let body = r#"[{"time_s":1.5,"actor_id":"42","signal":202,"trap_kind":"DivideByZero","msg_type":7,"fault_addr":"0"}]"#;
         let entries: Vec<CrashEntry> =
             serde_json::from_str(body).expect("profiler crash payload must parse");
@@ -1044,10 +1037,8 @@ mod tests {
 
     // ── Schema-version envelope unwrapping ────────────────────────────────
 
-    /// `get_json` MUST peel the canonical envelope
-    /// (`{"schema_version":"v1","data":<body>}`) before handing the inner
-    /// `T` back. Producer-side coverage lives in
-    /// `hew_runtime::profiler::server`; this test pins the consumer half.
+    /// `get_json` peels the canonical envelope
+    /// (`{"schema_version":"v1","data":<body>}`) before returning the inner `T`.
     #[test]
     fn get_json_unwraps_canonical_envelope_and_returns_inner_data() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1103,10 +1094,8 @@ mod tests {
         );
     }
 
-    /// A bare (un-wrapped) body emitted by a pre-envelope producer fails with
-    /// `ClientError::Parse` rather than silently degrading — R58 Q136 Option
-    /// B is field-only with no compat shims, so version drift on the wire
-    /// must be loud.
+    /// A bare (un-wrapped) body fails with `ClientError::Parse`: there is no
+    /// compatibility shim, so wire version drift is loud.
     #[test]
     fn get_json_rejects_bare_body_without_envelope() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1802,9 +1791,7 @@ mod tests {
         client.fetch_metrics();
         assert!(client.last_error.is_some());
 
-        // Swap to a socket that serves valid metrics JSON wrapped in the
-        // canonical observe envelope (producer/consumer at v1 emit/accept
-        // `{"schema_version":"v1","data":<body>}`).
+        // Swap to a socket that serves enveloped metrics JSON.
         let metrics_inner = r#"{"timestamp_secs":"1","tasks_spawned":"0","tasks_completed":"0","steals":"0","messages_sent":"0","messages_received":"0","active_workers":"0","alloc_count":"0","dealloc_count":"0","bytes_allocated":"0","bytes_freed":"0","bytes_live":"0","peak_bytes_live":"0","tcp_bytes_read":"0","tcp_bytes_written":"0","tcp_accept_count":"0","tcp_connect_count":"0","tcp_error_count":"0"}"#;
         let metrics_json =
             format!(r#"{{"schema_version":"{OBSERVE_SCHEMA_VERSION}","data":{metrics_inner}}}"#);

@@ -755,16 +755,10 @@ fn check_file_accepts_shipped_directory_peer_reimports() {
     .expect("reimporting a shipped directory peer must not duplicate declarations");
 }
 
-/// Reverses 10ec5abd6 (`fix(modules): limit peer promotion to shipped
-/// stdlib`), which let a user package import one of its own directory
-/// peers directly and kept it as an isolated module. That isolated
-/// parse has no access to its sibling declarations — spec 3.5.1 merges
-/// every peer into the directory module's one namespace — so any
-/// reference to a sibling surfaced downstream as a bare "undefined
-/// function"/"undefined variable" with no hint that the fix is to
-/// import the directory module instead. Refusing the import outright,
-/// naming the directory module to use, is the actionable diagnostic;
-/// the isolated-parse path is no longer reachable.
+/// A user package importing one of its own directory peers directly is
+/// refused, naming the directory module to import instead. An isolated peer
+/// cannot see its siblings (spec 3.5.1 merges every peer into one namespace),
+/// so accepting it would surface only bare "undefined" errors downstream.
 #[test]
 fn user_directory_peer_import_is_refused() {
     let dir = tempfile::tempdir().expect("create module-owner fixture");

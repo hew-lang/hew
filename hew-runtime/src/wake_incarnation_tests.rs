@@ -1,4 +1,4 @@
-//! Wake-edge incarnation tests: one per readiness family (#3069).
+//! Wake-edge incarnation tests: one per readiness family.
 //!
 //! Every family here registers a wake target while the target actor is parked
 //! and fires it later. The registration is an ADDRESS, and addresses are

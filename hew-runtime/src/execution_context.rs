@@ -265,15 +265,12 @@ pub(crate) fn require_current_context() -> *mut HewExecutionContext {
 /// Install a codegen-built execution context as the current canonical context,
 /// returning the previously installed one for the caller to restore.
 ///
-/// The direct-spawn and supervised lifecycle sites run `init()` / `#[on(start)]`
-/// SYNCHRONOUSLY on the spawning thread, outside any scheduler dispatch frame.
-/// A suspending hook reads `hew_actor_self()` (the current context's actor) to
-/// arm its sleep/await readiness source; without an installed context that read
-/// returns the wrong actor (or null) and the timer wakes the wrong actor — the
-/// hook would never resume. The spawn site installs its lifecycle context across
-/// the hook ramp call via this verb and restores the previous context with
-/// [`hew_context_restore`] afterward, exactly as the scheduler brackets each
-/// dispatch with `set_current_context`.
+/// Lifecycle hooks (`init()` / `#[on(start)]`) run synchronously on the
+/// spawning thread, outside any dispatch frame. A suspending hook reads
+/// `hew_actor_self()` to arm its readiness source, so without an installed
+/// context its timer would wake the wrong actor and the hook never resume.
+/// The spawn site brackets the hook ramp with this and
+/// [`hew_context_restore`], as the scheduler does for each dispatch.
 ///
 /// `ctx` is the codegen-built context carrier (the `HEW_CTX_SIZE` stack array whose
 /// `actor`/`actor_id` fields the lifecycle site populated). Reinterpreted as a
@@ -291,7 +288,7 @@ pub extern "C" fn hew_context_restore(prev: *mut c_void) {
 
 // ── Reply-channel readers (ctx-backed, target-neutral) ─────────────────
 //
-// R17 sole-authority: the reply channel for the currently-dispatched message
+// The reply channel for the currently-dispatched message
 // lives on `HewExecutionContext::reply_channel`, and the "consumed" bit lives
 // in `HewExecutionContext::flags` under `HEW_CTX_FLAG_REPLY_CHANNEL_CONSUMED`.
 // Nested dispatch (worker A asks worker B mid-select on native; nested
@@ -434,14 +431,8 @@ pub extern "C" fn hew_context_reply_channel_swap_pop() {
 /// drain even though its raw allocation remains excluded until
 /// `abandon_resuming_after_crash`.
 ///
-/// No-double-free: the normal-return edge already popped its own frames via the
-/// codegen swap-pop, so the swap stack is empty there and neither sibling edge
-/// double-restores or double-frees a channel the normal teardown owns.
-///
-/// Native-only: the scheduler module (and the crash-reply machinery it pairs
-/// with — `take_reply_sender_on`, `current_reply_channel_consumed_on`) is
-/// native-only; the WASM scheduler aborts on hard traps and does not drive the
-/// suspending-closure swap.
+/// The normal-return edge already popped its own frames, so the stack is
+/// empty there and nothing is restored or freed twice.
 pub(crate) fn reply_channel_swap_unwind() {
     let swaps = REPLY_CHANNEL_SWAP_STACK.with(|stack| std::mem::take(&mut *stack.borrow_mut()));
 
@@ -738,17 +729,11 @@ mod tests {
         .expect("thread must not panic");
     }
 
-    /// Regression test: each `HEW_CTX_OFFSET_*` constant must equal the
-    /// `offset_of!` value for the corresponding field on every supported target.
+    /// Each `HEW_CTX_OFFSET_*` constant must equal the `offset_of!` value for
+    /// the corresponding field on every supported target.
     ///
-    /// Previously the `HEW_CTX_OFFSET_*` constants were 64-bit literals; on
-    /// wasm32 (4-byte pointers) several offsets were wrong, causing the
-    /// compile-time assertions in the `const _: ()` block to fire. The fix
-    /// replaces every literal with an `offset_of!` expression so the constants
-    /// track the struct layout on any target automatically.
-    ///
-    /// This test asserts the same equality that previously lived only in the
-    /// compile-time block, making the regression visible in test output even
+    /// This repeats the compile-time block's equality as a test, making a
+    /// mismatch visible in test output even
     /// when building for a target that cannot run the compile-time assertions
     /// in cross-compiled mode.
     #[test]
@@ -796,7 +781,7 @@ mod tests {
 
     #[test]
     fn nested_dispatch_restores_outer_reply_channel() {
-        // R17 property: install ctx A (reply_channel=ch_A), then ctx B
+        // Install ctx A (reply_channel=ch_A), then ctx B
         // (prev=A, reply_channel=ch_B). After clearing B, the current
         // context's reply_channel must be ch_A again — i.e. nested dispatch
         // cannot clobber the outer arm's reply channel.
@@ -846,16 +831,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<HewExecutionContext>(), HEW_CTX_SIZE);
     }
 
-    /// SEC-1 regression: a scoped reply-channel swap must transfer BOTH the
-    /// reply-channel pointer AND the consumed bit, so the child closure's
-    /// `hew_reply` (which flips the consumed bit on the currently-installed
-    /// context) cannot corrupt the OUTER dispatch's consumed state.
-    ///
-    /// Pre-fix the swap moved only the pointer: the child's deposit left the
-    /// outer context flagged `HEW_CTX_FLAG_REPLY_CHANNEL_CONSUMED` for the child
-    /// channel after the pointer was swapped back, which suppressed the real
-    /// outer fallback/orphan reply. Post-fix the consumed bit is saved on push
-    /// and restored on pop, so the outer dispatch is left exactly as it was.
+    /// A scoped reply-channel swap must transfer both the reply-channel
+    /// pointer and the consumed bit, so the child closure's `hew_reply` cannot
+    /// mark the outer dispatch consumed and suppress its fallback reply.
     #[test]
     fn scoped_swap_isolates_child_consumed_bit_from_outer() {
         let _runtime_guard = crate::runtime_test_guard();
@@ -1026,12 +1004,10 @@ mod tests {
         let _ = set_current_context(prev);
     }
 
-    /// CODE-1 regression (ref-accounting contract): the driver UNCONDITIONALLY
-    /// retains one sender ref. A unit/never-returning closure body deposits
-    /// nothing (it skips `hew_reply`), so the unit finish path must release BOTH
-    /// the retained sender ref and the creator ref. Releasing only one — the
-    /// pre-fix behaviour — leaks the channel. This pins the two-free rule the
-    /// codegen unit finish path now emits.
+    /// The driver unconditionally retains one sender ref. A unit or
+    /// never-returning closure body deposits nothing, so the unit finish path
+    /// must release both the retained sender ref and the creator ref;
+    /// releasing only one leaks the channel.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn unit_suspending_closure_finish_releases_both_channel_refs() {
@@ -1045,8 +1021,7 @@ mod tests {
         // SAFETY: ch was just created and is live.
         unsafe { crate::reply_channel::hew_reply_channel_retain(ch) };
 
-        // The pre-fix unit finish path freed only ONE ref — demonstrate that this
-        // leaves the channel live (the leak the fix removes).
+        // Freeing only one ref leaves the channel live.
         // SAFETY: ch is live; this releases the creator ref only.
         unsafe { crate::reply_channel::hew_reply_channel_free(ch) };
         assert_eq!(
@@ -1055,7 +1030,7 @@ mod tests {
             "releasing only one ref leaks the channel (the pre-fix unit finish bug)"
         );
 
-        // The fixed unit finish path releases the SECOND (retained sender) ref.
+        // The unit finish path releases the second (retained sender) ref.
         // SAFETY: ch still holds one ref; this releases it, reclaiming the channel.
         unsafe { crate::reply_channel::hew_reply_channel_free(ch) };
         assert_eq!(

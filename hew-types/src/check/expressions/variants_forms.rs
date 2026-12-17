@@ -955,9 +955,8 @@ else needs `impl Display for {rendered}`)"
         self.report_error(kind, &span, message);
     }
 
-    /// Classify a resolved type as identity-bearing per plan §D-D2 (D340: the
-    /// `is` admission set is handle identity only, HEW-SPEC-2026 §3.4.3's pid
-    /// handle category).
+    /// Classify a resolved type as identity-bearing: `is` is handle identity
+    /// only (HEW-SPEC-2026 §3.4.3's pid handle category).
     ///
     /// Returns `true` when `is` is valid on values of this type:
     ///
@@ -975,7 +974,7 @@ else needs `impl Display for {rendered}`)"
     ///
     /// This is the single authority for the `is` allowance set: HIR lowering,
     /// MIR, and the codegen front all read the answer from here and never
-    /// re-derive it (LESSONS `checker-authority`). The set is exactly the set
+    /// re-derive it. The set is exactly the set
     /// of shapes the codegen front can identity-compare, so the
     /// `Instr::IdentityCompare` legality check stays an unreachable backstop
     /// rather than a user-visible diagnostic.
@@ -993,20 +992,20 @@ else needs `impl Display for {rendered}`)"
                 //
                 // * `type Foo { ... }` records (`TypeDefKind::Struct`) are
                 //   copy-on-write values with structural `==` and no pointer
-                //   identity (`docs/language/ownership.hew`), settled by #3108.
+                //   identity (`docs/language/ownership.hew`).
                 // * `enum` declarations are tagged values. An `indirect` enum
                 //   does carry a heap box, but `indirect` is a layout
                 //   annotation (HEW-SPEC-2026 §3.7.4) — admitting it to `is`
                 //   would promote it to a semantic one and make identity
                 //   depend on how a variant happens to be laid out, so every
-                //   enum is rejected uniformly (#3134).
+                //   enum is rejected uniformly.
                 // * Machines are tagged state values with payload fields, the
                 //   same value class as an enum.
                 //
                 // None of the three has an `IdentityCompare` representation in
                 // the codegen front, which is the other half of the answer:
                 // the set here is the set codegen can lower, so its legality
-                // check stays an unreachable backstop (#3108, #3134).
+                // check stays an unreachable backstop.
                 if let Some(td) = self.head_type_def(*head) {
                     return matches!(td.kind, TypeDefKind::Actor);
                 }
@@ -1016,7 +1015,7 @@ else needs `impl Display for {rendered}`)"
             // Everything else is a value type for `is` purposes: scalars,
             // `String`, `bytes`, `Vec`/`HashMap`/`HashSet` (copy-on-write
             // values with structural `==`, HEW-SPEC-2026 §3.4.3's value
-            // category, D340), tuples, arrays, slices, function/closure
+            // category), tuples, arrays, slices, function/closure
             // types, pointers, trait objects, durations, unit, never, tasks,
             // type vars (handled by caller), and the error sentinel.
             _ => false,

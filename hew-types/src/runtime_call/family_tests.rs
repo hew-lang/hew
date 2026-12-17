@@ -507,8 +507,7 @@ fn descriptor_accessors_delegate_to_family() {
 // -------------------------------------------------------------------------
 
 /// Round-trip parity with `runtime_drop_symbol`'s table in
-/// `hew-codegen-rs/src/llvm.rs:18352`. Hard-coded mirror; a follow-up
-/// migration deletes the string-keyed table and reads
+/// `hew-codegen-rs/src/llvm.rs`. Hard-coded mirror until codegen reads
 /// `RuntimeDropDescriptor::c_symbol()` directly.
 #[test]
 fn drop_descriptor_c_symbols_match_codegen_table() {

@@ -366,7 +366,6 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
     /// the actor, or ends the run. A release already in progress finishes
     /// releasing what it owns first, so the raise returns here and the glue
     /// completes; `close` consumed the value either way.
-    /// Release one owner by calling the exact `close` MIR named for it.
     fn emit_authored_close(
         &self,
         value: BasicValueEnum<'ctx>,

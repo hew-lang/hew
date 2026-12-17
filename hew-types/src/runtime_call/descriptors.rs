@@ -142,9 +142,8 @@ pub enum AsyncSuspendKind {
 ///
 /// Fields are private and access is mediated by accessor methods so
 /// construction is only possible via [`RuntimeCallDescriptor::new`],
-/// which enforces the family↔elem consistency invariant. LESSONS P0
-/// `boundary-fail-closed`: invalid combinations refuse to construct in
-/// every build profile.
+/// which enforces the family↔elem consistency invariant: invalid
+/// combinations refuse to construct in every build profile.
 ///
 /// The `elem` field is pre-staged for the pending Vec/HashMap
 /// genericisation work; today every legal `(family, elem)`

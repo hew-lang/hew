@@ -52,7 +52,6 @@ static LINK_TABLE: LazyLock<[PoisonSafeRw<LinkShard>; LINK_SHARDS]> = LazyLock::
     })
 });
 
-/// Get shard index for an actor ID.
 fn get_shard_index(actor_id: u64) -> usize {
     #[expect(
         clippy::cast_possible_truncation,
@@ -848,13 +847,11 @@ mod tests {
         let a_ptr = &raw mut actor_a;
         let b_ptr = &raw mut actor_b;
 
-        // Create bidirectional link
         // SAFETY: a_ptr and b_ptr are valid pointers to stack-allocated test actors.
         unsafe {
             hew_actor_link(a_ptr, b_ptr);
         }
 
-        // Verify links exist
         let shard_a = get_shard_index(id_a);
         let shard_b = get_shard_index(id_b);
 
@@ -881,7 +878,6 @@ mod tests {
             hew_actor_unlink(a_ptr, b_ptr);
         }
 
-        // Verify links are removed
         LINK_TABLE[shard_a].read_access(|table_a| {
             assert!(!table_a
                 .links
@@ -1037,7 +1033,6 @@ mod tests {
         LINK_TABLE[shard].read_access(|table| assert!(!table.links.contains_key(&actor.id)));
     }
 
-    /// Link operations survive a poisoned `RwLock` shard.
     #[test]
     fn link_survives_poisoned_shard() {
         // Poison a standalone RwLock to prove the pattern works.

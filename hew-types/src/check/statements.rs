@@ -1222,7 +1222,7 @@ impl Checker {
     /// (`synthesize`). Routing every position through one helper keeps the
     /// generator-Return extraction, the `Ty::Error` guard, the unit-vs-declared
     /// mismatch diagnostic, and the `#[on(crash)]` fail-closed gate identical
-    /// across positions (LESSONS `one-construct-one-lowering-shell`).
+    /// across positions.
     ///
     /// The return *type* of the construct itself is always `Ty::Never` (a
     /// `return` diverges); callers assign that directly.
@@ -1315,10 +1315,6 @@ impl Checker {
             self.record_value_transfer(value, span);
         }
         self.run_return_edge_defers(false);
-        // M-4: a `return CrashAction::…;` inside a `#[on(crash)]` hook is now
-        // fully wired (the MIR return boundary extracts the variant tag; the
-        // supervisor honours it). The former fail-closed reject is removed; the
-        // standard `check_against` above type-checks the operand normally.
     }
 
     /// Check a statement that may serve as a block's trailing expression.
@@ -1462,8 +1458,7 @@ impl Checker {
                 let deferred_hole_mark = self.deferred_inference_holes.len();
                 let deferred_cast_mark = self.deferred_cast_checks.len();
                 // Forward-bind for actor-lambda RHS: when `let name = actor |params| { body }`,
-                // the body may reference `name` for recursive self-dispatch (architecture §5.9
-                // ratification 2). Pre-bind the name with the Duplex type computed from
+                // the body may reference `name` for recursive self-dispatch. Pre-bind the name with the Duplex type computed from
                 // param/return annotations BEFORE synthesizing the body so that the recursive
                 // call resolves during body synthesis. The real `define_with_span` call below
                 // overwrites this synthetic binding with the user-visible one.
@@ -2333,7 +2328,7 @@ impl Checker {
                 );
                 self.in_for_binding = true;
                 // Each element of a borrowed-element loop is a loan of the slot
-                // the sequence still owns (D432).
+                // the sequence still owns.
                 let loan = self.for_loop_plans.get(&key).is_some_and(|plan| {
                     matches!(
                         plan.kind,

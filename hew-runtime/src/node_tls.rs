@@ -244,7 +244,7 @@ pub enum MeshError {
     Closed(String),
     /// The peer failed to establish the connection or control stream in time.
     HandshakeTimeout(String),
-    /// Oversize-frame protocol violation (P1.2). The peer sent a frame
+    /// Oversize-frame protocol violation. The peer sent a frame
     /// length-prefix that exceeds the transport frame limit; the stream is closed
     /// rather than draining undefined bytes.
     OversizeFrame(String),

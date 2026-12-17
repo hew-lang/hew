@@ -92,8 +92,8 @@ pub struct HewMapKeyLayout {
 // Float descriptors ship with `hash_fn = None` / `eq_fn = None`; callers must
 // reject hashing or equality when those operations are unavailable.
 //
-// **WASM parity (#1820):** the layout-backed HashMap/HashSet path is supported
-// on wasm32-wasip1. These descriptors are pure data, and codegen may take their
+// The layout-backed HashMap/HashSet path is supported on wasm32-wasip1.
+// These descriptors are pure data, and codegen may take their
 // addresses for wasm modules linked against the wasm runtime archive.
 
 extern "C" {
@@ -159,10 +159,6 @@ pub const VAL_LAYOUT_DESCRIPTOR_SYMBOLS: &[&str] = &[
     "hew_layout_val_bytes",
     "hew_layout_val_unit",
 ];
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -239,7 +235,6 @@ mod tests {
     fn hashmap_key_layout_ownership_kind_plain_discriminant() {
         // Plain must be 0: the C runtime default-initializes structs to zero;
         // a zero ownership_kind must mean "plain scalar / POD".
-        // Convention confirmed from vec.rs HewTypeOwnershipKind definition.
         assert_eq!(
             HewTypeOwnershipKind::Plain as u8,
             0,

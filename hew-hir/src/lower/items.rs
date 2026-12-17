@@ -90,16 +90,10 @@ impl LowerCtx<'_> {
             .get(&impl_declaration)
             .map(|(_, _, parameters)| parameters.clone())
             .unwrap_or_default();
-        // For concrete specialized impls (`impl Describe for Wrapper<i64>`, i.e.
-        // empty type_params with non-empty target type args), lower the target's
-        // type args and compute a mangled self-type name for use in method symbols.
-        // This prevents `impl Describe for Wrapper<i64>` and
-        // `impl Describe for Wrapper<string>` from both emitting the symbol
-        // `"Wrapper::describe"` and colliding in fn_registry / codegen (#2270).
-        //
-        // Generic impls (`impl<U> Describe for Wrapper<U>`, non-empty type_params)
-        // are excluded: their method symbols stay bare (`"Wrapper::describe"`)
-        // and monomorphization suffixes them at instantiation time.
+        // A concrete specialized impl (`impl Describe for Wrapper<i64>`) gets a
+        // mangled self-type name so it does not collide with
+        // `impl Describe for Wrapper<string>` on `Wrapper::describe`. Generic
+        // impls keep the bare name; monomorphization suffixes them.
         let self_type_args: Vec<hew_types::ResolvedTy> = target_type_args
             .as_deref()
             .unwrap_or(&[])
@@ -194,28 +188,15 @@ impl LowerCtx<'_> {
             ResolvedTy::Duration => Some(BuiltinType::Duration),
             _ => None,
         };
-        // Inherent-impl on builtin nominal guard: reject `impl Vec<T> { ... }`
-        // and similar bare inherent impls on builtin generic types (`Vec`,
-        // `HashMap`, `Option`, `Result`, etc.). The stdlib ships its own
-        // inherent impls on these types via compiled-in sources (registered
-        // through the checker's `register_builtins_hew_impls` path, not via
-        // HIR lowering), so a user-source inherent impl on the same nominal
-        // collides downstream with a confusing duplicate-definition error.
-        // Fail-closing at the V0b boundary makes the rejection site the
-        // failure site. Trait impls (`impl MyTrait for Vec<T>`) are not
-        // covered here — orphan-rule policing is a separate concern.
+        // Reject user inherent impls on builtin nominals (`impl Vec<T> { ... }`):
+        // the stdlib already supplies those surfaces, and a second one would
+        // surface later as a confusing duplicate definition. Trait impls are
+        // not covered here.
         //
-        // Exception: declarative receiver FFI blocks whose methods are all
-        // `#[extern_symbol]` are metadata-only; skip them as already consumed.
-        //
-        // The `duration` constructor block (`from_nanos`/`from_micros`/
-        // `from_millis`/`from_secs`, each taking a non-receiver `i64`) is the
-        // exception that must fall through to normal lowering: its arithmetic
-        // bodies (`n * 1<unit>`) run, so it is registered as real `duration::from_*`
-        // HIR fns via the user-impl spine (see `is_builtin_duration_ctor_impl`).
-        // It carries no `#[extern_symbol]`, so without this bypass the guard
-        // below would reject `duration` as a builtin nominal once its canonical
-        // name became a recognized builtin lookup key.
+        // Exceptions: receiver FFI blocks whose methods are all
+        // `#[extern_symbol]` are metadata-only and skipped, and the `duration`
+        // constructor block (`from_nanos` …) has real arithmetic bodies that
+        // must lower normally.
         let duration_ctors = ["from_nanos", "from_micros", "from_millis", "from_secs"];
         let is_duration_ctor_block = builtin_impl_kind == Some(BuiltinType::Duration)
             && decl.methods.len() == duration_ctors.len()
@@ -297,12 +278,9 @@ impl LowerCtx<'_> {
                         })
             );
             if declared_resource_close_impl {
-                // `std/link_monitor.hew` is both the source declaration for the
-                // builtin `MonitorRef` nominal and the `#[resource]` close
-                // ritual that drop elaboration must call. It is an authored
-                // standard-library source file, not a user extension of a
-                // pre-existing builtin receiver surface, so lower the close
-                // method normally.
+                // `std/link_monitor.hew` declares `MonitorRef` and the
+                // `#[resource]` close that drop elaboration calls; it lowers
+                // normally.
             } else {
                 let all_methods_are_extern_symbol_ffi = !decl.methods.is_empty()
                     && decl
@@ -326,39 +304,17 @@ impl LowerCtx<'_> {
                 return;
             }
         }
-        // V0b uses `FnDecl` for impl-block methods (per parser ast), which
-        // always carries a `Block` body — there is no body-less / default-method
-        // shape representable on the impl AST node itself.  Trait-decl default
-        // methods are lowered below, after the explicitly-overridden methods,
-        // by synthesizing a `FnDecl` from the trait's `TraitMethod` body.  This
-        // was previously skipped (out of scope for V0b) but is now required to
-        // support `self.other_method()` dispatch inside a default body.
-
-        // Lower methods through the standard `lower_fn_with_name` path. Each
-        // method becomes a top-level `HirItem::Function` keyed by
-        // `<SelfType>::<method>` — identical naming to the pre-V0b Index
-        // special-case, so downstream consumers (MIR / codegen / monomorph)
-        // see ordinary functions and need no new wiring per-method.
-        // When `pub_only` is true (imported-module path) only pub-visibility
-        // methods are lowered; private methods are not accessible to importers
-        // and must not leak into the emitted HirItem list.
+        // Each method becomes an ordinary `HirItem::Function` named
+        // `<SelfType>::<method>`; trait default methods not overridden here
+        // are synthesized from the trait body afterwards. With `pub_only`
+        // (an imported module) private methods are not lowered.
         let mut method_names: Vec<String> = Vec::with_capacity(decl.methods.len());
         let mut method_declaring_traits: Vec<String> = Vec::with_capacity(decl.methods.len());
         let mut method_ids: Vec<Option<hew_types::DefId>> = Vec::with_capacity(decl.methods.len());
         let mut method_item_ids: Vec<ItemId> = Vec::with_capacity(decl.methods.len());
-        // W3.042 S2-S1: stash the resolved impl-target type so that `Self`
-        // appearing in any method's parameter/return annotation (notably the
-        // parser-injected `self: Self` for bare `self` / `var self` receivers)
-        // lowers to the concrete type. The lowering of `target_type` happens
-        // outside the per-method loop so it pays the cost once. Restore the
-        // previous value (almost always `None`) on exit so nested
-        // impl-lowering reentry — should it ever arise — does not leak state.
-        // `HirImplBlock::self_type_name` is receiver identity metadata, not a
-        // callable-symbol prefix. Imported impl symbols carry the canonical
-        // declaration owner from `impl_body_plan`, while their resolved receiver
-        // type independently carries the source identity. Preserve both facts:
-        // MIR compares this metadata with parameter zero to distinguish a true
-        // receiver from an associated function's ordinary first argument.
+        // `HirImplBlock::self_type_name` is receiver identity, not a symbol
+        // prefix: MIR compares it with parameter zero to tell a real receiver
+        // from an associated function's first argument.
         let hir_impl_self_type_name = match &resolved_impl_self_ty {
             ResolvedTy::Named {
                 head: hew_types::TypeHead::Builtin(BuiltinType::VecIter),
@@ -371,13 +327,10 @@ impl LowerCtx<'_> {
             ResolvedTy::Named { head, .. } => self.current_module_name.as_deref().map_or_else(
                 || head.registry_key().to_string(),
                 |module| {
-                    // Runtime carrier presentation may deliberately collapse a
-                    // source-owned builtin to its catalog name (`MonitorRef`),
-                    // but impl metadata participates in declaration/lifecycle
-                    // joins and must retain the exact source owner.  Consult the
-                    // declaration registry rather than rebuilding identity from
-                    // a builtin name, so a same-leaf user carrier cannot inherit
-                    // the standard-library lifecycle.
+                    // The runtime carrier may collapse a source-owned builtin
+                    // to its catalog name (`MonitorRef`), but impl metadata
+                    // must keep the exact source owner, or a same-named user
+                    // type could inherit the standard-library lifecycle.
                     if self_type_name.contains('.') {
                         if self.source_type_identities.contains(self_type_name) {
                             return self_type_name.to_string();
@@ -434,11 +387,8 @@ impl LowerCtx<'_> {
                     continue;
                 }
             }
-            // Pass impl-level type params so that methods of e.g. `impl<U> Trait for Wrapper<U>`
-            // carry `U` as a `HirFn::type_params` entry — required for monomorphization
-            // of generic-over-generic impl methods (W3.022 Stage 3).
-            // The method's own span: its declaration line and the extent that
-            // bounds its scopes, not the enclosing impl block's.
+            // Methods of `impl<U> Trait for Wrapper<U>` carry `U` in their own
+            // type parameters so they can be monomorphized.
             let Some(hir_method) = self.lower_fn_with_name_and_impl_params(
                 method,
                 &symbol,
@@ -448,24 +398,16 @@ impl LowerCtx<'_> {
             ) else {
                 continue;
             };
-            // Explicit impl-method bodies are written in the file that declares
-            // the impl, so record as root-origin when this impl is lowered from
-            // the root file (module index 0). Injected builtin receiver impls
-            // (`lowering_injected_items`) are excluded even at index 0 — their
-            // bodies index `std/builtins.hew`, not the user's root source, so a
-            // fail-closed there must render bare, not a false root caret. Default
-            // methods (below) are deliberately NOT recorded: their bodies are
-            // copied from the trait declaration and index the trait's source,
-            // which may be an imported module — attributing them to the root
-            // would render a false caret.
+            // Injected builtin impls are lowered at index 0 but their bodies
+            // index `std/builtins.hew`, so they are not root items. Default
+            // methods (below) are never recorded: their bodies index the
+            // trait's source.
             if self.current_module_idx == 0 && !self.lowering_injected_items {
                 self.root_item_ids.insert(hir_method.id);
             }
-            // Publish the body only after it has actually emitted, and prove
-            // it is the symbol promised by the pre-lowering declaration plan.
-            // The plan deliberately excludes imported methods skipped for an
-            // unresolved body/signature, so a checker compatibility alias can
-            // never be promoted into a callable implementation body.
+            // Publish the body only once emitted, and only as the symbol the
+            // declaration plan promised, so a checker compatibility alias is
+            // never promoted to a callable body.
             if self.lowering_injected_items
                 || self.validate_impl_body_plan(declaration, &symbol, &span)
             {
@@ -489,11 +431,8 @@ impl LowerCtx<'_> {
             method_ids.push(Some(declaration));
         }
 
-        // Lower trait default methods that are NOT overridden in this impl.
-        // Each default body becomes its own `HirItem::Function` keyed by
-        // `<SelfType>::<method>`, exactly like an explicit impl method.
-        // `current_impl_self_ty` is already set to the concrete self type above
-        // so `Self` inside the default body lowers to the correct concrete type.
+        // Trait default methods not overridden here, named like explicit
+        // methods.
         let implementation =
             self.source_declaration(&span, hew_types::DeclarationKind::ImplBlock, 0);
         if let Some(tb) = &decl.trait_bound {
@@ -557,17 +496,8 @@ impl LowerCtx<'_> {
                                 }
                             }
                         }
-                        // Deliberately NOT recorded into `root_item_ids`: the body
-                        // was copied from the trait declaration (see
-                        // `trait_method_to_fn_decl`), so its span indexes the
-                        // trait's source — the root file only when the trait is
-                        // itself root-local. Excluding all generated default-method
-                        // bodies degrades to a bare fail-closed line (never a false
-                        // caret against the root source). This is the exact producer
-                        // an absence-from-a-foreign-set proxy misclassified.
-                        // The body is the trait's declaration, so its span is
-                        // the trait method's, in the trait's file: the same
-                        // coordinates as its scopes and sites.
+                        // Not a root item: the body and its span belong to the
+                        // trait's file.
                         let receiver = self.current_impl_self_ty.clone().expect("impl receiver");
                         let hir_method =
                             self.with_default_receiver(default_method.trait_id, &receiver, |ctx| {
@@ -653,10 +583,9 @@ impl LowerCtx<'_> {
     }
 
     /// Lower ordinary imported bodies and validate intrinsic declaration stubs.
-    /// Checker-admitted semantic runtime operations have no source body: their
-    /// calls already carry a typed runtime family. Verify the same signature
-    /// contract before suppressing them, so inconsistent checker/HIR facts
-    /// cannot silently discard an ordinary function.
+    /// Runtime operations have no source body, but their signatures are still
+    /// verified before they are skipped so a checker/HIR disagreement cannot
+    /// silently drop an ordinary function.
     pub(super) fn lower_imported_fn_floor_aware(
         &mut self,
         func: &FnDecl,
@@ -729,14 +658,8 @@ impl LowerCtx<'_> {
         None
     }
 
-    /// Variant of `lower_fn_with_name` that prepends impl-block-level type
-    /// parameters into the lowered `HirFn::type_params`. Used by
-    /// `lower_impl_block` so that methods of `impl<U> Trait for Wrapper<U>`
-    /// carry `U` and can be monomorphized per concrete instantiation.
-    ///
-    /// The combined `type_params` is `impl_type_params ++ method.type_params`,
-    /// matching how `Wrapper<U>::show` is logically `fn show<U>(w: Wrapper<U>) -> ...`
-    /// once the impl-level binder is flattened into the method.
+    /// `lower_fn_with_name` with the impl's type parameters prepended, so
+    /// `Wrapper<U>::show` lowers as `fn show<U>(w: Wrapper<U>)`.
     #[expect(
         clippy::too_many_lines,
         reason = "constructs ordinary and generator functions with shared checked declaration and ABI facts"
@@ -754,16 +677,9 @@ impl LowerCtx<'_> {
             .fn_registry
             .get(name)
             .map_or_else(|| self.ids.item(), |entry| entry.id);
-        // Keep the checker/source declaration identity distinct from `name`:
-        // imported free functions emit a linker-safe mangled symbol, while
-        // direct-call targets retain the dotted source path. Impl methods are
-        // already checker-published under their emitted symbol; ordinary
-        // functions use the exact defining-module context active while their
-        // source body is lowered, never a reverse parse of the linker name.
-        // A materialized trait default has no source `fn` in the impl AST, so
-        // the checker never inventoried one: its identity is minted at the
-        // synthesis boundary and handed in here. Everything else resolves
-        // through the checker's own tables.
+        // The declaration identity never comes from parsing `name`, which may
+        // be a mangled linker symbol. A materialized trait default has no
+        // source `fn`, so its identity is minted by the caller and passed in.
         let declaration = if let Some(declaration) = known_declaration {
             declaration
         } else {
@@ -802,10 +718,8 @@ impl LowerCtx<'_> {
             parameters
         };
         self.push_scope();
-        // Track this function's declared type parameters for the duration of
-        // its body so lowering can recognize abstract-`T` operands (the
-        // checker represents `T` as `ResolvedTy::Named { args: [] }`). Restored
-        // on every return path below.
+        // In scope for the body so abstract-`T` operands are recognized;
+        // restored on every return path.
         type_parameters = self.associated_type_schemas.binders(&type_parameters);
         let prior_fn_type_params = std::mem::replace(
             &mut self.current_fn_type_params,
@@ -822,13 +736,7 @@ impl LowerCtx<'_> {
             .return_type
             .as_ref()
             .map_or(ResolvedTy::Unit, |ty| self.lower_type(ty));
-        // A `gen fn`'s declared `-> T` is the yield element type, NOT the body's
-        // return type. The body falls off the end (Unit) and the function value
-        // is `Generator<Yield = T, Return = Unit>` — matching the checker's
-        // registered signature (`Ty::generator(declared, Unit)`,
-        // registration.rs). The body lowers through the same gen-body path the
-        // `gen { ... }` block expression uses (`lower_gen_block`), so MIR/codegen
-        // construction (`Terminator::Yield`, state-record synthesis) is shared.
+        // A `gen fn`'s `-> T` is the yield type; see `lower_generator_fn_body`.
         if func.is_generator {
             let (body, generator_ty) =
                 self.lower_generator_fn_body(func, declaration, source_return_ty, &span);
@@ -852,11 +760,9 @@ impl LowerCtx<'_> {
                 intrinsic_id: None,
             });
         }
-        // Same predicate AND same name reduction as
-        // `register_impl_method_fn_entry`: the fn-registry entry for `name`
-        // already carries the dual-return `(ret, Self)` tuple when this fires,
-        // so the wrapped body below is what makes the emitted return type
-        // match the ABI every call site was told about.
+        // Must agree with `register_impl_method_fn_entry`, which already gave
+        // call sites the `(ret, Self)` return; the wrapped body below makes
+        // the emitted return type match it.
         let var_self_receiver = if Self::is_var_self_method(func) {
             params.first().cloned()
         } else {
@@ -907,19 +813,10 @@ impl LowerCtx<'_> {
         })
     }
 
-    /// Lower a `gen fn` body into a `(HirBlock, Generator<Yield, Return>)` pair.
-    ///
-    /// The declared `-> T` is the Yield element type, NOT the body return type:
-    /// the body falls off the end (Unit) and the function value is
-    /// `Generator<Yield = T, Return = Unit>`, matching the checker's registered
-    /// signature (`Ty::generator(declared, Unit)`, registration.rs). The body
-    /// lowers through the same `GenBlock` path the `gen { ... }` block expression
-    /// uses, so MIR/codegen construction (`Terminator::Yield`, state-record
-    /// synthesis) is shared between both surfaces.
-    ///
-    /// Caller owns the surrounding `push_scope`/`pop_scope`; this only lowers the
-    /// body and wraps it. The returned block is a thin tail-only block whose tail
-    /// is the `GenBlock` expression.
+    /// Lower a `gen fn` body to a block whose tail is a `GenBlock`. The
+    /// declared `-> T` is the yield type; the function value is
+    /// `Generator<T, ()>`, as the checker registered it. The caller owns the
+    /// surrounding scope.
     pub(super) fn lower_generator_fn_body(
         &mut self,
         func: &FnDecl,
@@ -930,10 +827,8 @@ impl LowerCtx<'_> {
         check_gen_target_gate(self, span);
         let yield_ty = source_return_ty;
         let gen_return_ty = ResolvedTy::Unit;
-        // Snapshot the enclosing scope (param scope on top) BEFORE lowering the
-        // body so the body's own `let`/`var` bindings are excluded and only the
-        // gen-fn's formal parameters (and any enclosing locals) are capture
-        // candidates. See `collect_gen_captures`.
+        // Taken before the body is lowered so its own bindings are not
+        // capture candidates.
         let outer_bindings = self.visible_outer_bindings();
         self.generator_yield_tys.push(yield_ty.clone());
         let failing = self
@@ -985,18 +880,10 @@ impl LowerCtx<'_> {
         (body, generator_ty)
     }
 
-    /// Project a checker-owned implementation declaration onto the one HIR
-    /// function symbol that was registered to emit its body.  The declaration
-    /// id is authoritative; a surface spelling such as `Foo::apply` is only a
-    /// compatibility presentation and must never be used to rediscover an
-    /// imported implementation.
-    ///
-    /// The projection is populated only when HIR materializes the exact body.
-    /// Registry presence is deliberately insufficient: the checker retains
-    /// compatibility aliases for methods HIR can skip, and a same-spelling
-    /// method may be owned by a different flattened-file or package module.
-    /// A caller that is lowered before its selected body is emitted must remain
-    /// unresolved until lowering order establishes that body evidence.
+    /// The HIR symbol that emits a checker implementation declaration's body.
+    /// Keyed by declaration, never by a spelling such as `Foo::apply`: the
+    /// checker keeps aliases for methods HIR may skip, and the same spelling
+    /// may belong to another module.
     pub(super) fn registered_impl_method_symbol(
         &self,
         declaration: hew_types::DefId,
@@ -1007,9 +894,8 @@ impl LowerCtx<'_> {
             .or_else(|| self.impl_body_plan.symbols.get(&declaration).cloned())
     }
 
-    /// Verify that actual emission fulfils the declaration-keyed body plan.
-    /// This remains a release-mode boundary diagnostic: an optimized compiler
-    /// must fail closed rather than publish a wrong `DefId -> symbol` map.
+    /// Verify emission against the declaration-keyed body plan. A diagnostic
+    /// rather than a debug assertion, so release builds fail closed too.
     pub(super) fn validate_impl_body_plan(
         &mut self,
         declaration: hew_types::DefId,

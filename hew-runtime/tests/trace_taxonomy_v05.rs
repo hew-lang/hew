@@ -1,4 +1,4 @@
-//! E2E probe for the v0.5 concurrency trace taxonomy (#277).
+//! E2E probe for the v0.5 concurrency trace taxonomy.
 //!
 //! Producer: `hew_runtime::tracing` (the trace ring buffer drained as JSON
 //! via [`drain_events_json`]).

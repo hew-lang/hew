@@ -392,17 +392,8 @@ fn run_directory_module_frontend(
     run_frontend_after_parse(state, &project, &label, options, None)
 }
 
-/// Intermediate state produced by the shared file-frontend driver after
-/// loading, parsing, import resolution, and type-checking have all succeeded.
-///
-/// Current consumers:
-/// - [`check_file`] — stops here; does not continue into enrichment.
-/// - [`compile_file`] — continues into enrichment and codegen-metadata assembly.
-///
-/// **Do not construct a divergent wrapper.** Frontend variants must route
-/// through the shared private driver used by
-/// [`run_file_frontend_to_typecheck`]. A parallel driver that duplicates load
-/// → parse → import-resolution → type-check is always wrong.
+/// State produced by [`run_file_frontend_to_typecheck`] after loading,
+/// parsing, import resolution and type-checking have all succeeded.
 #[allow(
     missing_debug_implementations,
     reason = "transient pipeline value; Debug not required by any current consumer"

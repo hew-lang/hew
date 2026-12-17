@@ -1,128 +1,58 @@
 //! Public host/embedder handle to a Hew runtime.
 //!
-//! This is the external, handle-shaped boundary through which a host (an
-//! embedder, and later the JIT `:reset` session driver) names, holds, and
-//! tears down a runtime — the first point at which "an external owner keeps the
-//! runtime alive while it owns work" exists at all.
-//!
-//! # Scope (AOT-first)
-//!
-//! In this milestone there is exactly one runtime — the process default in
-//! `DEFAULT_RUNTIME`. The handle is an **owner token** for that single
-//! runtime's lifecycle, reference-counted so multiple host owners can share
-//! it; the last release runs the runtime teardown. It does **not** yet create a
-//! second concurrent runtime — two-runtime isolation is a later milestone. The
-//! handle adds no `.hew` user-language surface and no new JIT capability; it is
-//! a host C ABI plus a refcount.
-//!
-//! Because there is exactly one runtime, every `hew_runtime_new` returns the
-//! same process-singleton handle (`DEFAULT_HANDLE`) and the owner refcount is
-//! **per-runtime** — shared across all `new`/`retain` owners of that one
-//! runtime — not per call. So `h1 = new(); h2 = new();` are two owners of the
-//! *same* runtime (count 2), and teardown runs only when the last of them
-//! releases. A later milestone that mints a second concurrent runtime gives
-//! each runtime its own handle + per-runtime count; the per-runtime invariant
-//! is the same, the singleton is the single-runtime specialization of it.
+//! There is exactly one runtime, the process default in `DEFAULT_RUNTIME`, so
+//! every `hew_runtime_new` returns the same process-static handle
+//! (`DEFAULT_HANDLE`). The handle is a reference-counted **owner token**:
+//! `h1 = new(); h2 = new();` are two owners of the same runtime, and teardown
+//! runs when the last of them releases.
 //!
 //! # Lifecycle ABI
 //!
-//! - [`hew_runtime_new`] — initialize the runtime (delegating to
-//!   `hew_sched_init`) and return the singleton handle, adding one strong
-//!   reference (the first `new` takes the count 0→1; a second `new` takes it
-//!   1→2 — two owners of the one runtime).
+//! - [`hew_runtime_new`] — initialize the runtime (via `hew_sched_init`) and
+//!   add one strong reference.
 //! - [`hew_runtime_retain`] — add a strong reference.
-//! - [`hew_runtime_release`] — drop a strong reference; the last release (count
-//!   →0) runs the runtime teardown ([`hew_runtime_shutdown`]'s sequence). The
-//!   handle is a process-static singleton, so the release never frees it — a
-//!   release past zero is a safe no-op (tombstone), not a double-free.
-//! - [`hew_runtime_shutdown`] — explicit owner teardown (join workers + the
-//!   `hew_runtime_cleanup` order) without freeing the handle, so a host that
-//!   wants deterministic shutdown separate from the last `release` can drive
-//!   it; idempotent.
+//! - [`hew_runtime_release`] — drop a strong reference; the last release runs
+//!   the runtime teardown.
+//! - [`hew_runtime_shutdown`] — explicit, idempotent teardown without
+//!   releasing the handle.
 //!
-//! The legacy no-arg lifecycle symbols (`hew_sched_init`, `hew_sched_shutdown`,
-//! `hew_runtime_cleanup`) keep their signatures and behaviour for existing
-//! compiled programs — the handle owner-teardown deliberately uses distinct
-//! names (`hew_runtime_shutdown` / `hew_runtime_release`) so it does not shadow
-//! the no-arg `hew_runtime_cleanup`.
+//! These names are distinct from the no-arg `hew_sched_init` /
+//! `hew_sched_shutdown` / `hew_runtime_cleanup`, which compiled programs keep
+//! using.
 //!
-//! # Ownership contract (`ffi-ownership-contracts`)
+//! # Ownership
 //!
-//! The handle is `#[repr(C)]` and opaque to the host (`*mut HewRuntime`). It
-//! carries an atomic strong-reference count and an atomic `shut` flag. The
-//! handle is a **process-static singleton** (`DEFAULT_HANDLE`): it is never
-//! heap-allocated and never freed, so its pointer is stable for the life of the
-//! process. This makes the documented guarantees true on the *real* ABI:
+//! The handle is never heap-allocated or freed, so its pointer is stable for
+//! the life of the process. A `release` past the last reference reads valid
+//! static storage, sees the count at zero and returns: a safe no-op, not a
+//! double-free. Teardown stays run-once via the `shut` flag.
 //!
-//! - **Per-runtime refcount.** The count lives on the one static handle, so all
-//!   `new`/`retain` owners share it; teardown runs exactly once, on the release
-//!   that drops it to zero — never out from under a second owner.
-//! - **Over-release is a safe no-op (tombstone, not double-free).** Because the
-//!   handle is never freed, a `release` past the last reference dereferences
-//!   valid (tombstoned) static storage, observes the count already at zero, and
-//!   returns without touching anything. There is no freed box to dereference,
-//!   so there is no use-after-free and no double-free — `ASan`-clean. Teardown
-//!   stays run-once via the `shut` flag. This is the "leak-on-close" the doc
-//!   promised, made real: the one tombstoned handle is process-static (not even
-//!   a heap leak), matching the single-runtime singleton.
+//! # Concurrency at the 0↔1 boundary
 //!
-//! # Concurrency at the 0↔1 boundary (the revival/teardown serialization)
+//! The count reaching zero and the teardown it triggers are not one atomic
+//! step: until `run_runtime_teardown` drops the runtime it is still installed.
+//! A `new` in that window would get a runtime mid-teardown, and a second
+//! release could start a second teardown. Every init/teardown transition
+//! therefore runs under [`LIFECYCLE`]:
 //!
-//! M1 documents host-thread concurrency: multiple host threads may call
-//! `new`/`retain`/`release`/`shutdown` on the singleton at once, even without
-//! unbalanced retain/release. The refcount alone is **not** enough to make the
-//! lifecycle race-safe, because the count dropping to zero and the teardown it
-//! triggers are not one atomic step: `run_runtime_teardown` ends by
-//! `take_default`-ing and dropping the installed runtime, and until that final
-//! drop the runtime is *still installed*. A `new` that observed count 0 in that
-//! window would clear the tombstone, find `hew_sched_init` a CAS no-op (the old
-//! runtime is still in the slot), and be handed a runtime another thread is in
-//! the middle of tearing down — and a `release` that drove the count back to 0
-//! in that window could run a *second* concurrent teardown.
+//! - **Every `new`** takes its owner, clears `shut` and (re-)installs under the
+//!   lock. Clearing `shut` is tied to the install, not the count transition, so
+//!   a `new` after any teardown (last release or explicit shutdown) revives the
+//!   runtime. `new` is a rare host call, so the lock costs nothing in practice.
+//! - **The last release** runs the whole teardown under the lock and re-reads
+//!   the count first, aborting if a reviver made it non-zero.
 //!
-//! The fix serializes every init/teardown transition under [`LIFECYCLE`] so a
-//! teardown and an init can never interleave:
+//! Whichever takes `LIFECYCLE` first finishes before the other observes the
+//! slot; a teardown empties it before a reviver installs a fresh runtime. A
+//! second concurrent teardown cannot run because the count stays pinned at 0
+//! until a `new` revives it.
 //!
-//! - **Every `new`** runs its owner-take + `shut`-clear + `hew_sched_init`
-//!   (re-)install under `LIFECYCLE`. The `shut`-clear is tied to the install,
-//!   not the owner-count transition: because `new` always reinstalls the
-//!   runtime, it always clears the tombstone, so a `new` after *any* teardown —
-//!   a count-0 last release *or* an explicit `hew_runtime_shutdown` that tore
-//!   the runtime down while owners remained — revives it and the next
-//!   last-release tears the re-inited runtime down once. `new` is a host
-//!   *lifecycle* call, invoked a handful of times per process by an embedder
-//!   (not a per-message hot path), so the lock is free in practice; in return it
-//!   guarantees no `new` installs a runtime concurrently with a teardown
-//!   detaching one, and no two `new`s race the install.
-//! - **The last release** (the thread that drove the count 1→0) runs the whole
-//!   teardown — through the final `take_default`/drop — while holding
-//!   `LIFECYCLE`. Because the 1→0 decrement and the teardown decision are not
-//!   one atomic step, the teardown **re-reads the count under the lock** and
-//!   aborts if a reviver reappeared (count back to non-zero): tearing down then
-//!   would pull the runtime out from under that new owner. If still zero, it is
-//!   the genuine last release and tears down.
+//! [`hew_runtime_retain`] stays lock-free. `LIFECYCLE` is acquired before any
+//! scheduler-internal lock on every path, and neither init nor teardown
+//! re-enters the handle ABI.
 //!
-//! Whichever of a reviving `new` and a last-release teardown takes `LIFECYCLE`
-//! first runs to completion before the other observes the slot. If teardown
-//! wins, it empties the slot (`take_default`) before the reviver's
-//! `hew_sched_init` installs a *fresh* runtime — never aliasing the torn-down
-//! one; the reviving `new` also clears `shut` (every `new` does, in lock-step
-//! with its install), so its set's last release tears the re-inited runtime
-//! down once. If the reviver wins, the runtime stays live
-//! (count non-zero) and the teardown's under-lock re-read aborts. A second
-//! concurrent teardown cannot run: a boundary-crossing `release` would have to
-//! observe its own 1→0 CAS, but the count is pinned at 0 until a `new` revives
-//! it, so a redundant release short-circuits at `cur == 0`.
-//!
-//! [`hew_runtime_retain`] stays lock-free (a pure increment that never installs
-//! or tears down). `LIFECYCLE` is acquired before any scheduler-internal lock on
-//! every path (init and teardown alike), so the ordering is consistent and
-//! deadlock-free, and neither init nor teardown re-enters the handle ABI.
-//!
-//! A leak detector running green is non-evidence that the runtime was released
-//! (a thread-backed handle leak is invisible to it); the honest oracle is the
-//! per-instance `RuntimeInner` drop probe under a known release sequence (see
-//! `runtime.rs`).
+//! A leak detector cannot see a thread-backed handle leak; the tests use the
+//! per-instance `RuntimeInner` drop probe (see `runtime.rs`).
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -958,20 +888,16 @@ mod tests {
     ///    owns it: `shut == true`, count STILL 1 (shutdown does not drop the
     ///    owner).
     /// 3. `h2 = new` increments the count 1→2 — NOT a 0→1 transition — and
-    ///    reinstalls the runtime via `hew_sched_init`. The fix clears `shut`
-    ///    here because `new` (re-)installed the runtime; the old 0→1-gated clear
-    ///    left `shut == true`.
+    ///    reinstalls the runtime via `hew_sched_init`, which must clear `shut`
+    ///    even though this is not a 0→1 transition.
     /// 4. `release(h1)` drops 2→1: an owner remains, no teardown.
     /// 5. `release(h2)` drops 1→0: the genuine last release. It must run
     ///    teardown on the reinstalled runtime — which it does only because step
-    ///    3 cleared `shut`. With the old code `shut` was still set, so
-    ///    `teardown_once` short-circuited and the reinstalled runtime leaked.
+    ///    3 cleared `shut`; otherwise `teardown_once` short-circuits and the
+    ///    reinstalled runtime leaks.
     ///
-    /// Teeth: teardown runs exactly TWICE total (once for the `shutdown`, once
-    /// for the final release of the revived runtime). On the pre-fix code the
-    /// final teardown is SKIPPED, so the count is 1 — that is the leak this test
-    /// catches. (The first `new` here is a 0→1 transition, so it does not depend
-    /// on the fix; the revive at step 3 is the N→N+1 case that does.)
+    /// Teardown runs exactly twice: once for the `shutdown`, once for the final
+    /// release of the revived runtime.
     #[test]
     fn shutdown_then_new_revives_runtime_and_final_release_tears_down() {
         let _lock = HANDLE_TEST_LOCK
@@ -990,8 +916,7 @@ mod tests {
 
         // Explicit deterministic shutdown WHILE h1 still owns the runtime: tears
         // it down (teardown #1) and tombstones it, but does NOT drop the owner —
-        // the count stays at 1. This is the state the old 0→1-gated clear could
-        // not recover from on the next `new`.
+        // the count stays at 1.
         // SAFETY: `h1` is the live process-static singleton.
         unsafe { hew_runtime_shutdown(h1) };
         assert_eq!(owner_count(), 1, "shutdown does not drop the owner");
@@ -1007,8 +932,7 @@ mod tests {
 
         // h2: revive over a NON-zero count (1→2). The install-tied clear must
         // clear `shut` here even though this is not a 0→1 transition, because
-        // `new` reinstalled the runtime via `hew_sched_init`. On the pre-fix
-        // code this assertion fails (shut still true) — proving it caught the bug.
+        // `new` reinstalled the runtime via `hew_sched_init`.
         let h2 = hew_runtime_new();
         assert_eq!(owner_count(), 2, "second new → 2 owners (count 1→2)");
         assert!(
@@ -1028,9 +952,7 @@ mod tests {
         );
 
         // release(h2): 1→0, the genuine last release. It MUST tear the
-        // reinstalled runtime down — teardown #2. On the pre-fix code `shut` is
-        // still set, so `teardown_once` short-circuits and this is SKIPPED,
-        // leaking the live reinstalled runtime.
+        // reinstalled runtime down — teardown #2.
         // SAFETY: `h2` is the live process-static singleton.
         unsafe { hew_runtime_release(h2) };
         assert_eq!(owner_count(), 0, "release(h2) → 0 owners");

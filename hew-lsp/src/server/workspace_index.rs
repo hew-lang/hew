@@ -621,7 +621,7 @@ impl WorkspaceIndex {
 
     /// Return all unopened disk files under `root` that import `renamed_name`
     /// non-aliased from `definition_uri`. Propagates filesystem I/O errors as
-    /// `RenameError::Io` so conflict detection stays fail-closed (#1288).
+    /// `RenameError::Io` so conflict detection stays fail-closed.
     pub(super) fn unopened_conflict_importers(
         &self,
         root: &Path,
@@ -1033,10 +1033,10 @@ fn parse_disk_indexed_file(
 /// reading or parsing file contents.
 ///
 /// Mirrors `workspace::for_each_hew_file` / `workspace::collect_hew_files`:
-/// - The root itself may be a symlink; intra-tree symlinks are skipped (#1290).
+/// - The root itself may be a symlink; intra-tree symlinks are skipped.
 /// - Skips `.git`, `target`, `.worktree`, `.worktrees`, and `worktrees`.
 /// - When `strict_io` is `true`, propagates I/O errors as `RenameError::Io`
-///   carrying the failing path (#1288). When `false`, skips unreadable entries
+///   carrying the failing path. When `false`, skips unreadable entries
 ///   best-effort so one bad subtree never blocks navigation.
 fn discover_hew_files(
     root: &Path,

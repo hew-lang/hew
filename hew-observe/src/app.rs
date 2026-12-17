@@ -79,8 +79,8 @@ pub struct CrashEntry {
     pub actor_id: u64,
     pub signal: i32,
     /// Human-readable trap kind from the runtime (e.g. `"DivideByZero"`,
-    /// `"IntegerOverflow"`, `"Signal"`, `"Normal"`). Empty string when
-    /// the profiler predates this field.
+    /// `"IntegerOverflow"`, `"Signal"`, `"Normal"`). Empty when the profiler
+    /// does not send it.
     pub trap_kind: String,
     pub msg_type: i32,
     pub fault_addr: u64,
@@ -1151,7 +1151,6 @@ impl App {
             },
         ];
 
-        // Build demo supervision tree
         let supervisors = vec![
             SupervisorNode {
                 name: "root_sup".into(),
@@ -1459,7 +1458,6 @@ fn demo_trace_event(
 
 fn flatten_tree(supervisors: &[SupervisorNode]) -> Vec<TreeRow> {
     let mut rows = Vec::new();
-    // Find root (first supervisor)
     if let Some(root) = supervisors.first() {
         flatten_node(root, supervisors, 0, &mut rows);
     }
@@ -1479,7 +1477,6 @@ fn flatten_node(
         details: None,
     });
     for child in &node.children {
-        // Check if child is also a supervisor
         if let Some(sub) = all.iter().find(|s| s.name == child.name) {
             flatten_node(sub, all, depth + 1, rows);
         } else {
@@ -1531,10 +1528,7 @@ mod tests {
         }
 
         /// Promote a held `dead_addr_guard()` listener into a live server
-        /// without releasing and re-binding the port.  The same `TcpListener`
-        /// that was keeping the port dead is handed directly to the server
-        /// loop, so there is no TOCTOU window between "release dead guard" and
-        /// "bind live server" that a sibling test could exploit.
+        /// without re-binding the port, so no sibling test can take it in between.
         fn from_dead_guard(
             guard: TcpListener,
             trace_responses: Vec<String>,
@@ -1647,9 +1641,7 @@ mod tests {
             .nth(1)
             .expect("extract trace request path");
         let inner = trace_response_body(path, state);
-        // Wrap in the canonical observe envelope so the production
-        // ProfilerClient (which unwraps `{schema_version, data}`) can parse
-        // these test responses. Mirrors hew_runtime::profiler::server::envelope_json.
+        // Wrap in the observe envelope, as hew_runtime::profiler::server::envelope_json does.
         let body = format!(
             r#"{{"schema_version":"{}","data":{inner}}}"#,
             crate::client::OBSERVE_SCHEMA_VERSION,
@@ -1821,10 +1813,8 @@ mod tests {
     /// `TcpListener` alive for the duration of the test; dropping it releases
     /// the port and ends the exclusion.
     ///
-    /// This eliminates the TOCTOU race that `unused_tcp_addr` (bind-then-drop)
-    /// has: because the OS cannot assign the port to another socket while our
-    /// listener holds it, no sibling test can sneak in and make the "dead" slot
-    /// appear live.
+    /// Unlike bind-then-drop, holding the listener stops a sibling test from
+    /// taking the port and making the "dead" address appear live.
     fn dead_addr_guard() -> (String, TcpListener) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind dead-addr guard");
         let addr = listener
@@ -2306,9 +2296,7 @@ mod tests {
         );
     }
 
-    // ---------------------------------------------------------------------------
-    // Rediscovery lifecycle tests (unix only)
-    // ---------------------------------------------------------------------------
+    // ── Rediscovery lifecycle tests (unix only) ──
 
     #[cfg(unix)]
     fn stub_profiler(pid: u32, program: &str) -> crate::discovery::DiscoveredProfiler {

@@ -361,7 +361,7 @@ impl Checker {
         }
     }
 
-    /// IMPORT-lexical nominal authority (rc1-F1 stage C): a bare name the
+    /// IMPORT-lexical nominal authority: a bare name the
     /// declaring file does not itself declare resolves through the declaring
     /// module's DIRECT imports — through the names each import actually
     /// BINDS. A named item import binds exactly its
@@ -868,7 +868,6 @@ impl Checker {
                         );
                     }
 
-                    // Register extern C function signatures
                     for func in functions {
                         let sig = FnSig {
                             params: func
@@ -901,7 +900,6 @@ impl Checker {
                         }
                     }
 
-                    // Register module and clean names
                     self.modules.insert(short.to_string());
                     self.module_import_bindings.insert(
                         (
@@ -918,8 +916,7 @@ impl Checker {
                     // registry-only imports can use either in type annotations.
                     //
                     // Under the loaded module's CANONICAL owner, never the
-                    // extracted short spelling (rc1-F1 stage D, registry
-                    // producer). Publishing `stream.Sink` beside the source
+                    // extracted short spelling. Publishing `stream.Sink` beside the source
                     // module's `std.stream.Sink` puts two owners on one
                     // declaration, and every later unique-owner resolution then
                     // reads that as an ambiguity and leaves the name as written.
@@ -1571,7 +1568,6 @@ impl Checker {
                                 );
                             }
                         }
-                        // Track trait implementations
                         if let Some(trait_ref) = &impl_trait {
                             self.record_trait_impl_from_decl(id, trait_ref, span);
                         }
@@ -1695,7 +1691,7 @@ impl Checker {
     /// re-exporting `http.Response`) is not double-counted. Only a colliding
     /// record is owner-qualified to its declaring module; a name unique to one
     /// module keeps its bare identity, so no `http.Response`/`xml.Node`
-    /// over-qualification and no cabi over-qualification SIGSEGV (#2208).
+    /// over-qualification and no cabi over-qualification SIGSEGV.
     pub(in crate::check) fn compute_cross_module_colliding_record_names(
         program: &Program,
     ) -> HashSet<String> {

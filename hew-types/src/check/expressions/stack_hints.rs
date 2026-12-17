@@ -26,17 +26,16 @@ use std::collections::VecDeque;
 impl Checker {
     // ── Diagnostic-only stack-allocation hints (HEW-PERF-001) ─────────────
     //
-    // Phase A.0 scaffold: walk every `let` / `var` binding in a function body,
+    // Walk every `let` / `var` binding in a function body,
     // classify the right-hand side's allocation class, and append a `StackHint`
     // for every non-`Stack` (non-`Indeterminate`) classification. This pass is
     // intentionally noisy — it emits a hint on every observed heap allocation
-    // without escape filtering. False-positive suppression lands in subsequent
-    // slices (A.1: return-path; A.2: capture/container; A.3: field/send).
+    // without escape filtering.
     //
     // Conservative bias: when the RHS form is not recognized, classify as
     // `Indeterminate` (no hint emitted). False negatives are safe; false
-    // positives are user-trust defects. This rule already applies in A.0
-    // because some well-formed RHS expressions lack populated `expr_types`
+    // positives are user-trust defects. Some well-formed RHS expressions
+    // lack populated `expr_types`
     // (e.g. inside generic lambda bodies still being inferred).
 
     /// Walk a function body and emit `StackHint` entries for every binding
@@ -45,8 +44,7 @@ impl Checker {
     pub(in crate::check) fn classify_stack_hints(&mut self, fd: &FnDecl) {
         // Ignore the function's parameter types and return type for hint
         // emission — the walker is binding-scoped, not signature-scoped.
-        // Sub-body discipline (`sub-body-scoped-traversal` LESSONS row): a
-        // nested function literal is reached via `Stmt::Let` of an
+        // A nested function literal is reached via `Stmt::Let` of an
         // `Expr::Lambda`, which is classified as `ClosureEnv` here. The body
         // of that lambda is not re-walked — nested function decls run their
         // own `classify_stack_hints` pass via `check_function_as`.
@@ -150,10 +148,7 @@ impl Checker {
             Stmt::Defer { body: expr, .. } => {
                 self.scan_expr_for_stack_hints(&expr.0);
             }
-            // Statement forms that cannot host a binding RHS: nothing to do.
-            // Listed explicitly so a future Stmt variant addition forces a
-            // compile error here (`exhaustive-traversal-and-lowering` LESSONS
-            // row — no silent `_ => {}` in semantic positions).
+            // Listed explicitly so a new Stmt variant forces a compile error.
             Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
@@ -176,10 +171,8 @@ impl Checker {
     }
 
     /// Descend into nested expressions to find `let`-bearing block expressions
-    /// and inner lambda bodies. Phase A.0 does not classify expression-position
-    /// allocations on their own (e.g. `vec.push(Vec::new())` does not emit a
-    /// hint for the inner `Vec::new()` because it is unbound). Only `let` /
-    /// `var` bindings produce hints in this slice.
+    /// and inner lambda bodies. Only `let` / `var` bindings produce hints:
+    /// `vec.push(Vec::new())` emits none for the unbound `Vec::new()`.
     pub(super) fn scan_expr_for_stack_hints(&mut self, expr: &Expr) {
         hew_parser::stack::ensure_sufficient_stack(|| self.scan_expr_for_stack_hints_inner(expr));
     }
@@ -251,7 +244,7 @@ impl Checker {
     }
 
     /// Classify a binding's RHS expression by looking up its synthesized type
-    /// in `expr_types`. Phase A.0 recognizes the named heap types
+    /// in `expr_types`. Recognizes the named heap types
     /// (`Vec`, `String`, `HashMap`, `HashSet`, `Rc`) plus closure literals
     /// (`Expr::Lambda`). Everything else maps to `Stack` (already
     /// stack-shaped) or `Indeterminate` (unknown form, no hint).

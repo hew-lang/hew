@@ -27,8 +27,7 @@ pub struct HewActorOpts {
     /// Messages per activation (`0` = default).
     pub budget: i32,
     /// Non-zero when the checker determined this actor participates in an
-    /// actor-ref cycle. Future consumer: cycle-detection / Machine Lane B
-    /// cycle handling.
+    /// actor-ref cycle. Not yet consumed by the runtime.
     pub cycle_capable: i32,
     /// Typed destructor for queued message payloads evicted before dispatch.
     pub message_drop_fn: Option<unsafe extern "C" fn(i32, *mut c_void, usize)>,
@@ -107,7 +106,7 @@ struct ActorSpawnConfig {
     mailbox: *mut c_void,
     budget: i32,
     coalesce_match_fn: Option<mailbox::HewCoalesceMatchFn>,
-    /// Checker-derived cycle capability for future Machine Lane B handling.
+    /// Checker-derived cycle capability; not yet consumed.
     #[allow(
         dead_code,
         reason = "receiver-side ABI bit is staged for the Machine Lane B cycle-detection consumer"
@@ -120,7 +119,7 @@ struct ActorSpawnConfig {
     /// holds the source-of-truth clone template, and direct-spawn restart
     /// paths must re-allocate via `state_clone_fn` rather than reading
     /// `actor.init_state`. Required to avoid byte-aliasing the cloned
-    /// wrapper's owned fields with a sibling `init_state` byte-copy (C1).
+    /// wrapper's owned fields with a sibling `init_state` byte-copy.
     adopt: bool,
 }
 
@@ -346,7 +345,7 @@ unsafe fn spawn_actor_internal(config: ActorSpawnConfig) -> *mut HewActor {
     // the second `deep_copy_state` and leave `init_state` null so the spec's
     // clone-template is the sole source-of-truth for future restarts. Avoids
     // byte-aliasing the cloned wrapper's owned fields with a sibling
-    // `init_state` byte-copy (root cause of C1).
+    // `init_state` byte-copy.
     let init_state = if config.adopt {
         ptr::null_mut()
     } else {
@@ -556,7 +555,7 @@ pub unsafe extern "C" fn hew_actor_spawn_opts(opts: *const HewActorOpts) -> *mut
 /// codegen-emitted [`HewStateCloneFn`] — and this function consumes ownership
 /// of that allocation, wiring it directly into the new actor's `state` slot
 /// **without** an additional `deep_copy_state` (which would byte-alias the
-/// cloned wrapper's owned fields and re-introduce the C1 UAF) and **without**
+/// cloned wrapper's owned fields) and **without**
 /// allocating an `init_state` byte-copy alongside it.
 ///
 /// `opts.init_state` is ignored on this path; the runtime reads only the
@@ -567,14 +566,9 @@ pub unsafe extern "C" fn hew_actor_spawn_opts(opts: *const HewActorOpts) -> *mut
 /// `cloned_state` (released via `state_drop_fn` + `buf_free` at teardown).
 /// On failure (null return), this function performs a `buf_free` of
 /// `cloned_state`. The caller's `state_drop_fn` is **not** invoked on the
-/// failure path, so any owned heap fields inside the wrapper are leaked.
-/// This is a known Lane A1 limitation (proper failure-path drop is Lane A3
-/// work). Callers wanting safe failure cleanup should null-check the spawn
-/// result and call `state_drop_fn(cloned_state); crate::mem::buf_free(cloned_state);`
-/// themselves before returning — but they must NOT then call this function
-/// (i.e. they must pre-allocate via a probe). In practice the supervisor
-/// restart path tolerates the leak because spawn-failure here implies
-/// system-wide OOM and the supervisor will escalate.
+/// failure path, so any owned heap fields inside the wrapper are leaked. The
+/// supervisor restart path tolerates this because spawn failure here implies
+/// system-wide OOM and the supervisor escalates.
 ///
 /// Chosen over an `adopt_state: bool` field on `HewActorOpts` because the
 /// LLVM codegen at `hew-codegen-rs/src/llvm.rs` builds the opts struct as a

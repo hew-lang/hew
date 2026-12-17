@@ -1,27 +1,6 @@
-//! Parity guard: v0.5 raw-pointer operations must be rejected by the type
-//! checker before HIR lowering ever runs, so native and WASM lowering /
-//! codegen are not reached.  This pins slice 4 of the v0.5 raw-pointer
-//! substrate (`.tmp/plans/r26-pointer-ops.md`).
-//!
-//! Contract under test:
-//!
-//!   1. Parser accepts `*expr` as a syntactic shape (so the diagnostic
-//!      can be deterministic), but
-//!   2. The type checker emits a fail-closed error for every raw deref
-//!      regardless of `unsafe` context, and
-//!   3. `lower_program` followed by `into_result()` propagates an `Err`
-//!      so the build cannot succeed — there is no "silent lowering"
-//!      path for a raw-deref AST node.
-//!
-//! Because HIR/MIR/codegen production code contains zero references to
-//! `UnaryOp::RawDeref` (verified by repository grep at the time this test
-//! was authored), the only way a raw deref could ever reach lowering is
-//! if a future change accidentally introduced one.  This test would then
-//! fail because the type-check errors would no longer block the build.
-//!
-//! LESSONS: producer-bridge-invariant (P0) — a parsed AST shape that has
-//! no lowering implementation must be rejected before HIR, never
-//! lowered as a no-op.
+//! Raw-pointer dereference has no lowering, so it must be rejected before
+//! HIR: the parser accepts `*expr`, the checker rejects it in any `unsafe`
+//! context, and `lower_program(..).into_result()` is an `Err`.
 
 use hew_hir::{lower_program, ResolutionCtx};
 use hew_types::error::TypeErrorKind;

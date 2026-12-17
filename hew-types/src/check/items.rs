@@ -1177,7 +1177,7 @@ impl Checker {
     }
 
     pub(super) fn check_function(&mut self, fd: &FnDecl) {
-        // rc1-F1 stage A: body checking resolves the same canonical key
+        // Body checking resolves the same canonical key
         // `register_fn_sig_with_name` minted — root items included — so
         // `current_function` (a `fn_sigs`-family key) is always canonical.
         let fn_name = self.named_item_declaration(fd.name).map_or_else(
@@ -1486,21 +1486,9 @@ impl Checker {
             }
         }
 
-        // Diagnostic-only stack-allocation hint pass — runs unconditionally on
-        // every function/actor body. Output is consumed by the CLI's
-        // `--show-stack-hints` printer; never affects exit code or codegen.
-        //
-        // The walk is kept always-on rather than gated on a flag because its
-        // cost is O(bindings): a recursive AST walk with one HashMap lookup and
-        // one enum match per binding, pushing to a Vec only for heap-class
-        // matches. The results are stored in `TypeCheckOutput::stack_hints` and
-        // discarded by the caller when `--show-stack-hints` is not set. At the
-        // scale of real Hew programs (< 10k bindings) this is unmeasurable
-        // noise compared to unification and constraint solving. If a future
-        // large-scale benchmark shows otherwise, gate it via a flag threaded
-        // through `FrontendOptions`.
-        //
-        // See `classify_stack_hints` in expressions.rs for the slice plan.
+        // Diagnostic-only stack-allocation hints for `--show-stack-hints`;
+        // never affects exit code or codegen. Always on rather than gated on a
+        // flag because the walk is O(bindings), negligible next to unification.
         self.classify_stack_hints(fd);
 
         self.in_generator = prev_in_generator;
@@ -1720,7 +1708,6 @@ impl Checker {
         }
         self.check_private_actor_methods(ad, &identity);
 
-        // Type-check init body if present
         if let Some(init) = &ad.init {
             self.check_actor_init(&identity, init, &ad.fields);
         }
@@ -1769,7 +1756,7 @@ impl Checker {
         let mut on_start_seen: Option<Span> = None;
         let mut on_down_seen: Option<Span> = None;
         // The crash hook is checked after every other body so that it sees
-        // each state field any of them consumes (D524).
+        // each state field any of them consumes.
         let mut crash_hooks = Vec::new();
         for method in &ad.methods {
             let hook_attrs: Vec<_> = method
@@ -1991,7 +1978,7 @@ impl Checker {
     /// Call sites run this AFTER popping any parameter scope, so a parameter
     /// that shadows a field name cannot be mistaken for the field.
     ///
-    /// `consumer` names the body for D524: every field it consumed on any
+    /// `consumer` names the body: every field it consumed on any
     /// path, even one it re-initialized, is recorded for the crash-hook read
     /// rule. A field whose type has a copy path leaves its seat as a copy and
     /// is never emptied, so only copy-less fields are recorded.
@@ -2112,8 +2099,8 @@ impl Checker {
         }
     }
 
-    /// Every deferred field must hold a value when init finishes normally
-    /// (D447): a normal exit publishes the state to the actor.
+    /// Every deferred field must hold a value when init finishes normally:
+    /// a normal exit publishes the state to the actor.
     pub(super) fn require_deferred_fields_initialized(&mut self, exit: &str) {
         let missing: Vec<_> = self
             .current_actor_fields
@@ -2139,7 +2126,7 @@ impl Checker {
     }
 
     /// A plain actor method binds every state field as initialized, so `init`
-    /// may call one only after every deferred field holds a value (D447).
+    /// may call one only after every deferred field holds a value.
     pub(super) fn require_deferred_fields_initialized_for_call(
         &mut self,
         method_key: &str,
@@ -2170,7 +2157,7 @@ impl Checker {
     }
 
     /// A branch or loop join left a deferred field initialized on some paths
-    /// only (D447). Every arm must initialize it, or none may.
+    /// only. Every arm must initialize it, or none may.
     pub(super) fn report_deferred_init_conflicts(
         &mut self,
         conflicts: &[crate::env::TypeBindingId],
@@ -2336,11 +2323,10 @@ impl Checker {
 
         // Push a separate scope for parameters so shadowing checks can
         // detect collisions with actor field names in the outer scope,
-        // exactly as `check_receive_fn` does (D458): an init parameter
+        // exactly as `check_receive_fn` does: an init parameter
         // named like a field is refused, not a silent alias for it.
         self.env.push_scope();
 
-        // Bind init parameters
         for p in &init.params {
             self.check_shadowing(p.name, &p.ty.1);
             let ty = self.resolve_annotation_with_holes(
@@ -2476,10 +2462,9 @@ impl Checker {
 
     /// Type-check an actor `#[on(crash)]` hook.
     ///
-    /// Signature shape (failure-philosophy plan E2, Q45/A22, Q46/A23):
+    /// Signature shape:
     /// - exactly one parameter `info: CrashInfo` (the runtime supplies
-    ///   the int-tag payload — string fields wait on the spine-widening
-    ///   lane).
+    ///   the int-tag payload).
     /// - return type `CrashAction` (variants `Restart | Escalate | Kill`;
     ///   the supervisor consults but honours its own budget rules).
     /// - no type parameters, no `where` clause.
@@ -2488,12 +2473,6 @@ impl Checker {
     /// (also pre-bound via `register_builtin_failure_surface` for inline
     /// tests).  Body type-checking binds actor fields as bare names in
     /// scope, same idiom as `init() { }` / `#[on(start)]` / `#[on(stop)]`.
-    ///
-    /// Runtime invocation of this hook is owned by failure-philosophy
-    /// slice E3.  This slice validates the signature shape so the
-    /// compiled actor method symbol (`<Actor>::on_crash`, emitted via
-    /// the existing actor-method serialize path) has the contract the
-    /// runtime will rely on.
     /// Reject generic and `where`-clause modifiers shared by every
     /// `#[on(<event>)]` lifecycle hook.  Extracted from `check_crash_hook`
     /// because the same triad applies to future event-specific validators
@@ -2652,12 +2631,6 @@ impl Checker {
         }
 
         self.current_return_type = Some(return_ty.clone());
-        // M-4: the `CrashAction` enum-variant return is now wired end-to-end
-        // (MIR extracts the variant tag at the return boundary; the supervisor
-        // honours it). The former `in_crash_hook` fail-closed gate that rejected
-        // a `CrashAction`-returning body is removed — a `#[on(crash)]` hook may
-        // now return `Restart`/`Escalate`/`Kill` (or `panic(...)`) freely. The
-        // standard return-type checking against `current_return_type` covers it.
         let block_expected =
             (!matches!(self.subst.resolve(&return_ty), Ty::Error)).then_some(&return_ty);
         let _body_ty = self.check_block(&hook.body, block_expected);
@@ -2672,7 +2645,7 @@ impl Checker {
         self.env.pop_scope();
     }
 
-    /// Validate a `#[on(link)]` linked-actor end hook (M-7-R, Q210/A211).
+    /// Validate a `#[on(link)]` linked-actor end hook.
     ///
     /// Fires when an actor THIS actor is linked to crashes/exits, delivering a
     /// typed `CrashNotification { target, kind }`. Mirrors `#[on(crash)]`'s
@@ -2992,7 +2965,7 @@ impl Checker {
         );
     }
 
-    /// R11: a `receive fn`'s message crosses an actor boundary, and a trait
+    /// A `receive fn`'s message crosses an actor boundary, and a trait
     /// object is not Send: its concrete type is erased, so nothing proves it
     /// owns no actor-local state.
     fn reject_dyn_message_type(&mut self, ty: &Ty, span: &Span) {
@@ -3261,7 +3234,7 @@ impl Checker {
         from.is_some() && self.resolve_trait_path(&bound.path) == from
     }
 
-    /// Refuse a `From` impl the failure-edge rule cannot use (D547): the
+    /// Refuse a `From` impl the failure-edge rule cannot use: the
     /// identity conversion, a trait-object target (erasure owns that edge)
     /// and a blanket impl over a bare type parameter.
     fn check_from_impl(&mut self, id: &ImplDecl, span: &Span) {
@@ -3375,7 +3348,6 @@ impl Checker {
                 self.env.pop_scope();
             }
 
-            // Restore previous self type
             self.current_self_type = prev_self_type;
             if scope_pushed {
                 self.exit_impl_scope();

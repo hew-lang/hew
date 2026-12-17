@@ -1,15 +1,10 @@
-//! Lane 0 authority inventory verdicts.
+//! Representation and ownership classes of compiler-known types, seeded
+//! before user declarations are available. Rows for stdlib error and data
+//! types could move to attributed `.hew` declarations; the handle families'
+//! ABI and drop anchors cannot.
 //!
-//! This table is **C (shrink)**: HIR must seed compiler-known substrate
-//! representation/ownership classes before user declarations are available.
-//! Later lanes can remove stdlib-defined error/data rows as attributed `.hew`
-//! declarations become authoritative, but handle-family ABI/drop anchors remain
-//! irreducible.
-//!
-//! `instant` is also **C**, primitive-level like `duration`: it is an i64-backed
-//! `BuiltinType`, erases to `ResolvedTy::I64`, has dedicated duration/instant
-//! operator typing, uses the i64 Vec element ABI, and has explicit MIR ownership
-//! and LLVM representation arms. It therefore stays out of Lane 6 relocation.
+//! `instant` is primitive-level like `duration`: an i64-backed builtin with
+//! its own operator typing, Vec element ABI and ownership arms.
 
 use hew_types::builtin_type::{
     BuiltinHandleFamily, BuiltinType, BuiltinTypeMarker, BuiltinTypeRole as BuiltinRegistrationRole,
@@ -34,10 +29,9 @@ pub enum BuiltinFieldTy {
     /// inferred from its integer representation.  LLVM lowers the canonical
     /// enum to its `i32` tag at the ABI boundary.
     CrashKind,
-    /// An owned heap `string` field (`*mut c_char`). A builtin record carrying
-    /// one (e.g. `CrashInfo.message`) is heap-owning, so it is no longer a
-    /// `BitCopy` aggregate — it routes through the owned-aggregate record
-    /// clone/drop synthesis (`__hew_record_{clone,drop}_inplace_<R>`).
+    /// An owned heap `string` field. A builtin record carrying one
+    /// (`CrashInfo.message`) is not `BitCopy`: it gets synthesized record
+    /// clone and drop.
     String,
 }
 
@@ -366,10 +360,8 @@ mod tests {
 
     #[test]
     fn crash_info_is_seeded_as_none_marker_owned_record() {
-        // M-5: CrashInfo carries an owned `message: string`, so it is no longer
-        // marker-`BitCopy`. The `None` marker routes it through the
-        // owned-aggregate record clone/drop synthesis; the `CrashInfo` ROLE (not
-        // the marker) is now the crash-hook-payload discriminant.
+        // `CrashInfo` owns its `message: string`, so its marker is `None`, not
+        // `BitCopy`; its role, not its marker, identifies the crash payload.
         let mut table = TypeClassTable::default();
         seed_builtin_type_classes(&mut table);
         assert_eq!(

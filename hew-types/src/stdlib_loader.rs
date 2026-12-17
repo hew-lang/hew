@@ -316,7 +316,6 @@ pub(crate) fn resolve_hew_path_with_inputs(
     }
     let segments: Vec<&str> = module_path.split("::").collect();
 
-    // Build the relative path from segments
     let rel: std::path::PathBuf = segments.iter().collect();
 
     // Try package-directory form first: std/encoding/json/json.hew
@@ -1280,7 +1279,6 @@ fn extract_handle_methods(
     wrapper_resource_fields: &HashMap<String, HashSet<String>>,
     extern_fn_names: &HashSet<String>,
 ) {
-    // Get the target type name
     let type_name = match &impl_decl.target_type.0 {
         TypeExpr::Named {
             path: named_path, ..
@@ -1624,7 +1622,7 @@ mod tests {
     fn imported_network_text_reads_preserve_validation_errors() {
         // `net.Connection` no longer carries its own text-read wrappers
         // (`read_string`/`try_read_string`/`ReadStringError`) — a caller
-        // decodes the `bytes` a `Stream<bytes>` yields itself (D506). QUIC's
+        // decodes the `bytes` a `Stream<bytes>` yields itself. QUIC's
         // `recv_string` retains both transport and UTF-8 decoding failures.
         let parsed = parse(
             r"

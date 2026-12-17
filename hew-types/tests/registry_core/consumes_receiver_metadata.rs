@@ -1,4 +1,4 @@
-//! Receiver-consumption authority tests (FE-F5).
+//! Receiver-consumption authority tests.
 //!
 //! Receiver consumption is determined solely by `FnSig.consumes_receiver` of
 //! the selected method `DefId` (plus `resource_close` for canonical resource

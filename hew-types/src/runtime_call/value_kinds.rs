@@ -11,13 +11,11 @@ use strum::EnumIter;
 
 /// Three-valued consume/borrow verdict for one call argument.
 ///
-/// Refines the historical `bool` consume flag (`true` = consume, `false` =
-/// borrow) by splitting the consume case on WHY the value escapes:
+/// The consume case is split on WHY the value escapes:
 ///
 /// * [`ProvenBorrow`](Self::ProvenBorrow) — the argument never escapes the
 ///   callee (returned/stored/sent/captured nowhere, forwarded to no consuming
-///   sink). The caller keeps ownership and drops it at its own scope exit. This
-///   is exactly the old `false`.
+///   sink). The caller keeps ownership and drops it at its own scope exit.
 /// * [`ProvenConsume`](Self::ProvenConsume) — a POSITIVE proof of escape: the
 ///   argument is returned, stored (`let`/assign/struct/tuple), sent, or
 ///   captured. The callee owns it.
@@ -25,22 +23,19 @@ use strum::EnumIter;
 ///   ONLY because it was forwarded to an unproven or consuming parameter (or a
 ///   synthesized runtime edge whose per-arg contract is not individually
 ///   proven). No positive escape proof exists; the callee is ASSUMED to consume
-///   it. This is the fail-closed half of the old `true`.
+///   it.
 ///
 /// Safety invariant: [`ProvenConsume`](Self::ProvenConsume) and
-/// [`ConservativeConsume`](Self::ConservativeConsume) are byte-identical to the
-/// old `true` at every consumer — both mean "callee owns / drops, caller must
-/// not" (`boundary-fail-closed`, no double-free). Only the label is finer. The
-/// precision this unlocks lives entirely on [`ProvenBorrow`](Self::ProvenBorrow),
-/// which is unchanged from the old `false`.
+/// [`ConservativeConsume`](Self::ConservativeConsume) behave identically at
+/// every consumer — both mean "callee owns / drops, caller must not" (no
+/// double-free). Only the label differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConsumeVerdict {
-    /// Never escapes — caller keeps and drops (old `false`).
+    /// Never escapes — caller keeps and drops.
     ProvenBorrow,
-    /// Positively proven escape — callee owns (proven half of old `true`).
+    /// Positively proven escape — callee owns.
     ProvenConsume,
-    /// Assumed-consume fail-closed default — callee owns (fail-closed half of
-    /// old `true`).
+    /// Assumed-consume fail-closed default — callee owns.
     ConservativeConsume,
 }
 
@@ -1379,7 +1374,7 @@ impl ConsumeVerdict {
 /// emitted today by `hew-runtime/src/vec.rs`.
 ///
 /// `Layout` covers the layout-descriptor path for `BitCopy` Named records
-/// and tuples; `Owned` is the W5.016 borrow-getter for non-Copy owned
+/// and tuples; `Owned` is the borrow-getter for non-Copy owned
 /// elements. The pending Vec genericisation work will collapse most of
 /// these onto a single `Generic` variant that reads the descriptor's
 /// `elem` field — out of scope here.
@@ -1528,11 +1523,8 @@ pub enum MathIntrinsic {
     Powi,
     /// `f64.from_bits(u64) -> f64`: reinterpret the bit pattern (`bitcast`,
     /// not a real LLVM intrinsic call — codegen special-cases it like the
-    /// libm symbols above). Spelled `math.from_bits`, not the primitive
-    /// type-path call `f64.from_bits` the brief for this looked for: the
-    /// checker does not admit a bare builtin type name (`f64`, `i32`, …) as
-    /// a call receiver today (`error: type f64 cannot be used as a value`),
-    /// and adding that surface is out of scope for one function.
+    /// libm symbols above). Spelled `math.from_bits` because the checker does
+    /// not admit a bare builtin type name (`f64`) as a call receiver.
     FromBits,
 }
 

@@ -49,10 +49,10 @@ fn panic_reentrancy_exceeded(depth: usize, cap: usize) -> ! {
 
 /// One pending machine emit.
 ///
-/// `payload` is an opaque borrowed pointer. Slice 7 only lowers unit events and
-/// passes null. Future payload serialization must either point at storage that
-/// remains valid until the outermost step drain completes, or extend the ABI
-/// with ownership/length so this substrate can copy bytes.
+/// `payload` is an opaque borrowed pointer; only unit events are lowered today
+/// and they pass null. A non-null payload must stay valid until the outermost
+/// step drain completes, or the ABI must grow ownership/length so this
+/// substrate can copy bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmitEvent {
     /// Stable machine-type id (`hew-mir`'s `machine_emit_type_id`, a
@@ -403,10 +403,9 @@ pub unsafe extern "C-unwind" fn hew_machine_emit_step_enter(queue: *mut EmitQueu
 /// Mark exit from a generated `step()` frame, draining and DISCARDING every
 /// event queued during the step.
 ///
-/// Kept for its existing Rust test coverage
-/// (`hew-runtime/tests/machine_emit.rs`); codegen no longer calls this —
-/// generated code uses [`hew_machine_emit_step_exit_keep`] so `emit`'d events
-/// survive for `m.take_emits(...)` to observe.
+/// Codegen uses [`hew_machine_emit_step_exit_keep`] instead, so `emit`'d
+/// events survive for `m.take_emits(...)`; this one remains for
+/// `tests/machine_emit.rs`.
 ///
 /// # Safety
 ///

@@ -1141,7 +1141,7 @@ pub enum TypeErrorKind {
     /// traits after supertrait expansion and dedup, so static dispatch
     /// cannot pick one without qualification. Distinct from
     /// `UndefinedMethod`: the method is found in multiple traits, not
-    /// missing. See W3.022 §4 V6 / V14.
+    /// missing.
     AmbiguousTraitMethod,
     /// An unqualified type name is exported by more than one imported module
     /// (e.g. both `std::net::smtp` and `std::net::websocket` export `Conn`),
@@ -1271,7 +1271,7 @@ pub enum TypeErrorKind {
     /// expected.
     OwnLinearErasure,
     /// A `#[resource]` / `#[opaque]` type's `close` method borrows its
-    /// receiver instead of consuming it (D442). A borrowing `close` runs the
+    /// receiver instead of consuming it. A borrowing `close` runs the
     /// implicit scope-exit release a second time when called explicitly.
     ResourceCloseMustConsume,
     /// A `#[resource]` type declares no inherent `close` method.
@@ -1312,7 +1312,7 @@ pub enum TypeErrorKind {
     ErrorNoConversion,
     /// A failure exit (`return error`, or `?` on a `Result`) in a body with
     /// no failure edge. A failure leaves only through a declared `fails E`;
-    /// a `-> Result<T, E>` return is a value its body produces (D578).
+    /// a `-> Result<T, E>` return is a value its body produces.
     NoFailureEdge,
     /// An `impl From<S> for T` that the failure-edge rule cannot use: the
     /// identity conversion, a `dyn` target, or a bare type-parameter source.
@@ -1524,8 +1524,7 @@ pub enum TypeErrorKind {
     /// tests (`Shape::Line(1)`), nested constructors (`Shape::Line(Other::Foo)`),
     /// tuple/struct destructures inside a payload, and or-patterns inside a
     /// payload are not yet lowered.  Accepting them silently would produce an
-    /// incorrect wildcard match; the checker rejects them with this diagnostic
-    /// until the substrate lane adds full nested-predicate support.
+    /// incorrect wildcard match, so the checker rejects them.
     ///
     /// Envelope code: `E_PAYLOAD_SUBPATTERN`.
     UnsupportedPayloadSubpattern {
@@ -1582,7 +1581,6 @@ pub enum TypeErrorKind {
     /// Emitted at the impl method's declaration span so the diagnostic fires
     /// locally where the user wrote the wrong shape, instead of cascading
     /// downstream as a confusing "type does not satisfy trait" at a call site.
-    /// See LESSONS row `diagnostic-trust` (P1).
     ///
     /// Envelope code: `E_TRAIT_IMPL_SIGNATURE`.
     TraitImplSignatureMismatch {
@@ -1678,27 +1676,23 @@ pub enum TypeErrorKind {
     /// A function carrying `#[intrinsic("…")]` was declared outside the
     /// designated stdlib-floor modules.
     ///
-    /// A605 (ratified): the `#[intrinsic]` surface is compiler-internal-only.
-    /// Memory/lifecycle intrinsics (`alloc`/`size_of`/typed-ptr/auto-`Drop`)
-    /// and the existing math intrinsics must never be user-declarable; doing so
-    /// would leak unsafe/aliasing primitives onto the surface, violating the
-    /// durable "Hew feels immutable at the surface" tenet. The gate is
-    /// fail-closed: any module not on the floor allowlist — including the
-    /// root/user module — is rejected, so a user program (or any non-floor
-    /// module) cannot wire itself to a compiler intrinsic.
+    /// The `#[intrinsic]` surface is compiler-internal-only: user-declarable
+    /// intrinsics would leak unsafe/aliasing primitives onto the surface. Any
+    /// module not on the floor allowlist, including the root module, is
+    /// rejected.
     ///
     /// Envelope code: `E_INTRINSIC_OUTSIDE_FLOOR`.
     IntrinsicOutsideFloor {
         /// The intrinsic catalog key from the `#[intrinsic("…")]` attribute.
         intrinsic_key: String,
         /// The module path where the declaration appeared (`"(root)"` for the
-        /// user's root module). Used by tests to pin diagnostic precision.
+        /// user's root module).
         module: String,
     },
     /// A `#[intrinsic("…")]` attribute was placed on an impl-block method
     /// rather than a top-level free function.
     ///
-    /// A605 (ratified): `#[intrinsic]` is valid **only** on top-level free
+    /// `#[intrinsic]` is valid **only** on top-level free
     /// functions inside a stdlib-floor module. Impl methods, trait-impl
     /// methods, and actor methods are never intrinsics — the compiler wires
     /// intrinsics to standalone catalog entries, not to method dispatch

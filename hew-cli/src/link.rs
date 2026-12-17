@@ -199,44 +199,27 @@ pub(crate) fn link_executable_with_hew_lib(
         return Err(target.unsupported_native_link_error());
     }
 
-    // Collect the target-driven link plan before touching the command builder.
-    // Every platform-specific decision below (gc flags, platform libs, SDK,
-    // dsymutil) derives from the *target* TargetOs via NativeLinkPlan, not
-    // from the compile-time host `#[cfg]` world.
+    // Platform decisions below derive from the target's plan, not the host
+    // `#[cfg]`.
     let plan = target.native_link_plan();
 
-    // Prevent output paths starting with '-' from being interpreted as cc flags
+    // An output path starting with '-' would be read as a cc flag.
     let safe_output = if output_path.starts_with('-') {
         format!("./{output_path}")
     } else {
         output_path.to_string()
     };
 
-    // ── Compiler selection (host-driven) ───────────────────────────────
-    // We run the linker on the host, so tool availability is a host concern.
-    // Prefer clang (consistent with the LLVM/MLIR toolchain).  Host-native Unix
-    // package installs may only provide GCC `cc`, which is fine as long as we
-    // do not pass clang-only flags such as `-target`.
+    // Prefer clang; host-native Unix installs may only have GCC `cc`, which
+    // works as long as no clang-only flag such as `-target` is passed.
     let compiler = select_native_compiler(target)?;
 
-    // ── Coverage instrumentation (opt-in via HEW_COVERAGE=1) ──────────
-    // When the program is built against an `instrument-coverage` libhew.a (see
-    // `make coverage-runtime`), the runtime object code carries LLVM counter
-    // and coverage-map sections but references the profiler runtime as an
-    // *undefined* symbol — rustc bundles that runtime only when *it* links the
-    // final artifact, never into a `staticlib`. Hew links the final binary with
-    // clang, so without this flag the counters are emitted but never written
-    // (no `__llvm_profile_write_file`/atexit hook), and `--gc-sections`/strip
-    // would additionally drop unreferenced coverage sections. Passing clang's
-    // `-fprofile-instr-generate` at link time pulls in `libclang_rt.profile`
-    // (which honours `LLVM_PROFILE_FILE` and writes profraw on exit) and anchors
-    // the coverage sections so dead-strip keeps them. This is a measurement
-    // toggle for the coverage harness only — never set in normal builds.
-    //
-    // WHY a heuristic env flag: the compiler has no first-class coverage build
-    // mode yet. WHEN obsolete: when `hew build --coverage` (or equivalent) is a
-    // real CLI surface. WHAT real looks like: a typed build option that also
-    // drives the libhew instrumentation, not an out-of-band env contract.
+    // An `instrument-coverage` libhew.a (`make coverage-runtime`) references
+    // the profiler runtime as an undefined symbol: rustc bundles it only when
+    // rustc links the final artifact, never into a `staticlib`. Without
+    // clang's `-fprofile-instr-generate` at link time the counters are never
+    // written and dead-strip drops the coverage sections. Used only by the
+    // coverage harness; there is no first-class `hew build --coverage` yet.
     let coverage_instrument = coverage_instrument_enabled(
         &compiler.program,
         std::env::var_os("HEW_COVERAGE").as_deref() == Some(std::ffi::OsStr::new("1")),
@@ -256,12 +239,9 @@ pub(crate) fn link_executable_with_hew_lib(
         ));
     }
 
-    // A compiler running from a recognized Cargo profile must link the archive
-    // built in that same profile family. This is not instrumentation-specific:
-    // `make hew-native` deliberately builds both target/debug/hew and its
-    // target/debug/libhew_native.a runtime. Selecting an older release-lib
-    // sibling would make local programs silently execute stale runtime code.
-    // Release compilers map to the shipped, non-LTO release-lib archive.
+    // A compiler running from a Cargo profile links the archive built in the
+    // same profile family; picking an older release-lib sibling would
+    // silently run stale runtime code.
     let hew_lib = match hew_lib {
         Some(path) if path.is_file() => path.display().to_string(),
         Some(path) => {
@@ -282,9 +262,7 @@ pub(crate) fn link_executable_with_hew_lib(
 
     let mut cmd = std::process::Command::new(&compiler.program);
 
-    // ── lld selection (host-driven) ────────────────────────────────────
-    // Use lld when available — ~20x faster than GNU ld for large static libs.
-    // Which lld variant exists depends on the host toolchain installation.
+    // lld is ~20x faster than GNU ld for large static libs.
     // macOS links with Apple's system linker: Homebrew's ld64.lld cannot read
     // the TAPI stubs in current Xcode SDKs (`unknown architecture arm64e.x1`),
     // and end users have the Command Line Tools linker, not Homebrew lld.
@@ -297,45 +275,32 @@ pub(crate) fn link_executable_with_hew_lib(
         cmd.arg("-fuse-ld=lld-link");
     }
 
-    // Wire the explicit target triple only when the selected driver accepts
-    // clang's `-target` flag.  GCC `cc` rejects it, but for host-native links
-    // the default target is already correct.
+    // GCC `cc` rejects `-target`, but for host-native links its default
+    // target is already correct.
     if compiler.accepts_target_flag {
         cmd.arg("-target").arg(target.linker_triple());
     }
 
-    // ── Coverage profiler runtime (opt-in) ────────────────────────────
-    // Make clang auto-link `libclang_rt.profile`; placed before the inputs so
-    // the driver resolves the runtime's undefined references from libhew.a.
+    // Before the inputs, so the driver resolves libhew.a's undefined
+    // profiler references.
     if coverage_instrument {
         cmd.arg("-fprofile-instr-generate");
     }
 
-    // ── ASan runtime (opt-in via HEW_SANITIZE_ADDRESS=1) ─────────────
-    // `-fsanitize=address` placed before the inputs so the clang driver
-    // resolves `__asan_init` and other ASan stubs before scanning libhew.a.
-    // Must be present at both compile (via RUSTFLAGS for libhew.a, and here
-    // for the object) and link; omitting either silently produces a binary
-    // where ASan is not initialized and reports nothing.
+    // Before the inputs, so the driver resolves `__asan_init` before scanning
+    // libhew.a. Needed at both compile and link; omitting either silently
+    // produces a binary where ASan reports nothing.
     if sanitize_address {
         cmd.arg("-fsanitize=address");
     }
 
-    // `libhew.a` is the SINGLE provider of runtime + stdlib symbols on the
-    // native link line — `hew-lib` depends on both `hew-runtime` and `hew-std`,
-    // so direct extern declarations naming `hew_calendar_*` and similar
-    // stable-stdlib symbols resolve from it. A second stdlib archive
-    // (`libhew_std.a`) used to be probed in best-effort here; it embeds its own
-    // full copy of hew-runtime (cargo staticlib packaging bundles transitive
-    // rlib deps), so whenever an FFI consumer archive pulled members from both,
-    // the link died on duplicate `hew_*` symbols. Consumer archives must
-    // reference runtime/stdlib symbols as *undefined* (see the re-list comment
-    // below and `diagnose_linker_errors`' dup hint).
+    // libhew.a is the only provider of runtime and stdlib symbols. Any second
+    // runtime-carrying archive (a staticlib bundles its transitive rlibs)
+    // fails the link on duplicate `hew_*` symbols.
     cmd.arg(object_path).arg(&hew_lib);
 
     cmd.arg("-o").arg(&safe_output);
 
-    // ── Shared runtime search path (dynamic links only) ───────────────
     // The program records the runtime's versioned name (its SONAME or
     // install name) and finds it at run time through these directories.
     if dynamic {
@@ -353,13 +318,8 @@ pub(crate) fn link_executable_with_hew_lib(
 
     add_debug_info_flags(&mut cmd, plan.debug_layout, &compiler, debug, &safe_output);
 
-    // ── Dead-code elimination (target-driven via NativeLinkPlan) ──────
-    // Under coverage instrumentation, skip GC and symbol stripping so the
-    // `__llvm_prf_*`/`__llvm_cov*` sections and their symbol records survive
-    // for `llvm-cov` to read back. (The profiler runtime anchor keeps the
-    // counter sections live even under dead-strip, but skipping strip keeps the
-    // symbol table the report needs and is the safe default for a profiling
-    // build.)
+    // Coverage builds skip GC and stripping so `llvm-cov` can read back the
+    // `__llvm_prf_*`/`__llvm_cov*` sections and the symbol table.
     if !coverage_instrument {
         cmd.args(plan.gc_flags);
     }
@@ -369,7 +329,6 @@ pub(crate) fn link_executable_with_hew_lib(
         cmd.args(plan.strip_flags);
     }
 
-    // ── Darwin SDK path (target-driven intent, host tool resolves path) ─
     // Anchor the SDK explicitly so the linker finds system frameworks even
     // when invoked from a non-standard PATH (e.g. CI without Xcode on PATH).
     if plan.needs_darwin_sdk {
@@ -378,7 +337,6 @@ pub(crate) fn link_executable_with_hew_lib(
         }
     }
 
-    // ── Linux cross-arch GCC toolchain (probe, non-fatal) ──────────────
     // Debian/Ubuntu cross libc linker scripts under /usr/<arch-tuple>/lib use
     // absolute paths, so do not pass that directory as --sysroot.  Instead,
     // point clang at the installed GCC cross toolchain so it finds crtbeginS.o
@@ -388,7 +346,6 @@ pub(crate) fn link_executable_with_hew_lib(
         cmd.arg(format!("--gcc-toolchain={gcc_toolchain}"));
     }
 
-    // ── Windows CRT linkage fixup (target-driven) ─────────────────────
     // Clang defaults to the static CRT (libcmt) but the Rust-compiled runtime
     // uses the DLL CRT (msvcrt).  Override so the CRT linkage matches.
     if plan.needs_windows_crt_fixup {
@@ -397,7 +354,6 @@ pub(crate) fn link_executable_with_hew_lib(
 
     cmd.args(plan.main_stack_flags);
 
-    // ── Platform system libraries (target-driven via NativeLinkPlan) ──
     cmd.args(plan.platform_libs);
 
     for lib in extra_libs {
@@ -412,41 +368,19 @@ pub(crate) fn link_executable_with_hew_lib(
         }
     }
 
-    // ── Re-list the runtime archive after the consumer archives ───────
-    // libhew.a appears once above (resolving the program object's *direct*
-    // runtime references) and again here, after the native-package/--link-lib
-    // archives. It is the ONLY runtime/stdlib archive permitted on the native
-    // link line: native packages and `--link-lib` staticlibs reference runtime
-    // symbols (`hew_vec_*`, `hew_stream_*`, …) as *undefined* and resolve them
-    // against libhew.a at the final link rather than bundling their own copy —
-    // bundling (or listing a second runtime-carrying archive such as
-    // libhew_std.a) is exactly the duplicate-symbol failure `diagnose_linker_
-    // errors`' dup hint describes. A single-pass archive linker (GNU ld /
-    // ld.lld on ELF) only pulls an archive member to satisfy an
-    // already-pending undefined symbol, so a consumer archive listed *after* the
-    // first libhew.a needs libhew.a repeated here for its backward references to
-    // resolve; the system libraries above are shared objects and stay globally
-    // available. Mach-O resolves archives as a set and is order-insensitive, so
-    // the repeat is a harmless no-op there. Repeating a static archive never
-    // double-defines a symbol — each member is pulled at most once.
+    // Native packages and `--link-lib` staticlibs leave runtime symbols
+    // undefined. A single-pass ELF archive linker only pulls members for
+    // already-pending symbols, so libhew.a is repeated after them; Mach-O
+    // resolves archives as a set, and a repeated archive never double-defines.
     cmd.arg(&hew_lib);
 
     let output = cmd
         .output()
         .map_err(|e| format!("Error: cannot invoke linker: {e}"))?;
 
-    // The linker's stderr is BUILD-time diagnostic output, not the compiled
-    // program's RUNTIME output. `hew run` execs the linked binary in this same
-    // process, so anything written to stderr here is indistinguishable from what
-    // the program itself writes at runtime. Forwarding it unconditionally leaked
-    // benign, platform-specific linker notes (e.g. a binutils warning some Linux
-    // hosts emit and quiet hosts don't) into the program's stderr — breaking
-    // callers that assert the program produced no output (#1900).
-    //
-    // `linker_stderr_diagnostics` routes it correctly: on FAILURE the linker's
-    // stderr IS the error and is surfaced through hew's own diagnostic channel
-    // (prefixed); on SUCCESS benign warnings are suppressed so they cannot
-    // pollute the program's runtime output.
+    // `hew run` shares this stderr with the program it runs, so benign linker
+    // warnings on success would look like program output. Linker stderr is
+    // surfaced only when the link fails.
     let stderr_text = String::from_utf8_lossy(&output.stderr);
 
     for line in linker_stderr_diagnostics(&stderr_text, output.status.success()) {
@@ -1181,10 +1115,8 @@ where
             ));
         }
 
-        // The `cc` fallback must itself be verified to exist — previously this
-        // branch returned `Ok("cc")` unconditionally, so a host with neither
-        // clang nor a working `cc` failed later at raw process spawn instead
-        // of with a named diagnostic.
+        // Verify `cc` exists so a host without either driver gets a named
+        // diagnostic rather than a raw spawn failure.
         if driver_version("cc").is_some() {
             return Ok(NativeCompiler {
                 program: "cc".to_string(),
@@ -1411,7 +1343,6 @@ fn linux_cross_arch_tuple(target: &TargetSpec) -> Option<&'static str> {
     }
 }
 
-/// Link a WASM object file using `wasm-ld`.
 fn link_wasm(object_path: &str, output_path: &str, target: &str) -> Result<(), String> {
     let wasm_ld = find_wasm_ld().map_err(|e| format!("Error: {e}"))?;
 
@@ -1594,17 +1525,10 @@ fn hew_lib_candidates(
             Some("release" | "release-lib") => {
                 (Some("release-lib"), &["release-lib", "release", "debug"])
             }
-            // Installed compilers conventionally live in `bin`/`sbin`; those
-            // directory names describe the installation layout, not a Cargo
-            // profile.  Keep the target-aware installed paths authoritative.
+            // `bin`/`sbin` is an installation layout, not a Cargo profile.
             Some("bin" | "sbin") | None => (None, &[]),
-            // Custom Cargo profiles follow the same output contract as the
-            // built-in profiles: the compiler and its host archive share the
-            // profile directory, while cross-target archives live under
-            // `<target>/<triple>/<profile>`.  Keep that paired archive ahead
-            // of every installed or release-lib fallback.  Treating an
-            // unfamiliar profile as "not Cargo" lets a stale release-lib
-            // sibling silently shadow a freshly-built custom-profile runtime.
+            // A custom profile pairs with its own archive, ahead of any
+            // fallback, so a stale release-lib cannot shadow it.
             Some(profile) => (Some(profile), &[]),
         };
 
@@ -1639,15 +1563,10 @@ fn hew_lib_candidates(
                 .iter()
                 .map(|profile| target_dir.join(triple).join(profile).join(cargo_name)),
         );
-        // A native (non-cross-compiled) build has no `<triple>` segment: Cargo
-        // writes straight to `<target-dir>/<profile>/<archive>`. The
-        // hardcoded `../../target/<profile>` fallbacks below only match a
-        // target dir literally named `target`; a custom `CARGO_TARGET_DIR`
-        // (e.g. an isolated ratchet target) never resolves through them, so
-        // a release-built driver cannot find a debug-only sibling archive.
-        // Push the flat per-profile path — in the same `cargo_profiles`
-        // order used above, so `release-lib` still shadows a stale `release`
-        // or `debug` sibling — right after the triple-qualified candidates.
+        // A native build writes to `<target-dir>/<profile>/<archive>`. The
+        // `../../target/<profile>` fallbacks below only match a target dir
+        // literally named `target`, so a custom `CARGO_TARGET_DIR` needs this
+        // flat path, in the same profile order.
         if target_matches_host {
             candidates.extend(
                 cargo_profiles
@@ -1662,12 +1581,8 @@ fn hew_lib_candidates(
         exe_dir.join("../lib").join(name),
         exe_dir.join("../lib/hew").join(name), // /usr/lib/hew/
         exe_dir.join("../lib64/hew").join(name), // /usr/lib64/hew/
-        // Cargo target-dir outputs for cross-target dev/test builds. The
-        // `release-lib` profile dir (the shipped, non-LTO archive build —
-        // see `[profile.release-lib]` in the workspace Cargo.toml) is probed
-        // BEFORE the plain `release` dir: a stale fat-LTO `target/release`
-        // archive from a workspace binary build must not shadow a linkable
-        // `release-lib` one when both exist.
+        // `release-lib` (the shipped non-LTO archive) before `release`: a
+        // stale fat-LTO `target/release` archive is not linkable.
         exe_dir
             .join("../../target")
             .join(triple)
@@ -1690,7 +1605,6 @@ fn hew_lib_candidates(
         exe_dir.join(cargo_name),
         exe_dir.join("../../target/release").join(cargo_name),
         exe_dir.join("../../target/debug").join(cargo_name),
-        // Existing WASI and runtime fallback paths.
         exe_dir
             .join("../../target/wasm32-wasip1/release")
             .join(name),
@@ -2108,7 +2022,6 @@ where
 {
     let mut tried = Vec::new();
 
-    // Try bare `wasm-ld` first, then versioned variants
     let names = std::iter::once("wasm-ld".to_owned())
         .chain(llvm_majors_newest_first().map(|major| format!("wasm-ld-{major}")));
     for name in names {
@@ -2118,7 +2031,6 @@ where
         }
     }
 
-    // Try LLVM installation directories (Linux apt.llvm.org)
     for major in llvm_majors_newest_first() {
         let path = format!("/usr/lib/llvm-{major}/bin/wasm-ld");
         tried.push(path.clone());
@@ -2127,7 +2039,6 @@ where
         }
     }
 
-    // Try FreeBSD pkg paths
     for major in llvm_majors_newest_first() {
         let path = format!("/usr/local/llvm{major}/bin/wasm-ld");
         tried.push(path.clone());
@@ -2136,7 +2047,7 @@ where
         }
     }
 
-    // Try Homebrew paths. Both the `lld` and `llvm` formulae ship `wasm-ld`
+    // Both the Homebrew `lld` and `llvm` formulae ship `wasm-ld`
     // and both are keg-only, so neither reaches `PATH` on a default install.
     let formulae: Vec<String> = ["lld".to_owned(), "llvm".to_owned()]
         .into_iter()
@@ -2152,7 +2063,6 @@ where
         }
     }
 
-    // Try Windows LLVM installation
     #[cfg(target_os = "windows")]
     {
         let path = "C:/Program Files/LLVM/bin/wasm-ld.exe";
@@ -2756,7 +2666,7 @@ mod tests {
         assert_eq!(symbol_to_feature_hint("some_other_symbol"), None);
     }
 
-    // ── linker_stderr_diagnostics: build-vs-runtime stderr split (#1900) ──
+    // ── linker_stderr_diagnostics ─────────────────────────────────────
 
     #[test]
     fn linker_stderr_suppressed_on_success_with_benign_warning() {
@@ -2992,7 +2902,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn has_tool_finds_true_command() {
-        // `true` is a standard Unix utility that always succeeds
         assert!(has_tool("true"));
     }
 
@@ -3550,12 +3459,7 @@ mod tests {
                     })
             };
 
-            // Host-fallback block: release-lib before the plain release archive.
-            // The flat `/repo/target/release-lib/{cargo_name}` candidate is the
-            // earliest release-lib occurrence (pushed once by the
-            // matching-profile block and again, redundantly, by the D10
-            // flat-per-profile block) — always earlier than any
-            // `.../release/{cargo_name}` occurrence.
+            // Host fallback: release-lib before the plain release archive.
             assert!(
                 position(format!("/repo/target/release-lib/{cargo_name}"))
                     < position(format!("/repo/target/release/{cargo_name}"))
@@ -3623,12 +3527,8 @@ mod tests {
 
     #[test]
     fn hew_lib_candidates_find_a_debug_archive_under_a_custom_target_dir() {
-        // D10: a release-built driver under a `CARGO_TARGET_DIR` that is not
-        // literally named `target` (e.g. an isolated ratchet target root)
-        // could not find a debug-only sibling archive. The hardcoded
-        // `../../target/<profile>` fallbacks only match a dir literally
-        // named `target`; the flat host-profile candidate derived from
-        // `exe_dir.parent()` must cover a custom root too.
+        // A release-built driver under a `CARGO_TARGET_DIR` not named
+        // `target` must still find a debug-only sibling archive.
         let exe_dir = std::path::Path::new("/scratch/isolated-target/release");
         let triple = "aarch64-apple-darwin";
         let candidates = hew_lib_candidates(exe_dir, "libhew.a", triple, true);
@@ -3829,7 +3729,7 @@ mod tests {
         }
     }
 
-    // ── output-path sanitization (extracted from link_executable) ─────
+    // ── output-path sanitization ──────────────────────────────────────
 
     #[test]
     fn output_path_dash_prefix_is_sanitised() {

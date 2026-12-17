@@ -1,9 +1,6 @@
-//! W4.001 Stage C0a — Descriptor-consistency rejection + immutability test.
+//! Descriptor-consistency rejection and by-value snapshot immutability.
 //!
-//! Plan rev6 §4 "Fail-closed descriptor consistency check" + Blocker B2
-//! (by-value snapshot). Two halves:
-//!
-//! 1. **Rejection (CLAUDE.md §2 fail-closed):** four enumerated cases —
+//! 1. **Rejection:** four enumerated cases —
 //!    {K, V} × {String, LayoutManaged} with `drop_fn=None` — each panic
 //!    with message `"HewLayoutHashMap: {side} ownership_kind={kind}
 //!    requires drop_fn"`. Driven through `validate_descriptor_ownership`
@@ -14,9 +11,7 @@
 //! 2. **Immutability:** construct a well-formed map, mutate the caller's
 //!    original descriptor post-construction (zero `drop_fn` etc.), drive
 //!    insert/remove/free, and assert the kernel still honours the
-//!    snapshot's drop_fn (counter rises as expected). This closes the
-//!    raw-pointer hole the rev5 constructor check would otherwise leak
-//!    through.
+//!    snapshot's drop_fn (counter rises as expected).
 
 #![expect(
     clippy::undocumented_unsafe_blocks,
@@ -247,7 +242,7 @@ fn accepts_plain_with_drop_fn_no_op() {
 }
 
 // ---------------------------------------------------------------------------
-// Half 2: descriptor immutability (Blocker B2 — snapshot wins)
+// Half 2: descriptor immutability (snapshot wins)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -257,7 +252,7 @@ fn kernel_honours_snapshot_after_caller_mutates_descriptors() {
 
     // Caller-owned descriptors, well-formed at construction (drop_fn
     // present, owned ownership kinds). The constructor snapshots both
-    // descriptors into the map — see plan rev6 §4 Blocker B2.
+    // descriptors into the map.
     let mut kl = HewMapKeyLayout {
         value: HewValueLayout {
             code_owner: core::ptr::null(),

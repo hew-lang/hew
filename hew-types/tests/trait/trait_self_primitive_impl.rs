@@ -16,7 +16,6 @@ use common::typecheck_isolated as typecheck;
 // ---------------------------------------------------------------------------
 
 /// `impl Compare for i64` — both `a` and `b` params are `Self` in the trait.
-/// Previously this raised a false "has type i64 but requires i64" error on `b`.
 #[test]
 fn self_non_receiver_param_i64_typechecks() {
     let output = typecheck(

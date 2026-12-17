@@ -88,7 +88,6 @@ impl Checker {
                 let field_expected = declared_ty.substitute_type_params_parallel(&type_arg_map);
                 let actual = self.check_against(fexpr, fs, &field_expected);
                 self.record_value_transfer(fexpr, fs);
-                // Bind any remaining unbound type params
                 for tp in &type_params {
                     if !type_arg_map.contains_key(tp) && declared_ty == (Ty::param(*tp)) {
                         type_arg_map.insert(*tp, actual.clone());
@@ -327,14 +326,10 @@ impl Checker {
                 // the actor boundary — the handle's lifetime is bound to the let-binding
                 // site, not to values the body produces.
                 //
-                // CONSERVATIVE APPROXIMATION (slice 2): any handle-typed body is rejected,
+                // CONSERVATIVE APPROXIMATION: any handle-typed body is rejected,
                 // including the "factory" pattern (actor body returns a *different* actor's
-                // handle). Slice 3 can narrow this to only reject handle values that alias
-                // a capture from the enclosing let-binding, using MIR-level alias analysis.
-                // Until then, returning any actor handle from an actor body is forbidden.
-                //
-                // WHEN-OBSOLETE: slice 3 adds MIR-level self-ref weak capture that covers
-                // the runtime dimension of self-escape; this is the static type-level gate.
+                // handle). MIR-level alias analysis could narrow this to handle values
+                // that alias a capture from the enclosing let-binding.
                 if body_ret.as_actor_fn().is_some() {
                     self.report_error(
                         TypeErrorKind::InvalidOperation,
@@ -1339,7 +1334,6 @@ impl Checker {
                                 );
                             }
                         }
-                        // Check for missing required fields
                         let provided: HashSet<&str> =
                             fields.iter().map(|(n, _)| n.name.as_str()).collect();
                         for declared in td.fields.keys() {
@@ -1655,7 +1649,7 @@ impl Checker {
                 // `Expr::Ident(Tgt)` checked against the machine's own
                 // type, and resolving it here must not suggest the enum
                 // `.Variant` fix-it — that fix-it is for real enum bare
-                // variants (#3264).
+                // variants.
                 let bare_state_here = self.machine_state_is_bare_here(expected_type_name);
                 if is_unit_variant {
                     if !name.name.as_str().contains("::") && !bare_state_here {
@@ -1685,7 +1679,6 @@ impl Checker {
                 }
             }
 
-            // Default: synthesize and unify
             _ => {
                 let actual = self.synthesize(expr, span);
                 let n = self.errors.len();

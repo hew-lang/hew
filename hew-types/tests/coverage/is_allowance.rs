@@ -1,8 +1,7 @@
-//! Identity-comparison (`is`) allowance set and value-type rejection (slice D-2, D340).
+//! Identity-comparison (`is`) allowance set and value-type rejection.
 //!
 //! Covers the checker rule (HEW-SPEC-2026 §3.4.3, §operator precedence entry
-//! 10): `is` is handle identity only. D340 ratified §3.4.3's category table;
-//! `is_identity_capable` currently implements its actor-handle row (actors
+//! 10): `is` is handle identity only. `is_identity_capable` currently implements its actor-handle row (actors
 //! and their handles) — the counted/opaque/resource handle rows (`Rc`, `Weak`,
 //! `#[opaque]`/`#[resource]` wrappers) are still refused pending the codegen
 //! support their identity words need.
@@ -16,14 +15,14 @@
 //!   value model (`docs/language/ownership.hew` — structural `==`, no pointer
 //!   identity, HEW-SPEC-2026 §3.4.3's value row); enums and machines are
 //!   tagged values, and `indirect` is a layout annotation (HEW-SPEC-2026
-//!   §3.7.4) whose heap box `is` must not expose (#3134). The checker is the
+//!   §3.7.4) whose heap box `is` must not expose. The checker is the
 //!   last word on all of them; the codegen-front `IdentityCompare` legality
-//!   check is an unreachable backstop, not a user diagnostic (#3108, #3134).
+//!   check is an unreachable backstop, not a user diagnostic.
 //! * Cross-type mismatches collapse into `TypeErrorKind::Mismatch`.
 //! * An operand whose type is still an inference variable (a closure
 //!   parameter, settled only at the call site) is decided after unification
 //!   rather than abandoned, so the allowance set has no inference-shaped hole.
-//! * Move/consumed-self follows the existing use-after-move rule (plan §D-D4).
+//! * Move/consumed-self follows the existing use-after-move rule.
 //!
 //! Result type is always `bool`.
 
@@ -91,9 +90,9 @@ fn main() {
 }
 
 // ---------------------------------------------------------------------------
-// REJECTED: `Vec`/`HashMap`/`HashSet`/`bytes` are values, not handles (D340)
+// REJECTED: `Vec`/`HashMap`/`HashSet`/`bytes` are values, not handles
 //
-// D340 narrows the admission set to the pid handle row only: collections and
+// The admission set is the pid handle row only: collections and
 // `bytes` are copy-on-write values with structural `==` (HEW-SPEC-2026
 // §3.4.3's value row), so `a is b` on them is `E_IS_VALUE_TYPE` exactly like
 // an enum or record.
@@ -214,12 +213,11 @@ fn negative_control_closures_still_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// REJECTED: enums and machines are values, not handles (#3134)
+// REJECTED: enums and machines are values, not handles
 // ---------------------------------------------------------------------------
 
-/// A fieldless `enum` value is a bare tag. Before #3134 the checker admitted
-/// `a is b` on it and the program died in the codegen front with a span-less
-/// `E_CODEGEN_FRONT_FAIL_CLOSED`.
+/// A fieldless `enum` value is a bare tag; admitting `a is b` on it would
+/// die in the codegen front with a span-less `E_CODEGEN_FRONT_FAIL_CLOSED`.
 #[test]
 fn enum_is_enum_rejected() {
     assert_has_e_is_value_type(
@@ -261,7 +259,7 @@ fn main() {
 /// address. `indirect` is a layout annotation (HEW-SPEC-2026 §3.7.4) and
 /// admitting it here would promote it to a semantic one, making identity
 /// depend on how a variant happens to be laid out. Every enum is rejected
-/// alike (#3134).
+/// alike.
 #[test]
 fn indirect_enum_is_indirect_enum_rejected() {
     assert_has_e_is_value_type(
@@ -337,13 +335,12 @@ fn main() {
 }
 
 // ---------------------------------------------------------------------------
-// REJECTED: user `type Foo { ... }` records are values, not handles (#3108)
+// REJECTED: user `type Foo { ... }` records are values, not handles
 // ---------------------------------------------------------------------------
 
 /// A `type Foo { ... }` declaration is a copy-on-write *value* under the v0.5
-/// value model, so `p is q` has no identity to compare. Before #3108 the
-/// checker admitted it and the program died in the codegen front with a
-/// span-less `E_CODEGEN_FRONT_FAIL_CLOSED`; the checker must be the last word.
+/// value model, so `p is q` has no identity to compare; the checker must
+/// reject it rather than leave it to the codegen front's span-less backstop.
 #[test]
 fn record_type_is_record_type_rejected() {
     assert_has_e_is_value_type(
@@ -547,7 +544,7 @@ fn tuple_is_tuple_rejected() {
 // ---------------------------------------------------------------------------
 // Cross-instantiation mismatch
 //
-// D340 narrowed the admission set to the pid handle row alone, so a
+// The admission set is the pid handle row alone, so a
 // cross-*class* mismatch (two different identity-bearing categories, e.g. an
 // actor against a `Vec`) has no reachable example left — `Vec` is a value
 // type now and reports `E_IS_VALUE_TYPE` on its own operand rather than
@@ -583,7 +580,7 @@ fn main() {
 
 #[test]
 fn is_after_actor_send_reads_sender_snapshot_source() {
-    // `bytes` is a value type (D340), so `==` is the comparison this proves:
+    // `bytes` is a value type, so `==` is the comparison this proves:
     // the actor send snapshots `h` rather than moving it, so the sender's
     // binding is still live afterwards. `is` would reject `bytes` on its own
     // terms regardless of the move question this test is actually about.
@@ -607,7 +604,7 @@ fn main() {
 // ---------------------------------------------------------------------------
 // `is TypeName` (type-pattern form)
 //
-// D340 narrows admission to actor handles, and `resolve_is_type_pattern`
+// Admission is actor handles only, and `resolve_is_type_pattern`
 // always resolves a `TypeName` RHS to the bare `TypeDef` name with no
 // generic arguments — every admitted actor value is an actor handle (its
 // `Named` carrier tags the `ActorHandle` builtin), so an LHS handle can
@@ -679,8 +676,8 @@ fn is_on_an_enum_through_an_inferred_closure_is_rejected() {
     // A closure's parameter types are inference variables while its body is
     // checked, so the `is` cannot be decided in place. Abandoning it there
     // let the program type-check and die in the codegen front on the
-    // span-less `IdentityCompare lhs must be a pointer or integer value`
-    // (#3134); the obligation is re-run after unification instead.
+    // span-less `IdentityCompare lhs must be a pointer or integer value`;
+    // the obligation is re-run after unification instead.
     assert_has_e_is_value_type(
         r"enum Colour {
     Red;
@@ -755,7 +752,7 @@ fn main() {
 /// passed to a generic sink and never called, so `a`/`b` stay `Ty::Var`
 /// through the end of inference. The deferred re-check must refuse this
 /// itself (fail closed) rather than silently drop the obligation and let it
-/// reach the codegen front's span-less `IdentityCompare` backstop (#3134).
+/// reach the codegen front's span-less `IdentityCompare` backstop.
 #[test]
 fn is_on_an_unresolved_inferred_operand_fails_closed() {
     let output = common::typecheck_isolated(

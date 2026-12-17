@@ -1,8 +1,7 @@
 //! Semantic token analysis for Hew source code.
 //!
-//! Produces absolute byte-offset tokens from lexer output, independent of any
-//! LSP encoding.  The caller (e.g. `hew-lsp`) is responsible for converting
-//! these into whatever delta-encoded, UTF-16 form the protocol requires.
+//! Produces absolute byte-offset tokens from lexer output; the caller converts
+//! them to the protocol's delta-encoded UTF-16 form.
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,7 +22,6 @@ fn classify_token(token: &Token<'_>) -> Option<u32> {
         return Some(token_types::OPERATOR);
     }
     match token {
-        // Literals
         Token::Integer(_) | Token::Float(_) | Token::Duration(_) => Some(token_types::NUMBER),
         Token::StringLit(_)
         | Token::RawString(_)
@@ -32,13 +30,11 @@ fn classify_token(token: &Token<'_>) -> Option<u32> {
         | Token::CharLit(_)
         | Token::ByteStringLit(_) => Some(token_types::STRING),
 
-        // Identifiers
         Token::Identifier(_) | Token::Label(_) => Some(token_types::VARIABLE),
 
-        // Comments (doc comments are emitted as tokens, unlike regular comments)
+        // Doc comments are tokens, unlike regular comments.
         Token::DocComment(_) | Token::InnerDocComment(_) => Some(token_types::COMMENT),
 
-        // Skip delimiters, punctuation, errors, block comments
         _ => None,
     }
 }
@@ -53,8 +49,7 @@ fn is_type_decl_context(prev: Option<&Token<'_>>) -> bool {
     prev.is_some_and(Token::is_type_decl_keyword)
 }
 
-/// Returns `true` if the previous token introduces a type annotation context
-/// (`:` or `->`), meaning the next identifier is likely a type name.
+/// Whether the previous token (`:` or `->`) makes the next identifier likely a type name.
 fn is_type_annotation_context(prev: Option<&Token<'_>>) -> bool {
     matches!(prev, Some(Token::Colon | Token::Arrow | Token::Is))
 }
@@ -278,15 +273,12 @@ fn build_tokens(
 
         let length = span.end - span.start;
 
-        // Compute modifier bitset from lexer context.
         let mut modifiers: u32 = 0;
 
-        // Mark identifiers after declaration keywords as DECLARATION.
         if matches!(token, Token::Identifier(_)) {
             if i > 0 && lexer_tokens[i - 1].0.is_decl_keyword() {
                 modifiers |= token_modifiers::DECLARATION;
             }
-            // Identifiers after `const` are also READONLY.
             if i > 0 && matches!(lexer_tokens[i - 1].0, Token::Const) {
                 modifiers |= token_modifiers::READONLY;
             }
@@ -308,11 +300,8 @@ fn build_tokens(
         });
     }
 
-    // Regular (non-doc) comments are skipped by the lexer, so they never appear
-    // as tokens above. They live entirely in the gaps between successive lexer
-    // tokens (a gap holds only whitespace and comments — string literals are
-    // their own tokens), so scan each gap and emit COMMENT tokens. This keeps
-    // comment highlighting on par with grammar-based tokenizers.
+    // Regular comments are skipped by the lexer and live in the gaps between
+    // tokens (which hold only whitespace and comments), so scan each gap.
     let mut prev_end = 0usize;
     for (_, span) in &lexer_tokens {
         scan_comments(source, prev_end, span.start, &mut result);
@@ -490,11 +479,9 @@ enum Mode { Ready { private: i64; } }
     fn let_statement_tokens() {
         let tokens = build_semantic_tokens("let x = 42;");
         assert!(!tokens.is_empty());
-        // First token: `let` keyword
         assert_eq!(tokens[0].token_type, token_types::KEYWORD);
         assert_eq!(tokens[0].start, 0);
         assert_eq!(tokens[0].length, 3);
-        // Second token: `x` variable with DECLARATION modifier
         assert_eq!(tokens[1].token_type, token_types::VARIABLE);
         assert_eq!(tokens[1].start, 4);
         assert_eq!(tokens[1].length, 1);
@@ -536,7 +523,6 @@ enum Mode { Ready { private: i64; } }
     #[test]
     fn const_gets_readonly_modifier() {
         let tokens = build_semantic_tokens("const Y = 1;");
-        // Y should have both DECLARATION and READONLY
         let y = &tokens[1];
         assert_eq!(y.token_type, token_types::VARIABLE);
         assert_ne!(y.modifiers & token_modifiers::DECLARATION, 0);
@@ -553,7 +539,6 @@ enum Mode { Ready { private: i64; } }
     #[test]
     fn function_and_type_declarations() {
         let tokens = build_semantic_tokens("fn calc(v: i32) -> i32 { v }");
-        // `calc` should be typed as FUNCTION
         let calc = tokens.iter().find(|t| t.start == 3).unwrap();
         assert_eq!(calc.token_type, token_types::FUNCTION);
     }
@@ -583,7 +568,6 @@ enum Mode { Ready { private: i64; } }
     #[test]
     fn param_type_annotation_classified_as_type() {
         let tokens = build_semantic_tokens("fn f(x: i32) {}");
-        // `i32` at byte offset 8 should be TYPE, not VARIABLE
         let i32_tok = tokens.iter().find(|t| t.start == 8).unwrap();
         assert_eq!(
             i32_tok.token_type,
@@ -595,7 +579,6 @@ enum Mode { Ready { private: i64; } }
     #[test]
     fn return_type_classified_as_type() {
         let tokens = build_semantic_tokens("fn f() -> f64 { 0.0 }");
-        // `f64` after `->` should be TYPE
         let f64_tok = tokens
             .iter()
             .find(|t| {
@@ -768,14 +751,12 @@ enum Mode { Ready { private: i64; } }
             "expected at least two label tokens, got {}",
             labels.len()
         );
-        // Definition site (@outer:) should have DECLARATION modifier.
         let def_label = &labels[0];
         assert_ne!(
             def_label.modifiers & token_modifiers::DECLARATION,
             0,
             "label at definition site should have DECLARATION modifier"
         );
-        // Usage site (break @outer) should NOT have DECLARATION modifier.
         let use_label = &labels[1];
         assert_eq!(
             use_label.modifiers & token_modifiers::DECLARATION,

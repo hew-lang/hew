@@ -3,13 +3,9 @@
 use super::*;
 
 impl LowerCtx<'_> {
-    /// Lower a call's ordinary (non-receiver) arguments, choosing each
-    /// argument's move-vs-borrow intent through `arg_move_intent`. A by-value
-    /// user-`#[resource]` argument is lowered `Consume` (an ownership move into
-    /// the callee); every other argument — builtin handles passed to borrowing
-    /// intrinsics included — keeps the borrowing `Read` default. This is the
-    /// single funnel every free-call and method-call argument list flows
-    /// through so the value-move consume decision lives in exactly one place.
+    /// Lower a call's non-receiver arguments. The one place the move-or-borrow
+    /// intent is decided: a by-value user `#[resource]` argument is `Consume`,
+    /// everything else `Read`.
     pub(super) fn lower_call_args(&mut self, args: &[CallArg], span: &Span) -> LoweredCallArgs {
         self.lower_call_args_for_callee(args, span, None)
     }
@@ -125,12 +121,8 @@ impl LowerCtx<'_> {
         lowered.args
     }
 
-    /// True when the checker typed the expression at `span` as a pipe
-    /// half (`Sink<T>` / `Stream<T>`). Resolves through
-    /// `ResolvedTy::from_ty` so the decision rides the typed builtin
-    /// discriminant, never the (possibly module-qualified) name string.
-    /// Absent or unconvertible entries answer `false` — the conservative
-    /// no-ownership-transfer default.
+    /// Whether the checker typed `span` as `Sink<T>` or `Stream<T>`. Absent
+    /// entries answer `false`, meaning no ownership transfer.
     pub(super) fn checked_span_is_pipe_handle(&self, span: &Span) -> bool {
         self.checked_expr_type(&self.mk_key(span))
             .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
@@ -310,20 +302,9 @@ impl LowerCtx<'_> {
         }
     }
 
-    /// Lower a module-qualified direct call (`module.fn(args)` /
-    /// `module::fn(args)`) given already-lowered arguments.
-    ///
-    /// Both the dot-form method-call surface and the namespaced `Call` surface
-    /// record the same `RewriteModuleQualifiedToFunction` on the call span and
-    /// route here. The `c_symbol` from the checker uses dotted notation for
-    /// user-module calls (`module.fn`) and `hew_*` for stdlib calls. A checked
-    /// source function uses its declaration's registered emission symbol;
-    /// runtime and builtin targets use their checker-selected ABI symbol.
-    /// The resulting `BindingRef.name` is shared by HIR verification, MIR and
-    /// code generation.
-    ///
-    /// Imported generic calls retain their checker-selected declaration and
-    /// call-site type arguments, like bare-identifier calls.
+    /// Lower `module.fn(args)` with already-lowered arguments. A source
+    /// function uses its declaration's emitted symbol; runtime and builtin
+    /// targets use the checker's ABI symbol.
     pub(super) fn lower_module_qualified_direct_call_lowered(
         &mut self,
         target: CallTarget,
@@ -511,14 +492,7 @@ impl LowerCtx<'_> {
             return self.lower_positional_record_constructor(declaration, args.args, span);
         }
 
-        // Module-qualified call `module.fn(args)`: the callee is a
-        // `FieldAccess` on a module identifier, not a value. The checker
-        // recorded a `RewriteModuleQualifiedToFunction` on this call span (the
-        // same rewrite the dot form `module.fn(args)` records via the
-        // method-call path). Route through the identical direct-call lowering so
-        // the callee resolves to the qualified registry symbol and retains its
-        // checked type arguments — without this rewrite the
-        // `FieldAccess` callee lowers to an unresolved binding.
+        // In `module.fn(args)` the callee is a module path, not a value.
         let rewrite_key = self.mk_key(span);
         if let Some(MethodCallRewrite::RewriteModuleQualifiedToFunction {
             target, c_symbol, ..
@@ -527,14 +501,10 @@ impl LowerCtx<'_> {
             return self
                 .lower_module_qualified_direct_call_lowered(target, &c_symbol, args, span, site);
         }
-        // A direct target on `module.fn(args)` is insufficient on its own:
-        // the checker must also publish the module-qualified rewrite carrying
-        // the exact callee symbol. Without that fact, lowering the field access
-        // as an ordinary value call would leave an admitted HIR `Call` whose
-        // consumer would have to re-infer a target from strings. Builtin static
-        // constructors (`Vec.new<T>()`, `HashMap.new<K, V>()`, `HashSet.new<T>()`)
-        // carry a runtime constructor family without a module binding and lower
-        // straight through `CallTarget::Runtime` below.
+        // `module.fn(args)` also needs the checker's rewrite carrying the
+        // callee symbol; otherwise a consumer would have to infer the target
+        // from strings. Builtin static constructors (`Vec.new<T>()`) have no
+        // module binding and lower through `CallTarget::Runtime` below.
         if let Expr::FieldAccess { object, .. } = &function.0 {
             if matches!(object.0, Expr::Ident(_)) {
                 let target = self.ordinary_call_target(span);
@@ -580,12 +550,8 @@ impl LowerCtx<'_> {
             );
         }
         let Some(target) = self.ordinary_call_target(span) else {
-            // Preserve source-resolution diagnostics when the checker rejected
-            // the callee before it could publish an executable target.  This is
-            // deliberately presentation-only: lowering the callee lets an
-            // unresolved identifier (including a non-callable layout descriptor)
-            // report `UnresolvedSymbol`, but its spelling is never retried as a
-            // direct-call target.
+            // Lowered only so an unresolved callee reports `UnresolvedSymbol`;
+            // its spelling is never retried as a call target.
             let _ = self.lower_expr(function, IntentKind::Read);
             self.diagnostics.push(HirDiagnostic::new(
                 HirDiagnosticKind::CheckerBoundaryViolation {
@@ -658,17 +624,9 @@ impl LowerCtx<'_> {
             _ => None,
         };
         let callee = builtin_callee.unwrap_or_else(|| self.lower_expr(function, IntentKind::Read));
-        // Record type arguments if the callee is a
-        // generic top-level user fn. Direct-name callees only;
-        // `record_direct_call_type_args` filters out non-generic callees, non-
-        // `fn_registry` callees (builtins, runtime symbols, local bindings),
-        // and callsites the checker did not record. Fail-closed on poisoned
-        // entries.
         self.record_direct_call_type_args(function, span, site);
-        // Checker authority takes precedence: consult expr_types at the full
-        // call-expression span. The checker records the call result type here
-        // for checker-registered builtins that have no AST `fn` item and
-        // therefore no `fn_registry` hit. (LESSONS: checker-authority P0)
+        // The checker's type for the call wins; builtins have no `fn` item to
+        // take it from.
         let checker_key = self.mk_key(span);
         let result_ty = if let Some(ty) = self.checked_expr_type(&checker_key).map(Cow::into_owned)
         {
@@ -787,10 +745,8 @@ impl LowerCtx<'_> {
         }
     }
 
-    /// Render the checker-selected target without using the spelling carried
-    /// by a lowered expression.  Declaration-bearing targets retain their
-    /// full `DefId` path so diagnostics identify the same declaration that
-    /// structured dispatch will carry to MIR.
+    /// Name a call target for diagnostics by its declaration path, not the
+    /// lowered expression's spelling.
     pub(super) fn call_target_presentation_name(&self, target: &CallTarget) -> String {
         match target {
             CallTarget::RangeAdapter(adapter) => format!("range::{adapter:?}"),
@@ -833,11 +789,8 @@ impl LowerCtx<'_> {
         false
     }
 
-    /// Return the checker-owned target for a compiler-synthesized call to a
-    /// registered implementation symbol.  Synthetic lowering is not allowed to
-    /// turn that presentation string back into a declaration ID: either the
-    /// registry supplies a typed impl target or the call is explicit
-    /// unsupported and stops at the HIR boundary.
+    /// The target of a synthesized call to a registered impl symbol, from the
+    /// registry only; the symbol is never parsed back into a declaration.
     pub(super) fn registered_symbol_target(&self, symbol: &str) -> CallTarget {
         if let Some(declaration) = self.impl_method_declaration_ids.get(symbol) {
             return CallTarget::ImplMethod(*declaration);
@@ -1166,13 +1119,8 @@ impl LowerCtx<'_> {
                     self.unsupported_expr(span, "Vec.from has invalid arity"),
                 ));
             }
-            // Hew array literals already lower to the owned `Vec<T>`
-            // construction sequence. `Vec::from([..])` is therefore an
-            // identity at HIR: preserve that one canonical construction
-            // path rather than fabricating a second Vec-from-array ABI.
-            // The checker accepts only the array/Vec source forms, so any
-            // other source form is a clean checker diagnostic before this
-            // lowering boundary.
+            // Array literals already lower to an owned `Vec<T>`, so
+            // `Vec::from([..])` is the identity.
             if let Expr::ContextVariant(context) = &function.0 {
                 let checker_ctor_ty = self.checker_expr_ty_if_present(&span);
                 let contextual_name = match &checker_ctor_ty {
@@ -1254,15 +1202,9 @@ impl LowerCtx<'_> {
                     _ => None,
                 };
                 if let Some(ctor_name) = ctor_name {
-                    // Intercept payload-bearing variant constructors written
-                    // as calls (`Shape::Line(5)`, bare `Line(5)`). The bare
-                    // identifier path produces `MachineVariantCtor { payload:
-                    // None }`; the call form must capture the args into
-                    // `payload: Some(...)`. Mismatched ctor shape (calling a
-                    // unit variant with args, or calling a struct variant
-                    // positionally) emits a structured diagnostic and falls
-                    // through to the regular-call path so checker-stream
-                    // coverage is preserved.
+                    // `Shape::Line(5)`: a payload-bearing constructor written as
+                    // a call. A shape mismatch is diagnosed and falls through to
+                    // the ordinary call path.
                     let checker_ctor_ty = self.checker_expr_ty_if_present(&span);
                     let variant_kind_for_call = self
                         .lookup_variant_ctor(ctor_name.as_ref(), checker_ctor_ty.as_ref())

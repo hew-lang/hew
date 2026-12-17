@@ -826,7 +826,7 @@ impl Parser<'_> {
         let mut params = Vec::new();
         let mut names = std::collections::HashSet::new();
 
-        while !self.at_end() && self.peek() != Some(&Token::RightParen) {
+        while !self.at_param_list_end(context) {
             let is_consume = if self.peek_is_consume_param_modifier() {
                 self.advance_contextual_keyword();
                 true
@@ -939,6 +939,15 @@ impl Parser<'_> {
         }
 
         params
+    }
+
+    /// Whether the parameter list ends here: at its `)`, or at the C variadic
+    /// marker of an extern signature, which the extern block reads (and
+    /// refuses in its retired `..` spelling).
+    fn at_param_list_end(&self, context: TypeParseContext) -> bool {
+        self.at_end()
+            || self.peek() == Some(&Token::RightParen)
+            || (context == TypeParseContext::ExternSignature && self.peek() == Some(&Token::DotDot))
     }
 
     /// A `_` parameter takes its argument without naming it, and `_` is

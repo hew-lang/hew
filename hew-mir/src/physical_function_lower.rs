@@ -823,6 +823,7 @@ impl FunctionLowerer<'_> {
                 runtime_capability: signature.runtime_capability,
                 args: self.physical_arguments(args, extern_param_carrier)?,
                 result_abi: self.target.extern_result_abi(&signature.result)?,
+                c_variadic: signature.c_variadic,
                 result: match result {
                     CallResult::Unit | CallResult::Never => None,
                     CallResult::Value(value) => Some(self.value(value.id)?),

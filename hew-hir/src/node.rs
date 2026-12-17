@@ -281,6 +281,10 @@ pub struct HirExternFn {
     /// The checker validated `#[offload]` on this declaration: a call parks
     /// its task while the C function runs on the blocking pool.
     pub offload: bool,
+    /// A C variadic declaration (`fn printf(fmt: *const u8, ...) -> i32;`):
+    /// a call passes `params` and then its further arguments, already given
+    /// C's default argument promotions by the checker.
+    pub is_variadic: bool,
     pub span: Span,
 }
 

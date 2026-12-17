@@ -114,6 +114,20 @@ impl Checker {
         true
     }
 
+    /// A function value has one parameter list and C's `...` has none, so
+    /// only a direct call can pass and promote variadic arguments.
+    fn refuse_variadic_function_value(&mut self, name: &str, span: &Span) {
+        self.report_error_with_suggestions(
+            TypeErrorKind::InvalidOperation,
+            span,
+            format!("variadic extern function `{name}` cannot be used as a value"),
+            vec![
+                "call it directly, or wrap a call with the arguments you need in a closure"
+                    .to_string(),
+            ],
+        );
+    }
+
     /// Instantiate a declaration used as a value through the same signature,
     /// bound and identity authorities as a direct call. Inference can settle
     /// from the destination type or a later invocation of the local binding.
@@ -154,6 +168,10 @@ impl Checker {
                     parameter.ty = Ty::Var(crate::ty::TypeVar::fresh());
                 }
             }
+        }
+        if sig.variadic {
+            self.refuse_variadic_function_value(&signature_key, span);
+            return Ty::Error;
         }
         if sig.consumes_receiver {
             self.report_error_with_suggestions(

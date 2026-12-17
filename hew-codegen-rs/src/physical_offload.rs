@@ -156,6 +156,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .collect::<Vec<_>>(),
             result,
             &offload.result_abi,
+            None,
         )?;
         builder.build_return(None).llvm_ctx("finish offload run")?;
         Ok(())

@@ -867,6 +867,8 @@ fn fmt_extern_pointers_and_borrows_roundtrip() {
         "extern \"C\" {\n    fn foo(x: &string) -> i32;\n}\n",
         "extern \"C\" {\n    fn bar(x: &Vec<i32>) -> i32;\n}\n",
         "extern \"C\" {\n    fn baz() -> &string;\n}\n",
+        "extern \"C\" {\n    fn printf(fmt: *const u8, ...) -> i32;\n}\n",
+        "extern \"C\" {\n    fn snprintf(buf: *mut u8, size: usize, fmt: *const u8, ...) -> i32;\n}\n",
     ]);
 
     let borrow_fmt = roundtrip("extern \"C\" { fn f(x: &i32) -> i32; }");

@@ -63,8 +63,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   removals affect direct runtime calls.
   - Move shared state from `hew_arc_*`, `hew_weak_drop_arc` and
     `hew_weak_upgrade_arc` into an actor or manage its lifetime in the host.
-  - Replace `hew_iter_*` with indexed access using `hew_vec_len` and the
-    getter for the element type.
+  - Replace `hew_iter_*` with indexed access using `hew_vec_len` and
+    `hew_vec_get_owned`.
   - Track membership in the host instead of using `hew_actor_group_*`.
     Use `stopped(actor)` in Hew to wait for each actor to exit in place
     of `hew_actor_await` or `hew_actor_await_all`. Let the scheduler resume
@@ -109,6 +109,26 @@ Old spellings and layouts quoted below are history, not current guidance.
   `hew_host_*` host API and `hew_actor_drain_set`.
   `scripts/runtime-export-classification.toml` lists every symbol that is
   still exported.
+- **C embedders and `extern "rt"` declarations:** the typed vector entry
+  points are gone. The runtime no longer exports, and `hew-cabi` no longer
+  declares, the per-element families (`hew_vec_push_i32`, `_get_f64`,
+  `_set_bool`, `_pop_ptr`, `_remove_at_u8` and the rest for each scalar),
+  the `_layout` and `_generic` families, the typed `sort`, `reverse`,
+  `contains`, `remove`, `slice_range` and `new_*` constructors other than
+  `hew_vec_new`, `_new_str`, `_new_i64` and `_new_f64`, and
+  `hew_vec_append`, `_get_clone`, `_take_owned`, `_truncate`,
+  `_is_empty`, `_contains_owned`, `_contains_thunk`, `_equals_thunk`,
+  `_remove_at_str`, `_slice_range_str`, `_slice_range_bytesize` and the
+  `HewVecEqThunk` type. Compiled Hew
+  never called them. Create a vector with `hew_vec_new_with_elem_layout`
+  and a `HewValueLayout` for the element, then use `hew_vec_push_owned`,
+  `_get_owned`, `_set_owned`, `_pop_owned`, `_remove_at_owned`,
+  `_slice_range_owned`, `_clone_owned` and `hew_vec_truncate_release` with
+  `hew_release_sync`. Vectors of strings keep `hew_vec_push_str`, `_get_str`,
+  `_set_str`, `_pop_str` and `_contains_str`.
+- **Rust crates using Hew's libraries:** `hew_types::RuntimeCallFamily`
+  keeps only `VecNew` of its vector variants, and `hew_types::VecGetElem`
+  and `VecSliceElem` are gone.
 
 ## Hew 0.14.0
 

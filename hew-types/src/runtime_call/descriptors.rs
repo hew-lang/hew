@@ -101,14 +101,7 @@ pub struct RuntimeOpRow {
 /// ABI-routing shape for collection calls that require bespoke codegen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuntimeCallAbiShape {
-    VecBool,
-    /// An ordinary scalar Vec entry that uses the typed function declaration
-    /// path rather than bespoke ABI marshalling.
-    VecScalarDirect,
-    VecI32GetSet,
     VecConstructor,
-    VecLayout,
-    VecOwned,
     HashCollectionLayoutOp,
     HashMapLayoutGet,
     HashCollectionConstructor,
@@ -147,8 +140,7 @@ pub enum AsyncSuspendKind {
 ///
 /// The `elem` field is pre-staged for the pending Vec/HashMap
 /// genericisation work; today every legal `(family, elem)`
-/// has `elem = None` and the embedded discriminator in the variant
-/// payload (e.g. [`VecGetElem`]) carries the element identity.
+/// has `elem = None`.
 ///
 /// Equality is value-equality (derive); hashing is fine because all
 /// fields are hashable. Cloning is cheap (`Copy` on the family enum;
@@ -427,38 +419,12 @@ pub fn all_runtime_call_families() -> Vec<RuntimeCallFamily> {
                 IntMethodWidth::iter().map(move |width| F::IntArith(kind, width))
             })),
             F::FloatMethod(_) => out.extend(FloatMethodOp::iter().map(F::FloatMethod)),
-            F::VecContainsScalar(_) => out.extend(all_vec_contains_scalar_families()),
-            F::VecGet(_) => out.extend(VecGetElem::iter().map(F::VecGet)),
-            F::VecScalar { .. } => out.extend(all_vec_scalar_families()),
-            F::VecSliceRange(_) => out.extend(VecSliceElem::iter().map(F::VecSliceRange)),
             // Nullary variants carry no payload: emit `EnumIter`'s single
             // representative as-is.
             nullary => out.push(nullary),
         }
     }
     out
-}
-
-/// Enumerate the complete closed scalar Vec operation matrix.
-///
-/// This is exported for producer tests in downstream compiler crates: those
-/// tests must derive their cases from the catalog instead of duplicating an
-/// element list that can drift when the matrix grows.
-#[must_use]
-pub fn all_vec_scalar_families() -> Vec<RuntimeCallFamily> {
-    VecScalarOp::iter()
-        .flat_map(|op| {
-            VecScalarElem::iter().map(move |elem| RuntimeCallFamily::VecScalar { op, elem })
-        })
-        .collect()
-}
-
-/// Enumerate the closed scalar `Vec::contains` entries.
-#[must_use]
-pub fn all_vec_contains_scalar_families() -> Vec<RuntimeCallFamily> {
-    VecContainsScalarElem::iter()
-        .map(RuntimeCallFamily::VecContainsScalar)
-        .collect()
 }
 
 /// Enumerate every legal [`RuntimeDropDescriptor`] variant.

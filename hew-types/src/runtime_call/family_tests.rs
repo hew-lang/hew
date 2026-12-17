@@ -191,34 +191,10 @@ fn fixed_array_update_preserves_length_and_element_ownership() {
 }
 
 #[test]
-fn scalar_vec_result_ownership_is_family_keyed_and_total() {
-    for family in all_vec_scalar_families() {
-        let RuntimeCallFamily::VecScalar { op, elem } = family else {
-            unreachable!("the scalar Vec matrix only yields VecScalar families");
-        };
-        let expected = if matches!(op, VecScalarOp::Pop | VecScalarOp::RemoveAt)
-            && elem == VecScalarElem::Str
-        {
-            RuntimeResultOwnership::FreshOwnedString
-        } else {
-            RuntimeResultOwnership::Untracked
-        };
-        assert_eq!(family.result_ownership(), expected, "{family:?}");
-    }
-    for family in all_vec_contains_scalar_families() {
-        assert_eq!(family.result_ownership(), RuntimeResultOwnership::Untracked);
-    }
-    assert_eq!(
-        RuntimeCallFamily::VecClone.result_ownership(),
-        RuntimeResultOwnership::FreshOwnedVec
-    );
+fn constructor_result_ownership_is_family_keyed() {
     assert_eq!(
         RuntimeCallFamily::VecNew.result_ownership(),
         RuntimeResultOwnership::FreshOwnedVec
-    );
-    assert_eq!(
-        RuntimeCallFamily::VecJoinStr.result_ownership(),
-        RuntimeResultOwnership::FreshOwnedString
     );
     assert_eq!(
         RuntimeCallFamily::BytesNew.result_ownership(),
@@ -323,45 +299,17 @@ fn runtime_capabilities_are_classified_by_family() {
 fn symbol_lifting_respects_codegen_partitions_and_required_attributes() {
     use RuntimeCallFamily as F;
 
-    let mut expected: HashSet<RuntimeCallFamily> = [
+    let expected: HashSet<RuntimeCallFamily> = [
         F::BytesNew,
         F::HashMapClearLayout,
         F::HashMapCloneLayout,
         F::HashSetClearLayout,
         F::HashSetCloneLayout,
         F::HashSetToVecLayout,
-        F::VecAppend,
-        F::VecClear,
-        F::VecClone,
-        F::VecCloneLayout,
-        F::VecCloneOwned,
-        F::VecContainsLayout,
-        F::VecContainsOwned,
         F::VecNew,
-        F::VecPopBool,
-        F::VecPopLayout,
-        F::VecPopOwned,
-        F::VecPushBool,
-        F::VecPushLayout,
-        F::VecPushOwned,
-        F::VecPushOwnedMove,
-        F::VecRemoveAtBool,
-        F::VecRemoveAtLayout,
-        F::VecRemoveAtOwned,
-        F::VecSetBool,
-        F::VecSetLayout,
-        F::VecSetOwned,
-        F::VecSetOwnedMove,
-        F::VecIsEmpty,
-        F::VecJoinStr,
     ]
     .into_iter()
     .collect();
-    expected.extend(
-        VecScalarOp::iter()
-            .flat_map(|op| VecScalarElem::iter().map(move |elem| F::VecScalar { op, elem })),
-    );
-    expected.extend(VecContainsScalarElem::iter().map(F::VecContainsScalar));
     let actual: HashSet<RuntimeCallFamily> = all_runtime_call_families()
         .into_iter()
         .filter(|family| family.is_codegen_partition_only())
@@ -461,8 +409,8 @@ fn async_suspension_classification_preserves_operation_identity() {
 /// guarantee.
 #[test]
 fn descriptor_new_rejects_unexpected_elem() {
-    let err = RuntimeCallDescriptor::new(RuntimeCallFamily::VecLen, Some(ResolvedTy::I64))
-        .expect_err("VecLen must reject Some(elem)");
+    let err = RuntimeCallDescriptor::new(RuntimeCallFamily::VecNew, Some(ResolvedTy::I64))
+        .expect_err("VecNew must reject Some(elem)");
     assert!(matches!(err, DescriptorError::UnexpectedElem { .. }));
 
     let err = RuntimeCallDescriptor::new(RuntimeCallFamily::StreamClose, Some(ResolvedTy::Bool))
@@ -494,11 +442,6 @@ fn descriptor_accessors_delegate_to_family() {
     let d = RuntimeCallDescriptor::new(RuntimeCallFamily::StreamClose, None).unwrap();
     assert_eq!(d.c_symbol(), "hew_stream_close");
     assert!(d.consumes_receiver());
-    assert_eq!(d.is_async_suspending(), None);
-
-    let d = RuntimeCallDescriptor::new(RuntimeCallFamily::VecLen, None).unwrap();
-    assert_eq!(d.c_symbol(), "hew_vec_len");
-    assert!(!d.consumes_receiver());
     assert_eq!(d.is_async_suspending(), None);
 }
 

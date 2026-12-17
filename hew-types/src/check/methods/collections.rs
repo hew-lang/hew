@@ -634,9 +634,9 @@ impl Checker {
         self.record_resolved_collection_call("Set", method, &receiver, span);
     }
 
-    /// Record one Vec resolved call, selecting its symbol through the shared
-    /// source-derived Vec authority. Abstract element methods retain the
-    /// registry's `_FAMILY` placeholder for MIR monomorphization.
+    /// Record one Vec resolved call. A `clone` whose element mentions a type
+    /// parameter keeps the registry's `_FAMILY` placeholder until
+    /// monomorphization.
     pub(in crate::check) fn record_resolved_vec_call(
         &mut self,
         method: &str,
@@ -685,26 +685,25 @@ impl Checker {
             return Some(call);
         }
 
-        let is_abstract = Self::vec_element_contains_abstract_type_param(&elem_ty);
-        let is_copy_layout = self.vec_element_has_copy_layout(&elem_ty);
+        // `is_empty` composes from `len`; only `clone` remains.
+        if vec_method == VecMethod::IsEmpty {
+            call.method_target.symbol_name = "vec.value.is_empty".to_string();
+            return Some(call);
+        }
+        debug_assert_eq!(vec_method, VecMethod::Clone);
         let profile = crate::vec_authority::VecElementProfile {
             abi: crate::vec_authority::classify_element(&elem_ty, self.type_def_view()),
             is_owned: self.element_owns_heap(&elem_ty),
-            is_copy_layout,
+            is_copy_layout: self.vec_element_has_copy_layout(&elem_ty),
             is_function_like: elem_ty.callable_signature().is_some(),
-            is_abstract,
+            is_abstract: Self::vec_element_contains_abstract_type_param(&elem_ty),
         };
-        match crate::vec_authority::resolve_runtime_symbol(
-            vec_method,
-            profile,
-            crate::vec_authority::VecResolutionContext::CheckerConcrete,
-        ) {
-            crate::vec_authority::VecSymbolResolution::Resolved(symbol_name) => {
-                call.method_target.symbol_name = symbol_name;
+        match crate::vec_authority::clone_verdict(profile) {
+            crate::vec_authority::VecCloneVerdict::Admitted => {
+                call.method_target.symbol_name = "vec.value.clone".to_string();
             }
-            crate::vec_authority::VecSymbolResolution::Deferred => {}
-            crate::vec_authority::VecSymbolResolution::Unavailable => return None,
-            crate::vec_authority::VecSymbolResolution::Unsupported(reason) => {
+            crate::vec_authority::VecCloneVerdict::Deferred => {}
+            crate::vec_authority::VecCloneVerdict::Unsupported(reason) => {
                 self.report_vec_symbol_unsupported(vec_method, &elem_ty, reason, span);
                 return None;
             }
@@ -727,41 +726,18 @@ impl Checker {
             return;
         }
         let message = match reason {
-            crate::vec_authority::VecUnsupported::FunctionGet => {
-                "`Vec.get` on a function/closure element cannot return an independent \
-                 owner: the element owns a heap-boxed closure environment; use \
-                 `pop`, `remove`, or consuming iteration to move it out"
-                    .to_string()
-            }
             crate::vec_authority::VecUnsupported::FunctionSharedCopy => format!(
                 "`Vec.{}` is not supported for function-valued elements: each element \
                  owns its closure environment, and a shallow buffer copy would create \
                  two owners of one environment",
                 method.name()
             ),
-            crate::vec_authority::VecUnsupported::Layout {
-                expected_symbol,
-                bitcopy_supported,
-            } => {
-                if bitcopy_supported {
-                    format!(
-                        "`Vec.{}` on `{}` is not runtime-backed: its value class needs a copy \
-                         this operation has no symbol for (runtime symbol \
-                         `{expected_symbol}`)",
-                        method.name(),
-                        elem_ty.user_facing()
-                    )
-                } else {
-                    format!(
-                        "`Vec.{}` on layout-backed element type `{}` is not \
-                         runtime-backed yet (runtime symbol `{expected_symbol}`); supported \
-                         layout Vec methods are push/get/set/pop/remove/clone for Copy \
-                         record/tuple elements",
-                        method.name(),
-                        elem_ty.user_facing()
-                    )
-                }
-            }
+            crate::vec_authority::VecUnsupported::CloneWithoutCopy => format!(
+                "`Vec.{}` on `{}` needs a copy of each element, and its value class \
+                 has none",
+                method.name(),
+                elem_ty.user_facing()
+            ),
         };
         self.report_error(TypeErrorKind::InvalidOperation, span, message);
     }
@@ -1483,9 +1459,7 @@ impl Checker {
                 {
                     // Equality-eligible Copy records/tuples pass the layout
                     // gate. The checker is the sole arbiter: HIR/MIR/codegen
-                    // treat the recorded `"hew_vec_contains_thunk"` symbol as
-                    // an opaque eligibility certificate and do NOT re-derive
-                    // eligibility.
+                    // do NOT re-derive eligibility.
                     let eligibility = crate::eq_eligibility::ty_is_eq_eligible(
                         &resolved_elem,
                         self.type_def_view(),

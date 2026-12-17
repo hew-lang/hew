@@ -80,7 +80,7 @@ impl Scalar for *mut c_void {
     }
 }
 macro_rules! scalar_operations {
-    ($proof:ident,$ty:ty,$push:ident,$get:ident,$set:ident,$pop:ident) => {
+    ($proof:ident,$ty:ty) => {
         #[kani::proof]
         #[kani::unwind(6)]
         #[kani::use_stub_set(normal_checks)]
@@ -98,130 +98,62 @@ macro_rules! scalar_operations {
                 v.len = 1;
                 v.data = allocate_buffer(&v, 4);
                 v.data.cast::<$ty>().write(first);
-                $push(&mut v, second);
-                assert_eq!(v.len, 2, "vector: typed push length");
+                hew_vec_push_owned(&mut v, (&raw const second).cast());
+                assert_eq!(v.len, 2, "vector: push length");
                 assert_eq!(
                     v.data.cast::<$ty>().read().bits(),
                     first.bits(),
-                    "vector: typed push changed prefix"
+                    "vector: push changed prefix"
                 );
                 assert_eq!(
                     v.data.cast::<$ty>().add(1).read().bits(),
                     second.bits(),
-                    "vector: typed push used wrong stride/value"
+                    "vector: push used wrong stride/value"
                 );
                 assert_eq!(
-                    $get(&mut v, 1).bits(),
+                    hew_vec_get_owned(&v, 1).cast::<$ty>().read().bits(),
                     second.bits(),
-                    "vector: typed get used wrong stride/value"
+                    "vector: get used wrong stride/value"
                 );
-                $set(&mut v, 0, third);
+                hew_vec_set_owned(&mut v, 0, (&raw const third).cast());
                 assert_eq!(
                     v.data.cast::<$ty>().read().bits(),
                     third.bits(),
-                    "vector: typed set used wrong stride/value"
+                    "vector: set used wrong stride/value"
                 );
                 assert_eq!(
                     v.data.cast::<$ty>().add(1).read().bits(),
                     second.bits(),
-                    "vector: typed set damaged neighbour"
+                    "vector: set damaged neighbour"
                 );
+                let mut popped = std::mem::MaybeUninit::<$ty>::uninit();
+                assert_eq!(hew_vec_pop_owned(&mut v, popped.as_mut_ptr().cast()), 1);
                 assert_eq!(
-                    $pop(&mut v).bits(),
+                    popped.assume_init().bits(),
                     second.bits(),
-                    "vector: typed pop used wrong stride/value"
+                    "vector: pop used wrong stride/value"
                 );
-                assert_eq!(v.len, 1, "vector: typed pop length");
+                assert_eq!(v.len, 1, "vector: pop length");
                 assert_eq!(
                     v.data.cast::<$ty>().read().bits(),
                     third.bits(),
-                    "vector: typed pop changed prefix"
+                    "vector: pop changed prefix"
                 );
                 release_buffer(&v);
             }
         }
     };
 }
-scalar_operations!(
-    vector_bool_ops,
-    bool,
-    hew_vec_push_bool,
-    hew_vec_get_bool,
-    hew_vec_set_bool,
-    hew_vec_pop_bool
-);
-scalar_operations!(
-    vector_i8_ops,
-    i8,
-    hew_vec_push_i8,
-    hew_vec_get_i8,
-    hew_vec_set_i8,
-    hew_vec_pop_i8
-);
-scalar_operations!(
-    vector_u8_ops,
-    u8,
-    hew_vec_push_u8,
-    hew_vec_get_u8,
-    hew_vec_set_u8,
-    hew_vec_pop_u8
-);
-scalar_operations!(
-    vector_i16_ops,
-    i16,
-    hew_vec_push_i16,
-    hew_vec_get_i16,
-    hew_vec_set_i16,
-    hew_vec_pop_i16
-);
-scalar_operations!(
-    vector_u16_ops,
-    u16,
-    hew_vec_push_u16,
-    hew_vec_get_u16,
-    hew_vec_set_u16,
-    hew_vec_pop_u16
-);
-scalar_operations!(
-    vector_i32_ops,
-    i32,
-    hew_vec_push_i32,
-    hew_vec_get_i32,
-    hew_vec_set_i32,
-    hew_vec_pop_i32
-);
-scalar_operations!(
-    vector_i64_ops,
-    i64,
-    hew_vec_push_i64,
-    hew_vec_get_i64,
-    hew_vec_set_i64,
-    hew_vec_pop_i64
-);
-scalar_operations!(
-    vector_f32_ops,
-    f32,
-    hew_vec_push_f32,
-    hew_vec_get_f32,
-    hew_vec_set_f32,
-    hew_vec_pop_f32
-);
-scalar_operations!(
-    vector_f64_ops,
-    f64,
-    hew_vec_push_f64,
-    hew_vec_get_f64,
-    hew_vec_set_f64,
-    hew_vec_pop_f64
-);
-scalar_operations!(
-    vector_pointer_ops,
-    *mut c_void,
-    hew_vec_push_ptr,
-    hew_vec_get_ptr,
-    hew_vec_set_ptr,
-    hew_vec_pop_ptr
-);
+scalar_operations!(vector_bool_ops, bool);
+scalar_operations!(vector_i8_ops, i8);
+scalar_operations!(vector_u8_ops, u8);
+scalar_operations!(vector_i16_ops, i16);
+scalar_operations!(vector_u16_ops, u16);
+scalar_operations!(vector_i32_ops, i32);
+scalar_operations!(vector_i64_ops, i64);
+scalar_operations!(vector_f32_ops, f32);
+scalar_operations!(vector_f64_ops, f64);
+scalar_operations!(vector_ptr_ops, *mut c_void);
 fn plain_layout() -> HewValueLayout {
     HewValueLayout {
         code_owner: ptr::null(),
@@ -248,7 +180,7 @@ unsafe fn same(v: &mut HewVec, expected: &[i32]) {
     assert!(v.len <= v.cap, "vector: length exceeds backing");
     for (i, x) in expected.iter().enumerate() {
         assert_eq!(
-            hew_vec_get_i32(v, i as i64),
+            hew_vec_get_owned(v, i as i64).cast::<i32>().read(),
             *x,
             "vector: wrong element/order"
         );
@@ -302,7 +234,7 @@ fn vector_shared_set_preserves_other_owner() {
         seed(&mut source, &[a]);
         let mut target = header(plain_layout());
         share(&source, &mut target);
-        hew_vec_set_i32(&mut target, 0, b);
+        hew_vec_set_owned(&mut target, 0, (&raw const b).cast());
         same(&mut source, &[a]);
         same(&mut target, &[b]);
         release_buffer(&source);
@@ -376,7 +308,7 @@ fn vector_cow_mutations_preserve_sequences() {
     let op: u8 = kani::any();
     let i: usize = kani::any();
     let j: usize = kani::any();
-    kani::assume(op < 7 && i < 4 && j < 4);
+    kani::assume(op < 6 && i < 4 && j < 4);
     unsafe {
         let mut source = header(plain_layout());
         seed(&mut source, &values);
@@ -386,28 +318,27 @@ fn vector_cow_mutations_preserve_sequences() {
         let mut len = 4;
         match op {
             0 => {
-                hew_vec_push_i32(&mut target, value);
+                hew_vec_push_owned(&mut target, (&raw const value).cast());
                 expected[4] = value;
                 len = 5;
             }
             1 => {
-                hew_vec_set_i32(&mut target, i as i64, value);
+                hew_vec_set_owned(&mut target, i as i64, (&raw const value).cast());
                 expected[i] = value;
             }
             2 => {
-                assert_eq!(
-                    hew_vec_pop_i32(&mut target),
-                    values[3],
-                    "vector: wrong popped value"
-                );
+                let mut popped = 0;
+                assert_eq!(hew_vec_pop_owned(&mut target, (&raw mut popped).cast()), 1);
+                assert_eq!(popped, values[3], "vector: wrong popped value");
                 len = 3;
             }
             3 => {
+                let mut removed = 0;
                 assert_eq!(
-                    hew_vec_remove_at_i32(&mut target, i as i64),
-                    values[i],
-                    "vector: wrong removed value"
+                    hew_vec_remove_at_owned(&mut target, i as i64, (&raw mut removed).cast()),
+                    1
                 );
+                assert_eq!(removed, values[i], "vector: wrong removed value");
                 for k in i..3 {
                     expected[k] = values[k + 1];
                 }
@@ -418,12 +349,8 @@ fn vector_cow_mutations_preserve_sequences() {
                 expected[i] = values[j];
                 expected[j] = values[i];
             }
-            5 => {
-                hew_vec_reverse_i32(&mut target);
-                expected[..4].reverse();
-            }
             _ => {
-                hew_vec_truncate(&mut target, i as i64);
+                release_walker::hew_release_sync(hew_vec_truncate_release(&mut target, i as i64));
                 len = i;
             }
         }
@@ -433,7 +360,7 @@ fn vector_cow_mutations_preserve_sequences() {
         same(&mut target, &expected[..len]);
         release_buffer(&target);
         kani::cover!(op == 0, "vector cover: shared growth");
-        kani::cover!(op == 6, "vector cover: shared truncate");
+        kani::cover!(op == 5, "vector cover: shared truncate");
     }
 }
 
@@ -623,7 +550,7 @@ fn vector_truncate_checks_entire_abi_domain_before_releasing() {
         let mut vector = header(element_layout());
         vector.layout = ptr::addr_of!(vector.layout_storage);
         hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
-        hew_vec_truncate(&mut vector, new_len);
+        release_walker::hew_release_sync(hew_vec_truncate_release(&mut vector, new_len));
         // For a one-element vector, only exactly zero removes its owner.
         let removed = usize::from(new_len == 0);
         assert_eq!(
@@ -680,7 +607,7 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
     let scalar: u64 = kani::any();
     let sentinel: u64 = kani::any();
     kani::assume(index < 0 || index >= 1);
-    kani::assume(operation < 4);
+    kani::assume(operation < 3);
     let mut counts = Counts::default();
     unsafe {
         let input = Element {
@@ -701,7 +628,6 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
         let found = match operation {
             0 => hew_vec_get_clone(&vector, index, (&raw mut out).cast()),
             1 => hew_vec_borrow_owned(&vector, index, (&raw mut out).cast()),
-            2 => hew_vec_take_owned(&mut vector, index, (&raw mut out).cast()),
             _ => hew_vec_get_clone_managed(
                 &vector,
                 index,
@@ -721,7 +647,7 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
         );
         assert_eq!(
             status,
-            if operation == 3 { 0 } else { -99 },
+            if operation == 2 { 0 } else { -99 },
             "vector: failed read status changed"
         );
         assert_eq!(vector.len, 1, "vector: failed read changed live range");
@@ -746,8 +672,7 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
         assert_eq!(counts.freed, 1, "vector: failed read leaked an owner");
         kani::cover!(operation == 0, "vector cover: failed clone read");
         kani::cover!(operation == 1, "vector cover: failed borrow read");
-        kani::cover!(operation == 2, "vector cover: failed take read");
-        kani::cover!(operation == 3, "vector cover: failed managed read");
+        kani::cover!(operation == 2, "vector cover: failed managed read");
         kani::cover!(index < 0, "vector cover: failed negative owned read");
         kani::cover!(
             index == 4_294_967_296,

@@ -16,7 +16,7 @@ fn invalid_abi_indices_preserve_elements_and_outputs() {
     // vector is freed exactly once after its contents have been inspected.
     unsafe {
         for index in indices {
-            for operation in 0..5 {
+            for operation in 0..4 {
                 let vector = hew_vec_new();
                 for value in [11, 22, 33] {
                     hew_vec_push_i32(vector, value);
@@ -26,11 +26,7 @@ fn invalid_abi_indices_preserve_elements_and_outputs() {
                 let found = match operation {
                     0 => hew_vec_get_clone(vector, index, (&raw mut output).cast()),
                     1 => hew_vec_borrow_owned(vector, index, (&raw mut output).cast()),
-                    2 => hew_vec_take_owned(vector, index, (&raw mut output).cast()),
-                    3 => {
-                        hew_vec_truncate(vector, index);
-                        false
-                    }
+                    2 => !hew_vec_truncate_release(vector, index).is_null(),
                     _ => hew_vec_get_clone_managed(
                         vector,
                         index,
@@ -49,10 +45,10 @@ fn invalid_abi_indices_preserve_elements_and_outputs() {
                     3,
                     "operation {operation} changed length at {index}"
                 );
-                assert_eq!(status, if operation == 4 { 0 } else { -99 });
+                assert_eq!(status, if operation == 3 { 0 } else { -99 });
                 for (element, expected) in [11, 22, 33].into_iter().enumerate() {
                     assert_eq!(
-                        hew_vec_get_i32(vector, i64::try_from(element).unwrap()),
+                        (*vector).data.cast::<i32>().add(element).read(),
                         expected,
                         "operation {operation} changed element {element} at index {index}"
                     );

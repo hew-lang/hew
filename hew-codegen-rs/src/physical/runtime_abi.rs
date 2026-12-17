@@ -517,12 +517,12 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(timestamp.sret.is_some(), triple == "wasm32-wasip1");
-            let vector_get = signature(&ctx, &module, "hew_vec_get_bool")
+            let vector_get = signature(&ctx, &module, "hew_vec_get_i64")
                 .unwrap()
                 .unwrap();
             assert_eq!(
                 vector_get.ty,
-                ctx.bool_type()
+                ctx.i64_type()
                     .fn_type(&[ptr.into(), ctx.i64_type().into()], false)
             );
             assert!(!vector_get.nounwind);

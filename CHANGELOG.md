@@ -36,6 +36,10 @@
   programs never call, including the raw actor, mailbox, supervisor,
   cluster, timer-wheel and tracing APIs. See
   [the migration guide](BREAKING.md#unreleased).
+- The runtime stops exporting the typed vector entry points, one family
+  per element type, that compiled Hew never calls. C callers use the
+  layout-described `hew_vec_*_owned` entry points. See
+  [the migration guide](BREAKING.md#unreleased).
 
 ## [0.14.0] - 2026-12-14
 

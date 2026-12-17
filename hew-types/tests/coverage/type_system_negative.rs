@@ -2179,9 +2179,8 @@ fn main() {
 
 #[test]
 fn vec_contains_eligible_copy_record_compiles_after_w3_032_slice_3() {
-    // Equality-eligible Copy records (all integer fields) are
-    // lifted via `hew_vec_contains_thunk`.  Compiles cleanly with no
-    // diagnostic.
+    // Equality-eligible Copy records (all integer fields) compile cleanly with
+    // no diagnostic.
     let output = typecheck(
         r"type Point {
     x: i32;
@@ -2356,7 +2355,7 @@ fn vec_clear_tuple_element_is_accepted() {
 
 #[test]
 fn vec_clone_bitcopy_record_element_is_permitted() {
-    // Point has only i32 fields → Copy → clone is allowed via hew_vec_clone_layout.
+    // Point has only i32 fields → Copy → clone is allowed.
     let output = typecheck(
         r"type Point {
     x: i32;
@@ -2374,7 +2373,7 @@ fn main() {
 
 #[test]
 fn vec_clone_bitcopy_tuple_element_is_permitted() {
-    // (i32, f64) has only scalar fields → Copy → clone is allowed via hew_vec_clone_layout.
+    // (i32, f64) has only scalar fields → Copy → clone is allowed.
     let output = typecheck(
         r"
         fn main() {

@@ -577,11 +577,17 @@ def _parse_rust_const_ints(text: str, prefix: str) -> dict[str, int]:
 
 
 def _parse_hew_const_ints(text: str, prefix: str) -> dict[str, int]:
-    """Extract integer constants matching `const PREFIX*: <ty> = <int>;`."""
+    """Extract integer constants matching `const PREFIX*: <ty> = <int | 0 - int>;`."""
     pat = re.compile(
-        rf"\bconst\s+({re.escape(prefix)}[A-Z0-9_]*)\s*:\s*[a-zA-Z0-9_]+\s*=\s*(-?\d+)\s*;"
+        rf"\bconst\s+({re.escape(prefix)}[A-Z0-9_]*)\s*:\s*[a-zA-Z0-9_]+\s*=\s*(?:(0\s*-\s*)?(-?\d+))\s*;"
     )
-    return {m.group(1): int(m.group(2)) for m in pat.finditer(text)}
+    result: dict[str, int] = {}
+    for m in pat.finditer(text):
+        value = int(m.group(3))
+        if m.group(2):
+            value = -value
+        result[m.group(1)] = value
+    return result
 
 
 def _parse_rust_enum_variants(text: str, enum_name: str) -> list[tuple[str, int]]:
@@ -664,6 +670,10 @@ def check_cross_lang_abi_tables(root: Path) -> list[str]:
                 r"^#define\s+(HEW_[A-Z0-9_]+)\s+INT32_C\((-?\d+)\)", h_text, re.M
             )
         }
+        if not rs_hs:
+            errors.append(
+                "cross-lang-abi-tables: could not parse HostStatus variants from hew-cabi/src/host_error.rs"
+            )
         for name, disc in rs_hs:
             macro = "HEW_" + re.sub(r"(?<!^)([A-Z])", r"_\1", name).upper()
             if c_macros.get(macro) != disc:
@@ -680,55 +690,128 @@ def check_cross_lang_abi_tables(root: Path) -> list[str]:
         for prefix in ("RECV_", "WS_"):
             rs_map = _parse_rust_const_ints(rs_text, prefix)
             hw_map = _parse_hew_const_ints(hw_text, prefix)
+            if not hw_map:
+                errors.append(
+                    f"cross-lang-abi-tables: std/net/websocket/websocket.hew declares no `{prefix}*` constants"
+                )
             for name, val in hw_map.items():
                 if rs_map.get(name) != val:
                     errors.append(
                         f"cross-lang-abi-tables: websocket.hew `{name}={val}` disagrees with hew-std/src/websocket.rs `{rs_map.get(name)}`"
                     )
 
-    # 5. TLS_STATUS_* constants: hew-std/src/tls.rs <-> std/net/tls/tls.hew
+    # 5. TLS_STATUS_* & TLS_CONNECT_* constants: hew-std/src/tls.rs <-> std/net/tls/tls.hew
     rs_tls = root / "hew-std/src/tls.rs"
     hw_tls = root / "std/net/tls/tls.hew"
     if rs_tls.exists() and hw_tls.exists():
-        rs_map = _parse_rust_const_ints(
-            rs_tls.read_text(encoding="utf-8"), "TLS_STATUS_"
-        )
-        hw_map = _parse_hew_const_ints(
-            hw_tls.read_text(encoding="utf-8"), "TLS_STATUS_"
-        )
-        for name, val in hw_map.items():
-            if rs_map.get(name) != val:
+        rs_text = rs_tls.read_text(encoding="utf-8")
+        hw_text = hw_tls.read_text(encoding="utf-8")
+        for prefix in ("TLS_STATUS_", "TLS_CONNECT_"):
+            rs_map = _parse_rust_const_ints(rs_text, prefix)
+            hw_map = _parse_hew_const_ints(hw_text, prefix)
+            if not hw_map:
                 errors.append(
-                    f"cross-lang-abi-tables: tls.hew `{name}={val}` disagrees with hew-std/src/tls.rs `{rs_map.get(name)}`"
+                    f"cross-lang-abi-tables: std/net/tls/tls.hew declares no `{prefix}*` constants"
                 )
+            for name, val in hw_map.items():
+                if rs_map.get(name) != val:
+                    errors.append(
+                        f"cross-lang-abi-tables: tls.hew `{name}={val}` disagrees with hew-std/src/tls.rs `{rs_map.get(name)}`"
+                    )
 
-    # 6. IO_ERROR_KIND_* tags: hew-runtime/src/stream_error.rs <-> std/fs.hew
+    # 6. IO_ERROR_KIND_* tags: hew-runtime/src/stream_error.rs <-> std/fs.hew & std/net/net.hew
     rs_se = root / "hew-runtime/src/stream_error.rs"
-    hw_fs = root / "std/fs.hew"
-    if rs_se.exists() and hw_fs.exists():
+    if rs_se.exists():
         rs_io = _parse_rust_const_ints(
             rs_se.read_text(encoding="utf-8"), "IO_ERROR_KIND_"
         )
-        fs_text = hw_fs.read_text(encoding="utf-8")
-        fs_mapping = {
-            "IO_ERROR_KIND_NOT_FOUND": "IoError.NotFound",
-            "IO_ERROR_KIND_PERMISSION_DENIED": "IoError.PermissionDenied",
-            "IO_ERROR_KIND_ALREADY_EXISTS": "IoError.AlreadyExists",
-            "IO_ERROR_KIND_TIMED_OUT": "IoError.TimedOut",
-            "IO_ERROR_KIND_UNSUPPORTED": "IoError.Unsupported",
-            "IO_ERROR_KIND_CANCELLED": "IoError.Cancelled",
-        }
-        for const_name, variant in fs_mapping.items():
-            if const_name in rs_io:
+        hw_fs = root / "std/fs.hew"
+        if hw_fs.exists():
+            fs_text = hw_fs.read_text(encoding="utf-8")
+            fs_consts = _parse_hew_const_ints(fs_text, "IO_ERROR_KIND_")
+            fs_mapping = {
+                "IO_ERROR_KIND_NOT_FOUND": "IoError.NotFound",
+                "IO_ERROR_KIND_PERMISSION_DENIED": "IoError.PermissionDenied",
+                "IO_ERROR_KIND_ALREADY_EXISTS": "IoError.AlreadyExists",
+                "IO_ERROR_KIND_TIMED_OUT": "IoError.TimedOut",
+                "IO_ERROR_KIND_UNSUPPORTED": "IoError.Unsupported",
+                "IO_ERROR_KIND_CANCELLED": "IoError.Cancelled",
+            }
+            for const_name, variant in fs_mapping.items():
+                if const_name not in rs_io:
+                    errors.append(
+                        f"cross-lang-abi-tables: hew-runtime/src/stream_error.rs missing `{const_name}`"
+                    )
+                    continue
                 expected_tag = rs_io[const_name]
+                if fs_consts.get(const_name) != expected_tag:
+                    errors.append(
+                        f"cross-lang-abi-tables: std/fs.hew `{const_name}={fs_consts.get(const_name)}` disagrees with hew-runtime/src/stream_error.rs `{expected_tag}`"
+                    )
                 if not re.search(
-                    rf"tag\s*==\s*{expected_tag}\s*\{{[^}}]*{re.escape(variant)}",
+                    rf"tag\s*==\s*{re.escape(const_name)}\s*\{{[^}}]*{re.escape(variant)}",
                     fs_text,
                     flags=re.S,
                 ):
                     errors.append(
-                        f"cross-lang-abi-tables: std/fs.hew does not map tag {expected_tag} ({const_name}) to {variant}"
+                        f"cross-lang-abi-tables: std/fs.hew does not map `{const_name}` to {variant}"
                     )
+
+        hw_net = root / "std/net/net.hew"
+        if hw_net.exists():
+            net_text = hw_net.read_text(encoding="utf-8")
+            net_consts = _parse_hew_const_ints(net_text, "IO_ERROR_KIND_")
+            if not net_consts:
+                errors.append(
+                    "cross-lang-abi-tables: std/net/net.hew declares no `IO_ERROR_KIND_*` constants"
+                )
+            for name, val in net_consts.items():
+                if rs_io.get(name) != val:
+                    errors.append(
+                        f"cross-lang-abi-tables: std/net/net.hew `{name}={val}` disagrees with hew-runtime/src/stream_error.rs `{rs_io.get(name)}`"
+                    )
+            net_mapping = {
+                "IO_ERROR_KIND_CONNECTION_REFUSED": "NetError.ConnectionRefused",
+                "IO_ERROR_KIND_ADDRESS_IN_USE": "NetError.AddressInUse",
+                "IO_ERROR_KIND_TIMED_OUT": "NetError.TimedOut",
+                "IO_ERROR_KIND_CANCELLED": "NetError.Cancelled",
+                "IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE": "NetError.AddressNotAvailable",
+            }
+            for const_name, variant in net_mapping.items():
+                if const_name not in net_consts:
+                    errors.append(
+                        f"cross-lang-abi-tables: std/net/net.hew missing `{const_name}` constant"
+                    )
+                elif not re.search(
+                    rf"tag\s*==\s*{re.escape(const_name)}\s*\{{[^}}]*{re.escape(variant)}",
+                    net_text,
+                    flags=re.S,
+                ):
+                    errors.append(
+                        f"cross-lang-abi-tables: std/net/net.hew does not map `{const_name}` to {variant}"
+                    )
+
+    # 7. QUIC status constants: hew-std/src/quic.rs <-> std/net/quic/quic.hew
+    rs_quic = root / "hew-std/src/quic.rs"
+    hw_quic = root / "std/net/quic/quic.hew"
+    if rs_quic.exists() and hw_quic.exists():
+        rs_map = _parse_rust_const_ints(
+            rs_quic.read_text(encoding="utf-8"), "HEW_QUIC_ERR_"
+        )
+        hw_map = _parse_hew_const_ints(hw_quic.read_text(encoding="utf-8"), "QUIC_")
+        quic_pairs = (
+            ("QUIC_ABSENT_HANDLE", "HEW_QUIC_ERR_ABSENT_HANDLE"),
+            ("QUIC_CANCELLED", "HEW_QUIC_ERR_CANCELLED"),
+        )
+        for hw_name, rs_name in quic_pairs:
+            if hw_name not in hw_map or rs_name not in rs_map:
+                errors.append(
+                    f"cross-lang-abi-tables: missing QUIC status constant `{hw_name}` ({hw_map.get(hw_name)}) / `{rs_name}` ({rs_map.get(rs_name)})"
+                )
+            elif hw_map[hw_name] != rs_map[rs_name]:
+                errors.append(
+                    f"cross-lang-abi-tables: quic.hew `{hw_name}={hw_map[hw_name]}` disagrees with hew-std/src/quic.rs `{rs_name}={rs_map[rs_name]}`"
+                )
 
     return errors
 

@@ -228,9 +228,52 @@ def test_cross_lang_abi_tables_catches_drift() -> None:
             "std/net/websocket/websocket.hew",
             "const RECV_TEXT: i32 = 5;\nconst WS_TIMED_OUT: i64 = -2;\n",
         )
+        write(
+            root,
+            "hew-std/src/tls.rs",
+            "const TLS_STATUS_OK: i32 = 0;\nconst TLS_CONNECT_OS: c_int = 3;\n",
+        )
+        write(
+            root,
+            "std/net/tls/tls.hew",
+            "const TLS_STATUS_OK: i32 = 0;\nconst TLS_CONNECT_OS: i32 = 9;\n",
+        )
+        write(
+            root,
+            "hew-runtime/src/stream_error.rs",
+            "pub const IO_ERROR_KIND_TIMED_OUT: i32 = 4;\n"
+            "pub const IO_ERROR_KIND_CANCELLED: i32 = 7;\n"
+            "pub const IO_ERROR_KIND_CONNECTION_REFUSED: i32 = 8;\n"
+            "pub const IO_ERROR_KIND_ADDRESS_IN_USE: i32 = 9;\n"
+            "pub const IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE: i32 = 10;\n",
+        )
+        write(
+            root,
+            "std/net/net.hew",
+            "const IO_ERROR_KIND_TIMED_OUT: i32 = 4;\n"
+            "const IO_ERROR_KIND_CANCELLED: i32 = 7;\n"
+            "const IO_ERROR_KIND_CONNECTION_REFUSED: i32 = 99;\n"
+            "const IO_ERROR_KIND_ADDRESS_IN_USE: i32 = 9;\n"
+            "const IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE: i32 = 10;\n",
+        )
+        write(
+            root,
+            "hew-std/src/quic.rs",
+            "pub const HEW_QUIC_ERR_ABSENT_HANDLE: c_int = -3;\n"
+            "pub const HEW_QUIC_ERR_CANCELLED: c_int = -4;\n",
+        )
+        write(
+            root,
+            "std/net/quic/quic.hew",
+            "const QUIC_ABSENT_HANDLE: i64 = 0 - 3;\n"
+            "const QUIC_CANCELLED: i64 = 0 - 9;\n",
+        )
         errors = mod.check_cross_lang_abi_tables(root)
         assert any("HostStatus::InvalidUtf8" in e for e in errors), errors
         assert any("RECV_TEXT" in e for e in errors), errors
+        assert any("TLS_CONNECT_OS" in e for e in errors), errors
+        assert any("IO_ERROR_KIND_CONNECTION_REFUSED" in e for e in errors), errors
+        assert any("QUIC_CANCELLED" in e for e in errors), errors
 
 
 def main() -> None:

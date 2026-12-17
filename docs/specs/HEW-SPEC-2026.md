@@ -12080,8 +12080,42 @@ part; test that part with a guard instead.
   `if let`, `while let` or `let … else` pattern and in any nested position
   there. Name the type, as in `Point { x, y } =>` or `.Some(Point { x, y })`.
 
+---
+
+## Appendix A. Implementation status
+
+This specification states the rules of edition 2026. The current compiler and
+runtime, as of release 0.14.0, do not yet enforce every one of them. Each row below names a
+rule, the section that states it, and what the current toolchain does instead.
+A row is removed when the toolchain enforces its rule.
+
+| Rule | Section | Current behaviour |
+| --- | --- | --- |
+| Performance budgets checked on every change | [§1.3](#13-performance-budgets) | The budgets are not yet measured or gated in CI. |
+| The toolchain shows the waits, copies and closes it chose for each line | [§1.1](#11-tenets) | No such view exists yet. |
+| Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
+| Runtime-called hooks (`Hash`, `Eq`, ordering, `Display`, `Clone`, codec encode and decode) never suspend | [§3.6](#36-trait-system), [§6.4.6](#646-codecs) | A suspending body in these impls is accepted; only `framed` requires a non-suspending encoder. |
+| Arithmetic traits `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>`, `DivBy<N>` | [§3.6](#36-trait-system), [§12.2](#122-operator-precedence-highest-to-lowest) | The traits do not exist; `+` on a user type is `E_BINARY_OPERAND_TYPES`. |
+| `#[open]` enums, and the standard library's open and closed enums | [Open enums](#open-enums-normative) | `#[open]` is `E_UNKNOWN_ATTRIBUTE`; every enum is closed, and `IoError` still has an `Other(i64)` variant. |
+| An open `#[wire]` enum decodes an unknown tag to the unknown-variant value | [§7.3.1.3](#7313-wire-enum-encoding) | Every wire enum refuses an unknown tag. |
+| A resource's `close` never suspends | [§3.7.8.1](#3781-resource--single-owner-with-drop-side-effect), [§3.7.8.5](#3785-resource-close-discipline) | A suspending `close` body is accepted. |
+| A trait impl may not supply `close` on a `#[resource]`, `#[opaque]` or `#[linear]` type | [§3.7.8.5](#3785-resource-close-discipline) | Such an impl is accepted. |
+| Plain `dyn Trait` is an owned box; `dyn (Trait + Clone)` is the shared copy-on-write form | [§3.8.2](#382-type-erased-dispatch-with-dyn-trait) | `Clone` in a `dyn` bound is `E_UNDEFINED_TYPE`. |
+| A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
+| A regex match arm binds one match object with `as` | [§3.10.8](#3108-regular-expressions) | `as` after a regex pattern is a parse error; named groups bind directly as variables in the arm. |
+| A machine holds only data, refused at the declaration | [§3.11.2](#3112-constraints) | A resource in a state is refused at the transition that takes it, and one held through `Rc` is accepted. |
+| A call's outcome covers its interceptors: `Refused` is `Ran` | [§2.1.1](#211-actor-message-protocol), [§2.1.4](#214-actor-interceptors) | `ActorError.Refused.outcome()` is `NotRun`. |
+| A lambda handle has no `.send` method | [§2.1.3](#213-lambda-actors) | `handle.send(msg)` is accepted as a completion call. |
+| Ambient deadlines for standard-library I/O; per-call `timeout:` only shortens; `deadline_remaining()` | [§4.5.1](#451-deadlines) | I/O does not draw on the caller's deadline, standard I/O calls take no `timeout:` argument, `deadline_remaining` is undefined, and the HTTP client's `set_timeout` sets one process-wide timeout. |
+| `race` is retired; the standard library provides `first_ok` | [§4.11.2](#4112-first-success-first_ok) | `race [...]` is accepted, and `first_ok` does not exist. |
+| Children sets replace `pool` and `simple_one_for_one` | [§5.1](#51-supervisor-declaration), [§5.3](#53-restart-strategies), [§5.6](#56-spawning-and-accessing-supervised-children) | `children` is a parse error. Fixed pools are `pool` declarations under `simple_one_for_one`, which they require, and no supervised set can be started while the program runs. |
+| Mailboxes are bounded by default; `mailbox unbounded` is written; parked callers count toward the bound | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are not counted. |
+| A sender may only tighten admission; `.Reject` is the one sender policy; the standard library provides `shed` | [§6.2](#62-admission-and-overflow-policies) | `on_full: .Wait` and `on_full: .DropNewest` are accepted, `.Wait` overrides a declared `overflow fail`, and `shed` does not exist. |
+| A transport read failure is a typed error | [§6.4.4](#644-failure-disclosure-normative), [§6.4.7](#647-sockets) | A socket or file read failure traps the reading actor. |
+| Wire admission compares contracts structurally | [§7.2](#72-compatibility-rules-normative), HEW-DIST-SPEC §7.1 | Operations are admitted by an exact SHA-256 digest of their schemas, so any schema change, an added optional field included, fails admission. |
+| One publish verb with visibility; `Node.lookup<A>` returns a handle; closing a `Publication` revokes handles | [§11](#11-distributed-computing) | `Node.register`, `Node.unregister` and `whereis<A>` (local only) are the surface, `Node.lookup` returns a `Location`, and remote handles come only from `peer.export` offers. |
+
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"
-[3]: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/ "Concurrency - Documentation | Swift.org"
 [4]: https://protobuf.dev/programming-guides/proto3/ "Language Guide (proto 3) | Protocol Buffers Documentation"
 [5]: https://protobuf.dev/best-practices/dos-donts/ "Proto Best Practices"

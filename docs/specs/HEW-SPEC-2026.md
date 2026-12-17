@@ -1,11 +1,18 @@
 # Hew Language Specification — Edition 2026
 
-Hew is a **high-performance, network-native, machine-code compiled** language for building long-lived services. Its design is anchored in four proven pillars:
+Hew is a compiled language for long-lived networked services. A service is
+built from actors that exchange typed messages, under supervisors that restart
+the actors that crash. Its design rests on five pillars:
 
-- **Actor isolation + compile-time data-race freedom** (Pony-style capability discipline) ([tutorial.ponylang.io][1])
-- **Fault tolerance via supervision trees** (Erlang/OTP restart semantics) ([Erlang.org][2])
-- **Structured concurrency with cooperative cancellation** (Swift-style model) ([docs.swift.org][3])
-- **Wire contracts with enforced schema evolution rules** (Protobuf best practices) ([protobuf.dev][4])
+- **Actor isolation** with compile-time data-race freedom.
+- **Supervision**: restart policy is part of the language, not a framework.
+- **Structured concurrency** with cooperative cancellation inside an actor.
+- **Wire contracts** whose evolution the compiler checks.
+- **One clear way**: code reads correctly with little context, for the people
+  and the AI agents who write it.
+
+Section 1 states the tenets these pillars commit to; the rest of the
+specification is held to them.
 
 This document is the **normative specification for edition 2026**. It
 covers goals, core semantics, type/effects model, module and trait systems,
@@ -39,25 +46,102 @@ Each surface change updates this specification. An older compiler need not
 support features introduced by a newer compiler in the same edition.
 
 The edition stamp is package-level; Hew does not use per-file edition pragmas.
-Cross-edition dependencies are not supported.
+An edition changes the source rules of the package that declares it and
+nothing else: it does not change the ABI, the wire format, the meaning of a
+compiled interface or the standard library's types. A package may therefore
+depend on packages written for a different edition, and a program may combine
+packages of several editions. Each package is checked under its own edition's
+source rules; the interfaces they share are checked once, the same way for
+every edition. Adopting a new edition never waits for a dependency to adopt
+it.
 
 ---
 
 ## 1. Design goals
 
-### 1.1 Non-goals
+The tenets below are normative. Every rule in this specification serves one
+of them, and a proposed rule that breaks one is a defect in the proposal.
+
+### 1.1 Tenets
+
+1. **Actors own their state.** How an actor's state can change is readable
+   from that actor's code. Each actor owns its state and handles one message
+   at a time. Actors share no mutable state, so the compiler rules out data
+   races between them (§2.1, §3.3).
+2. **Failures leave a clear record.** After any failure, code can tell what
+   may have happened, what it still owns, what can still run and what is safe
+   to retry. Where the honest answer is that the outcome is unknown, Hew says
+   so: a call that timed out may still have run (§2.1.1, §2.2). Actors are the
+   unit of consistency and of failure; a supervisor restarts them (§5).
+3. **Concurrent work finishes inside its scope.** A scope returns only after
+   its tasks and their cleanup have finished (§4.2). Inside an actor turn,
+   cancellation is cooperative. Cancellation crosses an actor boundary only as
+   data: a callee receives the caller's deadline as its incoming expiry, and
+   its later waits and I/O fail with a visible deadline error. A handler that
+   has claimed a message is never unwound by its caller (§4.5).
+4. **Services upgrade one node at a time.** Old and new versions of a service
+   exchange messages during a rolling upgrade. A change to a message type is
+   checked against the contract in use; a compatible change, such as adding an
+   optional field with a fresh field number, is admitted, and a breaking one
+   is refused with a typed error (§7.2).
+5. **The receiver sets the limit.** Every mailbox has a limit, and the actor
+   that does the work decides what happens when it fills. A sender may give up
+   sooner; it cannot override the receiver's policy to force a message into
+   the queue (§6).
+6. **Code reads correctly with little context.** There is one clear way to
+   express each operation, and methods have explicit names that say what they
+   do: `+` between numbers means addition. Diagnostics are precise and carry
+   fixes a tool can apply without a person, because people and AI agents both
+   read and change Hew code.
+7. **Inference changes cost, never meaning.** The compiler decides where a
+   task suspends, when a value moves or is copied, when a resource closes,
+   how a coroutine is laid out and how far code is optimized. Each of those
+   choices may change what a program costs; none may change what it means.
+   The toolchain shows the waits, copies and closes it chose for each line.
+   Implicit cleanup never waits: the cleanup a scope runs on exit without
+   being asked never suspends, and a type that must flush or wait to clean up
+   is `#[linear]` and is closed explicitly (§3.7.8).
+8. **Guarantees come with a stated cost.** Hew promises data-race freedom
+   with a stated, predictable cost model rather than no cost. Values are
+   immutable by default and share storage until a copy changes; a resource
+   closes exactly once. The cost of these guarantees is published as the
+   performance budgets of §1.3 and checked on every change.
+9. **A small distributed core.** The core language and runtime provide
+   nodes, typed lookup, links and monitors, and failure detection for small
+   clusters of long-lived services: tens of nodes, with a design bound of
+   about 64. Larger meshes, service discovery and virtual-actor platforms are
+   packages built on those primitives (§11).
+10. **Learn by running code.** Every lesson and example runs in a browser. A
+    program starts as soon as it is run, and one such as hello world shows its
+    output within milliseconds.
+
+### 1.2 How Hew grows
+
+A surface may land as **experimental**: it is specified, marked experimental
+where it is specified, and may change or be withdrawn within the edition. It
+becomes a stable part of the edition only once a real program — an example,
+a package or an application — depends on it. Packages on different editions
+interoperate (see *Editions and release alignment*), so a new edition never
+splits the package ecosystem.
+
+### 1.3 Performance budgets
+
+The runtime commits to the following figures on its native targets. They are
+part of the contract: a change that exceeds one is a regression, and the
+budgets are checked on every change.
+
+| Operation | Budget |
+| --- | --- |
+| A completion call to a local actor (an ask), end to end | at most 2 heap allocations |
+| Memory held by a turn parked at a wait | at most 8 KB |
+
+### 1.4 Non-goals
 
 - No reflection-based runtime metaprogramming.
 - No global shared mutable state.
 - No “ambient” threads; all concurrency is via actors and structured tasks.
-- No user-defined operator overloading (keeps parsing/tooling simple).
-
-### 1.2 Primary goals
-
-1. **Safety without performance tax**: prevent data races by construction; compile to efficient native code.
-2. **Resilience as a language feature**: supervision/restart is standard, not a framework. ([Erlang.org][2])
-3. **Network-native by default**: wire types, compatibility checks, and backpressure are first-class. ([protobuf.dev][5])
-4. **Operational correctness**: bounded queues, explicit overflow policy, cooperative cancellation. ([docs.swift.org][3])
+- No operator overloading beyond the arithmetic traits a type implements by
+  name (§3.6); the other operators keep their built-in meaning.
 
 ---
 
@@ -207,11 +291,11 @@ into the diagnostic and reaching its supervisor. The error type must therefore
 render — `string`, or a type with an `impl Display` body — or the submission
 is refused.
 
-A completion call chooses its own admission through the other view:
-`policy(target)` yields a view whose calls complete exactly as a
-call on the handle does, with `Result<R, ActorError<E, Req>>`. `.Wait` is
-the bare-handle behaviour and parks the caller while the destination mailbox is
-full; `.Reject` refuses instead, and the call reports
+A completion call that must not wait for room uses the other view:
+`policy(target, on_full: .Reject)` yields a view whose calls complete exactly
+as a call on the handle does, with `Result<R, ActorError<E, Req>>`. A call on
+the bare handle parks the caller while the destination mailbox is full;
+through the view the call refuses instead, and reports
 `ActorError.Rejected(failure)`, with `failure.reason == SendError.Full`,
 `SendError.Restarting` while a supervised role is restarting (§5.6), or
 `SendError.LocalShutdown` once a shutdown request refuses root calls (§5.9.3).
@@ -224,11 +308,16 @@ that returns an unaccepted request for direct resubmission; `ActorError.Restarti
 also guarantees the handler did not run, so a caller may await `restarted(role)`
 and repeat the call. Other variants do not return the request.
 
-**Whether the handler ran.** `error.outcome()` names it for every variant, as
-a `CallOutcome`. `NotRun` is `Rejected`, `Refused`, `Restarting` and
-`NodeNotRunning`: repeating the call cannot duplicate its effect. `Ran` is
-`Failed` and `Trapped`: the handler's effects up to its error or fault
-happened. `Unknown` is every other variant: `TimedOut`, `Partition`,
+**Whether the delivery ran.** A call's outcome covers its whole delivery:
+the interceptors it passes through (§2.1.4) and the handler.
+`error.outcome()` names it for every variant, as a `CallOutcome`. `NotRun`
+means the call was refused before any interceptor or handler code ran:
+`Rejected`, `Restarting` and `NodeNotRunning`. Repeating such a call cannot
+duplicate its effect. `Ran` is `Refused`, `Failed` and `Trapped`: delivery
+code ran, so an interceptor's effects, and the handler's up to its error or
+fault, may have happened. An interceptor refusal never ran the handler, and
+a trap may have struck in an interceptor before the handler started; neither
+counts as `NotRun`. `Unknown` is every other variant: `TimedOut`, `Partition`,
 `ConnectionDropped`, `Dead`, `RoutingFailed`, `EncodeFailed` and
 `MessageTooLarge` can each follow a request that was delivered, so repeating
 the call may duplicate work.
@@ -323,22 +412,20 @@ fn main() {
 **Mailbox policy at the sender.** `mailbox(worker)` yields an immutable typed
 one-way view of the same actor and mailbox; a receive call through that view
 submits under the destination's declared admission. It mutates nothing and
-grants no authority over other senders' work; it selects what *this* sender
-does when the mailbox is full. Without `on_full`, a destination declaring
-`overflow fail` gives the view `.Reject`, and every other declaration —
-including no `mailbox` clause at all — gives it `.Wait`; `on_full` overrides
-that derivation (§6.2). `.Reject` fails immediately and hands the unaccepted
-payload back — transferred resources included — so the caller can retry,
-redirect, or discard. `.Wait` parks until the message is accepted, cancelled,
-closed, or timed out, and is the one policy under which a submission suspends.
-`.DropNewest` drops the submitted message and reports that disposition
-distinctly. Coalescing requires the actor's own mailbox support for its key
-policy (§6.3). Capacity and queue-wide eviction belong to the actor and its
-supervisor, never to a sender view.
+grants no authority over other senders' work. Without `on_full`, the
+submission follows the declaration: `overflow fail` refuses, `block` parks
+the sender until the message is accepted, cancelled, closed or timed out, and
+a discarding policy discards. `on_full: .Reject` tightens that for this
+sender: where the declaration would park it, the submission fails at once
+instead (§6.2). A refusal hands the unaccepted payload back — transferred
+resources included — so the caller can retry, redirect, or discard. No sender
+view turns a refusal into waiting. Coalescing requires the actor's own
+mailbox support for its key policy (§6.3). Capacity and queue-wide eviction
+belong to the actor and its supervisor, never to a sender view.
 
 The destination's declaration is the authority on a full queue: it answers
-before the sender's `on_full` is consulted, and the sender's view only decides
-what happens when the declaration did not resolve the submission. A declared
+first, and the sender's view only decides whether this sender waits where
+the declaration would let it. A declared
 discarding policy — `drop_new`, `drop_old`, `coalesce(k)` — governs one-way
 submission only. Completion calls and stream starts remain obligated work:
 they wait for admission, and `drop_old` never evicts them. It refuses when
@@ -382,9 +469,11 @@ a call withdraws its queued request and releases its fields.
 
 Once dispatch claims a request, the actor owns the handler and its effects.
 Caller cancellation or expiry abandons the reply and does not cancel that
-handler. Its ordinary and forked nested calls still inherit the incoming
-expiry; an exhausted budget returns `ActorError.TimedOut` through the ordinary
-completion `Result`. It does not cancel the handler's own scope. A reply that
+handler, and nothing outside the actor unwinds it. Its ordinary and forked
+nested calls and its waiting I/O still inherit the incoming expiry; once the
+budget is exhausted, each later wait fails with its visible deadline error —
+`ActorError.TimedOut` for a call — through the ordinary `Result` (§4.5.1).
+It does not cancel the handler's own scope. A reply that
 already won completion remains selected; an unclaimed late reply is released
 with its typed ownership. Required ownership cleanup does not inherit the
 deadline being discharged; an explicit deadline established by cleanup itself
@@ -491,7 +580,7 @@ tagged fields; a plain record is refused at the remote call.
 A mailbox view returns `Result<Delivery, ActorError<Never, Req>>` for every
 submission, whether the mailbox is bounded or unbounded. `Delivery.Accepted`
 means the mailbox accepted responsibility for the message; it does not mean
-that the handler has run. A policy that explicitly discards this submission
+that the handler has run. A declared policy that discards this submission
 reports `Delivery.Discarded`. Refusal returns the unaccepted request and its
 reason in `ActorError.Rejected` under the sealed-request contract above.
 For an imported actor, success acknowledges admission at the authenticated
@@ -514,12 +603,8 @@ language contracts:
   scope's exit like every fork. Whether Hew needs a true fire-and-forget send
   is an open question: it would make resources, cleanup and control flow less
   deterministic, and nothing in this specification promises it.
-- Native supervision supports declared children and pools of them, with a checked
-  runtime `count:` expression.
 - Captured WASI execution can still expose an internal trap tag as its exit
   status. This does not change the exit-1 rule for unrecovered faults (§5.8).
-- Resource-close checking covers inherent methods; trait-method checking has
-  not yet established the same blanket close rule in every form (§3.7.8).
 
 These limitations do not establish sandbox or cross-platform execution parity.
 
@@ -672,8 +757,7 @@ fn main() {
 **Syntax:**
 
 ```ebnf
-LambdaActorExpr = "actor" "move"? PrivateCaptures? ( "|" LambdaParams? "|" | "||" ) RetType? Block ;
-PrivateCaptures = "capture" "(" "var" Ident { "," "var" Ident } ","? ")" ;
+LambdaActorExpr = "actor" "move"? ( "|" LambdaParams? "|" | "||" ) RetType? Block ;
 ActorSpawn      = "spawn" Path TypeArgs? [ "{" FieldInitList "}" ] ;  (* spawn Counter { count: 0 } *)
 ```
 
@@ -692,9 +776,10 @@ Both unit-returning and value-returning lambda actors use completion calls.
 from §2.1.1. A unit-returning lambda can also receive one-way submissions via
 `mailbox(handle, on_full: .Reject)(msg)`. `policy(handle, on_full: .Reject)(msg)`
 selects completion admission. A lambda handle call such as `worker(msg)` waits
-for completion and returns `Result<R, ActorError>`. `.send(msg)` is a secondary spelling for that same
-completion call; it does not make delivery one-way. Use `mailbox(worker)` for
-one-way admission when the lambda does not return a reply.
+for completion and returns `Result<R, ActorError>`. A lambda handle has no
+methods: `worker(msg)` is the one spelling of a completion call, and
+`mailbox(worker)(msg)` the one spelling of a one-way submission, for a lambda
+that does not return a reply.
 
 A lambda actor lowers to an ordinary actor declaration: captures become state
 fields and its body becomes one receive handler. Its handle supports
@@ -862,7 +947,8 @@ actor's. Completion returns through these layers in reverse order. All layers
 execute within the receiving actor's turn. Refusal skips all inner layers.
 
 A refused completion call returns `Err(ActorError.Refused)` without crashing
-the actor. Mailbox acceptance remains an admission result; a later refusal
+the actor. Its `outcome()` is `CallOutcome.Ran`: the refusing interceptor and
+any outer layers ran, so their effects may have happened (§2.1.1). Mailbox acceptance remains an admission result; a later refusal
 emits an `actor.delivery_refused` event and warning containing the reason.
 A refused stream start faults the reader when it reads instead of returning
 clean end-of-stream, and leaves the producer actor alive. A panic before or
@@ -921,7 +1007,7 @@ remaining owners are still released. Outside the window the budget is `N`; an
 actor that leaves the window above `N` admits nothing more until it falls below
 `N`. Cleanup with no failure active is charged as usual: a `close` that exceeds
 the budget there faults with `HeapExceeded`, and the reserve then covers the
-rest of that cleanup. A cancellation, a race's cancelled branch and an expired
+rest of that cleanup. A cancellation, a select's cancelled arm and an expired
 deadline open the window too, as they begin to leave a frame; it closes when
 the cancelled frame's cleanup has ended, or at the end of terminal cleanup. They
 share the same reserve under the same cap.
@@ -1525,6 +1611,46 @@ Named call arguments (§12.7) take no shorthand: `f(name)` is a positional
 argument. Keyed lists use braces and parentheses are positional, so a bare
 name binds by name only inside braces.
 
+#### Open enums (normative)
+
+An enum declared `#[open]` may gain variants in later versions of its
+package. Outside the declaring package, a `match` on an open enum must end
+with a `_` arm; without one it is `E_NON_EXHAUSTIVE_MATCH`, with help naming
+the enum as open. Inside the declaring package, matches stay exhaustive and
+need no `_`. Adding a variant to an open enum is not a breaking change.
+Removing or changing a variant still is. An enum without the attribute is
+closed: its variants are fixed, a match may list them all, and adding one is a
+breaking change.
+
+```hew,ignore
+#[open]
+pub enum IoError {
+    NotFound(i64);
+    PermissionDenied(i64);
+    TimedOut(i64);
+}
+
+fn describe(error: IoError) -> string {
+    match error {
+        IoError.NotFound(_) => "not found",
+        IoError.TimedOut(_) => "timed out",
+        _ => "other I/O error",
+    }
+}
+```
+
+An open enum needs no catch-all variant of its own: the `_` arm is the
+catch-all, so an open enum does not declare an `Other` variant that overlaps
+future ones. On the wire, an open `#[wire]` enum decodes a tag it does not know
+into a built-in unknown-variant value that only `_` matches (§7.3.1.3); a
+closed enum refuses an unknown tag.
+
+The standard library's open enums are `TrapKind`, `CrashKind`, `ActorError`,
+`SendError`, `LookupError`, `NodeError`, `IoError` and the transport error
+enums. Its closed enums include `DownReason`, `CrashAction`, `LinkPartition`
+and `CallOutcome`: they are the lifecycle model, and a new variant there is a
+change to the model that every match must see.
+
 ### 3.2 Mutability
 
 - Bindings are immutable by default: `let`.
@@ -1947,7 +2073,7 @@ value closes.
 | Category | Examples | A second binding | Actor boundary | Cleanup |
 | --- | --- | --- | --- | --- |
 | ordinary data | scalars, strings, bytes, cloneable records/enums and collections | an independent logical value | snapshot when sendable | automatic recursive release |
-| affine composite | an aggregate containing a non-copyable owner, or `dyn Trait` without a clone contract | transfers ownership | requires a valid transfer contract | automatic release of owned members |
+| affine composite | an aggregate containing a non-copyable owner, or a plain `dyn Trait` (a `dyn (Trait + Clone)` copies by sharing) | transfers ownership | requires a valid transfer contract | automatic release of owned members |
 | linear value | a type marked `#[linear]` | transfers ownership | transfers ownership when sendable | must be explicitly consumed |
 | actor reference | the actor's own type | names the same actor or role | copies the identity | use `stop` to request actor termination |
 | counted handle | `Rc`, `Weak`, `actor(M) -> R` | retains the same identity | subject to handle-specific sendability rules | releases a reference |
@@ -2619,6 +2745,71 @@ compile time; compare the elements one by one. Every predicate preserves partial
 incomparability; in particular, a NaN member makes `<`, `<=`, `>` and `>=`
 false at the first field where it is encountered.
 
+**Hooks the runtime calls never suspend (normative).** An implementation of
+`Hash`, `Eq`, `Ord`, `PartialOrd`, `Display` or `Clone`, and a codec's
+encode or decode hook, is called by the runtime and the standard library at
+points the caller does not write: a table lookup, an interpolation, a copy
+before a send, a message encode. Such a method may not suspend. An impl whose
+body calls an actor, awaits a task, waits on I/O or calls anything inferred
+as suspending (§4.0) is refused at the impl, with the suspending call named in
+the diagnostic. The same rule holds for the arithmetic traits below.
+
+**Arithmetic traits (normative, experimental).** `+`, binary `-`, unary `-`,
+`*`, `/` and `%` dispatch to the traits `Add`, `Sub`, `Neg`, `Mul`, `Div` and
+`Rem`. This surface is experimental (§1.2) until a real numeric package, such
+as a decimal or money type, depends on it.
+
+```hew,ignore
+trait Add { fn add(self, other: Self) -> Self; }
+trait Sub { fn sub(self, other: Self) -> Self; }
+trait Neg { fn neg(self) -> Self; }
+trait Mul { fn mul(self, other: Self) -> Self; }
+trait Div { fn div(self, other: Self) -> Self; }
+trait Rem { fn rem(self, other: Self) -> Self; }
+trait MulBy<N> { fn mul_by(self, n: N) -> Self; }
+trait DivBy<N> { fn div_by(self, n: N) -> Self; }
+```
+
+- **Closed set.** These are the only operators a user type may give a
+  meaning. Bitwise operators, shifts, `&&`, `||`, `??`, ranges, `is` and the
+  wrapping operators stay built in, and no declaration changes an operator's
+  precedence (§12.2).
+- **Same type in and out.** Each binary trait takes and returns `Self`. The
+  one exception is scaling: `impl MulBy<N> for T` gives `x * n` and `n * x`,
+  and `impl DivBy<N> for T` gives `x / n`, where `N` is a built-in integer or
+  float type and the result is `T`.
+- **Nominal opt-in.** A type gains an operator only through an explicit
+  `impl Add for T` (and likewise for the others). A method named `add` with a
+  matching signature does not satisfy the trait structurally and never grants
+  `+`.
+- **Never suspends.** An arithmetic impl follows the hook rule above. It may
+  allocate and may fault, as built-in `+` traps on overflow.
+- **Compound assignment.** `a += b` evaluates the place `a` once, and may
+  update its storage in place when no other copy shares it; the result is the
+  value `a + b` would give. The same holds for `-=`, `*=`, `/=` and `%=`.
+- **Built-in numbers implement them.** Every built-in integer and float type
+  implements `Add`, `Sub`, `Neg` (signed and float types), `Mul`, `Div` and
+  `Rem`, so `fn total<T: Add>(xs: Vec<T>, zero: T) -> T` works over `i64`,
+  `f64` and a user type alike. `duration` keeps its built-in scaling algebra.
+- **Concatenation is unchanged.** `+` on `string` and `bytes` concatenates,
+  as a built-in rule rather than through `Add`.
+
+```hew,ignore
+type Money { cents: i64; }
+
+impl Add for Money {
+    fn add(self, other: Money) -> Money { Money { cents: self.cents + other.cents } }
+}
+
+impl MulBy<i64> for Money {
+    fn mul_by(self, n: i64) -> Money { Money { cents: self.cents * n } }
+}
+
+fn subtotal(price: Money, qty: i64, shipping: Money) -> Money {
+    price * qty + shipping
+}
+```
+
 **The three receivers (normative):**
 
 A method's receiver is written `self`, and the receiver token set is fixed at
@@ -2796,7 +2987,7 @@ A callback passed to a call may invoke an actor method when the compiler can
 prove that the callback completes on the owning actor's turn. This includes
 forwarding the callback to a synchronous consumer. The method and the sibling
 methods it calls must preserve actor state and complete without suspension.
-A fork, generator, lambda actor, `race` branch or `select` source has its own
+A fork, generator, lambda actor or `select` source has its own
 execution boundary. Each refuses calls to an enclosing actor method.
 
 A method reads its inputs after evaluation of its arguments. A direct call
@@ -3225,7 +3416,7 @@ consumes every surviving allocation through the normal release walker. Every
 block in a detached wave is marked dying before any payload is closed. Marking
 and release advance in bounded polls through that same walker. Strong
 backedge releases then do nothing, weak upgrades return `None`, and each payload
-closes exactly once. A suspending close may create new Rc values; subsequent
+closes exactly once. A close may create new Rc values; subsequent
 waves drain them before terminal completion. Cleanup faults are reported through
 the ordinary failure path while remaining payloads still close.
 
@@ -3328,12 +3519,17 @@ Semantics:
 2. **Automatic cleanup.** Scope exit calls close if the owner is still live.
    Normal return, structured cancellation and recoverable fault cleanup use
    the same obligation. Explicit process exit is different (§5.8).
+   Implicit cleanup never waits (§1.1): a resource's `close` may not suspend,
+   and a `close` body that reaches a suspending call is refused at the
+   declaration, naming that call.
 3. **Early close.** `resource.close();` consumes the owner. There is no `?`
    on this unit result, and a later use of the resource is a compile error.
 4. **Fallible completion is separate.** A resource may expose a `finish`,
    `flush` or `commit` operation returning `Result`. Call it explicitly when
    its outcome matters. Cleanup does not manufacture or silently discard a
-   fallible completion result.
+   fallible completion result. A type whose cleanup must flush, wait for a
+   peer or otherwise suspend is not a `#[resource]`: it is `#[linear]`
+   (§3.7.8.2), so the owner closes it explicitly, where the wait is visible.
 
 ```hew
 #[resource]
@@ -3633,8 +3829,11 @@ failure-only actions while preserving the primary fault.
 
 Once a resource's `close` starts, cancellation does not abandon its release
 obligation. Explicit and automatic close use the same protected cleanup
-ancestry. A close may suspend or yield to other work, and its helpers inherit
-that protection; a failure in the close still follows ordinary cleanup rules.
+ancestry. A close never suspends, so it finishes without yielding to other
+work; a failure in the close still follows ordinary cleanup rules. The
+explicit consuming methods of a `#[linear]` type may suspend, because the
+owner calls them where it can wait; its `#[on(abandon)]` action, which runs
+implicitly, may not.
 
 A `close` that fails on a cancellation edge is not discarded. Cancellation
 marks a frame's fault rather than being a failure of its own, so the first real
@@ -3647,7 +3846,7 @@ do not promise deferred actions, consuming methods or actor stop hooks (§5.8).
 
 ##### 3.7.8.5 `#[resource]` close discipline
 
-The resource close contract has three requirements:
+The resource close contract has five requirements:
 
 1. **Inherent-impl-only `close` body.** The body of `close` on a
    `#[resource]` type must be declared in a sibling inherent `impl`
@@ -3678,8 +3877,17 @@ impl Conn {
 
 3. **Consuming receiver.** `close` on a `#[resource]` or `#[opaque]` type
    declares `consume self`. This ends its ownership exactly once; a borrowing
-   `close(self)` is not the cleanup contract. See §2.1.1 for the current
-   trait-method enforcement limitation.
+   `close(self)` is not the cleanup contract.
+
+4. **`close` is the inherent cleanup only.** On a `#[resource]`, `#[opaque]`
+   or `#[linear]` type, a method named `close` is the type's inherent cleanup
+   and nothing else. A trait impl for such a type that supplies a method named
+   `close` is refused, so a call `value.close()` always means the one cleanup
+   the type declared, never a trait method that happens to share its name.
+
+5. **Never suspends.** The compiler calls `close` implicitly at scope exit,
+   and implicit cleanup never waits (§3.7.8.1). A `close` body that reaches a
+   suspending call is refused.
 
 A `#[resource]` declaration with no inherent-impl `close` is rejected at
 HIR with `ResourceMissingClose` — the implicit drop contract has no method
@@ -3839,15 +4047,33 @@ this supported surface.
 `dyn Trait` works as a function parameter and as a `Vec` element. A
 `Vec<dyn Trait>` type-checks, accepts `push` of any concrete implementor
 (including a heterogeneous mix), and dispatches through the runtime vtable
-when the elements are drained with `into_iter()`. Because a trait object has
-no clone path, it cannot use a copying `iter()` snapshot. Borrowed reads and
+when the elements are drained with `into_iter()`. Because a plain trait object
+has no clone path, it cannot use a copying `iter()` snapshot. Borrowed reads and
 plain iteration follow the clone-free element contract (§3.8.1); `into_iter()`
 provides owning extraction. An enum of concrete variants, such as
 `enum Shape { Circle(Circle), Square(Square), }`, is an alternative when the
 program needs an exhaustive set of concrete cases.
 
-Trait satisfaction is structural. A type satisfies a trait when it declares
-every method the trait declares, with the trait's signature, whether those
+**Owned and shared trait objects (normative).** Plain `dyn Trait` is an owned
+box: it has one owner, assigning or passing it transfers that owner, and it
+is never copied implicitly. Any implementor can be boxed this way, including
+generators, tasks and once-callables that have no copy. `dyn (Trait + Clone)`
+is the shared form: copies of it share one reference-counted value, reads
+borrow that value without copying it, and a write through one copy first
+gives that copy its own value through the implementor's `Clone`, exactly as
+other copy-on-write values behave. Only an implementor that is `Clone` can
+become a `dyn (Trait + Clone)`.
+
+```hew,ignore
+fn render_all(shapes: Vec<dyn (Shape + Clone)>) {
+    let snapshot = shapes;         // shares the values; nothing is cloned
+    for shape in snapshot.iter() { println(shape.describe()); }
+}
+```
+
+Trait satisfaction is structural, with one exception: the arithmetic traits
+(§3.6) are satisfied only by an explicit `impl`. Otherwise a type satisfies a
+trait when it declares every method the trait declares, with the trait's signature, whether those
 declarations come from an `impl Trait for T` block or from an inherent
 `impl T` block. A `dyn Trait` slot names the declaration that satisfies it,
 so an inherent method fills the slot exactly as an `impl Trait for T` method
@@ -4171,6 +4397,13 @@ combines the two. Suspension is the one qualifier that is inferred rather than
 declared on a named function or a closure literal; the bracket exists so a data
 boundary — a parameter, a return type, a field, an element type, an annotated
 binding — can state the fact. The rules are §4.0.
+
+**Sendability is part of a callable's type.** A closure is `Send` exactly when
+every value it captures is `Send`, and the compiler infers this from its
+captures; nothing is written on the closure. A function value with no
+captures is `Send`. A closure that captures a non-`Send` value, such as an
+`Rc`, is refused wherever a `Send` value is required: as a message argument,
+an actor field, or a `T: Send` type argument.
 
 Qualifiers are lowercase. `clone` refers to independent logical duplication,
 not bitwise copying or shared mutable state. Resource-bearing captures cannot
@@ -4579,6 +4812,22 @@ record, enum, tuple or collection, are refused with `E_OFFLOAD_SIGNATURE`. The r
 I/O error slot set by the function travels back to the caller with the result;
 other thread-local state of the C library does not.
 
+**Blocking calls on a borrowed resource (experimental).** `#[offload]` stays
+copy-and-abandon. A C call that must operate on a resource the caller holds,
+such as a database connection, uses a separate, visibly different extern
+attribute rather than `#[offload]`. That form is experimental (§1.2): its
+spelling is fixed only once a database driver depends on it. Its rules are:
+
+- The call borrows the resource exclusively for its duration; no other task
+  can use the resource until the call returns.
+- It runs on its own thread pool, apart from the blocking pool that file
+  system calls and name resolution share, so a slow foreign library cannot
+  starve them.
+- A cancelled caller stays parked until the C call returns, because the
+  resource cannot be released or reused while C still holds it. The
+  declaration may name an interrupt hook that the runtime calls on
+  cancellation to ask the library to return early.
+
 #### 3.9.2 C-Compatible Struct Layout
 
 Mark a non-empty named record with `#[repr(C)]` to use the target C
@@ -4891,7 +5140,7 @@ Normative in edition 2026:
   `HashMap<string, V>`, `print`, `println`, `panic`.
 - Concurrency: `Task<T>`, `Stream<T>`, `Sink<T>`, `ScopeFailure`, actor
   completion and submission envelopes (§2.1.1), `scope`, `fork`, `await`,
-  `select` and `race` (§4); `after` is a select timer arm (§4.11.3).
+  `select` (§4); `after` is a select timer arm (§4.11.3).
 - System and I/O: `std.fs`, `std.io`, `std.path`, `std.os`,
   `std.time`.
 - Formatting: `std.fmt`.
@@ -5020,18 +5269,18 @@ recovery).
 User-authored functions fail through `fails E` or return `Option<T>`, and use
 `?` to propagate (§2.2.1). Any error type `E` may be a failure type. Each module defines its own structured error enum, as demonstrated by the canonical `std.fs.IoError`:
 
-```hew
+```hew,ignore
+#[open]
 pub enum IoError {
     NotFound(i64);
     PermissionDenied(i64);
     AlreadyExists(i64);
     TimedOut(i64);
     Cancelled(i64);
-    Other(i64);
 }
 ```
 
-Each stdlib module defines its own error type following this shape; there is no single cross-module error enum. A function that composes errors from several modules names `dyn Error` as its error type (§2.2.1) rather than declaring a union enum.
+Each stdlib module defines its own error type following this shape: an `#[open]` enum (§3.1), so the module can report a new kind of failure without breaking its callers, and with no `Other` catch-all variant. There is no single cross-module error enum. A function that composes errors from several modules names `dyn Error` as its error type (§2.2.1) rather than declaring a union enum.
 
 **Fallible means `Result` (normative).** A standard-library function reports
 failure in the type system or not at all. Three rules cover the whole surface:
@@ -5455,30 +5704,32 @@ consumption. The actor ownership rules of §3.9.6 still apply.
 
 `net.Listener.accept()` and `net.Connection.recv()` are plain suspending
 calls (§4.0): they park the calling execution context rather than blocking
-its thread, and they carry no `await`. A deadline on one of them is the
-socket's own read and write timeouts, or a deadline on the enclosing scope;
-there is no expression timeout combinator.
+its thread, and they carry no `await`. Each ends at the earlier of the
+socket's own read or write timeout and the ambient deadline (§4.5.1); there
+is no expression timeout combinator.
 
 #### 3.10.8 Regular Expressions
 
 `std.text.regex` is shipped. It compiles patterns and supports matching,
 replacement, indexed and named captures, and multi-match capture tables.
-In a match arm a regex can bind its named groups. The bindings are in scope
-in the guard and the arm body. A group that participates on every path binds
-a `string`. A group inside an alternative or a possibly empty repetition
-binds an `Option<string>`. A participating group can capture an empty string.
+In a match arm, a regex binds one visible match object with `as`. Its named
+groups are fields of that object, in scope in the guard and the arm body. A
+group that participates on every path is a `string` field. A group inside an
+alternative or a possibly empty repetition is an `Option<string>` field. A
+participating group can capture an empty string.
 
-```hew
+```hew,ignore
 fn greet(line: string) -> string {
     match line {
-        re"^hello (?P<name>[A-Za-z]+)$" => f"Hello, {name}!",
+        re"^hello (?P<name>[A-Za-z]+)$" as m => f"Hello, {m.name}!",
         _ => "Hello!",
     }
 }
 ```
 
-Capture names must be valid Hew binding names and must be distinct from names
-already in scope. Capture strings can be returned or passed to other functions.
+Capture names must be valid Hew field names. Only the object's name enters
+scope, so a group name never shadows or collides with another binding.
+Capture strings can be returned or passed to other functions.
 
 `regex.Pattern` is a `#[resource]`-annotated type with RAII handles (§3.7.8):
 `close()` releases early, and the implicit scope-exit drop covers the rest.
@@ -5492,11 +5743,12 @@ literal in a module compiles once, in that module's entry prologue, into a
 private compiled-pattern table; a match arm tests the scrutinee — a borrowed
 `string` — against its compiled handle. A module using a regex-literal arm
 must have an entry callable (`main` or an exported entry point) to host that
-prologue. Each named group `(?P<name>...)` binds `name` in its arm, guard
-included. The binding is a `string` when every match fills the group, and
+prologue. An arm written `re"..." as m` binds `m`, the match object, in its
+arm, guard included; each named group `(?P<name>...)` is the field `m.name`.
+The field is a `string` when every match fills the group, and
 `Option<string>` when an enclosing alternative or repetition can skip it; a
-present but empty capture is `""`. A group name must be a Hew identifier that
-does not shadow a binding already in scope.
+present but empty capture is `""`. A group name must be a Hew identifier. An
+arm without `as` binds nothing, and no group name is ever bound on its own.
 
 ```hew
 fn classify(s: string) -> i64 {
@@ -5665,16 +5917,16 @@ initialized.
 Machine evaluation is synchronous and pure: guards, transition bodies, hooks
 and their transitive helpers may compute and mutate local value data, but
 cannot perform I/O, interact with actors, spawn, suspend or access unsafe
-memory. Purity restricts what a transition does, not the types its state
-holds: `Rc`, actor handles and `#[resource]` values move through transitions
-as values. Releasing a `#[resource]` runs its `close`, so the `close` of every
-resource a transition, its helpers or its states and events can reach is judged
-like any other call. An unknown or indirect call has no purity proof and is
-rejected.
-Checked computation faults remain possible. A step stages an independent copy
-of its machine until it commits, so a `#[resource]` held directly in a state
-payload is refused at the transition that takes it, naming the machine, state,
-field and type; `Rc<T>` shares it across the staged copy.
+memory. An unknown or indirect call has no purity proof and is rejected.
+Checked computation faults remain possible.
+
+**A machine holds only data.** The code that steps a machine owns its
+resources; the machine itself does not. A state, event or output type that
+reaches a `#[resource]`, `#[linear]` or `#[opaque]` type — directly, or
+through a field, an `Option`, a collection or an `Rc` — is refused at the
+declaration, naming the machine, the state, event or output, the field and
+the type. A machine that tracks a resource holds an identifier for it, and the
+actor that steps the machine holds the resource.
 
 The native evaluator admits ordinary concrete machines, const parameters and
 nested composite state blocks (§3.11.9). An unclassified generic payload
@@ -6249,7 +6501,9 @@ task and returns values in vector order, not completion order.
 
 There is no implicit `Ok` wrapper and no automatic Result flattening.
 `await task?` applies `?` to the awaited value, as does `(await task)?`, when
-`T` is an Option or Result accepted by `?`. It is not a cancellation-handling operator. Task faults and cancellation
+`T` is an Option or Result accepted by `?`; `await fork work()?` does the same
+for a forked call. An ordinary unary prefix keeps its usual operand
+propagation: `-number()?` negates the successful number. It is not a cancellation-handling operator. Task faults and cancellation
 follow the structured scope path (§4.5).
 
 ```hew
@@ -6280,7 +6534,7 @@ Cancellation is cooperative. A scope cancels affected children when a child
 faults, an enclosing lifetime is cancelled, or its `within` deadline expires.
 A fault in a fork cancels the scope body too, including a body parked on a
 wait. Its deferred actions run before the scope delivers the fault.
-A race also cancels its losing operands (§4.11.2). Ordinary `Err` values do not
+A `select` also cancels its losing arms (§4.11.1). Ordinary `Err` values do not
 trigger these transitions.
 
 Cancellation is observed at suspending calls, task waits and compiler-inserted
@@ -6312,6 +6566,56 @@ replacing the primary failure.
 There is no user cancellation-token API or cancellation opt-out attribute in
 this surface. Programs must not rely on prompt cancellation of code that never
 reaches a supported safepoint.
+
+#### 4.5.1 Deadlines
+
+A deadline is ambient. The deadline in force at any point is the earliest of
+the enclosing `scope within` expiries and, inside a receive handler, the
+incoming expiry of the request being handled. Every waiting operation draws on
+it: actor calls, timers, and the standard library's I/O — HTTP, TCP and TLS
+connect, read and write, DNS, WebSocket and `#[offload]` calls. A function
+does not take a deadline or cancellation parameter, and the standard library
+has no process-wide timeout setter.
+
+- **Per-call `timeout:` only shortens.** An operation that takes a `timeout:`
+  argument ends at the earlier of that timeout and the ambient deadline. A
+  per-call timeout can never extend the budget the caller was given.
+- **`deadline_remaining()`** returns `Option<duration>`: the time left before
+  the ambient deadline, or `None` when no deadline is in force. A package that
+  wraps a blocking C library reads it to pass the budget on, as a statement
+  timeout or a socket option.
+- **The caller's deadline is data to the callee.** A completion call carries
+  the caller's deadline with the request. The callee's handler receives it as
+  its incoming expiry (§2.1.1). The handler is not cancelled when that expiry
+  passes; its later waits and I/O fail instead, each with its operation's
+  visible deadline error — `ActorError.TimedOut` for a nested call, the
+  `TimedOut` variant of an I/O error type — returned through the ordinary
+  `Result`, so the handler decides what to do.
+- **A claimed handler is never unwound.** Once a handler has claimed a
+  message, nothing outside its actor cancels it: not the caller's expiry, not
+  the caller's cancellation and not the caller's crash. The caller's wait ends;
+  the handler runs to the end of its turn.
+- **Expiry of the caller's own scope cancels the caller's waits** (§4.5).
+  That cancellation stays inside the caller's actor.
+
+```hew,ignore
+import std.net.http.client;
+
+actor Gateway {
+    receive fn fetch(url: string) -> string fails client.HttpError {
+        // Ends at the caller's deadline or after 2s, whichever is sooner.
+        let response = client.get(url, timeout: 2s)?;
+        response.text()
+    }
+}
+```
+
+A socket's own read and write timeouts follow the same rule: a read ends at
+the earlier of the socket's timeout and the ambient deadline.
+
+There are no cancellation tokens. To stop waiting when some other event
+happens, wait for both in a `select` (§4.11.1).
+
 
 ### 4.6 Error Handling in Tasks
 
@@ -6506,10 +6810,10 @@ contract supplies an authority summary.
 Distributed delegation requires an authenticated narrowed service reference,
 not a serialized native handle, path or forgeable identifier. Its contract must
 bind issuer, recipient, incarnation and rights, and define whether and how
-rights may be delegated onward or discovered through a registry. Ordinary
-`Node.lookup` returns a `Location`, which provides discovery rather than
-authorization. Authenticated service grants provide ordinary actor handles
-with narrowed rights. Confinement admits invocation through these supplied authenticated actor
+rights may be delegated onward or discovered through a registry.
+`Node.lookup<A>` returns a handle only to a caller that the name's publication
+admits (§11), and session exports grant one session; both provide ordinary
+actor handles with narrowed rights. Confinement admits invocation through these supplied authenticated actor
 handles independently of their placement. Acquiring peers or discovering service
 authority through ambient registries remains unavailable inside confinement.
 
@@ -6614,13 +6918,14 @@ A supervisor uses the same three verbs. `stop(sup)` requests graceful
 shutdown of its children in reverse start order, and `stopped(sup)` waits for
 their cleanup; see §2.1.1, §5.6 and §5.10.
 
-### 4.11 Select and Race Expressions
+### 4.11 Select Expressions
 
-Hew provides two built-in concurrency expressions for coordinating
-multiple asynchronous operations. They are expressions — they produce
-values — and integrate with structured concurrency and the actor model.
-The all-of counterpart is not a third construct: waiting for every operand
-is batch `fork` (§4.4).
+`select` is the built-in expression for waiting on the first of several
+operations. It produces a value and integrates with structured concurrency and
+the actor model. The all-of counterpart is not a second construct: waiting for
+every operand is batch `fork` (§4.4). Waiting for the first *successful*
+result among several is the standard library's `first_ok`, built on `select`
+(§4.11.2).
 
 A losing actor-call operand withdraws queued work or abandons its reply after
 dispatch, using the same ownership boundary as caller cancellation (§2.1.1).
@@ -6857,44 +7162,26 @@ Direct custom `select` registrations remain design-dependent future work.
 The source forms and cleanup table are the intended contract. The current
 native actor-call gap is recorded in §2.1.1.
 
-#### 4.11.2 `race` Expression
+#### 4.11.2 First success: `first_ok`
 
-`race [ ... ]` starts a group and returns `Task<T>`. Its operands are ordinary
-calls or existing `Task<T>` handles. Calls prepare their inputs in source order
-and run concurrently; handles transfer into the group and cannot be joined or
-used again. Every operand has the same result type, allowing `!` for a child
-that cannot return normally.
+Hew has no `race` expression. A first-to-finish wait over a fixed set of
+operations is a `select` with one arm per operation; each arm's source is an
+ordinary call, and the losers are cancelled and drained before the `select`
+produces its value (§4.11.1).
 
 ```hew,ignore
-let primary = fork primary.fetch(key);
-let fastest = race [primary, replica.fetch(key)];
-let response = await fastest;
+let reply = select {
+    v from primary.fetch(key) => v,
+    v from replica.fetch(key) => v,
+};
 ```
 
-The group keeps every child registered with its original scope and preserves
-its cancellation ancestry. It cannot extend a child's lifetime, escape the
-surrounding scope or transfer a task handle across a `Send` boundary. A scope
-also joins an unobserved race group before releasing its own resources.
-
-**Type rule:**
-
-```
-race [ e1, e2, ... ] : Task<T>
-where each ei is a call yielding T or an owned Task<T>
-```
-
-**Completion and cleanup.** The first normal completion wins, including an
-ordinary `Err`. There is no `Result` flattening. Pending losers are cancelled;
-all child frames and abandoned results finish cleanup before the group becomes
-ready. A child's trap cancels and drains the other members before propagating.
-Actual loser or cleanup faults remain failures, while cancellation introduced
-solely because a sibling won is suppressed. If cleanup fails after a winner
-produces an owned value, that value is released before the group reports failure.
-
-`await race [ ... ]?`, `await fork work()?` and `await task?` propagate the
-awaited `Result`. Parentheses remain available for explicit grouping. An
-ordinary unary prefix keeps its usual operand propagation: `-number()?` negates
-the successful number and `!flag()?` negates the successful boolean.
+A first-to-finish wait lets a fast failure beat a slower success. The standard
+library's `first_ok` waits instead for the first operation that returns `Ok`:
+it starts each operation, cancels and drains the rest once one succeeds, and
+returns the last error only when every operation failed. Its operations are
+callables; they cross into concurrent tasks, so each must be `Send`, which is
+inferred from its captures (§3.8.6).
 
 Cancellation does not retract work already dispatched to another actor or
 undo an external effect. It waits for producers and consuming cleanup to stop;
@@ -7044,7 +7331,9 @@ Hew's supervision is modelled after OTP concepts with first-class language synta
 
 - Supervisor owns children; children fail independently.
 - Restart classification: `permanent`, `transient`, `temporary`. ([Erlang.org][2])
-- Supervisor strategy: `one_for_one`, `one_for_all`, `rest_for_one`, `simple_one_for_one`.
+- Supervisor strategy: `one_for_one`, `one_for_all`, `rest_for_one`.
+- Children are declared one by one (`child`) or as a set of one actor type
+  (`children`), started together or one at a time while the program runs.
 - Crash isolation covers traps raised by the program — `panic`, an arithmetic
   or bounds fault the runtime detects, an exhausted `#[max_heap(N)]` value budget.
   Synchronous hardware faults (SEGV, SIGBUS, SIGFPE, SIGILL) are process-fatal
@@ -7109,8 +7398,8 @@ fn main() {
 
 **Fields:**
 
-- `strategy`: Restart strategy (`one_for_one`, `one_for_all`, `rest_for_one`,
-  `simple_one_for_one`). Default `one_for_one`; the formatter always writes it
+- `strategy`: Restart strategy (`one_for_one`, `one_for_all`, `rest_for_one`).
+  Default `one_for_one`; the formatter always writes it
   explicitly so the restart contract is never silently defaulted.
 - `intensity: N within <duration>`: the restart budget — at most `N` restarts
   within the rolling `<duration>` window. The window is a duration literal
@@ -7128,12 +7417,17 @@ fn main() {
   shorthand, defaults and refusals; a child with no keys is written
   `child <name>: <ActorType>;`. The retired parenthesised list is refused with
   `E_CHILD_PAREN_ARGS` and a fix-it.
-- `pool <name>: <ActorType> { <key>: <expr>, ... } count: <N>;` — a pool of `N`
-  fungible children (only under `simple_one_for_one`). The braces hold the
-  per-spawn template, exactly as for `child`; `count:` is the arity.
+- `children <name>: <ActorType>;` — a children set: a supervised set of
+  members of one actor type, empty when the supervisor starts. Members are
+  started while the program runs with `spawn sup.name { <keys> }` (§5.6).
+- `children <name>: <ActorType> { <key>: <expr>, ... } count: <N>;` — a
+  children set that starts `N` members with the supervisor. The braces hold
+  the key template each of those members is spawned with, exactly as for
+  `child`. This is how a fixed pool of identical workers is declared.
 - Per-child suffix clauses, accepted in any order:
   - `restart: permanent | transient | temporary` (optional, default
-    `permanent`). This is the only restart spelling — bare `T permanent` and
+    `permanent` for a `child` and `temporary` for a `children` set). This is
+    the only restart spelling — bare `T permanent` and
     `with restart:` are not accepted.
   - `backoff: <expression>` (optional) — this child's `std.restart.Backoff`,
     replacing the supervisor's `backoff` for this child alone; refused on a
@@ -7155,9 +7449,14 @@ fn main() {
     Where it names any other declaration, such as a function, the clause
     still sets no limit and the compiler warns; `stop: none()` calls it.
     The order in which children stop is given by §5.9.4.
-  - `count: <N>` — pool arity. Required on a `pool` child, rejected on a
-    `child` declaration; it has no default, because a pool with a guessed size
-    is a guess about capacity.
+  - `count: <N>` — the number of members a `children` set starts with its
+    supervisor. Accepted only on a `children` set with a key template, and
+    required there; it has no default, because a guessed size is a guess
+    about capacity. Rejected on a `child` declaration.
+  - `max: <N>` (optional, `children` sets only) — the most members the set
+    holds at once. A start beyond it is refused with `StartError.Full`.
+    Without the clause the set has no count limit; the supervisor's memory
+    is its bound.
   - `wired_to: { <param>: <sibling>, ... }` (optional) — passes a sibling
     child's handle to this child's init param.
 - Child actor types must be declared before the supervisor.
@@ -7181,13 +7480,51 @@ before the sibling it is wired to and its stop hooks can still call it. Wiring
 adds no ongoing health cascade: a sibling's crash restarts a dependent only
 when the strategy does.
 
-**Pool arity is a clause, not an init field (normative).** `count:` sits
-beside `restart:` and `stop:` in the child's clause namespace, and the
-braces stay the actor's own key namespace. An actor
-that happens to declare a field named `count` is therefore poolable like any
-other, and its `count` field is set the same way every other field is. The
-two namespaces never collide, so no diagnostic about pool arity can land on a
-user's field.
+**Set size is a clause, not an init field (normative).** `count:` and `max:`
+sit beside `restart:` and `stop:` in the child's clause namespace, and the
+braces stay the actor's own key namespace. An actor that happens to declare a
+field named `count` or `max` can be a set member like any other, and that
+field is set the same way every other field is. The two namespaces never
+collide, so no diagnostic about set size can land on a user's field.
+
+**Children sets (normative).** A member's keys are moved into it when it
+starts. A `transient` or `permanent` set replays them on every restart, so
+each key of such a set must be copyable; a set whose actor takes a resource
+or other affine key is refused unless it is `temporary`. A `temporary`
+member's handle is its incarnation. A `transient` or `permanent` member's
+handle is a stable role, like a `child`'s, and a member that is `Gone`
+(§5.10.1) leaves the set. `stop(member)` and `terminate(member)` retire a
+`temporary` or `transient` member for good.
+
+```hew,ignore
+actor Job {
+    let id: i64;
+    receive fn run(n: i64) {
+        if n < 0 { panic("bad input"); }
+        println(f"job {id}: {n * 2}");
+    }
+}
+
+actor Worker {
+    let shard: i64;
+    receive fn work() {}
+}
+
+supervisor Jobs {
+    strategy: one_for_one;
+    intensity: 10 within 1s;
+    children workers: Worker { shard: 0 } count: 4 restart: permanent;
+    children job: Job max: 10000;
+}
+
+fn main() {
+    let jobs = spawn Jobs;
+    let a = spawn jobs.job { id: 1 }.expect("start");
+    a.run(4).expect("run");
+    stop(jobs);
+    stopped(jobs);
+}
+```
 
 ### 5.2 Restart Semantics (normative)
 
@@ -7264,7 +7601,14 @@ fn main() {
 | `one_for_one`         | Only the crashed child is restarted.                                |
 | `one_for_all`         | All children are stopped; each whose kind restarts is started again (§5.2). |
 | `rest_for_one`        | The crashed child and all children declared after it are stopped; each whose kind restarts is started again. |
-| `simple_one_for_one`  | A pool-oriented strategy; only the specific crashed `pool` child instance is restarted. Required for supervisors that use `pool` declarations. |
+
+A `children` set occupies one sibling position, at its declaration, under
+every strategy. A member's crash is answered for that member alone: its kind
+decides whether it restarts, and no group restart follows. A group restart
+caused by another sibling — any sibling's crash under `one_for_all`, an
+earlier one's under `rest_for_one` — stops the whole set with the rest of the
+group; each member then follows its own kind, so `temporary` members stay
+down. Member restarts charge the supervisor's one intensity budget (§5.4).
 
 A group restart stops the siblings it restarts as a supervisor's own stop
 takes them (§5.9.4): in reverse start order, one at a time, each within its
@@ -7342,7 +7686,7 @@ A replacement that faults in its `init` counts against the budget like any
 crash of its role (§5.5).
 
 An optional `backoff` delays crash recovery per stable child role, including
-nested supervisors and individual pool members. Its first delay is `initial`;
+nested supervisors and individual members of a `children` set. Its first delay is `initial`;
 later failures double it up to `maximum` and never decrease, so a `maximum`
 below `initial` holds the delay at `initial`. `restart.exponential` defaults
 `maximum` to 30 seconds; both durations must be positive.
@@ -7354,7 +7698,7 @@ fails supervisor construction before any child starts.
 A child's `backoff:` clause replaces the supervisor's policy for that child; a
 child without one inherits it. The supervisor's expression runs first, then
 each child's in declaration order, each once per construction. Every member of
-a pool carries its declaration's policy. Under `one_for_all` and
+a `children` set carries its declaration's policy. Under `one_for_all` and
 `rest_for_one`, the crashing child's policy delays the group restart. A
 group restart that replaces a role whose own delayed restart is still pending
 recovers that role's fault and cancels the pending restart, so the group is
@@ -7481,16 +7825,22 @@ fn main() {
   resolves the child name to a static slot and returns `Actor`, which
   re-resolves the current incarnation on every ask or tell. The child name must
   match one of the `child` declarations in the supervisor definition.
-- `sup.pool_name` — a `pool` child's members, addressed by index. The members
-  are fungible: identical children in consecutive slots, each restarting on its
-  own. `len()` is the declared `count:`; `[i]` yields the member's
-  `Actor` and traps out of range, matching `Vec[i]`; `get(i)` yields
-  `Option<Actor>` instead. A negative index and one at or past the
-  count are both out of range.
-- `restarted(sup.child_name)` / `restarted(sup.pool_name[i])` — resume
-  once that one slot is live again after a crash, or is permanently gone,
-  returning `()`: the role's ruling is `Live` or `Gone` (§5.10.1). The retained `Actor` keeps its role identity. A whole pool names many slots and has no single
-  restart signal, so it is not an operand. The form resumes when the role holds
+- `sup.set_name` — a `children` set, as a `Children<A>` handle. `len()`
+  reports how many members it holds now. The handle can be passed to a
+  sibling through `wired_to`. It is local to its node and is not a `#[wire]`
+  value.
+- `spawn sup.set_name { <keys> }` — starts one member, moving its keys in, and
+  returns `Result<A, StartError>`. `StartError` is `Full` when the set is at
+  its `max:`, `Stopping` once the supervisor has begun to stop, and
+  `Faulted(CrashInfo)` when the member faults in `init`; a member's `init`
+  fault fails only that start, not the caller's turn. A refused start hands
+  the moved-in keys back in the error, as a rejected call hands back its
+  request (§2.1.1), so no resource is lost to a refusal.
+- `restarted(sup.child_name)` / `restarted(member)` — resume
+  once that one role is live again after a crash, or is permanently gone,
+  returning `()`: the role's ruling is `Live` or `Gone` (§5.10.1). The retained `Actor` keeps its role identity. A whole set names many roles and has no single
+  restart signal, so its handle is not an operand of `restarted`, `stopped`
+  or `link`. The form resumes when the role holds
   a live incarnation with no crash still awaiting a supervisor's ruling, or when
   the role is permanently gone; a role with nothing pending resumes at once. A
   sibling's crash whose restart takes the role with it counts as the role's
@@ -7527,7 +7877,7 @@ delay, a circuit-breaker cooldown, or an `#[on(crash)]` hook that has yet to ans
 for a child its policy and restart budget would bring back — calls and submissions
 fail fast instead of silently parking the caller:
 
-- A bare completion call (or `policy(role, on_full: .Wait)`) reports `ActorError.Restarting`.
+- A bare completion call reports `ActorError.Restarting`.
   The handler did not run; the caller may await `restarted(role)` and repeat the call.
 - A `policy(role, on_full: .Reject)` completion call reports
   `ActorError.Rejected(SendFailure { reason: SendError.Restarting, message })`,
@@ -7581,10 +7931,14 @@ A `panic()` outside an actor unwinds the same way. The generated entry runs
 beneath a runtime-owned catch boundary, so the same LLVM cleanup pads discharge
 the same drop obligations - `#[resource]` closes included - before the process
 ends with the panic status and the panic message on stderr. There is no
-main-context carve-out: cleanup is not conditional on where the call sits. The
-one stack with no boundary is a synchronous lifecycle hook, which runs on the
-spawning thread with no recovery frame beneath it; a panic there is
-process-fatal without cleanup, and the OS reclaims what is left.
+main-context carve-out: cleanup is not conditional on where the call sits.
+
+A panic in an actor lifecycle hook — `init`, `#[on(start)]`, `#[on(stop)]` or
+`#[on(crash)]` — is an ordinary crash of that actor. Its owned state is
+cleaned up and its supervisor sees the crash and rules on it like any other
+(§9.1.2); an unsupervised actor's crash is reported as any other actor's is.
+A fault in `init` while the actor is spawned fails that spawn (§5.5). No
+lifecycle hook ends the program: only `main` does.
 
 The `panic()` builtin triggers the recoverable language-panic path for testing.
 
@@ -7712,8 +8066,8 @@ hew:   restarted from actor #2
 
 The actor is written as its type, `#` and its `ActorId` number (§2.1.4). The
 role is the path of supervisors from the outermost inwards, each written the
-same way, then the child's name, which for a pool member carries its place in
-the pool, as `workers[1]`. A supervisor takes its number once its children are
+same way, then the child's name, which for a member of a `children` set is
+the set's name. A supervisor takes its number once its children are
 constructed; until then it is written as its type alone. A third line names
 the incarnation that last failed in the same role, when there was one. Native
 runs add the source location to the failure line when the build carries it,
@@ -8067,7 +8421,9 @@ declaration order adjusted by `wired_to`, reversed. A child therefore stops
 before the dependency it is wired to, and that dependency still answers its
 stop hook. The stops are serial: each child reaches `Ended` or `Left` before
 the next one is stopped. A nested supervisor stops its own children the same
-way before it ends.
+way before it ends. A `children` set stops at its own position in that order,
+and its members stop in reverse start order, the most recently started first,
+each within the set's `stop:` bound.
 
 Each child is bounded by its own `stop:` clause (§5.10.4): `stop: 0s`
 terminates at once, `stop: 10s` allows ten seconds, and a child with
@@ -8358,7 +8714,7 @@ actor Source {
 
     receive fn run(batches: i64) {
         for i in 0..batches {
-            let _ = mailbox(sink, on_full: .Wait).write([i, i + 1, i + 2]);
+            let _ = mailbox(sink).write([i, i + 1, i + 2]);
         }
     }
 }
@@ -8434,7 +8790,7 @@ fn main() {
     for conn in listener.incoming() {
         let (input, output) = conn.split();
         let session = spawn Session { input: input, output: output };
-        let _ = mailbox(session, on_full: .Wait).serve();
+        let _ = mailbox(session).serve();
     }
     // Bound any writes still in flight.
     shutdown(within: 25s);
@@ -8779,10 +9135,18 @@ stops. The program's end then cancels `Cache` quietly, stops `loose`, and then
 
 ## 6. Backpressure and bounded queues
 
-An actor with no `mailbox` declaration has unbounded capacity. `mailbox N`
-sets a bounded capacity. Capacity and queue-wide overflow support belong to
-the actor; a sender view selects admission for that sender's own request.
-Neither changes a completion call into a submission or makes its result unit.
+Every mailbox is bounded unless its actor says otherwise. An actor with no
+`mailbox` declaration has a mailbox of the default capacity with
+`overflow block`. `mailbox N` sets the capacity, and `mailbox unbounded`
+removes the bound; an unbounded mailbox is never implied. Callers parked
+waiting for admission count toward the bound, so the work pending on an
+actor, queued or waiting to be queued, is limited by its declaration.
+
+Capacity and the overflow policy belong to the receiving actor. A sender
+view may only tighten admission for that sender's own request: it can refuse
+where the declaration would wait, and never wait where the declaration
+refuses. Neither changes a completion call into a submission or makes its
+result unit.
 
 ### 6.1 Mailbox Declaration
 
@@ -8795,8 +9159,17 @@ actor Worker {
 }
 ```
 
+```hew,ignore
+actor Firehose {
+    mailbox unbounded;
+    receive fn record(value: i64) {
+        println(value);
+    }
+}
+```
+
 An actor declares at most one mailbox configuration. `mailbox N` defaults to
-`overflow block`. Other declaration policies are `drop_new`, `drop_old`,
+`overflow block`; `mailbox unbounded` takes no overflow policy. Other declaration policies are `drop_new`, `drop_old`,
 `fail` and `coalesce(key)` with its supported fallback. These describe the
 queue's permitted behaviour; public delivery outcomes follow §2.1.1.
 
@@ -8805,18 +9178,28 @@ queue's permitted behaviour; public delivery outcomes follow §2.1.1.
 | Call surface | Full-mailbox behaviour | Result |
 | --- | --- | --- |
 | actor handle | wait for admission, then handler completion | completion envelope |
-| `policy(actor, on_full: .Wait)` | same as the handle | completion envelope |
 | `policy(actor, on_full: .Reject)` | refuse without accepting the request | completion envelope with rejection |
-| `mailbox(actor, on_full: .Wait)` | wait for admission | submission envelope |
+| `mailbox(actor)` | the destination's declared admission: `overflow fail` refuses, `block` waits, a discarding policy discards | submission envelope |
 | `mailbox(actor, on_full: .Reject)` | refuse without accepting the request | submission envelope |
-| `mailbox(actor, on_full: .DropNewest)` | explicitly discard this submission | `Delivery.Discarded` on that disposition |
-| `mailbox(actor)`, `policy(actor)` | the destination's declared admission: `overflow fail` refuses, every other declaration waits | as for the derived policy |
 
-Completion views admit only Wait and Reject: a caller cannot wait for the
-completion of a request the policy intentionally discards, and no declared
-discarding policy applies to one. A sender cannot unilaterally evict other
-senders' work. The destination applies its declared overflow policy first;
-`on_full` selects the sender's action only when that policy refuses admission.
+`.Reject` is the one sender policy. It tightens: a sender that may not wait
+is told at once that there is no room, and keeps its request. No sender
+policy turns a declared refusal into waiting, and no sender policy discards:
+a sender that wants a full mailbox to count as success uses the standard
+library's `shed` helper, which maps a `Rejected` result whose reason is
+`SendError.Full` to `Ok(Delivery.Discarded)` and passes every other failure,
+`Dead` included, through unchanged.
+
+```hew,ignore
+shed(mailbox(gauge, on_full: .Reject).set(reading))?;
+```
+
+A declared policy governs one-way submission only. A completion call is
+obligated work: it waits for admission under `block`, `fail`, `drop_new`,
+`drop_old` and `coalesce` alike, and refuses only when its own view says
+`.Reject`. A sender cannot evict other senders' work. The destination applies
+its declared overflow policy first; `.Reject` applies only where that policy
+would wait.
 
 Waiting for capacity suspends the calling execution context. It must not
 silently become dropping or a blocking wait on a scheduler worker. A terminal
@@ -8853,8 +9236,9 @@ With no match, the fallback governs admission. The default `drop_new`
 discards the incoming submission and reports `Delivery.Discarded`.
 `drop_old` evicts the oldest non-obligated submission and accepts the new
 one; if every queued request is obligated, admission is refused. `fail`
-refuses admission. `block` is not a coalescing fallback. A refusal preserves
-the sender's request and lets its `on_full` policy decide what happens next.
+refuses admission. `block` is not a coalescing fallback. A refusal returns
+the sender's request in `ActorError.Rejected`, as every refusal does
+(§2.1.1).
 
 ### 6.4 Pipes: `Stream<T>` and `Sink<T>`
 
@@ -8955,11 +9339,15 @@ fn main() {
 
 #### 6.4.4 Failure disclosure (normative)
 
-`recv` returns `Option<T>` and `None` means end of data only. A transport
-failure, such as a socket reset or a read error after `open`, traps the
-reading actor with a typed I/O fault; no error value flows through the
-loop. A sink released because its owning actor crashed marks the pipe
-faulted: the consumer's next `recv` traps instead of reading a clean end.
+A read distinguishes three outcomes: an item, a clean end of data, and a
+transport error. On an in-memory pipe only the first two occur, and `recv`
+returns `Option<T>`, where `None` means end of data only. A read from a
+socket, a file or a child process pipe can also fail in transport — a reset,
+an I/O error after `open` — and that failure is returned to the reader as a
+typed error value, as a write failure is; it never traps the reading actor.
+Traps remain for broken invariants and for a producer that crashed: a sink
+released because its owning actor crashed marks the pipe faulted, and the
+consumer's next `recv` traps instead of reading a clean end.
 A sink released by a normal return, a stop or `close` publishes a clean
 end of data. A `send` never traps for a missing reader; it reports
 `SendError.Closed`. A socket `send` whose peer reset or closed the
@@ -9087,17 +9475,16 @@ buffers across chunk boundaries and yields every complete frame in order.
 Malformed input, a complete frame that consumes no buffered bytes, or EOF
 with an incomplete frame produces one terminal `Err`, then EOF. Input and
 codec cleanup finishes before that error is delivered. A clean EOF with no
-buffered bytes produces EOF directly. Decode may suspend through ordinary
-inferred effects. Closing or cancelling the adapter drains any active poll
+buffered bytes produces EOF directly. Decode never suspends: `Codec` is a
+runtime-called hook (§3.6), so an impl whose `decode` or `encode` could
+suspend is refused at the impl. Closing or cancelling the adapter drains any active poll
 and releases its input, buffered bytes and codec. `try_recv()` performs one
 nonblocking poll; pending work belongs to the retained stream after the
 calling function returns.
 
 `output.framed(codec)` consumes a `Sink<bytes>` and a `Codec<T> + Send`
-value, returning `Sink<T>` for `T: Send`. Construction requires the concrete
-encoder, including calls and implicit cleanup through generic helpers, to
-be non-suspending. This requirement belongs to `framed`; ordinary `Codec`
-calls retain inferred suspension. Encode is infallible, so send retains the
+value, returning `Sink<T>` for `T: Send`. Encode never suspends (§3.6).
+Encode is infallible, so send retains the
 ordinary `SendError` admission contract. Accepted partial-write remainders
 are flushed before another item is admitted.
 
@@ -9131,7 +9518,8 @@ fn main() {
 
 `std.net.Connection` speaks the same contract: `recv() -> Option<bytes>`,
 `send(bytes) -> Result<(), SendError>`, `finish()`, `close()` and
-`split()`. A transport failure on `recv` traps. A receive across Close waits for data or peer EOF (§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
+`split()`. A transport failure on `recv` is returned as a typed error
+(§6.4.4). A receive across Close waits for data or peer EOF (§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
 timeout is `SendError.WriteTimedOut(n)` on `send`, on the connection and on its
 split sink alike (§6.4.4). The write timeout is `set_write_timeout` on the connection before `split()`.
 A socket send cancelled by `scope within` also leaves the stream position
@@ -9214,8 +9602,8 @@ Hew tooling provides:
 
 - `hew wire check --against <schema>` to enforce these rules during builds or CI.
   When the baseline publishes service operations, the check also compares
-  their parameters, replies and declared failure behaviour. Concrete services
-  require exact wire identities (§2.1.1).
+  their parameters, replies and declared failure behaviour, by the same
+  structural rule the runtime applies at admission (below).
 - `hew wire emit file.hew --actor Name` writes the selected public service
   declaration and its wire types as a Hew module. A simple name selects
   an actor in the entry module. A qualified name selects a public actor
@@ -9224,6 +9612,29 @@ Hew tooling provides:
   owner in the interface when the actor exports its own handlers. For an
   actor implementing a named interface, the declared contract governs.
   `hew wire check` can compare the provider entry with that qualified view.
+
+**Structural compatibility at admission (normative).** A remote call, a
+lookup and a session offer are admitted when the two sides' contracts are
+structurally compatible, not when their schemas are identical. Contracts are
+compared operation by operation and payload type by payload type, by field
+and variant number. These changes are compatible, so old and new versions of
+a service can exchange messages during a rolling upgrade:
+
+- adding an `optional` field with a fresh number;
+- removing an `optional` field and reserving its number;
+- adding a receive handler or interface operation;
+- adding a variant to an `#[open]` enum (§3.1).
+
+Every other change to a contract a peer uses is breaking: changing a field's
+type or number, adding a required field, changing a field between required
+and `optional`, removing an operation the peer calls, changing an operation's
+parameters, reply or declared failure, and adding a variant to a closed enum.
+A breaking difference is refused with a typed error before any handler or
+interceptor runs: `LookupError.TypeMismatch` at lookup, and the
+incompatible-offer error at a session offer (HEW-DIST-SPEC §7.1). A handle
+that lookup or an offer produced has passed this check, so its calls are not
+refused for their contract. Compatibility does not establish that the
+implementation keeps its business promises.
 
 ### 7.3 Encoding Formats
 
@@ -9302,6 +9713,13 @@ enum Status {
 // Status.Active    -> CBOR integer: 1
 // Status.Completed -> CBOR integer: 2
 ```
+
+A closed wire enum refuses a tag it does not know. An `#[open]` wire enum
+decodes an unknown tag, with whatever payload it carries, into the enum's
+built-in unknown-variant value instead. That value has no name a program can
+write: only a `_` arm matches it, and it cannot be constructed. A newer peer can
+therefore send a variant an older reader does not know without faulting the
+reader's match.
 
 ##### 7.3.1.4 Optional Field Handling
 
@@ -9974,7 +10392,7 @@ stops, and the program is asked to shut down (§5.9.2).
      field is still released, the first failure becomes the actor's failure and
      the later ones are secondary diagnostics (§3.7.8.5).
    Hooks therefore run BEFORE `#[resource]` `close()`, so user logic in a hook can still use resources for goodbye flushes.
-10. A panic in `#[on(start)]` aborts actor startup. The supervisor is notified; `#[on(stop)]` does NOT run, because the actor never reached the *started* state.
+10. A panic in any lifecycle hook is an ordinary crash of the actor, with cleanup, visible to its supervisor (§5.7); it never ends the program. A panic in `#[on(start)]` aborts actor startup: the supervisor is notified, and `#[on(stop)]` does NOT run, because the actor never reached the *started* state.
 11. A supervisor shutdown bound belongs to its child specification (§5.1), not an invented hook argument.
 
 **Compilation:** `#[on(start)]` bodies are appended to the synthesized `_init`
@@ -10005,13 +10423,14 @@ Transitions:
 
 ### 9.3 Actor mailbox delivery state machine
 
+Every mailbox is bounded unless its actor declares `mailbox unbounded` (§6).
 A bounded mailbox is open with space, open and full, or terminal. Dequeueing
 work creates capacity and wakes registered admission waiters. Closure ends
 admission; queued and in-flight requests retain their cleanup obligations.
 
 - A handle call waits for admission and then completion.
 - A completion-policy view may reject instead of waiting for admission.
-- A mailbox view reports acceptance, an explicitly chosen discard or failure.
+- A mailbox view reports acceptance, a discard the declaration chose, or failure.
 - A completed handler returns its success value or declared failure. A trapped
   handler produces the corresponding completion error without transferring
   its actor's fault ownership to the caller.
@@ -10071,23 +10490,40 @@ in the type system:
 - `Node.connect(addr) -> Result<(), NodeError>` makes an explicit dial.
   `Node.shutdown()` returns `()`.
 
-**The registry knows the actor's type (normative).**
-`Node.register(name, actor: A) -> Result<(), RegisterError>` records `A`'s
-type identity beside the handle. `whereis<A>(name) -> Result<A, LookupError>`
-compares the two and answers `Err(LookupError.TypeMismatch)` when they
-disagree, so a name never produces a handle of a type it was not registered
-as. Instantiations of one generic actor are different types. `A` must be an
-actor type.
+**Publishing and lookup (normative).** One verb names an actor for others to
+find:
 
-`Node.register` is the one registration verb: it registers locally whether or
-not a node has started, and publishes the actor's `Location` cluster-wide once
-one has; names registered earlier are published when the node starts. It
-answers `RegisterError.InvalidName` for an empty name or one holding a NUL,
-and `RegisterError.Dead` for an actor that has ended. Registering a name again
-repoints it. `Node.unregister(name)` withdraws the name locally and
-cluster-wide. `whereis` reads the local names only, and a name whose actor has
-ended answers `NotFound`. `Node.lookup(name) -> Result<Location, LookupError>`
-returns discovery metadata, never a callable handle.
+```hew,ignore
+let publication = Node.publish("counter", counter, visibility: .Cluster)?;
+// ...
+publication.close();
+```
+
+`Node.publish(name, actor: A, visibility: ...)` returns a `Publication<A>`
+resource. The visibility says who may look the name up: this process only
+(local), every admitted member of the cluster, or the members a peer filter
+admits. Publishing works whether or not a node has started; a name published
+before `Node.start` becomes visible to the cluster when the node starts. It
+fails with `RegisterError.InvalidName` for an empty name or one holding a NUL,
+and `RegisterError.Dead` for an actor that has ended. There is no separate
+registration verb.
+
+`Node.lookup<A>(name) -> Result<A, LookupError>` is the one lookup. It returns
+an ordinary actor value of type `A`, whether the publication is on this node
+or another, and works the same for both. It enforces the publication's
+visibility: a caller outside it gets `LookupError.NotFound`, exactly as for a
+name that does not exist, so lookup never reveals more than the publisher
+chose. The registry records `A`'s contract beside the name; a lookup whose
+`A` is incompatible with it (§7.2) answers `LookupError.TypeMismatch`.
+Instantiations of one generic actor are different types. `A` must be an actor
+type or an interface.
+
+The `Publication` is the publisher's control over what it granted. Closing it,
+or letting it leave scope, withdraws the name and revokes every handle that
+lookups through it produced: their later calls answer `ActorError.Dead`. An
+actor that ends withdraws its publications. `peer.export` remains the grant to
+one authenticated session (HEW-DIST-SPEC §7.1); it is not a second way to
+publish.
 
 **Distributed operations:**
 
@@ -10105,9 +10541,16 @@ returns discovery metadata, never a callable handle.
   proving gate.
 
 Peers prove possession of their node signing keys and satisfy the configured
-admission policy. Actor calls across nodes also need an authenticated service
-grant (HEW-DIST-SPEC.md §3 and §7.1). The transport's own evidence must be
-distinguished from source-language execution evidence.
+admission policy. Actor calls across nodes also need a grant: a publication
+whose visibility admits the caller, or a session export (HEW-DIST-SPEC.md §3,
+§7 and §7.1). The transport's own evidence must be distinguished from
+source-language execution evidence.
+
+**Scale (normative).** The distributed core serves small clusters of
+long-lived services: tens of nodes, with a design bound of about 64. Its
+membership, failure detection and lookup are specified and tested at that
+scale. Larger meshes, service discovery systems and virtual-actor platforms
+are packages built on these primitives (§1.1).
 
 ---
 
@@ -10338,13 +10781,14 @@ downstream highlighters generate from it, not from this section.
 | --- | --- |
 | Control flow | `if`, `else`, `match`, `loop`, `for`, `while`, `break`, `continue`, `return`, `in`, `yield`, `defer` |
 | Declarations | `let`, `var`, `const`, `fn`, `gen`, `pub`, `import`, `package`, `extern`, `where`, `type`, `indirect`, `enum`, `trait`, `impl`, `as`, `macro` |
-| Actors and concurrency | `actor`, `supervisor`, `spawn`, `receive`, `init`, `scope`, `fork`, `move`, `select`, `race`, `after`, `await` |
+| Actors and concurrency | `actor`, `supervisor`, `spawn`, `receive`, `init`, `scope`, `fork`, `move`, `select`, `after`, `await` |
 | Wire | `reserved`, `optional`, `deprecated` |
-| Supervision | `child`, `restart`, `strategy`, `permanent`, `transient`, `temporary`, `one_for_one`, `one_for_all`, `rest_for_one`, `simple_one_for_one` |
+| Supervision | `child`, `restart`, `strategy`, `permanent`, `transient`, `temporary`, `one_for_one`, `one_for_all`, `rest_for_one` |
 | Machines | `machine`, `state`, `event`, `on`, `when`, `entry`, `exit` |
 | Literals | `true`, `false` |
 | Other | `dyn`, `unsafe`, `is` |
 | Reserved | `mut` (foreign pointer types, §3.9.3) |
+| Retired, still reserved | `race` (§4.11.2), `simple_one_for_one` (§5.3) |
 
 **Contextual keywords** are words the lexer produces as identifiers and the
 parser recognises only in the position that gives them meaning. Using one as
@@ -10354,7 +10798,8 @@ an ordinary name is legal everywhere else:
 | --- | --- |
 | `default` | a machine's fallthrough transition arm |
 | `emit` | a machine transition body's emit statement |
-| `pool`, `count`, `backoff`, `stop` | a supervisor body's pool clause and its child clauses (§5.1) |
+| `children`, `count`, `max`, `backoff`, `stop` | a supervisor body's children-set declaration and its child clauses (§5.1) |
+| `pool` | none: the retired supervisor pool clause, replaced by `children` sets (§5.1) |
 | `events`, `emits`, `reenter`, `initial`, `always`, `completion`, `final`, `parallel`, `region`, `history` | machine declaration headers, state modifiers, and transition triggers and modifiers (§3.11) |
 | `interface` | a service interface declaration (§2.1.1) |
 | `mailbox`, `overflow`, `intensity`, `within`, `shutdown`, `infinity` | actor and supervisor configuration clauses, and `within` a scope deadline (§4.11.3) |
@@ -10660,7 +11105,9 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 13. Logical OR: `||`
 14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§12.1, Numeric conversions); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
 15. Coalescing: `??`
-16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. On a `duration`, `instant` or `timestamp` an operator applies when `x op v` is defined for the two types (§12.3) and gives `x`'s type: `d += 1s`, `d %= 1s`, `d *= 2` and `d /= 2` on a `duration`, and `t += 5ms` and `t -= 5ms` on an `instant` or `timestamp`; `d *= 2s` and `d /= 2s` are refused, since `d * 2s` has no meaning and `d / 2s` is an `i64`. Any other target is refused at compile time
+16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. On a `duration`, `instant` or `timestamp` an operator applies when `x op v` is defined for the two types (§12.3) and gives `x`'s type: `d += 1s`, `d %= 1s`, `d *= 2` and `d /= 2` on a `duration`, and `t += 5ms` and `t -= 5ms` on an `instant` or `timestamp`; `d *= 2s` and `d /= 2s` are refused, since `d * 2s` has no meaning and `d / 2s` is an `i64`. On a type that implements the arithmetic traits (§3.6), `+=`, `-=`, `*=`, `/=` and `%=` apply when the matching operator does; the target place is evaluated once and may be updated in place. Any other target is refused at compile time
+
+> **User types and operators:** on a type that is not built in, `+`, binary and unary `-`, `*`, `/` and `%` mean what that type's explicit `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>` or `DivBy<N>` impl says (§3.6); `==`, `!=` and the ordering operators dispatch to `Eq`, `Ord` and `PartialOrd`, and `[]` to `Index`. No other operator dispatches to user code, and precedence never changes.
 
 > **Prefix operators and casts:** a prefix operator applies before `as`, so `-x as i64` is `(-x) as i64`, `-1.5 as u32` is `(-1.5) as u32`, and `!flag as i32` is `(!flag) as i32`. Postfix forms still bind first: `-v.len() as i32` is `(-(v.len())) as i32`. A cast applies to the operand next to it, so `a * b as i64` is `a * (b as i64)`. Write `-(x as i64)` to negate after widening: with `x: i8 = -128`, `-x as i64` traps on the `i8` negation while `-(x as i64)` yields `128`.
 
@@ -10675,7 +11122,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 > **Block-like statements (normative):** a block-like form at the start of a
 > statement ends that statement at its closing `}`. The forms are a block
 > (`{ … }`, but not a map literal `{"k": v}`), `unsafe { … }`, `scope`,
-> `select`, `race`, `fork { … }`, `gen { … }`, a lambda `actor`, and the
+> `select`, `fork { … }`, `gen { … }`, a lambda `actor`, and the
 > statements `if`, `if let`, `match`, `for`, `while`, `loop` and `defer`. What
 > follows starts the next statement, so a contextual variant tail such as
 > `.Ok(x)` on the next line is its own expression. Only a `handle` clause still
@@ -11111,6 +11558,7 @@ refuses the name it does not know rather than dropping it.
 | `#[opaque]` | type declaration | Opaque handle whose internal representation is not accessible (§3.10.7). |
 | `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field, actor receive handler, interface | Wire contract and per-field tag/naming metadata (§7.1, §7.3). An interface accepts only `#[wire(owner = "...")]` (§2.1.1). |
 | `#[serial(...)]` | type declaration, field | Text-key case (`case = ".."`) on a type; text key (`key = ".."`) or `skip` on a field (§7.3.2). On a `#[test]` fn, runs it alone. |
+| `#[open]` | enum declaration | The enum may gain variants: a `match` outside its package must end with `_`, and on the wire an unknown tag decodes to the unknown-variant value (§3.1, §7.3.1.3). |
 | `#[deprecated]` | type declaration | Accepted; no phase consumes it today. Wire field deprecation is the `deprecated` field modifier of §7.2, not this attribute. |
 | `#[test]` | free function | Test entry point (the language guide's Testing chapter). Exempt from the dead-code lint. |
 | `#[bench]` | free function | Optimized host-clock benchmark taking one `std.bench.Bencher`; run with `hew bench`. Exempt from the dead-code lint. |
@@ -11132,8 +11580,8 @@ refuses the name it does not know rather than dropping it.
 | `#[repr(C)]` | named record | Uses C field order, alignment and padding (§3.9.2). |
 
 `#[background]` is a property of the actor type, so every instance of the
-type is background: one spawned directly, a supervisor child and a pool member
-alike. An argument produces `E_ATTRIBUTE_ARGUMENT`; any other position, a
+type is background: one spawned directly, a supervisor child and a member of a
+`children` set alike. An argument produces `E_ATTRIBUTE_ARGUMENT`; any other position, a
 supervisor declaration included, is a compile-time error.
 
 Testing attribute arguments are positional. `test`, `bench`, `serial` and `real_time`
@@ -11521,7 +11969,8 @@ fn main() {
   limits below;
 - an or-pattern `p | q`, which matches when either side does; both sides
   bind the same names;
-- a regex literal `re"..."` against a `string`.
+- a regex literal `re"..."` against a `string`, optionally followed by
+  `as name` to bind its match object (§3.10.8).
 
 ```hew
 fn grade(score: u8) -> string {
@@ -11631,8 +12080,42 @@ part; test that part with a guard instead.
   `if let`, `while let` or `let … else` pattern and in any nested position
   there. Name the type, as in `Point { x, y } =>` or `.Some(Point { x, y })`.
 
+---
+
+## Appendix A. Implementation status
+
+This specification states the rules of edition 2026. The current compiler and
+runtime, as of release 0.14.0, do not yet enforce every one of them. Each row below names a
+rule, the section that states it, and what the current toolchain does instead.
+A row is removed when the toolchain enforces its rule.
+
+| Rule | Section | Current behaviour |
+| --- | --- | --- |
+| Performance budgets checked on every change | [§1.3](#13-performance-budgets) | The budgets are not yet measured or gated in CI. |
+| The toolchain shows the waits, copies and closes it chose for each line | [§1.1](#11-tenets) | No such view exists yet. |
+| Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
+| Runtime-called hooks (`Hash`, `Eq`, ordering, `Display`, `Clone`, codec encode and decode) never suspend | [§3.6](#36-trait-system), [§6.4.6](#646-codecs) | A suspending body in these impls is accepted; only `framed` requires a non-suspending encoder. |
+| Arithmetic traits `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>`, `DivBy<N>` | [§3.6](#36-trait-system), [§12.2](#122-operator-precedence-highest-to-lowest) | The traits do not exist; `+` on a user type is `E_BINARY_OPERAND_TYPES`. |
+| `#[open]` enums, and the standard library's open and closed enums | [Open enums](#open-enums-normative) | `#[open]` is `E_UNKNOWN_ATTRIBUTE`; every enum is closed, and `IoError` still has an `Other(i64)` variant. |
+| An open `#[wire]` enum decodes an unknown tag to the unknown-variant value | [§7.3.1.3](#7313-wire-enum-encoding) | Every wire enum refuses an unknown tag. |
+| A resource's `close` never suspends | [§3.7.8.1](#3781-resource--single-owner-with-drop-side-effect), [§3.7.8.5](#3785-resource-close-discipline) | A suspending `close` body is accepted. |
+| A trait impl may not supply `close` on a `#[resource]`, `#[opaque]` or `#[linear]` type | [§3.7.8.5](#3785-resource-close-discipline) | Such an impl is accepted. |
+| Plain `dyn Trait` is an owned box; `dyn (Trait + Clone)` is the shared copy-on-write form | [§3.8.2](#382-type-erased-dispatch-with-dyn-trait) | `Clone` in a `dyn` bound is `E_UNDEFINED_TYPE`. |
+| A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
+| A regex match arm binds one match object with `as` | [§3.10.8](#3108-regular-expressions) | `as` after a regex pattern is a parse error; named groups bind directly as variables in the arm. |
+| A machine holds only data, refused at the declaration | [§3.11.2](#3112-constraints) | A resource in a state is refused at the transition that takes it, and one held through `Rc` is accepted. |
+| A call's outcome covers its interceptors: `Refused` is `Ran` | [§2.1.1](#211-actor-message-protocol), [§2.1.4](#214-actor-interceptors) | `ActorError.Refused.outcome()` is `NotRun`. |
+| A lambda handle has no `.send` method | [§2.1.3](#213-lambda-actors) | `handle.send(msg)` is accepted as a completion call. |
+| Ambient deadlines for standard-library I/O; per-call `timeout:` only shortens; `deadline_remaining()` | [§4.5.1](#451-deadlines) | I/O does not draw on the caller's deadline, standard I/O calls take no `timeout:` argument, `deadline_remaining` is undefined, and the HTTP client's `set_timeout` sets one process-wide timeout. |
+| `race` is retired; the standard library provides `first_ok` | [§4.11.2](#4112-first-success-first_ok) | `race [...]` is accepted, and `first_ok` does not exist. |
+| Children sets replace `pool` and `simple_one_for_one` | [§5.1](#51-supervisor-declaration), [§5.3](#53-restart-strategies), [§5.6](#56-spawning-and-accessing-supervised-children) | `children` is a parse error. Fixed pools are `pool` declarations under `simple_one_for_one`, which they require, and no supervised set can be started while the program runs. |
+| Mailboxes are bounded by default; `mailbox unbounded` is written; parked callers count toward the bound | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are not counted. |
+| A sender may only tighten admission; `.Reject` is the one sender policy; the standard library provides `shed` | [§6.2](#62-admission-and-overflow-policies) | `on_full: .Wait` and `on_full: .DropNewest` are accepted, `.Wait` overrides a declared `overflow fail`, and `shed` does not exist. |
+| A transport read failure is a typed error | [§6.4.4](#644-failure-disclosure-normative), [§6.4.7](#647-sockets) | A socket or file read failure traps the reading actor. |
+| Wire admission compares contracts structurally | [§7.2](#72-compatibility-rules-normative), HEW-DIST-SPEC §7.1 | Operations are admitted by an exact SHA-256 digest of their schemas, so any schema change, an added optional field included, fails admission. |
+| One publish verb with visibility; `Node.lookup<A>` returns a handle; closing a `Publication` revokes handles | [§11](#11-distributed-computing) | `Node.register`, `Node.unregister` and `whereis<A>` (local only) are the surface, `Node.lookup` returns a `Location`, and remote handles come only from `peer.export` offers. |
+
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"
-[3]: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/ "Concurrency - Documentation | Swift.org"
 [4]: https://protobuf.dev/programming-guides/proto3/ "Language Guide (proto 3) | Protocol Buffers Documentation"
 [5]: https://protobuf.dev/best-practices/dos-donts/ "Proto Best Practices"

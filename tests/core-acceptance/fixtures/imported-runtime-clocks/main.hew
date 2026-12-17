@@ -11,6 +11,8 @@ impl Node {
 }
 
 fn main() {
+    // Advance past the virtual epoch before reading a positive Unix value.
+    sleep(1s);
     let direct = timestamp.now();
     assert(direct.unix_secs_floor() > 0);
     assert(clock_source.seconds() > 0);

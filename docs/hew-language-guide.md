@@ -4828,6 +4828,8 @@ fn main() {
 ```
 
 `timestamp` stores normalized signed Unix seconds and a nanosecond fraction.
+Under the deterministic driver, wall time starts at the Unix epoch. A virtual
+`sleep(1s)` advances both `timestamp.now()` and `instant.now()` by one second.
 Use `timestamp.now()` for wall time and `instant.now()` for monotonic elapsed
 time. Neither converts implicitly to an integer or to the other clock.
 

@@ -36,6 +36,15 @@ pub extern "C" fn hew_timestamp_now() -> HewTimestamp {
             nanoseconds: 0,
         };
     }
+    // Start virtual Unix time at zero even when this is the first clock read.
+    crate::driver::initialize_clock();
+    if let Some(ms) = crate::deterministic::simtime_now() {
+        let elapsed = std::time::Duration::from_millis(ms);
+        return HewTimestamp {
+            seconds: elapsed.as_secs().cast_signed(),
+            nanoseconds: elapsed.subsec_nanos(),
+        };
+    }
     timestamp_from_system_time(std::time::SystemTime::now())
 }
 

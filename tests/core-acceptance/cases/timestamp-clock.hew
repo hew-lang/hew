@@ -1,4 +1,6 @@
 fn main() {
+    // Advance past the virtual epoch before reading a positive Unix value.
+    sleep(1ms);
     let start = instant.now();
     let now = timestamp.now();
     let (seconds, nanos) = now.unix_parts();

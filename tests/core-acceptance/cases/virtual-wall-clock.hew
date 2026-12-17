@@ -1,0 +1,11 @@
+fn main() {
+    let wall = timestamp.now();
+    let start = instant.now();
+    sleep(1s);
+    let elapsed = instant.now() - start;
+    assert(elapsed == 1s);
+    assert(timestamp.now() == wall + elapsed);
+    sleep(123ms);
+    assert(timestamp.now() == wall + 1123ms);
+    println("clocks agree");
+}

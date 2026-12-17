@@ -190,6 +190,9 @@ export interface UnicodeBridge {
   charToUpper(codepoint: number): number;
   charToLower(codepoint: number): number;
   charToTitle(codepoint: number): number;
+  stringToUpper(value: string): string;
+  stringToLower(value: string): string;
+  stringTrim(value: string): string;
 }
 
 export interface WasmBridgeOptions {

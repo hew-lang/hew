@@ -304,10 +304,84 @@ test("missing unicode, crypto, and url bridges reject before output and supplied
       },
       charToLower: (cp) => cp,
       charToTitle: (cp) => cp,
+      stringToUpper: (s) => s,
+      stringToLower: (s) => s,
+      stringTrim: (s) => s,
     },
   });
   assert.equal(unicodeTrace.result, "ok");
   assert.equal(unicodeCalls, 1);
+
+  for (const [family, method] of [
+    ["StringToUppercase", "stringToUpper"],
+    ["StringToLowercase", "stringToLower"],
+    ["StringTrim", "stringTrim"],
+  ]) {
+    const strPkg = bridgePackage(
+      {
+        op: "runtime.call",
+        family: 1,
+        args: [{ value: 1, decision: "borrow" }],
+        result: { value: 2, own: "owned" },
+        result_shape: null,
+        normal: { to: 2, args: [] },
+        unwind: null,
+      },
+      [{ op: "const.str", dst: 1, str: 1 }],
+    );
+    strPkg.strings.push("ß");
+    strPkg.runtime_families.push({ id: 1, family, detail: null });
+    assert.equal(
+      (await assertBeforeOutput(strPkg, "not_implemented")).final_state
+        .sandbox_rejections[0].capability,
+      "unicodeBridge",
+    );
+    let calls = 0;
+    const bridge = {
+      charProperties: () => 0,
+      charToUpper: (cp) => cp,
+      charToLower: (cp) => cp,
+      charToTitle: (cp) => cp,
+      stringToUpper: (s) => s,
+      stringToLower: (s) => s,
+      stringTrim: (s) => s,
+      [method](s) {
+        calls += 1;
+        return s;
+      },
+    };
+    const trace = await runBytecode(strPkg, { unicodeBridge: bridge });
+    assert.equal(trace.result, "ok");
+    assert.equal(calls, 1);
+  }
+
+  for (const [family, args, prep] of [
+    [
+      "ObserveReadU64",
+      [{ value: 1, decision: "borrow" }],
+      [{ op: "const.str", dst: 1, str: 1 }],
+    ],
+    ["ObserveScrape", [], []],
+    ["ObserveSeries", [], []],
+    ["ObserveBarrier", [], []],
+  ]) {
+    const observePkg = bridgePackage(
+      {
+        op: "runtime.call",
+        family: 1,
+        args,
+        result: { value: 2, own: "owned" },
+        result_shape: null,
+        normal: { to: 2, args: [] },
+        unwind: null,
+      },
+      prep,
+    );
+    observePkg.strings.push("actors.live");
+    observePkg.runtime_families.push({ id: 1, family, detail: null });
+    const trace = await runBytecode(observePkg);
+    assert.equal(trace.result, "ok", `${family} should execute through UNIT_FAMILIES`);
+  }
 
   const cryptoPkg = bridgePackage(
     {

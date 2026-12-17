@@ -291,11 +291,11 @@ into the diagnostic and reaching its supervisor. The error type must therefore
 render — `string`, or a type with an `impl Display` body — or the submission
 is refused.
 
-A completion call chooses its own admission through the other view:
-`policy(target)` yields a view whose calls complete exactly as a
-call on the handle does, with `Result<R, ActorError<E, Req>>`. `.Wait` is
-the bare-handle behaviour and parks the caller while the destination mailbox is
-full; `.Reject` refuses instead, and the call reports
+A completion call that must not wait for room uses the other view:
+`policy(target, on_full: .Reject)` yields a view whose calls complete exactly
+as a call on the handle does, with `Result<R, ActorError<E, Req>>`. A call on
+the bare handle parks the caller while the destination mailbox is full;
+through the view the call refuses instead, and reports
 `ActorError.Rejected(failure)`, with `failure.reason == SendError.Full`,
 `SendError.Restarting` while a supervised role is restarting (§5.6), or
 `SendError.LocalShutdown` once a shutdown request refuses root calls (§5.9.3).
@@ -308,11 +308,16 @@ that returns an unaccepted request for direct resubmission; `ActorError.Restarti
 also guarantees the handler did not run, so a caller may await `restarted(role)`
 and repeat the call. Other variants do not return the request.
 
-**Whether the handler ran.** `error.outcome()` names it for every variant, as
-a `CallOutcome`. `NotRun` is `Rejected`, `Refused`, `Restarting` and
-`NodeNotRunning`: repeating the call cannot duplicate its effect. `Ran` is
-`Failed` and `Trapped`: the handler's effects up to its error or fault
-happened. `Unknown` is every other variant: `TimedOut`, `Partition`,
+**Whether the delivery ran.** A call's outcome covers its whole delivery:
+the interceptors it passes through (§2.1.4) and the handler.
+`error.outcome()` names it for every variant, as a `CallOutcome`. `NotRun`
+means the call was refused before any interceptor or handler code ran:
+`Rejected`, `Restarting` and `NodeNotRunning`. Repeating such a call cannot
+duplicate its effect. `Ran` is `Refused`, `Failed` and `Trapped`: delivery
+code ran, so an interceptor's effects, and the handler's up to its error or
+fault, may have happened. An interceptor refusal never ran the handler, and
+a trap may have struck in an interceptor before the handler started; neither
+counts as `NotRun`. `Unknown` is every other variant: `TimedOut`, `Partition`,
 `ConnectionDropped`, `Dead`, `RoutingFailed`, `EncodeFailed` and
 `MessageTooLarge` can each follow a request that was delivered, so repeating
 the call may duplicate work.
@@ -407,22 +412,20 @@ fn main() {
 **Mailbox policy at the sender.** `mailbox(worker)` yields an immutable typed
 one-way view of the same actor and mailbox; a receive call through that view
 submits under the destination's declared admission. It mutates nothing and
-grants no authority over other senders' work; it selects what *this* sender
-does when the mailbox is full. Without `on_full`, a destination declaring
-`overflow fail` gives the view `.Reject`, and every other declaration —
-including no `mailbox` clause at all — gives it `.Wait`; `on_full` overrides
-that derivation (§6.2). `.Reject` fails immediately and hands the unaccepted
-payload back — transferred resources included — so the caller can retry,
-redirect, or discard. `.Wait` parks until the message is accepted, cancelled,
-closed, or timed out, and is the one policy under which a submission suspends.
-`.DropNewest` drops the submitted message and reports that disposition
-distinctly. Coalescing requires the actor's own mailbox support for its key
-policy (§6.3). Capacity and queue-wide eviction belong to the actor and its
-supervisor, never to a sender view.
+grants no authority over other senders' work. Without `on_full`, the
+submission follows the declaration: `overflow fail` refuses, `block` parks
+the sender until the message is accepted, cancelled, closed or timed out, and
+a discarding policy discards. `on_full: .Reject` tightens that for this
+sender: where the declaration would park it, the submission fails at once
+instead (§6.2). A refusal hands the unaccepted payload back — transferred
+resources included — so the caller can retry, redirect, or discard. No sender
+view turns a refusal into waiting. Coalescing requires the actor's own
+mailbox support for its key policy (§6.3). Capacity and queue-wide eviction
+belong to the actor and its supervisor, never to a sender view.
 
 The destination's declaration is the authority on a full queue: it answers
-before the sender's `on_full` is consulted, and the sender's view only decides
-what happens when the declaration did not resolve the submission. A declared
+first, and the sender's view only decides whether this sender waits where
+the declaration would let it. A declared
 discarding policy — `drop_new`, `drop_old`, `coalesce(k)` — governs one-way
 submission only. Completion calls and stream starts remain obligated work:
 they wait for admission, and `drop_old` never evicts them. It refuses when
@@ -466,9 +469,11 @@ a call withdraws its queued request and releases its fields.
 
 Once dispatch claims a request, the actor owns the handler and its effects.
 Caller cancellation or expiry abandons the reply and does not cancel that
-handler. Its ordinary and forked nested calls still inherit the incoming
-expiry; an exhausted budget returns `ActorError.TimedOut` through the ordinary
-completion `Result`. It does not cancel the handler's own scope. A reply that
+handler, and nothing outside the actor unwinds it. Its ordinary and forked
+nested calls and its waiting I/O still inherit the incoming expiry; once the
+budget is exhausted, each later wait fails with its visible deadline error —
+`ActorError.TimedOut` for a call — through the ordinary `Result` (§4.5.1).
+It does not cancel the handler's own scope. A reply that
 already won completion remains selected; an unclaimed late reply is released
 with its typed ownership. Required ownership cleanup does not inherit the
 deadline being discharged; an explicit deadline established by cleanup itself
@@ -575,7 +580,7 @@ tagged fields; a plain record is refused at the remote call.
 A mailbox view returns `Result<Delivery, ActorError<Never, Req>>` for every
 submission, whether the mailbox is bounded or unbounded. `Delivery.Accepted`
 means the mailbox accepted responsibility for the message; it does not mean
-that the handler has run. A policy that explicitly discards this submission
+that the handler has run. A declared policy that discards this submission
 reports `Delivery.Discarded`. Refusal returns the unaccepted request and its
 reason in `ActorError.Rejected` under the sealed-request contract above.
 For an imported actor, success acknowledges admission at the authenticated
@@ -752,8 +757,7 @@ fn main() {
 **Syntax:**
 
 ```ebnf
-LambdaActorExpr = "actor" "move"? PrivateCaptures? ( "|" LambdaParams? "|" | "||" ) RetType? Block ;
-PrivateCaptures = "capture" "(" "var" Ident { "," "var" Ident } ","? ")" ;
+LambdaActorExpr = "actor" "move"? ( "|" LambdaParams? "|" | "||" ) RetType? Block ;
 ActorSpawn      = "spawn" Path TypeArgs? [ "{" FieldInitList "}" ] ;  (* spawn Counter { count: 0 } *)
 ```
 
@@ -772,9 +776,10 @@ Both unit-returning and value-returning lambda actors use completion calls.
 from §2.1.1. A unit-returning lambda can also receive one-way submissions via
 `mailbox(handle, on_full: .Reject)(msg)`. `policy(handle, on_full: .Reject)(msg)`
 selects completion admission. A lambda handle call such as `worker(msg)` waits
-for completion and returns `Result<R, ActorError>`. `.send(msg)` is a secondary spelling for that same
-completion call; it does not make delivery one-way. Use `mailbox(worker)` for
-one-way admission when the lambda does not return a reply.
+for completion and returns `Result<R, ActorError>`. A lambda handle has no
+methods: `worker(msg)` is the one spelling of a completion call, and
+`mailbox(worker)(msg)` the one spelling of a one-way submission, for a lambda
+that does not return a reply.
 
 A lambda actor lowers to an ordinary actor declaration: captures become state
 fields and its body becomes one receive handler. Its handle supports
@@ -942,7 +947,8 @@ actor's. Completion returns through these layers in reverse order. All layers
 execute within the receiving actor's turn. Refusal skips all inner layers.
 
 A refused completion call returns `Err(ActorError.Refused)` without crashing
-the actor. Mailbox acceptance remains an admission result; a later refusal
+the actor. Its `outcome()` is `CallOutcome.Ran`: the refusing interceptor and
+any outer layers ran, so their effects may have happened (§2.1.1). Mailbox acceptance remains an admission result; a later refusal
 emits an `actor.delivery_refused` event and warning containing the reason.
 A refused stream start faults the reader when it reads instead of returning
 clean end-of-stream, and leaves the producer actor alive. A panic before or
@@ -1001,7 +1007,7 @@ remaining owners are still released. Outside the window the budget is `N`; an
 actor that leaves the window above `N` admits nothing more until it falls below
 `N`. Cleanup with no failure active is charged as usual: a `close` that exceeds
 the budget there faults with `HeapExceeded`, and the reserve then covers the
-rest of that cleanup. A cancellation, a race's cancelled branch and an expired
+rest of that cleanup. A cancellation, a select's cancelled arm and an expired
 deadline open the window too, as they begin to leave a frame; it closes when
 the cancelled frame's cleanup has ended, or at the end of terminal cleanup. They
 share the same reserve under the same cap.
@@ -2981,7 +2987,7 @@ A callback passed to a call may invoke an actor method when the compiler can
 prove that the callback completes on the owning actor's turn. This includes
 forwarding the callback to a synchronous consumer. The method and the sibling
 methods it calls must preserve actor state and complete without suspension.
-A fork, generator, lambda actor, `race` branch or `select` source has its own
+A fork, generator, lambda actor or `select` source has its own
 execution boundary. Each refuses calls to an enclosing actor method.
 
 A method reads its inputs after evaluation of its arguments. A direct call
@@ -4392,6 +4398,13 @@ declared on a named function or a closure literal; the bracket exists so a data
 boundary — a parameter, a return type, a field, an element type, an annotated
 binding — can state the fact. The rules are §4.0.
 
+**Sendability is part of a callable's type.** A closure is `Send` exactly when
+every value it captures is `Send`, and the compiler infers this from its
+captures; nothing is written on the closure. A function value with no
+captures is `Send`. A closure that captures a non-`Send` value, such as an
+`Rc`, is refused wherever a `Send` value is required: as a message argument,
+an actor field, or a `T: Send` type argument.
+
 Qualifiers are lowercase. `clone` refers to independent logical duplication,
 not bitwise copying or shared mutable state. Resource-bearing captures cannot
 claim it. Value coercion may weaken read-only invocation to mutable invocation
@@ -5127,7 +5140,7 @@ Normative in edition 2026:
   `HashMap<string, V>`, `print`, `println`, `panic`.
 - Concurrency: `Task<T>`, `Stream<T>`, `Sink<T>`, `ScopeFailure`, actor
   completion and submission envelopes (§2.1.1), `scope`, `fork`, `await`,
-  `select` and `race` (§4); `after` is a select timer arm (§4.11.3).
+  `select` (§4); `after` is a select timer arm (§4.11.3).
 - System and I/O: `std.fs`, `std.io`, `std.path`, `std.os`,
   `std.time`.
 - Formatting: `std.fmt`.
@@ -5691,30 +5704,32 @@ consumption. The actor ownership rules of §3.9.6 still apply.
 
 `net.Listener.accept()` and `net.Connection.recv()` are plain suspending
 calls (§4.0): they park the calling execution context rather than blocking
-its thread, and they carry no `await`. A deadline on one of them is the
-socket's own read and write timeouts, or a deadline on the enclosing scope;
-there is no expression timeout combinator.
+its thread, and they carry no `await`. Each ends at the earlier of the
+socket's own read or write timeout and the ambient deadline (§4.5.1); there
+is no expression timeout combinator.
 
 #### 3.10.8 Regular Expressions
 
 `std.text.regex` is shipped. It compiles patterns and supports matching,
 replacement, indexed and named captures, and multi-match capture tables.
-In a match arm a regex can bind its named groups. The bindings are in scope
-in the guard and the arm body. A group that participates on every path binds
-a `string`. A group inside an alternative or a possibly empty repetition
-binds an `Option<string>`. A participating group can capture an empty string.
+In a match arm, a regex binds one visible match object with `as`. Its named
+groups are fields of that object, in scope in the guard and the arm body. A
+group that participates on every path is a `string` field. A group inside an
+alternative or a possibly empty repetition is an `Option<string>` field. A
+participating group can capture an empty string.
 
-```hew
+```hew,ignore
 fn greet(line: string) -> string {
     match line {
-        re"^hello (?P<name>[A-Za-z]+)$" => f"Hello, {name}!",
+        re"^hello (?P<name>[A-Za-z]+)$" as m => f"Hello, {m.name}!",
         _ => "Hello!",
     }
 }
 ```
 
-Capture names must be valid Hew binding names and must be distinct from names
-already in scope. Capture strings can be returned or passed to other functions.
+Capture names must be valid Hew field names. Only the object's name enters
+scope, so a group name never shadows or collides with another binding.
+Capture strings can be returned or passed to other functions.
 
 `regex.Pattern` is a `#[resource]`-annotated type with RAII handles (§3.7.8):
 `close()` releases early, and the implicit scope-exit drop covers the rest.
@@ -6486,7 +6501,9 @@ task and returns values in vector order, not completion order.
 
 There is no implicit `Ok` wrapper and no automatic Result flattening.
 `await task?` applies `?` to the awaited value, as does `(await task)?`, when
-`T` is an Option or Result accepted by `?`. It is not a cancellation-handling operator. Task faults and cancellation
+`T` is an Option or Result accepted by `?`; `await fork work()?` does the same
+for a forked call. An ordinary unary prefix keeps its usual operand
+propagation: `-number()?` negates the successful number. It is not a cancellation-handling operator. Task faults and cancellation
 follow the structured scope path (§4.5).
 
 ```hew
@@ -6517,7 +6534,7 @@ Cancellation is cooperative. A scope cancels affected children when a child
 faults, an enclosing lifetime is cancelled, or its `within` deadline expires.
 A fault in a fork cancels the scope body too, including a body parked on a
 wait. Its deferred actions run before the scope delivers the fault.
-A race also cancels its losing operands (§4.11.2). Ordinary `Err` values do not
+A `select` also cancels its losing arms (§4.11.1). Ordinary `Err` values do not
 trigger these transitions.
 
 Cancellation is observed at suspending calls, task waits and compiler-inserted
@@ -6549,6 +6566,56 @@ replacing the primary failure.
 There is no user cancellation-token API or cancellation opt-out attribute in
 this surface. Programs must not rely on prompt cancellation of code that never
 reaches a supported safepoint.
+
+#### 4.5.1 Deadlines
+
+A deadline is ambient. The deadline in force at any point is the earliest of
+the enclosing `scope within` expiries and, inside a receive handler, the
+incoming expiry of the request being handled. Every waiting operation draws on
+it: actor calls, timers, and the standard library's I/O — HTTP, TCP and TLS
+connect, read and write, DNS, WebSocket and `#[offload]` calls. A function
+does not take a deadline or cancellation parameter, and the standard library
+has no process-wide timeout setter.
+
+- **Per-call `timeout:` only shortens.** An operation that takes a `timeout:`
+  argument ends at the earlier of that timeout and the ambient deadline. A
+  per-call timeout can never extend the budget the caller was given.
+- **`deadline_remaining()`** returns `Option<duration>`: the time left before
+  the ambient deadline, or `None` when no deadline is in force. A package that
+  wraps a blocking C library reads it to pass the budget on, as a statement
+  timeout or a socket option.
+- **The caller's deadline is data to the callee.** A completion call carries
+  the caller's deadline with the request. The callee's handler receives it as
+  its incoming expiry (§2.1.1). The handler is not cancelled when that expiry
+  passes; its later waits and I/O fail instead, each with its operation's
+  visible deadline error — `ActorError.TimedOut` for a nested call, the
+  `TimedOut` variant of an I/O error type — returned through the ordinary
+  `Result`, so the handler decides what to do.
+- **A claimed handler is never unwound.** Once a handler has claimed a
+  message, nothing outside its actor cancels it: not the caller's expiry, not
+  the caller's cancellation and not the caller's crash. The caller's wait ends;
+  the handler runs to the end of its turn.
+- **Expiry of the caller's own scope cancels the caller's waits** (§4.5).
+  That cancellation stays inside the caller's actor.
+
+```hew,ignore
+import std.net.http.client;
+
+actor Gateway {
+    receive fn fetch(url: string) -> string fails client.HttpError {
+        // Ends at the caller's deadline or after 2s, whichever is sooner.
+        let response = client.get(url, timeout: 2s)?;
+        response.text()
+    }
+}
+```
+
+A socket's own read and write timeouts follow the same rule: a read ends at
+the earlier of the socket's timeout and the ambient deadline.
+
+There are no cancellation tokens. To stop waiting when some other event
+happens, wait for both in a `select` (§4.11.1).
+
 
 ### 4.6 Error Handling in Tasks
 
@@ -6851,13 +6918,14 @@ A supervisor uses the same three verbs. `stop(sup)` requests graceful
 shutdown of its children in reverse start order, and `stopped(sup)` waits for
 their cleanup; see §2.1.1, §5.6 and §5.10.
 
-### 4.11 Select and Race Expressions
+### 4.11 Select Expressions
 
-Hew provides two built-in concurrency expressions for coordinating
-multiple asynchronous operations. They are expressions — they produce
-values — and integrate with structured concurrency and the actor model.
-The all-of counterpart is not a third construct: waiting for every operand
-is batch `fork` (§4.4).
+`select` is the built-in expression for waiting on the first of several
+operations. It produces a value and integrates with structured concurrency and
+the actor model. The all-of counterpart is not a second construct: waiting for
+every operand is batch `fork` (§4.4). Waiting for the first *successful*
+result among several is the standard library's `first_ok`, built on `select`
+(§4.11.2).
 
 A losing actor-call operand withdraws queued work or abandons its reply after
 dispatch, using the same ownership boundary as caller cancellation (§2.1.1).
@@ -7094,44 +7162,26 @@ Direct custom `select` registrations remain design-dependent future work.
 The source forms and cleanup table are the intended contract. The current
 native actor-call gap is recorded in §2.1.1.
 
-#### 4.11.2 `race` Expression
+#### 4.11.2 First success: `first_ok`
 
-`race [ ... ]` starts a group and returns `Task<T>`. Its operands are ordinary
-calls or existing `Task<T>` handles. Calls prepare their inputs in source order
-and run concurrently; handles transfer into the group and cannot be joined or
-used again. Every operand has the same result type, allowing `!` for a child
-that cannot return normally.
+Hew has no `race` expression. A first-to-finish wait over a fixed set of
+operations is a `select` with one arm per operation; each arm's source is an
+ordinary call, and the losers are cancelled and drained before the `select`
+produces its value (§4.11.1).
 
 ```hew,ignore
-let primary = fork primary.fetch(key);
-let fastest = race [primary, replica.fetch(key)];
-let response = await fastest;
+let reply = select {
+    v from primary.fetch(key) => v,
+    v from replica.fetch(key) => v,
+};
 ```
 
-The group keeps every child registered with its original scope and preserves
-its cancellation ancestry. It cannot extend a child's lifetime, escape the
-surrounding scope or transfer a task handle across a `Send` boundary. A scope
-also joins an unobserved race group before releasing its own resources.
-
-**Type rule:**
-
-```
-race [ e1, e2, ... ] : Task<T>
-where each ei is a call yielding T or an owned Task<T>
-```
-
-**Completion and cleanup.** The first normal completion wins, including an
-ordinary `Err`. There is no `Result` flattening. Pending losers are cancelled;
-all child frames and abandoned results finish cleanup before the group becomes
-ready. A child's trap cancels and drains the other members before propagating.
-Actual loser or cleanup faults remain failures, while cancellation introduced
-solely because a sibling won is suppressed. If cleanup fails after a winner
-produces an owned value, that value is released before the group reports failure.
-
-`await race [ ... ]?`, `await fork work()?` and `await task?` propagate the
-awaited `Result`. Parentheses remain available for explicit grouping. An
-ordinary unary prefix keeps its usual operand propagation: `-number()?` negates
-the successful number and `!flag()?` negates the successful boolean.
+A first-to-finish wait lets a fast failure beat a slower success. The standard
+library's `first_ok` waits instead for the first operation that returns `Ok`:
+it starts each operation, cancels and drains the rest once one succeeds, and
+returns the last error only when every operation failed. Its operations are
+callables; they cross into concurrent tasks, so each must be `Send`, which is
+inferred from its captures (§3.8.6).
 
 Cancellation does not retract work already dispatched to another actor or
 undo an external effect. It waits for producers and consuming cleanup to stop;
@@ -7827,7 +7877,7 @@ delay, a circuit-breaker cooldown, or an `#[on(crash)]` hook that has yet to ans
 for a child its policy and restart budget would bring back — calls and submissions
 fail fast instead of silently parking the caller:
 
-- A bare completion call (or `policy(role, on_full: .Wait)`) reports `ActorError.Restarting`.
+- A bare completion call reports `ActorError.Restarting`.
   The handler did not run; the caller may await `restarted(role)` and repeat the call.
 - A `policy(role, on_full: .Reject)` completion call reports
   `ActorError.Rejected(SendFailure { reason: SendError.Restarting, message })`,
@@ -8664,7 +8714,7 @@ actor Source {
 
     receive fn run(batches: i64) {
         for i in 0..batches {
-            let _ = mailbox(sink, on_full: .Wait).write([i, i + 1, i + 2]);
+            let _ = mailbox(sink).write([i, i + 1, i + 2]);
         }
     }
 }
@@ -8740,7 +8790,7 @@ fn main() {
     for conn in listener.incoming() {
         let (input, output) = conn.split();
         let session = spawn Session { input: input, output: output };
-        let _ = mailbox(session, on_full: .Wait).serve();
+        let _ = mailbox(session).serve();
     }
     // Bound any writes still in flight.
     shutdown(within: 25s);
@@ -9085,10 +9135,18 @@ stops. The program's end then cancels `Cache` quietly, stops `loose`, and then
 
 ## 6. Backpressure and bounded queues
 
-An actor with no `mailbox` declaration has unbounded capacity. `mailbox N`
-sets a bounded capacity. Capacity and queue-wide overflow support belong to
-the actor; a sender view selects admission for that sender's own request.
-Neither changes a completion call into a submission or makes its result unit.
+Every mailbox is bounded unless its actor says otherwise. An actor with no
+`mailbox` declaration has a mailbox of the default capacity with
+`overflow block`. `mailbox N` sets the capacity, and `mailbox unbounded`
+removes the bound; an unbounded mailbox is never implied. Callers parked
+waiting for admission count toward the bound, so the work pending on an
+actor, queued or waiting to be queued, is limited by its declaration.
+
+Capacity and the overflow policy belong to the receiving actor. A sender
+view may only tighten admission for that sender's own request: it can refuse
+where the declaration would wait, and never wait where the declaration
+refuses. Neither changes a completion call into a submission or makes its
+result unit.
 
 ### 6.1 Mailbox Declaration
 
@@ -9101,8 +9159,17 @@ actor Worker {
 }
 ```
 
+```hew,ignore
+actor Firehose {
+    mailbox unbounded;
+    receive fn record(value: i64) {
+        println(value);
+    }
+}
+```
+
 An actor declares at most one mailbox configuration. `mailbox N` defaults to
-`overflow block`. Other declaration policies are `drop_new`, `drop_old`,
+`overflow block`; `mailbox unbounded` takes no overflow policy. Other declaration policies are `drop_new`, `drop_old`,
 `fail` and `coalesce(key)` with its supported fallback. These describe the
 queue's permitted behaviour; public delivery outcomes follow §2.1.1.
 
@@ -9111,18 +9178,28 @@ queue's permitted behaviour; public delivery outcomes follow §2.1.1.
 | Call surface | Full-mailbox behaviour | Result |
 | --- | --- | --- |
 | actor handle | wait for admission, then handler completion | completion envelope |
-| `policy(actor, on_full: .Wait)` | same as the handle | completion envelope |
 | `policy(actor, on_full: .Reject)` | refuse without accepting the request | completion envelope with rejection |
-| `mailbox(actor, on_full: .Wait)` | wait for admission | submission envelope |
+| `mailbox(actor)` | the destination's declared admission: `overflow fail` refuses, `block` waits, a discarding policy discards | submission envelope |
 | `mailbox(actor, on_full: .Reject)` | refuse without accepting the request | submission envelope |
-| `mailbox(actor, on_full: .DropNewest)` | explicitly discard this submission | `Delivery.Discarded` on that disposition |
-| `mailbox(actor)`, `policy(actor)` | the destination's declared admission: `overflow fail` refuses, every other declaration waits | as for the derived policy |
 
-Completion views admit only Wait and Reject: a caller cannot wait for the
-completion of a request the policy intentionally discards, and no declared
-discarding policy applies to one. A sender cannot unilaterally evict other
-senders' work. The destination applies its declared overflow policy first;
-`on_full` selects the sender's action only when that policy refuses admission.
+`.Reject` is the one sender policy. It tightens: a sender that may not wait
+is told at once that there is no room, and keeps its request. No sender
+policy turns a declared refusal into waiting, and no sender policy discards:
+a sender that wants a full mailbox to count as success uses the standard
+library's `shed` helper, which maps a `Rejected` result whose reason is
+`SendError.Full` to `Ok(Delivery.Discarded)` and passes every other failure,
+`Dead` included, through unchanged.
+
+```hew,ignore
+shed(mailbox(gauge, on_full: .Reject).set(reading))?;
+```
+
+A declared policy governs one-way submission only. A completion call is
+obligated work: it waits for admission under `block`, `fail`, `drop_new`,
+`drop_old` and `coalesce` alike, and refuses only when its own view says
+`.Reject`. A sender cannot evict other senders' work. The destination applies
+its declared overflow policy first; `.Reject` applies only where that policy
+would wait.
 
 Waiting for capacity suspends the calling execution context. It must not
 silently become dropping or a blocking wait on a scheduler worker. A terminal
@@ -9159,8 +9236,9 @@ With no match, the fallback governs admission. The default `drop_new`
 discards the incoming submission and reports `Delivery.Discarded`.
 `drop_old` evicts the oldest non-obligated submission and accepts the new
 one; if every queued request is obligated, admission is refused. `fail`
-refuses admission. `block` is not a coalescing fallback. A refusal preserves
-the sender's request and lets its `on_full` policy decide what happens next.
+refuses admission. `block` is not a coalescing fallback. A refusal returns
+the sender's request in `ActorError.Rejected`, as every refusal does
+(§2.1.1).
 
 ### 6.4 Pipes: `Stream<T>` and `Sink<T>`
 
@@ -9261,11 +9339,15 @@ fn main() {
 
 #### 6.4.4 Failure disclosure (normative)
 
-`recv` returns `Option<T>` and `None` means end of data only. A transport
-failure, such as a socket reset or a read error after `open`, traps the
-reading actor with a typed I/O fault; no error value flows through the
-loop. A sink released because its owning actor crashed marks the pipe
-faulted: the consumer's next `recv` traps instead of reading a clean end.
+A read distinguishes three outcomes: an item, a clean end of data, and a
+transport error. On an in-memory pipe only the first two occur, and `recv`
+returns `Option<T>`, where `None` means end of data only. A read from a
+socket, a file or a child process pipe can also fail in transport — a reset,
+an I/O error after `open` — and that failure is returned to the reader as a
+typed error value, as a write failure is; it never traps the reading actor.
+Traps remain for broken invariants and for a producer that crashed: a sink
+released because its owning actor crashed marks the pipe faulted, and the
+consumer's next `recv` traps instead of reading a clean end.
 A sink released by a normal return, a stop or `close` publishes a clean
 end of data. A `send` never traps for a missing reader; it reports
 `SendError.Closed`. A socket `send` whose peer reset or closed the
@@ -9436,7 +9518,8 @@ fn main() {
 
 `std.net.Connection` speaks the same contract: `recv() -> Option<bytes>`,
 `send(bytes) -> Result<(), SendError>`, `finish()`, `close()` and
-`split()`. A transport failure on `recv` traps. A receive across Close waits for data or peer EOF (§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
+`split()`. A transport failure on `recv` is returned as a typed error
+(§6.4.4). A receive across Close waits for data or peer EOF (§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
 timeout is `SendError.WriteTimedOut(n)` on `send`, on the connection and on its
 split sink alike (§6.4.4). The write timeout is `set_write_timeout` on the connection before `split()`.
 A socket send cancelled by `scope within` also leaves the stream position
@@ -10310,13 +10393,14 @@ Transitions:
 
 ### 9.3 Actor mailbox delivery state machine
 
+Every mailbox is bounded unless its actor declares `mailbox unbounded` (§6).
 A bounded mailbox is open with space, open and full, or terminal. Dequeueing
 work creates capacity and wakes registered admission waiters. Closure ends
 admission; queued and in-flight requests retain their cleanup obligations.
 
 - A handle call waits for admission and then completion.
 - A completion-policy view may reject instead of waiting for admission.
-- A mailbox view reports acceptance, an explicitly chosen discard or failure.
+- A mailbox view reports acceptance, a discard the declaration chose, or failure.
 - A completed handler returns its success value or declared failure. A trapped
   handler produces the corresponding completion error without transferring
   its actor's fault ownership to the caller.
@@ -10643,13 +10727,14 @@ downstream highlighters generate from it, not from this section.
 | --- | --- |
 | Control flow | `if`, `else`, `match`, `loop`, `for`, `while`, `break`, `continue`, `return`, `in`, `yield`, `defer` |
 | Declarations | `let`, `var`, `const`, `fn`, `gen`, `pub`, `import`, `package`, `extern`, `where`, `type`, `indirect`, `enum`, `trait`, `impl`, `as`, `macro` |
-| Actors and concurrency | `actor`, `supervisor`, `spawn`, `receive`, `init`, `scope`, `fork`, `move`, `select`, `race`, `after`, `await` |
+| Actors and concurrency | `actor`, `supervisor`, `spawn`, `receive`, `init`, `scope`, `fork`, `move`, `select`, `after`, `await` |
 | Wire | `reserved`, `optional`, `deprecated` |
-| Supervision | `child`, `restart`, `strategy`, `permanent`, `transient`, `temporary`, `one_for_one`, `one_for_all`, `rest_for_one`, `simple_one_for_one` |
+| Supervision | `child`, `restart`, `strategy`, `permanent`, `transient`, `temporary`, `one_for_one`, `one_for_all`, `rest_for_one` |
 | Machines | `machine`, `state`, `event`, `on`, `when`, `entry`, `exit` |
 | Literals | `true`, `false` |
 | Other | `dyn`, `unsafe`, `is` |
 | Reserved | `mut` (foreign pointer types, §3.9.3) |
+| Retired, still reserved | `race` (§4.11.2), `simple_one_for_one` (§5.3) |
 
 **Contextual keywords** are words the lexer produces as identifiers and the
 parser recognises only in the position that gives them meaning. Using one as
@@ -10983,7 +11068,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 > **Block-like statements (normative):** a block-like form at the start of a
 > statement ends that statement at its closing `}`. The forms are a block
 > (`{ … }`, but not a map literal `{"k": v}`), `unsafe { … }`, `scope`,
-> `select`, `race`, `fork { … }`, `gen { … }`, a lambda `actor`, and the
+> `select`, `fork { … }`, `gen { … }`, a lambda `actor`, and the
 > statements `if`, `if let`, `match`, `for`, `while`, `loop` and `defer`. What
 > follows starts the next statement, so a contextual variant tail such as
 > `.Ok(x)` on the next line is its own expression. Only a `handle` clause still

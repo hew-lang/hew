@@ -968,20 +968,22 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 // pop selects the final element through its existing entry.
                 let index = match operation {
                     PhysicalVectorOp::TakeFirst { .. } => Some(i64_ty.const_zero()),
-                    PhysicalVectorOp::Remove { .. } => {
-                        let index = self
-                            .load(source(1)?, "vector.remove.index")?
-                            .into_int_value();
-                        self.emit_vector_index_guard(vector, index, failure()?, false)?;
-                        Some(index)
-                    }
+                    PhysicalVectorOp::Remove { .. } => Some(
+                        self.load(source(1)?, "vector.remove.index")?
+                            .into_int_value(),
+                    ),
                     _ => None,
                 };
+                // Pop only requires a nonempty vector. Check before reserving
+                // a replacement so an invalid take always raises a bounds fault.
+                self.emit_vector_index_guard(
+                    vector,
+                    index.unwrap_or_else(|| i64_ty.const_zero()),
+                    failure()?,
+                    false,
+                )?;
+                self.make_vector_unique(slot, failure()?)?;
                 let status = if let Some(index) = index {
-                    if matches!(operation, PhysicalVectorOp::TakeFirst { .. }) {
-                        self.emit_vector_index_guard(vector, index, failure()?, false)?;
-                    }
-                    self.make_vector_unique(slot, failure()?)?;
                     let function = get_or_declare_external(
                         self.llvm,
                         "hew_vec_remove_at_owned",
@@ -996,7 +998,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     )?
                     .into_int_value()
                 } else {
-                    self.make_vector_unique(slot, failure()?)?;
                     let function = get_or_declare_external(
                         self.llvm,
                         "hew_vec_pop_owned",
@@ -1028,6 +1029,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .build_conditional_branch(found, present, absent)
                     .llvm_ctx("select vector pop outcome")?;
                 self.builder.position_at_end(absent);
+                let zero = i64_ty.const_zero();
+                self.initialize_bounds_fault(
+                    hew_runtime::fault::BOUNDS_VECTOR_INDEX,
+                    zero,
+                    zero,
+                    zero,
+                )?;
                 self.emit_edge(failure()?)?;
                 self.builder.position_at_end(present);
                 let element = self

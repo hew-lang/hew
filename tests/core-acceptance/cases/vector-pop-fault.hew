@@ -1,6 +1,10 @@
 fn main() {
     let outer = "outer".to_upper();
     var values: Vec<string> = Vec.new();
+    values.push(outer);
+    values.clear();
+    let snapshot = values;
     values.pop();
+    println(snapshot.len());
     println(outer);
 }

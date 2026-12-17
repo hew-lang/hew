@@ -707,9 +707,14 @@ stable-stdlib = [
   "hew_calendar_parse",
   "hew_calendar_parse_iso8601",
   "hew_compress_last_error_hew",
+  "hew_compress_last_error_kind",
+  "hew_compress_last_error_limit",
   "hew_constant_time_eq_hew",
   "hew_deflate_compress_hew",
   "hew_deflate_decompress_hew",
+  "hew_dns_last_errno",
+  "hew_dns_last_error",
+  "hew_dns_last_error_kind",
   "hew_dns_lookup_host",
   "hew_dns_resolve",
   "hew_ed25519_expanded_check",
@@ -730,6 +735,8 @@ stable-stdlib = [
   "hew_gzip_decompress_hew",
   "hew_hmac_sha256_hew",
   "hew_http_last_error",
+  "hew_http_last_error_kind",
+  "hew_http_last_error_limit",
   "hew_http_last_listen_errno",
   "hew_http_request_free",
   "hew_http_request_has_header",
@@ -769,6 +776,7 @@ stable-stdlib = [
   "hew_jwt_decode_insecure",
   "hew_jwt_decode_with_policy_hew",
   "hew_jwt_encode_hew",
+  "hew_jwt_last_error",
   "hew_jwt_last_error_code",
   "hew_jwt_validate",
   "hew_jwt_validate_with_policy",
@@ -776,9 +784,12 @@ stable-stdlib = [
   "hew_markdown_to_html_safe",
   "hew_msgpack_from_json_hew",
   "hew_msgpack_last_error",
+  "hew_msgpack_last_error_kind",
   "hew_msgpack_to_json_hew",
   "hew_password_hash",
   "hew_password_hash_custom",
+  "hew_password_last_error",
+  "hew_password_last_error_kind",
   "hew_password_verify",
   "hew_proto_msg_free",
   "hew_proto_msg_get_string",
@@ -811,7 +822,9 @@ stable-stdlib = [
   "hew_quic_endpoint_on_event",
   "hew_quic_event_free",
   "hew_quic_event_kind",
+  "hew_quic_last_errno",
   "hew_quic_last_error",
+  "hew_quic_last_error_kind",
   "hew_quic_new_client",
   "hew_quic_new_client_with_ca",
   "hew_quic_new_server",
@@ -850,13 +863,17 @@ stable-stdlib = [
   "hew_smtp_close",
   "hew_smtp_conn_is_valid",
   "hew_smtp_last_error",
+  "hew_smtp_last_error_code",
+  "hew_smtp_last_error_kind",
   "hew_smtp_was_cancelled",
   "hew_tls_close",
   "hew_tls_connect",
   "hew_tls_connect_errno",
   "hew_tls_connect_failure",
   "hew_tls_is_valid",
+  "hew_tls_last_errno",
   "hew_tls_last_error",
+  "hew_tls_last_error_kind",
   "hew_tls_read_result",
   "hew_tls_write_result",
   "hew_toml_array_len",
@@ -872,6 +889,7 @@ stable-stdlib = [
   "hew_url_host",
   "hew_url_is_valid",
   "hew_url_join",
+  "hew_url_last_error",
   "hew_url_parse",
   "hew_url_path",
   "hew_url_port",
@@ -6740,6 +6758,138 @@ discharge-depth = "none"
 symbol = "hew_float_to_fixed"
 result = "fresh"
 params = ["borrow", "borrow"]
+release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
+# Wave 2 typed error status/detail exports (HTTP, SMTP, TLS, QUIC, DNS,
+# compress, msgpack, URL, password, JWT).
+[[ownership.contracts]]
+symbol = "hew_http_last_error_kind"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_http_last_error_limit"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_smtp_last_error_kind"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_smtp_last_error_code"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_tls_last_errno"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_tls_last_error_kind"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_quic_last_error_kind"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_quic_last_errno"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_dns_last_error"
+result = "fresh"
+params = []
+release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
+[[ownership.contracts]]
+symbol = "hew_dns_last_errno"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_dns_last_error_kind"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_compress_last_error_kind"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_compress_last_error_limit"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_msgpack_last_error_kind"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_url_last_error"
+result = "fresh"
+params = []
+release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
+[[ownership.contracts]]
+symbol = "hew_password_last_error"
+result = "fresh"
+params = []
+release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
+[[ownership.contracts]]
+symbol = "hew_password_last_error_kind"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_jwt_last_error"
+result = "fresh"
+params = []
 release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"

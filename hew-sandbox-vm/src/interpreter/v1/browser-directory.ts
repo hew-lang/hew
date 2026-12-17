@@ -56,6 +56,7 @@ export const DIRECTORY_OPERATIONS = {
   },
   hew_glob_is_valid: { action: "globValid", access: "read" },
   hew_glob_error: { action: "globError", access: "read" },
+  hew_glob_error_kind: { action: "globErrorKind", access: "read" },
   hew_glob_count: { action: "globCount", access: "read" },
   hew_glob_get: { action: "globGet", access: "read" },
   hew_glob_free: { action: "globFree", access: "read" },
@@ -257,7 +258,10 @@ async function fileAt(
 
 export class BrowserDirectories {
   private nextGlob = 1n;
-  private readonly globs = new Map<bigint, string[] | string>();
+  private readonly globs = new Map<
+    bigint,
+    string[] | { kind: number; message: string }
+  >();
   // The adapter retains its physical owner slots until selected release. This
   // also covers acquisition completed after a terminal VM failure, when its
   // source continuation must never run.
@@ -330,6 +334,7 @@ export class BrowserDirectories {
         return this.inspect(operation.action, args[0]);
       case "globValid":
       case "globError":
+      case "globErrorKind":
       case "globGet":
       case "globCount":
       case "globFree": {
@@ -341,7 +346,12 @@ export class BrowserDirectories {
           case "globValid":
             return { kind: "bool", value: Array.isArray(result) };
           case "globError":
-            return stringValue(typeof result === "string" ? result : "");
+            return stringValue(Array.isArray(result) ? "" : result.message);
+          case "globErrorKind":
+            return {
+              kind: "i64",
+              value: BigInt(Array.isArray(result) ? 0 : result.kind),
+            };
           case "globFree":
             this.globs.delete(id.value);
             return UNIT;
@@ -406,7 +416,14 @@ export class BrowserDirectories {
             : [];
         this.globs.set(value, matches);
       } catch (error) {
-        this.globs.set(value, errorOf(error).message);
+        const detail = errorOf(error);
+        const kind =
+          error instanceof DOMException
+            ? error.name === "NotSupportedError"
+              ? 3
+              : 2
+            : 1;
+        this.globs.set(value, { kind, message: detail.message });
       }
     } else {
       // Metadata predicates return false for absent or unreadable entries.

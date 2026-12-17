@@ -3,8 +3,48 @@
 //! Provides C ABI functions for hashing passwords, verifying passwords
 //! against PHC-format hashes, and hashing with a custom cost parameter. All
 //! returned strings are managed strings, released with `hew_string_drop`.
-use hew_auth::password::WorkLimit;
+use std::cell::RefCell;
+
+use hew_auth::password::{PasswordErrorKind, WorkLimit};
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
+
+thread_local! {
+    static LAST_ERROR: RefCell<(PasswordErrorKind, String)> =
+        const { RefCell::new((PasswordErrorKind::None, String::new())) };
+}
+
+fn set_last_error(kind: PasswordErrorKind, detail: String) {
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = (kind, detail));
+}
+
+fn clear_last_error() {
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = (PasswordErrorKind::None, String::new()));
+}
+
+/// Return the categorized error kind recorded by the last password operation on
+/// this thread (`0` = none, `1` = malformed hash, `2` = invalid cost,
+/// `3` = hash failed, `4` = entropy unavailable).
+#[no_mangle]
+pub extern "C" fn hew_password_last_error_kind() -> i32 {
+    LAST_ERROR.with(|slot| slot.borrow().0 as i32)
+}
+
+/// Return the diagnostic message recorded by the last password operation on
+/// this thread.
+///
+/// Returns an owned managed string (release with `hew_string_drop`), or null
+/// when no error is recorded.
+#[no_mangle]
+pub extern "C" fn hew_password_last_error() -> *mut HewString {
+    LAST_ERROR.with(|slot| {
+        let borrow = slot.borrow();
+        if borrow.1.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            string_from_str(&borrow.1)
+        }
+    })
+}
 
 /// Hash `password` with Argon2id default parameters.
 ///
@@ -24,18 +64,27 @@ pub unsafe extern "C" fn hew_password_hash(password: *const HewString) -> *mut H
 
 fn hash_with_fresh_salt(password: &str, cost: Option<i32>) -> *mut HewString {
     let mut salt = [0_u8; 16];
-    if getrandom::fill(&mut salt).is_err() {
+    if let Err(err) = getrandom::fill(&mut salt) {
+        set_last_error(PasswordErrorKind::EntropyUnavailable, err.to_string());
         return std::ptr::null_mut();
     }
-    WorkLimit::Host
-        .hash(password, &salt, cost)
-        .map_or_else(std::ptr::null_mut, |hash| string_from_str(&hash))
+    match WorkLimit::Host.hash(password, &salt, cost) {
+        Ok(hash) => {
+            clear_last_error();
+            string_from_str(&hash)
+        }
+        Err(err) => {
+            set_last_error(err.kind, err.detail);
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// Verify `password` against a PHC-format `hash`.
 ///
 /// Returns `1` if the password matches, `0` if it does not, or `-1` on error
-/// (e.g. invalid UTF-8, malformed hash).
+/// (e.g. malformed hash or internal verification failure), recording the error
+/// kind and diagnostic message in the thread-local error slot.
 ///
 /// # Safety
 ///
@@ -50,7 +99,20 @@ pub unsafe extern "C" fn hew_password_verify(
     let pw_str = unsafe { string_as_str(password) };
     // SAFETY: password and hash are null (canonical empty) or live managed string handles.
     let hash_str = unsafe { string_as_str(hash) };
-    WorkLimit::Host.verify(pw_str, hash_str)
+    match WorkLimit::Host.verify(pw_str, hash_str) {
+        Ok(true) => {
+            clear_last_error();
+            1
+        }
+        Ok(false) => {
+            clear_last_error();
+            0
+        }
+        Err(err) => {
+            set_last_error(err.kind, err.detail);
+            -1
+        }
+    }
 }
 
 /// Hash `password` with Argon2id using a custom cost (iteration count).
@@ -247,5 +309,49 @@ mod tests {
         let pw = ManagedString::new("test");
         // SAFETY: pw is a live managed string handle.
         assert!(unsafe { hew_password_hash_custom(pw.as_ptr(), i32::MIN) }.is_null());
+        assert_eq!(
+            hew_password_last_error_kind(),
+            PasswordErrorKind::InvalidCost as i32
+        );
+        let detail_ptr = hew_password_last_error();
+        assert!(!detail_ptr.is_null());
+        // SAFETY: detail_ptr is an owned managed string returned by hew_password_last_error.
+        unsafe {
+            assert!(!string_as_str(detail_ptr).is_empty());
+            string_release(detail_ptr);
+        }
+    }
+
+    #[test]
+    fn verify_malformed_hash_records_reason_and_clears_on_success() {
+        let pw = ManagedString::new("password");
+        let bad = ManagedString::new("not-a-phc-hash");
+        let verified = {
+            // SAFETY: both are live managed string handles.
+            unsafe { hew_password_verify(pw.as_ptr(), bad.as_ptr()) }
+        };
+        assert_eq!(verified, -1);
+        assert_eq!(
+            hew_password_last_error_kind(),
+            PasswordErrorKind::MalformedHash as i32
+        );
+        let detail_ptr = hew_password_last_error();
+        assert!(!detail_ptr.is_null());
+        // SAFETY: detail_ptr is owned by this test.
+        unsafe {
+            assert!(!string_as_str(detail_ptr).is_empty());
+            string_release(detail_ptr);
+        }
+
+        // SAFETY: pw is a live managed string handle.
+        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr()) };
+        assert!(!hash_ptr.is_null());
+        assert_eq!(
+            hew_password_last_error_kind(),
+            PasswordErrorKind::None as i32
+        );
+        assert!(hew_password_last_error().is_null());
+        // SAFETY: hash_ptr is owned by this test.
+        unsafe { string_release(hash_ptr) };
     }
 }

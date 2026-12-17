@@ -4274,6 +4274,46 @@
     },
     {
       "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_compress_last_error_kind() -> i32",
+        "wasm32-wasip1": "fn hew_compress_last_error_kind() -> i32"
+      },
+      "symbol": "hew_compress_last_error_kind"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_compress_last_error_limit() -> i64",
+        "wasm32-wasip1": "fn hew_compress_last_error_limit() -> i64"
+      },
+      "symbol": "hew_compress_last_error_limit"
+    },
+    {
+      "availability": [
         "native"
       ],
       "classification": "stable",
@@ -5939,6 +5979,61 @@
         "native": "fn hew_dist_setup_race_kind() -> i64"
       },
       "symbol": "hew_dist_setup_race_kind"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_dns_last_errno() -> i32"
+      },
+      "symbol": "hew_dns_last_errno"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [],
+        "release_symbol": "hew_string_drop",
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_dns_last_error() -> *mut HewString"
+      },
+      "symbol": "hew_dns_last_error"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_dns_last_error_kind() -> i32"
+      },
+      "symbol": "hew_dns_last_error_kind"
     },
     {
       "availability": [
@@ -10044,6 +10139,42 @@
         "result": "none"
       },
       "signature": {
+        "native": "fn hew_http_last_error_kind() -> i32"
+      },
+      "symbol": "hew_http_last_error_kind"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_http_last_error_limit() -> i64"
+      },
+      "symbol": "hew_http_last_error_limit"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
         "native": "fn hew_http_last_listen_errno() -> i64"
       },
       "symbol": "hew_http_last_listen_errno"
@@ -11722,6 +11853,27 @@
         "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [],
+        "release_symbol": "hew_string_drop",
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_jwt_last_error() -> *mut HewString",
+        "wasm32-wasip1": "fn hew_jwt_last_error() -> *mut HewString"
+      },
+      "symbol": "hew_jwt_last_error"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": {
@@ -13002,6 +13154,26 @@
         "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_msgpack_last_error_kind() -> i32",
+        "wasm32-wasip1": "fn hew_msgpack_last_error_kind() -> i32"
+      },
+      "symbol": "hew_msgpack_last_error_kind"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": {
@@ -13795,6 +13967,47 @@
         "wasm32-wasip1": "fn hew_password_hash_custom( *const HewString, i32, ) -> *mut HewString"
       },
       "symbol": "hew_password_hash_custom"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [],
+        "release_symbol": "hew_string_drop",
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_password_last_error() -> *mut HewString",
+        "wasm32-wasip1": "fn hew_password_last_error() -> *mut HewString"
+      },
+      "symbol": "hew_password_last_error"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_password_last_error_kind() -> i32",
+        "wasm32-wasip1": "fn hew_password_last_error_kind() -> i32"
+      },
+      "symbol": "hew_password_last_error_kind"
     },
     {
       "availability": [
@@ -15027,6 +15240,24 @@
         "native"
       ],
       "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_quic_last_errno() -> i64"
+      },
+      "symbol": "hew_quic_last_errno"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": {
@@ -15040,6 +15271,24 @@
         "native": "fn hew_quic_last_error() -> *mut HewString"
       },
       "symbol": "hew_quic_last_error"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_quic_last_error_kind() -> c_int"
+      },
+      "symbol": "hew_quic_last_error_kind"
     },
     {
       "availability": [
@@ -17768,6 +18017,42 @@
         "native": "fn hew_smtp_last_error() -> *mut HewString"
       },
       "symbol": "hew_smtp_last_error"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_smtp_last_error_code() -> i64"
+      },
+      "symbol": "hew_smtp_last_error_code"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_smtp_last_error_kind() -> i32"
+      },
+      "symbol": "hew_smtp_last_error_kind"
     },
     {
       "availability": [
@@ -20519,6 +20804,24 @@
         "native"
       ],
       "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_tls_last_errno() -> i64"
+      },
+      "symbol": "hew_tls_last_errno"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": {
@@ -20532,6 +20835,24 @@
         "native": "fn hew_tls_last_error() -> *mut HewString"
       },
       "symbol": "hew_tls_last_error"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_tls_last_error_kind() -> i32"
+      },
+      "symbol": "hew_tls_last_error_kind"
     },
     {
       "availability": [
@@ -21303,6 +21624,27 @@
         "wasm32-wasip1": "fn hew_url_join( *const HewUrl, *const HewString, ) -> *mut HewUrl"
       },
       "symbol": "hew_url_join"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [],
+        "release_symbol": "hew_string_drop",
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_url_last_error() -> *mut HewString",
+        "wasm32-wasip1": "fn hew_url_last_error() -> *mut HewString"
+      },
+      "symbol": "hew_url_last_error"
     },
     {
       "availability": [

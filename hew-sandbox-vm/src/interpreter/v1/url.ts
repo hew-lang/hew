@@ -24,7 +24,7 @@ type UrlResponse =
       query: string;
       fragment: string;
     }
-  | { ok: true; valid: false }
+  | { ok: true; valid: false; error?: unknown }
   | { ok: false; error?: unknown };
 
 function stringArg(args: VmValue[], index: number): string {
@@ -46,7 +46,7 @@ function invokeUrl(
   payload:
     | { operation: "parse"; input: string }
     | { operation: "join"; url: string; input: string },
-): ParsedUrlEntry | null {
+): { entry: ParsedUrlEntry } | { error: string } {
   if (!bridge)
     throw new Error("URL operations require the hew-wasm executeUrl bridge");
   const parsed = JSON.parse(bridge(JSON.stringify(payload))) as UrlResponse;
@@ -57,7 +57,11 @@ function invokeUrl(
         : "URL bridge returned an error";
     throw new Error(message);
   }
-  if (parsed.valid !== true) return null;
+  if (parsed.valid !== true) {
+    return {
+      error: typeof parsed.error === "string" ? parsed.error : "invalid URL",
+    };
+  }
   if (
     typeof parsed.href !== "string" ||
     typeof parsed.scheme !== "string" ||
@@ -71,29 +75,40 @@ function invokeUrl(
     throw new Error("URL bridge returned an invalid parsed payload");
   }
   return {
-    href: parsed.href,
-    scheme: parsed.scheme,
-    host: parsed.host,
-    port: parsed.port,
-    path: parsed.path,
-    query: parsed.query,
-    fragment: parsed.fragment,
+    entry: {
+      href: parsed.href,
+      scheme: parsed.scheme,
+      host: parsed.host,
+      port: parsed.port,
+      path: parsed.path,
+      query: parsed.query,
+      fragment: parsed.fragment,
+    },
   };
 }
 
 export class UrlHandleTable {
   private nextId = 1n;
   private readonly handles = new Map<bigint, ParsedUrlEntry>();
+  private lastError = "";
 
   parse(bridge: UrlBridge | undefined, args: VmValue[]): VmValue {
-    const entry = invokeUrl(bridge, {
+    const result = invokeUrl(bridge, {
       operation: "parse",
       input: stringArg(args, 0),
     });
-    if (!entry) return { kind: "i64", value: 0n };
+    if ("error" in result) {
+      this.lastError = result.error;
+      return { kind: "i64", value: 0n };
+    }
+    this.lastError = "";
     const id = this.nextId++;
-    this.handles.set(id, entry);
+    this.handles.set(id, result.entry);
     return { kind: "i64", value: id };
+  }
+
+  lastErrorValue(): VmValue {
+    return stringValue(this.lastError);
   }
 
   isValid(args: VmValue[]): VmValue {
@@ -116,15 +131,22 @@ export class UrlHandleTable {
 
   join(bridge: UrlBridge | undefined, args: VmValue[]): VmValue {
     const base = this.handles.get(handleArg(args, 0));
-    if (!base) return { kind: "i64", value: 0n };
-    const entry = invokeUrl(bridge, {
+    if (!base) {
+      this.lastError = "invalid base URL handle";
+      return { kind: "i64", value: 0n };
+    }
+    const result = invokeUrl(bridge, {
       operation: "join",
       url: base.href,
       input: stringArg(args, 1),
     });
-    if (!entry) return { kind: "i64", value: 0n };
+    if ("error" in result) {
+      this.lastError = result.error;
+      return { kind: "i64", value: 0n };
+    }
+    this.lastError = "";
     const id = this.nextId++;
-    this.handles.set(id, entry);
+    this.handles.set(id, result.entry);
     return { kind: "i64", value: id };
   }
 

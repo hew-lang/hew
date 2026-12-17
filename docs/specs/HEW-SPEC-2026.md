@@ -77,7 +77,8 @@ of them, and a proposed rule that breaks one is a defect in the proposal.
    its tasks and their cleanup have finished (§4.2). Inside an actor turn,
    cancellation is cooperative. Cancellation crosses an actor boundary only as
    data: a callee receives the caller's deadline as its incoming expiry, and
-   its later waits and I/O fail with a visible deadline error. A handler that
+   its later calls, sends, stream reads and I/O fail with a visible deadline
+   error. A handler that
    has claimed a message is never unwound by its caller (§4.5).
 4. **Services upgrade one node at a time.** Old and new versions of a service
    exchange messages during a rolling upgrade. A change to a message type is
@@ -134,6 +135,32 @@ budgets are checked on every change.
 | --- | --- |
 | A completion call to a local actor (an ask), end to end | at most 2 heap allocations |
 | Memory held by a turn parked at a wait | at most 8 KB |
+
+**Cost model (normative).** Each operation below has a fixed cost, stated in
+terms of `N`, the number of elements in the collection the operation touches.
+A cost that does not mention `N` does not grow with it. The costs follow from
+the storage rule of §3.4.3: every collection is one reference-counted buffer
+shared by its copies, a write changes a buffer in place when it is the only
+holder, and a shared buffer is detached one level before it is written.
+
+| Operation | Cost |
+| --- | --- |
+| Bind, pass, return, capture or iterate with `for` any value that is not a resource | one retain per buffer the value holds; no element is copied |
+| Read an element, index, take `len` | no copy and no reference-count change |
+| Write through a `var` place whose buffers are unique (`v.push(x)`, `m[k].push(x)`, `m[k] += 1`, `grid[i][j] = x`) | the write alone, in place: amortized O(1) for `push` and `insert`, O(1) for an element store |
+| First write through a place whose buffer is shared | one detach: a new buffer for that level, its elements retained rather than copied, O(N); later writes to the detached copy are unique |
+| `s = s + t` or `s += t` when the old `s` is not used again | O(length of `t`), amortized |
+| Send a value the sender still uses | one retain per buffer; no element is copied |
+| Send a value at its last use | O(1) transfer |
+| Arm or cancel a timer: a one-shot timer, a `sleep`, a `scope within` deadline or a `select` timer arm | O(1) in the number of pending timers |
+
+A retain or release is one atomic update of a reference count.
+
+These costs are checked in CI. Each value shape in the table runs at `N` and
+`4N` elements with deterministic counters of detaches and copied elements,
+and each timer operation runs with `N` and `4N` timers pending. The check fails
+when a cost stated as independent of `N` grows, or a cost stated as O(N) grows
+faster than linearly.
 
 ### 1.4 Non-goals
 
@@ -449,8 +476,10 @@ If the receiving handler faults before replying, the ask resolves to
 supervision class, `trap` is an optional known `TrapKind`, and `message` is the
 diagnostic text. `site` is an optional `SourceLocation`; `trace` is an optional
 vector of `StackFrame` values, each with a function name, optional source
-location and count of consecutive identical frames. `failure.backtrace(info)`
-returns the optional trace. Source and trace data are absent when unavailable.
+location and count of consecutive identical frames. `stage` is an optional
+`DeliveryStage` that says whether a trap during a delivery struck before, in
+or after the handler (§2.1.4). `failure.backtrace(info)` returns the optional
+trace. Source and trace data are absent when unavailable.
 When a bounded actor cannot retain the complete diagnostic, it omits the trace
 first, then the site, and finally uses an empty message if necessary. The kind
 and known trap remain available.
@@ -471,8 +500,9 @@ Once dispatch claims a request, the actor owns the handler and its effects.
 Caller cancellation or expiry abandons the reply and does not cancel that
 handler, and nothing outside the actor unwinds it. Its ordinary and forked
 nested calls and its waiting I/O still inherit the incoming expiry; once the
-budget is exhausted, each later wait fails with its visible deadline error —
-`ActorError.TimedOut` for a call — through the ordinary `Result` (§4.5.1).
+budget is exhausted, each later call, send, stream read or I/O operation fails
+with its visible deadline error — `ActorError.TimedOut` for a call — through
+the ordinary `Result`, while a `sleep` still waits its full time (§4.5.1).
 It does not cancel the handler's own scope. A reply that
 already won completion remains selected; an unclaimed late reply is released
 with its typed ownership. Required ownership cleanup does not inherit the
@@ -723,6 +753,10 @@ actor HealthChecker {
 - Periodic handlers have unit success; the timer submits their turns without a reply consumer
 - The timer starts when the actor is spawned and repeats until the actor stops
 - Periodic handlers run within the actor's message loop, preserving single-threaded semantics
+- At most one tick of a handler waits in the mailbox. When a handler runs
+  longer than its period, a tick that comes due while another is still queued
+  is dropped, and later ticks keep the original phase: they come due at whole
+  periods after the spawn
 
 Periodic handlers keep ticking after `main` returns for as long as other work
 holds the program open (§5.9). A tick between firings is not work, so an actor
@@ -731,6 +765,37 @@ request closes admission (§5.9.3), pending periodic entries are cancelled,
 including entries that are due but not yet claimed; those entries are not
 delivered. A tick becomes live work only when it is claimed for callback
 delivery, and a callback already claimed runs to completion.
+
+**One-shot timers.** `mailbox(self, after: d).handler(args)` submits a message
+to the actor itself once `d` has elapsed, and returns a `Timer`. A timer
+targets only `self`: arming one for another actor is `E_TIMER_TARGET`, and a
+handler that must reach another actor forwards the message from its own timer
+handler. `timer.cancel()` before the timer fires withdraws the message.
+Dropping the `Timer` releases the handle without cancelling the delivery, so
+implicit cleanup never acts on a timer. Stopping or restarting the owning
+actor cancels its pending timers. A re-armed one-shot timer serves a period
+that is not a literal, a backoff or a debounce:
+
+```hew
+actor Debounce {
+    var fired: i64 = 0;
+    var pending: Option<Timer> = .None;
+
+    receive fn poke() {
+        if let .Some(timer) = pending {
+            timer.cancel();
+        }
+        pending = .Some(mailbox(self, after: 500ms).flush());
+    }
+
+    receive fn flush() { fired = fired + 1; }
+}
+```
+
+**Timers outlive the request.** A one-shot timer, an `#[every]` handler and a
+one-way send armed or submitted inside a handler belong to the actor, not to
+the request being handled. They do not inherit the request's incoming
+deadline (§4.5.1) and are not cancelled when it passes.
 
 **Implementation:** The runtime uses a global timer wheel to schedule periodic self-sends. Each tick fires a zero-payload message to the actor's dispatch function at the handler's message index.
 
@@ -898,6 +963,9 @@ complete; use `stopped(worker)` alone to observe an earlier stop request.
 
 ### 2.1.4 Actor Interceptors
 
+Interceptors are experimental (§1.2). They are small guards that run inside
+the receiving actor's turn, around a handler whose source does not show them.
+
 An actor may declare one `#[intercept]` method around its receive handlers:
 
 ```hew
@@ -936,6 +1004,49 @@ The interceptor must consume its call exactly once with `proceed()` or
 escape into fields, collections, closures or messages. Interceptors inspect
 requests and responses through borrows and cannot replace either value.
 
+**An interceptor waits only through `proceed()` (normative).** `proceed()` runs
+the inner layers and the handler, and it is the one wait an interceptor may
+make. Any other wait in an interceptor body — a call to an actor, `sleep`,
+I/O, a `select`, a `fork`, or a one-way send that waits for mailbox room — is
+a compile-time error at the waiting call. An interceptor's wait would hold
+the actor's turn for every handler it covers and add failures, such as a wait
+cycle, that no handler's source shows. Reading and updating the actor's
+state, refusing, logging and a send through `policy(target, on_full:
+.Reject)` do not wait and are allowed. A policy that depends on another actor
+is kept in this actor's state and updated by message:
+
+```hew
+actor Store {
+    var allowed: Vec<string> = Vec.new();
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let name = call.handler_name();
+        if name == "set_policy" || allowed.contains(name) {
+            call.proceed()
+        } else {
+            call.refuse("not permitted")
+        }
+    }
+
+    receive fn set_policy(names: Vec<string>) { allowed = names; }
+    receive fn bump() -> i64 { 1 }
+}
+```
+
+**What an interceptor reads (normative).** Besides the request, the handler
+name and the caller, a call exposes the incoming deadline of the delivery
+(`deadline_remaining()`, §4.5.1) and its trace context, the trace and span
+identifiers the runtime carries with every message. An interceptor can
+therefore refuse a request whose caller's deadline has already passed instead
+of running the handler for a caller that has gone. A call also carries
+metadata its caller set. Metadata travels with that call, to another node as
+well, under typed keys: each key is declared once as a `MetaKey<T>` value that
+names its value type, such as a `MetaKey<TenantId>`, a caller sets a value of
+that type under the key when it makes the call, and an interceptor on the
+receiving side reads it back as an `Option<T>`. There are no free-form string
+keys. An interceptor attaches nothing to the call.
+
 `proceed()` invokes the next interceptor and then the handler. The returned
 outcome lends `response: Option<A.Response>`: `Some` contains the exact
 handler variant and its result; `None` means a layer refused the delivery.
@@ -945,10 +1056,13 @@ declared failure, while `refused()` reports an interceptor refusal. An
 ordinary `Result`-valued handler does not count as a declared failure.
 
 A supervisor may declare one stateless generic interceptor with the signature
-`#[intercept] fn guard<A>(call: Call<A>) -> Outcome<A>`. Delivery enters the
-outermost supervisor's interceptor, each nested supervisor's, and then the
-actor's. Completion returns through these layers in reverse order. All layers
-execute within the receiving actor's turn. Refusal skips all inner layers.
+`#[intercept] fn guard<A>(call: Call<A>) -> Outcome<A>`. Interceptors run in
+tree order, one per level: delivery enters the outermost supervisor's
+interceptor, each nested supervisor's, and then the actor's own. Completion
+returns through these layers in reverse order. A member of a `children` set
+(§5.1) is under its supervisor's interceptor exactly as a named child is. All
+layers execute within the receiving actor's turn. Refusal skips all inner
+layers.
 
 A refused completion call returns `Err(ActorError.Refused)` without crashing
 the actor. Its `outcome()` is `CallOutcome.Ran`: the refusing interceptor and
@@ -957,6 +1071,25 @@ emits an `actor.delivery_refused` event and warning containing the reason.
 A refused stream start faults the reader when it reads instead of returning
 clean end-of-stream, and leaves the producer actor alive. A panic before or
 after `proceed()` follows ordinary actor fault and supervision rules.
+
+**Where a trap struck.** Once any interceptor has run, the call's `outcome()`
+is `CallOutcome.Ran` (§2.1.1); `Refused` alone says the handler never ran. A
+trap during a delivery records its stage in the `CrashInfo` the caller
+receives with `ActorError.Trapped`: `info.stage` holds a `DeliveryStage`,
+`BeforeHandler` for a trap in an interceptor before `proceed()` reached the
+handler, `InHandler`, or `AfterHandler` for a trap in an interceptor after the
+handler returned. A caller can therefore tell whether the handler started.
+
+```hew,ignore
+match store.bump() {
+    .Err(.Trapped(info)) => match info.stage {
+        .Some(DeliveryStage.BeforeHandler) => println("handler never started"),
+        .Some(DeliveryStage.InHandler) | .Some(DeliveryStage.AfterHandler) => println("handler ran"),
+        .None => {},
+    },
+    _ => {},
+}
+```
 
 Interceptors cover receive deliveries, including stream starts and `#[every]`
 ticks. Lifecycle hooks, system messages, replies and stream items do not
@@ -1396,8 +1529,7 @@ rules. The identifier `private` remains available: for
 example, `private: i64;` declares an ordinary field named `private`.
 
 - **Value types** (copy): integers, floats, bool, char, small fixed aggregates.
-- **Owned heap types**: `string`, `bytes`, `Vec<T>`, `HashMap<K,V>`, user-defined types.
-- **Shared immutable types**: `Frozen` values are the conceptual shared-immutable category. Internal reference-count selection belongs to the compiler and runtime and preserves value semantics and actor isolation.
+- **Owned heap types**: `string`, `bytes`, `Vec<T>`, `HashMap<K,V>`, `HashSet<T>`, user-defined types. Copies share storage until one of them is written (§3.4.3); sharing changes what a copy costs, never what it means, so there is no separate category of shared or immutable types.
 - **Actor references**: an actor handle is sendable.
 - **Pipe halves**: `Stream<T>` (readable) and `Sink<T>` (writable) — move-only handles, `Send` when `T` is (§6.4).
 
@@ -1731,6 +1863,32 @@ The "declared mutable but never reassigned" warning reads "declared `var` but
 never mutated; use `let`" and counts a `var self` call as a mutation, so
 `var v: Vec<i64> = Vec.new(); v.push(1)` warns nothing.
 
+**Writes through places (normative).** A write through a place rooted at a
+`var` binding — a field, an index, a map entry or a path of them, as in
+`grid[i].push(x)`, `rows[i].vals.push(x)`, `m[k].push(x)` and `m[k] += 1` —
+means: build the new value of the place and store it back. No other binding,
+capture, pending message, iterator or loop snapshot observes the write. The
+write happens in place: the compiler takes the value out of the place, writes
+it and puts it back, so the value is not shared merely because the place still
+names it. At each level of the path the write checks the buffer's reference
+count; a buffer with one holder is written directly, and a shared one is
+detached first (§3.4.3). These writes are refused on a `let` binding, as every
+place write is.
+
+`HashMap.update(key, f)` takes `f: fn(consume V) -> V`. It moves the entry's
+value into `f` and stores the result back, so `f` receives a value no one else
+holds and may change it in place:
+
+```hew,ignore
+var index: HashMap<string, Vec<i64>> = HashMap.new();
+index.insert("even", Vec.new());
+let _ = index.update("even", |consume list| {
+    var grown = list;   // takes the only reference; no copy
+    grown.push(2);
+    grown
+});
+```
+
 A vector can own elements that have no copy operation, including generators.
 `push` and `set` copy copyable elements and consume non-copyable elements.
 `pop` transfers an element out. Indexing and `get` copy a cloneable element
@@ -1753,26 +1911,34 @@ A value may cross an actor boundary only if it satisfies **Send**.
 
 - the value is a value type (integers, floats, bool, char), or
 - the value is **owned** and transferred (move) with no remaining aliases, or
-- the value is `Frozen` (deeply immutable), or
+- the value is ordinary data whose parts are all `Send`: copies share its
+  storage, and shared storage is detached before any holder writes it
+  (§3.4.3), so no holder ever sees another's write, or
 - the value is an actor reference
+
+`Send` is the only marker for crossing an actor or task boundary. There is no
+separate marker for deeply immutable types: under value semantics every value
+that is not a resource is safe to share, and what sharing costs is stated in
+the cost model (§1.3), not in the type.
 
 This is the central compile-time guarantee: **no data races without locks**, aligning with capability-based actor safety in Pony. ([tutorial.ponylang.io][1])
 
 #### 3.3.1 Automatic Derivation Rules
 
-The compiler automatically determines `Send` and `Frozen` for user-defined types. Users do NOT manually implement these traits.
+The compiler automatically determines `Send` for user-defined types. Users do NOT manually implement it.
 
 **Send derivation:**
 
 | Type                               | `Send` if...                               |
 | ---------------------------------- | ------------------------------------------ |
 | Value types (i32, f64, bool, char, isize, usize) | Always `Send`                |
-| `string`                           | Always `Send` (immutable-shareable owned type; alias-shared by refcount retain on send — not deep-copied) |
+| `string`, `bytes`                  | Always `Send` (shared by retain on send; no byte is copied) |
 | an actor handle               | Always `Send`                              |
 | `type S { f1: T1; f2: T2; ... }`   | All fields are `Send`                      |
 | `enum E { V1(T1), V2(T2), ... }`   | All variant payloads are `Send`            |
 | `Vec<T>`                           | `T` is `Send`                              |
 | `HashMap<K, V>`                    | `K` and `V` are both `Send`                |
+| `HashSet<T>`                       | `T` is `Send`                              |
 | `Option<T>`                        | `T` is `Send`                              |
 | `Result<T, E>`                     | `T` and `E` are both `Send`                |
 | `(T1, T2, ...)`                    | All elements are `Send`                    |
@@ -1789,19 +1955,7 @@ The compiler automatically determines `Send` and `Frozen` for user-defined types
 > promise stack allocation. `[seed; N]` evaluates `seed` once, even when `N` is
 > zero, and requires a cloneable element when `N` exceeds one.
 
-**Frozen derivation:**
-
-| Type                          | `Frozen` if...                            |
-| ----------------------------- | ----------------------------------------- |
-| Value types                   | Always `Frozen`                           |
-| `string`                      | NOT `Frozen` (mutable content)            |
-| an actor handle          | Always `Frozen` (identity reference only) |
-| `type S` where all field types are `Frozen` | `Frozen` (recursive over field types) |
-| `type S` where any field type is not `Frozen` | NOT `Frozen`                        |
-| `enum E`                      | All variant payloads are `Frozen`         |
-| `Vec<T>`, `HashMap<K,V>`      | NOT `Frozen` (mutable containers)         |
-
-> **Soundness requirement:** The compiler MUST reject as non-`Send` any type whose `Send` status cannot be determined (e.g., opaque foreign types). Foreign types are non-`Send` by default. The runtime/ABI has internal escape hatches, but there is currently **no surfaced Hew `#[send]` attribute** for user code.
+> **Soundness requirement:** The compiler MUST reject as non-`Send` any type whose `Send` status cannot be determined. Foreign types are non-`Send`. A user `#[opaque]` handle has one owner at a time (§3.9.6): it may move into an actor at `spawn`, but it is not `Send`. No attribute or marker declares a foreign type `Send`.
 
 ### 3.3.2 The `bytes` Type
 
@@ -1997,6 +2151,58 @@ that changes a collection for its caller returns the new value. Copies share
 storage until one side writes, so passing a collection does not copy its
 elements.
 
+**Shared storage and uniqueness (normative).** Every collection — `string`,
+`bytes`, `Vec`, `HashMap` and `HashSet` — keeps its elements in one
+reference-counted buffer; records, tuples and enums hold their fields directly.
+Copying a value, whether by binding, passing, returning, capturing, iterating
+or sending it, retains its buffers and copies no element. Every holder counts:
+a binding, a closure or generator capture, a pending message, an iterator and
+a loop snapshot each hold a reference. A write checks the reference count of
+the buffer it changes. A buffer with one holder is written in place. A shared
+buffer is first detached: the writer gets a new buffer for that one level, with
+the elements retained rather than copied, so a nested collection stays shared
+until it is written in turn. A collection never changes representation behind
+the program's back; a persistent collection that stays cheap while many
+versions of it are alive is an explicit standard-library or package type. The
+cost of each operation is stated in §1.3.
+
+**Parameter passing (normative).** On a direct call of a named function,
+method or receive handler, the compiler infers for each parameter of ordinary
+data whether the callee borrows the argument or receives the caller's
+reference. At the caller's last use of a value, an argument for a parameter
+that the callee changes, stores or returns hands its reference over, so
+`v = add(v, x)` writes in place inside `add` when `v` was unique, exactly as a
+`consume` parameter would. Inference never lends a value that escapes the call:
+a parameter the callee stores, returns, captures or sends receives a reference
+of its own. The inferred convention changes cost only. A parameter's declared
+contract, borrowed or `consume`, is what callers and callable types see, and
+inference never changes it (§3.7.2).
+
+```hew
+fn add(items: Vec<i64>, item: i64) -> Vec<i64> {
+    var grown = items;
+    grown.push(item);
+    grown
+}
+
+fn main() {
+    var v: Vec<i64> = Vec.new();
+    for i in 0..1000 { v = add(v, i); }
+    println(v.len());
+}
+// Output:
+// 1000
+```
+
+**Copies a program asks for.** Some programs keep two versions of a value
+alive and change one of them, so every such write must detach: a loop that
+binds `let before = v;`, writes `v` and then reads `before`, or one that reads
+a value out of a map, changes the copy and inserts it back. The meaning of
+these programs is two values, and the cost model counts the detach on every
+iteration. The compiler warns when a loop repeats such a write, and the
+warning carries a fix a tool can apply where an in-place form exists, such as
+`m[k].push(x)` in place of a read, change and insert.
+
 ```hew
 fn with_item(var items: Vec<i64>, item: i64) -> Vec<i64> {
     items.push(item);
@@ -2140,9 +2346,11 @@ Throughout this specification, sending describes transport across an actor
 boundary. It is not a source keyword. Named actors use receive-method calls;
 lambda actors use handle calls. A `mailbox(...)` view selects submission.
 
-The runtime may copy, retain immutable storage, use copy-on-write, or transfer
-unique storage where those choices preserve the language's value semantics.
-Those optimizations do not change an ordinary argument into a consuming one.
+A send retains the value's buffers, or transfers them when the sender does
+not use the value again; it never copies elements (§1.3). Either side that
+writes afterwards detaches its own copy first, so the receiver never observes
+the sender's later writes. These choices do not change an ordinary argument
+into a consuming one.
 Affine resources and explicitly consumed values follow their transfer contract.
 Foreign views cannot escape in ordinary message payloads.
 
@@ -2689,14 +2897,10 @@ impl PointRenderer for Point {
 - `Send` - Type can safely cross actor boundaries. Satisfied by:
   - Value types (integers, floats, bool, char)
   - Owned types transferred by move
-  - `Frozen` types (deeply immutable)
+  - Ordinary data whose parts are all `Send` (§3.3)
   - an actor handle
 
 - `Sync` - Type is safe to share across concurrent actors without synchronisation. Derived structurally from field types; the compiler determines this automatically. A type is `Sync` if all its fields are `Sync`. Value types are always `Sync`; mutable containers (`Vec<T>`, `HashMap<K,V>`) are not.
-
-- `Frozen` - Type is deeply immutable and thus safely shareable. Implies `Send`. `Frozen ⊇ Send` holds by structural coincidence — every type whose fields are all deeply immutable is also send-admissible — not via an explicit impl chain.
-  - Runtime-internal shared immutable handles
-  - Types where all fields are `Frozen`
 
 - `Copy` - Type is copied on assignment rather than moved.
   - Only value types (integers, floats, bool, char)
@@ -3164,7 +3368,6 @@ trait Send {}  // Marker trait — no methods
 
 - The value is a value type (integers, floats, bool, char)
 - The value is owned and transferred by move with no remaining aliases
-- The value is `Frozen` (deeply immutable)
 - The value is an actor handle
 - The value is a type/enum where all fields/variants satisfy `Send`
 
@@ -3234,7 +3437,9 @@ fn main() {
 ```
 
 **Owning access is declared, never inferred (normative).** The checker never
-changes a parameter's contract because of how its body uses it. Passing an
+changes a parameter's contract because of how its body uses it. Only the
+physical passing convention of ordinary data is inferred (§3.4.3), and it
+changes cost, never what a caller may do with its value. Passing an
 affine value reached through a borrowed (non-`consume`) parameter to an owning
 callee is `E_OWN_CONSUME_BORROWED`; declare the forwarding parameter `consume`
 too. Ordinary values have a copy operation, so borrowed forwarding can acquire
@@ -3451,17 +3656,15 @@ visible there; it is not reclaimed by an actor's terminal sweep.
 `Rc.new_cyclic`, dereference/borrow access to an Rc payload, and cross-actor
 transfer are not supported in edition 2026.
 
-The compiler and runtime select internal reference-count implementations for
-ordinary values. Cross-actor transfer preserves isolation and the checked
-`Frozen` restrictions. Concrete sharing depends on implemented lowering;
-additional aggregate sharing is not implied. Explicit `Rc` retains its
-observable within-actor aliasing contract.
+Ordinary values use the shared-buffer rule of §3.4.3, within an actor and
+across actors alike: a send retains the value's buffers, and a buffer is
+detached before any holder writes it. Explicit `Rc` retains its observable
+within-actor aliasing contract.
 
 **When to use which:**
 | Type | Cross-actor? | Send mechanism | Use case |
 |------|--------------|----------------|----------|
-| Immutable-shareable `T` (`string`, `bytes`) | Yes | Alias-shared by refcount retain | Owned heap types with immutable backing; no byte copy on send |
-| Mutable collection `T` (`Vec`, `HashMap`, `HashSet`) | Yes | Deep-copied | Receiver gets an independent copy; sender mutation cannot corrupt receiver |
+| Ordinary data `T` (`string`, `bytes`, `Vec`, `HashMap`, `HashSet`, records and enums of them) | Yes | Shared by retain; detached before either side writes | Receiver gets an independent value; no element is copied on send |
 | admitted affine/linear `T` | by its transfer contract | ownership move | the sender cannot reuse the consumed owner |
 | `Rc<T>` | No | N/A | Shared within actor only |
 
@@ -3485,7 +3688,7 @@ produces identical results with or without them.
 | ----------------- | -------------------------------------------------------------- |
 | No use-after-free | Ownership + move semantics; compiler rejects use after move    |
 | No double-free    | Single ownership; `drop()` runs exactly once                   |
-| No data races     | No shared mutable state; `Send` requires `Frozen` for sharing  |
+| No data races     | No storage is written while another holder can read it: shared buffers detach before a write, and `Send` admits only sendable parts |
 | No GC pauses      | No tracing GC; deterministic refcounting and scope-based drops |
 | Finite actor cleanup | RAII and actor-terminal Rc survivor reclamation consume owned payloads once |
 
@@ -3960,7 +4163,7 @@ primary over subsequent cleanup failures.
 
 ### 3.8 Generics and Monomorphization
 
-Hew uses **monomorphization** as its primary strategy for generics, generating specialized code for each type instantiation (like Rust). This ensures zero runtime overhead for generic code while enabling compile-time verification of `Send` and `Frozen` constraints.
+Hew uses **monomorphization** as its primary strategy for generics, generating specialized code for each type instantiation (like Rust). This ensures zero runtime overhead for generic code while enabling compile-time verification of `Send` constraints.
 
 #### 3.8.1 Monomorphization Strategy
 
@@ -4003,8 +4206,7 @@ of affine elements moves. The iterator owns its remaining elements, including
 cleanup on early termination. `VecIter` takes ownership of the vector's live
 range in O(1) time without an additional element buffer. Either end advances
 in O(1) time and moves the yielded item without cloning it. Copying a source
-or cursor follows ordinary value semantics: callback-free plain elements can
-share immutable storage, while copying managed elements can take O(n) time.
+or cursor retains its buffer and copies no element (§3.4.3).
 Taking an end element changes only the cursor's header; writing shared storage
 detaches it as needed.
 Untaken elements are released in their original index order. A `Clone` bound
@@ -4039,10 +4241,12 @@ instance methods dispatch through the runtime vtable. See
 [`examples/types_and_traits.hew`](../../examples/types_and_traits.hew) for a
 runnable example.
 
-Dynamic dispatch preserves the method's checked suspension effects. A method
-may suspend, or yield during computation, through a trait object just as it
-does through a concrete receiver. Mutable receiver handback remains intact on
-success, failure and cancellation.
+Through a trait object a method may wait only when the trait declares it
+`fn[suspends]` (§4.0). An implementation that does not wait fills either kind
+of slot; one that waits cannot fill a slot the trait declares non-waiting,
+even though the same implementation may wait when it is called directly or
+through a generic bound. Mutable receiver handback remains intact on success,
+failure and cancellation.
 
 Associated types are specified at the object boundary, for example
 `dyn Index<string, Output = i64>`. Combined bounds use parentheses:
@@ -4195,14 +4399,14 @@ impl Sequence for RangeIter {
 
 Traits with associated types do not participate in structural trait satisfaction checks (the "E1 guard"). A type can only satisfy a trait with associated types through an explicit `impl` block that provides each required associated type. Equality bindings (`where T: Iterator<Item = i64>`) and projection bounds (`where T.Item: Display`) are supported.
 
-#### 3.8.5 Send/Frozen Specialization for Actors
+#### 3.8.5 Send Specialization for Actors
 
-The `Send` and `Frozen` marker traits have special rules for generic types:
+The `Send` marker trait has special rules for generic types:
 
 **Automatic derivation:**
 
 ```hew
-// Compiler derives: Point is Send + Frozen + Copy (all fields are)
+// Compiler derives: Point is Send + Copy (all fields are)
 type Point {
     x: f64;
     y: f64;
@@ -4221,12 +4425,12 @@ type MutableContainer<T> {
 
 **Conditional implementations:**
 
-`Vec<T>` is `Send` when `T` is `Send`, and `Frozen` when `T` is `Frozen`.
+`Vec<T>` is `Send` when `T` is `Send`.
 These implementations belong to the standard library; application code cannot
 redeclare an implementation of a foreign trait for a foreign type.
 
 Internal atomic reference counts do not introduce another source type or relax
-the checked `Send` and `Frozen` rules.
+the checked `Send` rule.
 
 **Actor boundary enforcement:**
 
@@ -4398,29 +4602,46 @@ Written function types specify invocation and duplication guarantees:
 | `fn[once](...) -> T` | Consumes the callable | Not guaranteed |
 | `fn[once, clone](...) -> T` | Each copy is consumed by its call | Guaranteed |
 
-`suspends` is the fourth qualifier and occupies the same bracket. A written
-callable type is non-suspending unless it carries it: `fn[suspends](...) -> T`
-accepts a callable whose body may suspend, and `fn[once, suspends](...) -> T`
-combines the two. Suspension is the one qualifier that is inferred rather than
-declared on a named function or a closure literal; the bracket exists so a data
-boundary — a parameter, a return type, a field, an element type, an annotated
-binding — can state the fact. The rules are §4.0.
+`suspends`, `nowait` and `send` occupy the same bracket. A stored callable
+type is non-waiting unless it carries `suspends`: `fn[suspends](...) -> T`
+accepts a callable whose body may wait, and `fn[once, suspends](...) -> T`
+combines the two. Waiting is inferred, never declared, on a named function or
+a closure literal; the bracket exists so a data boundary — a return type, a
+field, an element type, an annotated binding — can state the fact. On a
+parameter, waiting is transparent: `suspends` is optional there, and
+`fn[nowait](...) -> T` forbids a waiting argument. `suspends` and `nowait`
+cannot be combined. The rules are §4.0.
 
 **Sendability is part of a callable's type.** A closure is `Send` exactly when
 every value it captures is `Send`, and the compiler infers this from its
 captures; nothing is written on the closure. A function value with no
-captures is `Send`. A closure that captures a non-`Send` value, such as an
-`Rc`, is refused wherever a `Send` value is required: as a message argument,
-an actor field, or a `T: Send` type argument.
+captures is `Send`. A written callable type is `Send` only when it says so
+with the `send` qualifier: `fn[send](...) -> T`, `fn[send, suspends](...) -> T`,
+in the same way as `dyn (Trait + Send)` and `T: Send`. A `fn[send]` slot
+accepts only a sendable callable; coercion may forget `send` but never invents
+it. Forking a callable or sending it to an actor requires a sendable type, so
+a helper that forks its callable parameter declares that parameter
+`fn[send]`, and a closure that captures a non-`Send` value, such as an `Rc`,
+is refused at the caller, where the closure is written, rather than inside the
+helper. The same closure is refused wherever else a `Send` value is required:
+as a message argument, an actor field or a `T: Send` type argument.
+
+```hew,ignore
+fn first_ok<T: Send, E: Send>(calls: Vec<fn[send, suspends]() -> Result<T, E>>) -> Result<T, Vec<E>> {
+    // forks each call; accepted because every element is `fn[send]`
+}
+```
 
 Qualifiers are lowercase. `clone` refers to independent logical duplication,
 not bitwise copying or shared mutable state. Resource-bearing captures cannot
 claim it. Value coercion may weaken read-only invocation to mutable invocation
 to consuming invocation, and may forget `clone`; it cannot invent guarantees.
-A non-suspending callable coerces into a `fn[suspends]` slot; a callable whose
-body suspends does not coerce into a slot written without the qualifier, and
-the error is reported at the site that supplies the value, naming the call in
-the body that suspends.
+A non-suspending callable coerces into a `fn[suspends]` slot. A callable whose
+body suspends does not coerce into a stored slot written without the
+qualifier, nor into a `fn[nowait]` parameter; a parameter written without
+either qualifier is transparent and accepts it (§4.0). The error is reported
+at the site that supplies the value, naming the call in the body that
+suspends.
 Parameter and result signatures remain invariant, and coercion cannot erase
 linear ownership duties. Unannotated expressions retain proved guarantees.
 Explicit annotations, assignments, arguments, returns and conditional joins
@@ -5038,6 +5259,16 @@ tuple, is `E_OPAQUE_MESSAGE_PAYLOAD` (User), for local and remote sends alike:
 a handle has no message transfer layout and no serializable one. Open or
 construct the handle inside the handler, or keep it in the actor that owns it
 and send that actor messages.
+
+**One owner at a time (normative).** Declaring a type `#[opaque]` asserts that
+the foreign object it names may be used from another thread by one owner at a
+time, which happens whenever the actor that owns it moves between worker
+threads. A user `#[opaque]` handle, or a value holding one, may therefore move
+into an actor at `spawn`, and across no other concurrent boundary: it is not
+`Send`, so `fork` cannot capture it, a message cannot carry it, it does not
+satisfy `T: Send`, and two concurrent tasks never hold it at once. No marker
+declares a handle `Send`. A foreign library that must always be called from
+the same thread is outside this contract.
 
 **A handle a resource holds is affine outside `close` (normative).** A
 marker-free `#[opaque]` handle passes to a borrowing `extern "C"` parameter as
@@ -5689,7 +5920,8 @@ CrashInfo, CrashAction, CrashNotification, CrashKind, DownTarget
 LinkPartition, MonitorId, DownReason, DownNotification, MonitorRef
 
 // Traits
-Clone, Copy, Send, Sync, Frozen
+Clone, Copy
+Send
 Debug, Display, Error, From, Index
 Iterator, IntoIterator
 Eq, PartialOrd, Ord, Hash, Machine
@@ -6404,14 +6636,81 @@ Suspension is an inferred callable effect. A named function or closure that
 reaches a suspending operation suspends; the call is still written `f(x)`.
 There is no `async fn` declaration or `await` on an ordinary call.
 
-A written callable type specifies its effect at a data boundary. `fn(...) -> T`
-is non-suspending; `fn[suspends](...) -> T` permits suspension. This qualifier
-composes with the callable capabilities in §3.8.6. A non-suspending callable
-can fill a suspending slot, but the reverse is rejected.
+**Callable parameters are transparent.** A call to a function that takes a
+callable parameter waits only when the argument passed for it waits. The
+compiler infers this at each call site: `apply(x, |v| v + 1)` does not wait,
+and `apply(x, |v| cache.get(v).expect("cache"))` does, because its argument
+asks an actor. A plain `fn(...) -> T` parameter accepts either argument.
+Writing `fn[suspends](...) -> T` on a parameter is optional and states that
+waiting arguments are expected; it does not make the call wait when the
+argument does not. When the body stores the parameter in a non-waiting slot,
+returns it as one or forks it, that use constrains the argument, and a waiting
+argument is refused.
 
-Parameters, return types, fields and explicitly annotated bindings carry these
-contracts. A function calling a `fn[suspends]` parameter itself suspends; it
-does not become effect-polymorphic.
+```hew,ignore
+fn retry<T>(times: i64, attempt: fn() -> Option<T>) -> Option<T> {
+    for _ in 0..times {
+        if let .Some(value) = attempt() { return .Some(value); }
+    }
+    .None
+}
+
+impl Hash for Key {
+    fn hash(self) -> u64 {
+        // The argument does not wait, so neither does this call, and a
+        // runtime-called hook may make it.
+        retry(1, || .Some(self.id)).unwrap_or(0)
+    }
+}
+```
+
+**Stored callables state their effect.** A callable type written at a data
+boundary that holds the value — a field, an element type, a return type or an
+annotated binding — specifies its effect. `fn(...) -> T` there is non-waiting
+and `fn[suspends](...) -> T` may wait. The qualifier composes with the callable
+capabilities in §3.8.6. A non-waiting callable can fill a waiting slot, but the
+reverse is rejected.
+
+**Code that must not wait.** Two forms state that code never waits:
+
+- `#[nowait]` on a function declaration: the body and everything it calls,
+  callbacks included, never wait. A call to it never waits, and an argument
+  that waits is refused.
+- `fn[nowait](...) -> T` on a parameter: that callback may not wait, even
+  when the function that takes it waits elsewhere.
+
+A deferred body (§4.5), a runtime-called hook (§3.6), a resource's `close`
+(§3.7.8) and an interceptor (§2.1.4) never wait either. Each constraint is
+checked in both directions: a waiting call inside code that must not wait, and
+a waiting argument passed where no wait is allowed. The error is reported at
+the call where the constraint originated, the waiting call or the argument
+that waits, with a note naming the other end.
+
+```hew,ignore
+#[nowait]
+fn checksum(items: Vec<i64>, weigh: fn(i64) -> i64) -> i64 {
+    var sum = 0;
+    for item in items { sum += weigh(item); }
+    sum
+}
+
+fn with_cleanup(work: fn(), cleanup: fn[nowait]()) {
+    defer cleanup();     // a deferred body never waits
+    work();              // waits when the caller's `work` waits
+}
+```
+
+**Generics and trait methods.** Called directly or through a generic bound, a
+trait method waits per instantiation: with `fn total<S: Source>(s: S)`,
+`total(local)` need not wait while `total(remote)` does. An error that an
+instantiation causes is reported where the caller supplies the type or value,
+with a note into the generic body, never as a bare error inside the generic
+code. Through `dyn Trait` the implementation is not known, so a method may
+wait only when the trait declares it `fn[suspends]`, as in
+`trait Source { fn[suspends] read(self) -> i64; }`; an implementation that
+waits cannot fill a slot the trait declares non-waiting (§3.8.2). The traits
+whose methods the runtime calls never wait, whatever the instantiation
+(§3.6).
 
 Waiting for actor completion, task results, pipe input, timers
 and suspending I/O uses the caller's execution context. For example,
@@ -6603,11 +6902,23 @@ reaches a supported safepoint.
 
 A deadline is ambient. The deadline in force at any point is the earliest of
 the enclosing `scope within` expiries and, inside a receive handler, the
-incoming expiry of the request being handled. Every waiting operation draws on
-it: actor calls, timers, and the standard library's I/O — HTTP, TCP and TLS
-connect, read and write, DNS, WebSocket and `#[offload]` calls. A function
-does not take a deadline or cancellation parameter, and the standard library
-has no process-wide timeout setter.
+incoming expiry of the request being handled. The waiting operations whose
+result is already a typed outcome draw on it: actor calls, one-way sends, stream
+reads and the standard library's I/O — HTTP, TCP and TLS connect, read and
+write, DNS, WebSocket and `#[offload]` calls. A function does not take a
+deadline or cancellation parameter, and the standard library has no
+process-wide timeout setter.
+
+- **A sleep does not observe the incoming deadline.** `sleep(d)` and
+  `sleep_until(t)` cannot fail and wait their full time; the next call, send,
+  read or I/O after the deadline reports it. A lexical deadline still ends a
+  sleep: a `scope within` cancels the region that contains it, and a `select`
+  ends at its `after` arm. A handler that should stop sleeping at its
+  incoming deadline bounds the sleep itself, with `sleep_until` the earlier of
+  its wake time and the deadline, or with a `select`.
+- **The deadline stays with the request.** It does not follow a one-shot
+  timer, an `#[every]` handler, a one-way send or a `spawn` made inside the
+  handler; those outlive the request (§2.1.2).
 
 - **Per-call `timeout:` only shortens.** An operation that takes a `timeout:`
   argument ends at the earlier of that timeout and the ambient deadline. A
@@ -6619,7 +6930,7 @@ has no process-wide timeout setter.
 - **The caller's deadline is data to the callee.** A completion call carries
   the caller's deadline with the request. The callee's handler receives it as
   its incoming expiry (§2.1.1). The handler is not cancelled when that expiry
-  passes; its later waits and I/O fail instead, each with its operation's
+  passes; its later calls, sends, stream reads and I/O fail instead, each with its operation's
   visible deadline error — `ActorError.TimedOut` for a nested call, the
   `TimedOut` variant of an I/O error type — returned through the ordinary
   `Result`, so the handler decides what to do.
@@ -7243,7 +7554,8 @@ let total = scope within 1s {
 let value = total handle error { 0 };
 ```
 
-`scope within d { ... }` cancels affected work when `d` elapses. Its attached
+`scope within d { ... }` cancels affected work when `d` elapses, including a
+`sleep` inside the region. Its attached
 `handle failure` runs after structured cleanup and must produce the scope's
 ordinary value type or diverge. An application `Err` remains an ordinary
 result and is handled separately. A socket operation's own timeout is a
@@ -7309,11 +7621,35 @@ stopped. A fault in the producer still faults the consumer's pull; it is never
 an `.Err`. `gen fn f() -> Result<Y, E>` yields `Result` values as data and has
 no edge. A `gen { ... }` block has no edge either: a `?` on a `Result` or a
 `return error` in it is `E_NO_FAILURE_EDGE`, and a failing sequence is written
-as a `gen fn ... fails E`. A `receive gen fn` cannot declare `fails` yet: its
-stream would carry `Result` items, which a stream does not.
+as a `gen fn ... fails E`. A `receive gen fn` may declare `fails E` as well.
+Every stream that can fail reports through `for` in this same shape: `Ok`
+items, then at most one `Err`, then the end. The `Err` is a transport read
+error, the producer's declared failure `E`, or the reader's deadline
+(§4.5.1).
 
-There is no `async gen fn`. A plain `gen fn` body may suspend and is consumed
-by `for` wherever its producer lives, so the word marked nothing; `async` is
+```hew,ignore
+actor Export {
+    let db: Connection;
+
+    receive gen fn rows(table: string) -> Row fails DbError {
+        for row in db.scan(table)? { yield row; }
+    }
+}
+
+fn copy(source: Export, out: Sink<Row>) -> Result<i64, DbError> {
+    var n = 0;
+    for item in source.rows("orders") {   // item: Result<Row, DbError>
+        out.send(item?).expect("sink");
+        n += 1;
+    }
+    .Ok(n)
+}
+```
+
+There is no `async gen fn`. A plain `gen fn` body may wait between yields —
+sleep, call an actor, read a pipe — and whether it does is inferred like any
+other function's suspension; `#[nowait]` on a `gen fn` forbids it (§4.0). It
+is consumed by `for` wherever its producer lives, so the word marked nothing; `async` is
 not a keyword (§12) and `async gen fn` does not parse. `gen.next()` and `for x in gen` are plain calls:
 pulling from a generator you own is a call into your own frame, and it carries
 the generator's inferred suspension effect like any other call (§4.0). The
@@ -7341,9 +7677,53 @@ Each yielded owning value transfers to the consumer. The producer retains
 its other captures and any state needed for its next resume; an affine value
 cannot be used again after its owner transfers.
 
+**Sendability (normative).** A generator is `Send` exactly when everything it
+captures, and everything its frame holds across a `yield`, is `Send`. Like a
+closure's (§3.8.6), this is part of the generator's type and is inferred, so a
+generator stays `Send` after it is bound, returned from a helper or partly
+consumed, and a generator that captures an `Rc` is refused wherever a `Send`
+value is required.
+
+**Erasing a generator's type (normative).** A generator that never waits
+fills a plain `dyn Iterator<Item = Y>`, the owned box of §3.8.2; a generator
+is affine, so it never fills `dyn (Iterator + Clone)`. A generator that waits
+cannot fill `dyn Iterator`, whose `next` does not wait. Such a sequence is
+erased as a `Stream<Y>` with `stream.from_generator(g)` (§6.4.1): an owned
+stream, `Send` when `Y` is, and usable as a `select` source.
+
+```hew,ignore
+import std.stream;
+
+gen fn counter(n: i64) -> i64 { for i in 0..n { yield i; } }
+
+fn pages(client: Api) -> Stream<Page> {
+    stream.from_generator(gen { /* asks the client for each page */ })
+}
+
+fn main() {
+    let numbers: Vec<dyn Iterator<Item = i64>> = [counter(3), counter(5)];
+    let sources: Vec<Stream<Page>> = [pages(primary()), pages(replica())];
+}
+```
+
+**Leaving early (normative).** Dropping or closing a generator or a stream
+before its end cancels the producer at its current wait and drains it: its
+deferred actions run and the child tasks it started are cancelled and joined.
+The drain never waits on an outside event, as no implicit cleanup does
+(§1.1); a deferred body cannot wait (§4.5), and joining a cancelled task is
+bounded by how soon it observes cancellation.
+
 An actor's `receive gen fn` runs as one exclusive producer turn over live
-actor state. It keeps that turn while yielding or waiting, so another handler
-cannot observe partial execution. Closing the consumer discards its buffered
+actor state. It holds its actor from the consumer's first pull until the
+consumer closes the stream or reads its end, while yielding or waiting, so
+another handler cannot observe partial execution. A buffer between producer
+and consumer only decides how far ahead the producer runs; its size never
+decides whether a program finishes. A consumer waiting on an actor stream takes
+part in wait-cycle detection (§5.7): calling the producing actor from inside
+the loop that reads its stream is a wait cycle, reported as a crash, never a
+hang. A stream whose producer should stay free between items is a
+subscription instead: the actor keeps a `Sink<T>` in its state and sends to
+it. Closing the consumer discards its buffered
 output and requests cancellation of the producer, including a pending wait.
 The next handler waits until the producer has released its pending output and
 local owners; closing the consumer does not itself join that cleanup. Writes
@@ -7979,9 +8359,10 @@ actors' turns and the tasks they started, on a turn that waits on it can never
 finish. The turn whose wait closes such a cycle crashes with the crash kind
 `CrashKind.WaitCycle`; its message names the actors on the cycle by their
 `ActorId` (§2.1.4). Its caller receives `ActorError.Trapped` with that kind,
-and its supervisor rules on it like any other crash. A wait on a timer, a
-channel, a stream or I/O does not take part in a cycle, since something else
-can wake it. A cycle through an imported actor on another node is detected
+and its supervisor rules on it like any other crash. A wait on a timer, a pipe
+or I/O does not take part in a cycle, since something else can wake it. A wait
+on an actor stream does: only its producer can wake the consumer, and only the
+consumer can release the producer's actor (§4.12). A cycle through an imported actor on another node is detected
 when that node supports it, and the turn whose wait closes it crashes the same way
 (distributed spec §8.1).
 
@@ -8510,6 +8891,12 @@ stops being ready therefore holds a virtual clock: the program ends when the
 step budget is spent, with the held-open report and exit 1, on the driver and
 in the sandbox alike. On a real clock the same program runs its timers and
 finishes.
+
+Virtual time moves both clocks. Under the deterministic driver, which `hew
+test` uses unless a test is marked `#[real_time]` (§12.6), and in the
+sandbox, `instant.now()` and `timestamp.now()` advance together, so code that
+schedules by the calendar, such as a cron-style job, runs under a virtual
+clock exactly as code that schedules by `instant` does.
 
 **Report format.** Every report goes to stderr. Each line, a continuation line
 included, begins `hew: `, and a continuation line adds two further spaces after
@@ -9300,6 +9687,7 @@ one is not cloneable.
 stream.pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), PipeError>
 stream.open(path: string)     -> Result<Stream<bytes>, fs.IoError>
 stream.forward<T>(consume from: Stream<T>, consume to: Sink<T>)
+stream.from_generator<T>(consume g: Generator<T, ()>) -> Stream<T>
 conn.split()                  -> (Stream<bytes>, Sink<bytes>)   // std.net
 ```
 
@@ -9310,7 +9698,8 @@ no more. Bytes already read are forwarded even if Close takes effect while
 either end is waiting. A deadline cut still aborts an unfinished transfer.
 
 `split` consumes a `Connection` and gives its two directions
-separate owners.
+separate owners. `from_generator` erases a generator, including one that
+waits, as a stream whose items it produces on demand (§4.12).
 
 #### 6.4.2 Operations
 
@@ -9377,6 +9766,9 @@ returns `Option<T>`, where `None` means end of data only. A read from a
 socket, a file or a child process pipe can also fail in transport — a reset,
 an I/O error after `open` — and that failure is returned to the reader as a
 typed error value, as a write failure is; it never traps the reading actor.
+A `for` loop over a stream that can fail binds `Result` items: `Ok` items,
+then at most one `Err` with the transport error, the producer's declared
+failure or the reader's deadline, then the end (§4.12).
 Traps remain for broken invariants and for a producer that crashed: a sink
 released because its owning actor crashed marks the pipe faulted, and the
 consumer's next `recv` traps instead of reading a clean end.
@@ -9581,7 +9973,9 @@ running kills and reaps it.
 
 `receive gen fn` produces a `Stream<Y>` through the actor's producer turn.
 That stream is an owned value with the same read and close contract as
-every other `Stream`. Plain `for` waits per item. The producer's actor
+every other `Stream`. Plain `for` waits per item. The producer holds its actor
+until the consumer closes the stream or reads its end, and the consumer's wait
+takes part in wait-cycle detection (§4.12, §5.7). The producer's actor
 remains a separate failure domain: its crash faults the stream (§6.4.4),
 and closing the stream does not promise rollback of work the producer has
 already performed.
@@ -10087,7 +10481,7 @@ parity is complete.
   information. Comments and whitespace stripped.
 - **Typed HIR.** Every name binding has a stable identifier; every
   use site resolves to a binding or to a `NameNotFound` diagnostic.
-  Capabilities (Send, Frozen, Copy) attach here. Module structure is
+  Capabilities (Send, Copy) attach here. Module structure is
   fully resolved.
 - **Ownership SIR.** Semantic SSA: typed values, effects, and the CFG.
   Concrete instances have resolved types. Generic functions are specialized
@@ -10854,8 +11248,11 @@ an ordinary name is legal everywhere else:
 | `fails`, `error`, `err` | a function's failure clause, `return error`, and `defer err` (§2.2.1) |
 | `block`, `drop_new`, `drop_old`, `fail`, `coalesce`, `fallback` | mailbox overflow policies (§6.2, §6.3) |
 | `from` | a `select` arm's source (§4.11) |
-| `suspends`, `once`, `clone` | callable qualifiers in `fn[...]` (§4.0), and `clone` as the prefix-clone operator (§3.4.4) |
-| `consume` | by-move parameter modifier in declarations, callable types, and lambdas (§3.6, §3.9) |
+| `policy`, `on_full` | a sender's mailbox-policy view (§2.1.1) |
+| `suspends`, `once`, `nowait`, `send` | qualifiers in a written callable type, as in `fn[suspends](T) -> U`, `fn[once]() -> T`, `fn[nowait](T)` and `fn[send]() -> T` (§3.8.6, §4.0) |
+| `self`, `consume` | receiver and transfer positions (§3.6, §3.9) |
+| `clone` | the prefix-clone expression (§3.4.4) |
+| `resource`, `linear`, `opaque`, `wire`, `json`, `yaml` | attribute names (§12.6) |
 | `wired_to` | a supervisor child spec's sibling-handle clause (§5.1) |
 | `expr`, `items`, `method` | macro rule categories and fragment kinds (§12.9) |
 | `private` | a module-private record field (§3.5) |
@@ -10889,7 +11286,9 @@ replacement rather than a bare parse error.
 carrying the `var` fix-it, not a parse cascade. Mutable bindings are `var`
 (§3.2).
 
-`send` has no keyword role, `this` has no receiver role, and neither `join` nor
+`send` is reserved nowhere: it is a qualifier only inside the brackets of a
+written callable type (§3.8.6) and an ordinary identifier everywhere else, so
+a method may still be named `send`. `this` has no receiver role, and neither `join` nor
 `for await` is a language construct. `for await` is `E_FOR_AWAIT` (User) with
 a fix-it that deletes `await` (§4.12). Parser diagnostics for old spellings do
 not make them recommended alternatives.
@@ -11254,8 +11653,9 @@ exactly, in its largest unit, as `999ns`, `1.5us`, `10ms`, `1.156299313s`,
 `duration` since an earlier stamp.
 
 **`timestamp`:** a wall-clock value represented by signed `i64` Unix seconds
-and a normalized `u32` nanosecond fraction less than one billion. Read the host
-wall clock with `timestamp.now()`. Construct values with
+and a normalized `u32` nanosecond fraction less than one billion. Read the
+wall clock with `timestamp.now()`; under a virtual clock it reads virtual wall
+time (§5.9.5). Construct values with
 `timestamp.from_unix_parts(seconds, nanos)` (which can fail with
 `TimestampError.InvalidNanoseconds`), or with `from_unix_secs`,
 `from_unix_millis`, `from_unix_micros` and `from_unix_nanos` taking an explicit
@@ -11278,7 +11678,9 @@ never implicitly convert to integers, durations or monotonic instants. Use
 **Suspension:** `sleep(d)` waits a span and `sleep_until(t)` waits until a
 monotonic deadline; both suspend the calling task or actor handler instead of
 blocking its worker, so sibling work continues while the timer runs and a
-deadline already in the past returns immediately.
+deadline already in the past returns immediately. Neither can fail, and
+neither observes a handler's incoming deadline; a lexical `scope within` or a
+`select` `after` arm still ends one (§4.5.1).
 
 **Deadlines:**
 
@@ -11614,6 +12016,7 @@ refuses the name it does not know rather than dropping it.
 | `#[on(abandon)]` | inherent `impl` method of a `#[linear]` type | The type's abandonment action, `fn name(consume self)`, run on implicit release (§3.7.8.2). |
 | `#[every(<duration>)]` | actor `receive fn` | Periodic receive handler (§2.1.2). |
 | `#[intercept]` | actor or supervisor method | Typed receive interceptor (§2.1.4). |
+| `#[nowait]` | `fn` or `gen fn` declaration | The function, and everything it calls including callbacks, never waits (§4.0, §4.12). Takes no arguments. |
 | `#[confined]` | actor declaration, free function | Rejects transitive ambient authority acquisition and opaque raw escapes; supplied-service operations remain permitted (§4.7.1). |
 | `#[max_heap(N)]` | actor declaration | Actor-owned managed-payload budget in bytes; excess faults with `HeapExceeded` (§2.2). |
 | `#[background]` | actor declaration | The actor's turns, waits and timers are not work; it is cancelled quietly when the program is done (§5.9.1). Takes no arguments. |
@@ -12134,9 +12537,28 @@ A row is removed when the toolchain enforces its rule.
 
 | Rule | Section | Current behaviour |
 | --- | --- | --- |
-| Performance budgets checked on every change | [§1.3](#13-performance-budgets) | The budgets are not yet measured or gated in CI. |
+| Performance budgets and the cost model checked on every change | [§1.3](#13-performance-budgets) | Neither the budgets nor the cost model's detach counts are measured or gated in CI. |
 | The toolchain shows the waits, copies and closes it chose for each line | [§1.1](#11-tenets) | No such view exists yet. |
 | Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
+| Writes through a field, index or map path of a `var` binding happen in place when unique; `HashMap.update` takes `fn(consume V) -> V` | [§3.2](#32-mutability) | `grid[i].push(x)`, `rows[i].vals.push(x)` and `m[k].push(x)` copy the element on every write, so a loop of them is quadratic, and `HashMap.update` takes `fn(V) -> V`. |
+| `Send` is the only boundary marker | [§3.3](#33-sendability--isolation-rule) | `Frozen` is still a nameable marker trait, satisfied only by types that hold no heap storage. |
+| Every collection is one shared buffer: a copy retains it, and a write detaches one level only when it is shared | [§3.4.3](#343-binding-vs-ownership), [§3.7.5](#375-reference-counting-rc-and-weak) | Only a `Vec` of plain elements shares its buffer, and each copy still allocates a header; a `Vec` of heap elements, a `HashMap` and a `HashSet` are copied one level on every copy, send, `for` loop and capture, at O(n). |
+| The passing convention of each parameter is inferred on direct calls | [§3.4.3](#343-binding-vs-ownership) | A parameter not declared `consume` is always borrowed, so `v = f(v)` copies `v` on every call, and `s = s + t` copies `s`. |
+| A loop that keeps two versions of a value alive and writes one is warned about, with a fix | [§3.4.3](#343-binding-vs-ownership) | No such warning exists. |
+| A callable parameter is transparent: a call waits only when its argument waits | [§4.0](#40-suspension-normative) | A plain `fn(...)` parameter refuses a waiting argument with "write `fn[suspends]`", and whether a call through a `fn[suspends]` parameter counts as waiting depends on how the argument is written, not on whether it waits. |
+| `#[nowait]` and `fn[nowait]` | [§4.0](#40-suspension-normative), [§12.6](#126-attributes) | `#[nowait]` is `E_UNKNOWN_ATTRIBUTE`, and `nowait` is not a callable qualifier. |
+| `fn[send]` states that a callable type is `Send`; the error for a non-`Send` capture is reported at the caller | [§3.8.6](#386-type-inference) | `send` is not a callable qualifier. A callable's sendability is proved from where it was created, so a closure read back from a collection is refused, and the error is reported inside the helper that forks it. |
+| A user `#[opaque]` handle has one owner at a time and is not `Send` | [§3.9.6](#396-opaque-handle-types) | A user `#[opaque]` handle satisfies `T: Send` and can be captured by `fork`, by two concurrent tasks at once. |
+| A generator's `Send` is part of its type | [§4.12](#412-generators) | Sendability is proved from the construction site, so a generator returned from a helper or pulled once is refused with `E_NOT_SEND`. |
+| A generator that never waits fills `dyn Iterator`; `stream.from_generator` is public | [§4.12](#412-generators), [§6.4.1](#641-constructors-stdstream) | A `Generator` is refused by `dyn Iterator` (`E_TYPE_MISMATCH`), and `stream.from_generator` is private to `std.stream`. |
+| A `receive gen fn` may declare `fails E`, and every failing stream yields `Result` items | [§4.12](#412-generators), [§6.4.4](#644-failure-disclosure-normative) | `fails` on a `receive gen fn` is refused. |
+| An actor stream holds its actor until the consumer closes it or reads its end, and its waits take part in wait-cycle detection | [§4.12](#412-generators), [§5.7](#57-crash-isolation) | The producer releases its actor when its body finishes, which a fixed 16-item buffer decides, and a wait on an actor stream is not part of cycle detection: calling the producer from inside the loop works for a short stream and stalls the program for a long one. |
+| `#[every]` keeps at most one tick queued and keeps its phase | [§2.1.2](#212-periodic-receive-handlers) | Every tick is queued, so a handler slower than its period builds an unbounded backlog, a call waits behind it, and the program does not end after `main` returns. |
+| Arming and cancelling a timer is O(1) in the number of pending timers | [§1.3](#13-performance-budgets) | Cancelling walks the pending timers: with 50,000 pending, one arm and cancel takes about a millisecond, and stopping the actor that owns them takes about 12 seconds. |
+| A virtual clock moves `timestamp.now()` with `instant.now()` | [§5.9.5](#595-stuck-programs-and-reports), [§12.3](#123-duration-literals) | Under the deterministic driver `instant.now()` follows virtual time, while `timestamp.now()` reads the host clock. |
+| An interceptor waits only through `proceed()` | [§2.1.4](#214-actor-interceptors) | An interceptor body is checked as ordinary turn code, so it may call actors, sleep and do I/O. |
+| An interceptor reads the incoming deadline, the trace context and caller-set metadata under typed `MetaKey<T>` keys | [§2.1.4](#214-actor-interceptors) | A call exposes only the request, the handler name and the caller; `MetaKey` does not exist and no metadata travels with a call. |
+| A trap during a delivery records its `DeliveryStage` | [§2.1.4](#214-actor-interceptors), [§2.1.1](#211-actor-message-protocol) | `CrashInfo` has no `stage`, so a caller cannot tell a trap in an interceptor before the handler from one in the handler. |
 | Runtime-called hooks (`Hash`, `Eq`, ordering, `Display`, `Clone`, codec encode and decode) never suspend | [§3.6](#36-trait-system), [§6.4.6](#646-codecs) | A suspending body in these impls is accepted; only `framed` requires a non-suspending encoder. |
 | Arithmetic traits `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>`, `DivBy<N>` | [§3.6](#36-trait-system), [§12.2](#122-operator-precedence-highest-to-lowest) | The traits do not exist; `+` on a user type is `E_BINARY_OPERAND_TYPES`. |
 | `#[open]` enums, and the standard library's open and closed enums | [Open enums](#open-enums-normative) | `#[open]` is `E_UNKNOWN_ATTRIBUTE`; every enum is closed, and `IoError` still has an `Other(i64)` variant. |

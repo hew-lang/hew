@@ -34,8 +34,9 @@ impl stream.Codec<i64> for EmptyCodec {
     fn encode(self, item: i64) -> bytes { bytes.new() }
 }
 
-// The lazy decoder owns its input Stream capture8, callable carrier8 and
-// output slot16. Its Stream adapter adds the retained Generator field8.
+// FrameTooLarge carries two i64s. With the CodecError and Result tags,
+// the managed output slot needs 24 bytes even before the first decode. The Stream
+// capture, callable and adapter's Generator field add 8 bytes each.
 fn wrap_empty() {
     let (output, input): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(1).expect("empty pipe");
     let framed: stream.Stream<Result<i64, stream.CodecError>> = input.frames(EmptyCodec {});
@@ -43,12 +44,12 @@ fn wrap_empty() {
     output.close();
 }
 
-#[max_heap(40)]
+#[max_heap(48)]
 actor Exact {
     receive fn wrap() { wrap_empty(); }
 }
 
-#[max_heap(39)]
+#[max_heap(47)]
 actor Small {
     receive fn wrap() { wrap_empty(); }
 }

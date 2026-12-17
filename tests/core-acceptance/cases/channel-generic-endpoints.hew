@@ -1,6 +1,6 @@
 import std.stream;
 
-fn numbers() -> Result<(stream.Sink<i64>, stream.Stream<i64>), string> {
+fn numbers() -> Result<(stream.Sink<i64>, stream.Stream<i64>), stream.PipeError> {
     stream.pipe(2)
 }
 

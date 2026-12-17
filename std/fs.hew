@@ -1031,6 +1031,7 @@ extern "C" {
     fn hew_stream_last_errno() -> i32; // INTERNAL-ABI: OS errno from thread-local; 0 when none recorded
     fn hew_stream_last_error_kind() -> i32; // INTERNAL-ABI: canonical cross-platform error-kind tag; 0 when none
     fn hew_errno_kind(errno: i32) -> i32; // INTERNAL-ABI: canonical tag for a raw errno in the running target's errno space
+    #[runtime_capability(value)]
     fn hew_errno_message(errno: i32) -> string; // INTERNAL-ABI: host OS error description for a raw errno; empty when <= 0
     fn hew_file_read_stream_collect_string(consume stream: FileReadStream) -> string;
     fn hew_file_read_stream_close(consume stream: FileReadStream);

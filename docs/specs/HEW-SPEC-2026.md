@@ -476,8 +476,10 @@ If the receiving handler faults before replying, the ask resolves to
 supervision class, `trap` is an optional known `TrapKind`, and `message` is the
 diagnostic text. `site` is an optional `SourceLocation`; `trace` is an optional
 vector of `StackFrame` values, each with a function name, optional source
-location and count of consecutive identical frames. `failure.backtrace(info)`
-returns the optional trace. Source and trace data are absent when unavailable.
+location and count of consecutive identical frames. `stage` is an optional
+`DeliveryStage` that says whether a trap during a delivery struck before, in
+or after the handler (§2.1.4). `failure.backtrace(info)` returns the optional
+trace. Source and trace data are absent when unavailable.
 When a bounded actor cannot retain the complete diagnostic, it omits the trace
 first, then the site, and finally uses an empty message if necessary. The kind
 and known trap remain available.
@@ -957,6 +959,9 @@ complete; use `stopped(worker)` alone to observe an earlier stop request.
 
 ### 2.1.4 Actor Interceptors
 
+Interceptors are experimental (§1.2). They are small guards that run inside
+the receiving actor's turn, around a handler whose source does not show them.
+
 An actor may declare one `#[intercept]` method around its receive handlers:
 
 ```hew
@@ -995,6 +1000,49 @@ The interceptor must consume its call exactly once with `proceed()` or
 escape into fields, collections, closures or messages. Interceptors inspect
 requests and responses through borrows and cannot replace either value.
 
+**An interceptor waits only through `proceed()` (normative).** `proceed()` runs
+the inner layers and the handler, and it is the one wait an interceptor may
+make. Any other wait in an interceptor body — a call to an actor, `sleep`,
+I/O, a `select`, a `fork`, or a one-way send that waits for mailbox room — is
+a compile-time error at the waiting call. An interceptor's wait would hold
+the actor's turn for every handler it covers and add failures, such as a wait
+cycle, that no handler's source shows. Reading and updating the actor's
+state, refusing, logging and a send through `policy(target, on_full:
+.Reject)` do not wait and are allowed. A policy that depends on another actor
+is kept in this actor's state and updated by message:
+
+```hew
+actor Store {
+    var allowed: Vec<string> = Vec.new();
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let name = call.handler_name();
+        if name == "set_policy" || allowed.contains(name) {
+            call.proceed()
+        } else {
+            call.refuse("not permitted")
+        }
+    }
+
+    receive fn set_policy(names: Vec<string>) { allowed = names; }
+    receive fn bump() -> i64 { 1 }
+}
+```
+
+**What an interceptor reads (normative).** Besides the request, the handler
+name and the caller, a call exposes the incoming deadline of the delivery
+(`deadline_remaining()`, §4.5.1) and its trace context, the trace and span
+identifiers the runtime carries with every message. An interceptor can
+therefore refuse a request whose caller's deadline has already passed instead
+of running the handler for a caller that has gone. A call also carries
+metadata its caller set. Metadata travels with that call, to another node as
+well, under typed keys: each key is declared once as a `MetaKey<T>` value that
+names its value type, such as a `MetaKey<TenantId>`, a caller sets a value of
+that type under the key when it makes the call, and an interceptor on the
+receiving side reads it back as an `Option<T>`. There are no free-form string
+keys. An interceptor attaches nothing to the call.
+
 `proceed()` invokes the next interceptor and then the handler. The returned
 outcome lends `response: Option<A.Response>`: `Some` contains the exact
 handler variant and its result; `None` means a layer refused the delivery.
@@ -1004,10 +1052,13 @@ declared failure, while `refused()` reports an interceptor refusal. An
 ordinary `Result`-valued handler does not count as a declared failure.
 
 A supervisor may declare one stateless generic interceptor with the signature
-`#[intercept] fn guard<A>(call: Call<A>) -> Outcome<A>`. Delivery enters the
-outermost supervisor's interceptor, each nested supervisor's, and then the
-actor's. Completion returns through these layers in reverse order. All layers
-execute within the receiving actor's turn. Refusal skips all inner layers.
+`#[intercept] fn guard<A>(call: Call<A>) -> Outcome<A>`. Interceptors run in
+tree order, one per level: delivery enters the outermost supervisor's
+interceptor, each nested supervisor's, and then the actor's own. Completion
+returns through these layers in reverse order. A member of a `children` set
+(§5.1) is under its supervisor's interceptor exactly as a named child is. All
+layers execute within the receiving actor's turn. Refusal skips all inner
+layers.
 
 A refused completion call returns `Err(ActorError.Refused)` without crashing
 the actor. Its `outcome()` is `CallOutcome.Ran`: the refusing interceptor and
@@ -1016,6 +1067,25 @@ emits an `actor.delivery_refused` event and warning containing the reason.
 A refused stream start faults the reader when it reads instead of returning
 clean end-of-stream, and leaves the producer actor alive. A panic before or
 after `proceed()` follows ordinary actor fault and supervision rules.
+
+**Where a trap struck.** Once any interceptor has run, the call's `outcome()`
+is `CallOutcome.Ran` (§2.1.1); `Refused` alone says the handler never ran. A
+trap during a delivery records its stage in the `CrashInfo` the caller
+receives with `ActorError.Trapped`: `info.stage` holds a `DeliveryStage`,
+`BeforeHandler` for a trap in an interceptor before `proceed()` reached the
+handler, `InHandler`, or `AfterHandler` for a trap in an interceptor after the
+handler returned. A caller can therefore tell whether the handler started.
+
+```hew,ignore
+match store.bump() {
+    .Err(.Trapped(info)) => match info.stage {
+        .Some(DeliveryStage.BeforeHandler) => println("handler never started"),
+        .Some(DeliveryStage.InHandler) | .Some(DeliveryStage.AfterHandler) => println("handler ran"),
+        .None => {},
+    },
+    _ => {},
+}
+```
 
 Interceptors cover receive deliveries, including stream starts and `#[every]`
 ticks. Lifecycle hooks, system messages, replies and stream items do not
@@ -12439,6 +12509,9 @@ A row is removed when the toolchain enforces its rule.
 | `#[every]` keeps at most one tick queued and keeps its phase | [§2.1.2](#212-periodic-receive-handlers) | Every tick is queued, so a handler slower than its period builds an unbounded backlog, a call waits behind it, and the program does not end after `main` returns. |
 | Arming and cancelling a timer is O(1) in the number of pending timers | [§1.3](#13-performance-budgets) | Cancelling walks the pending timers: with 50,000 pending, one arm and cancel takes about a millisecond, and stopping the actor that owns them takes about 12 seconds. |
 | A virtual clock moves `timestamp.now()` with `instant.now()` | [§5.9.5](#595-stuck-programs-and-reports), [§12.3](#123-duration-literals) | Under the deterministic driver `instant.now()` follows virtual time, while `timestamp.now()` reads the host clock. |
+| An interceptor waits only through `proceed()` | [§2.1.4](#214-actor-interceptors) | An interceptor body is checked as ordinary turn code, so it may call actors, sleep and do I/O. |
+| An interceptor reads the incoming deadline, the trace context and caller-set metadata under typed `MetaKey<T>` keys | [§2.1.4](#214-actor-interceptors) | A call exposes only the request, the handler name and the caller; `MetaKey` does not exist and no metadata travels with a call. |
+| A trap during a delivery records its `DeliveryStage` | [§2.1.4](#214-actor-interceptors), [§2.1.1](#211-actor-message-protocol) | `CrashInfo` has no `stage`, so a caller cannot tell a trap in an interceptor before the handler from one in the handler. |
 | Runtime-called hooks (`Hash`, `Eq`, ordering, `Display`, `Clone`, codec encode and decode) never suspend | [§3.6](#36-trait-system), [§6.4.6](#646-codecs) | A suspending body in these impls is accepted; only `framed` requires a non-suspending encoder. |
 | Arithmetic traits `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>`, `DivBy<N>` | [§3.6](#36-trait-system), [§12.2](#122-operator-precedence-highest-to-lowest) | The traits do not exist; `+` on a user type is `E_BINARY_OPERAND_TYPES`. |
 | `#[open]` enums, and the standard library's open and closed enums | [Open enums](#open-enums-normative) | `#[open]` is `E_UNKNOWN_ATTRIBUTE`; every enum is closed, and `IoError` still has an `Other(i64)` variant. |

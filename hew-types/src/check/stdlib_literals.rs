@@ -14,8 +14,6 @@
 //!   promotable with `--deny invalid_stdlib_literal`) so runtime error-path
 //!   tests continue to compile while developers receive immediate feedback.
 
-use std::net::IpAddr;
-
 use hew_parser::ast::{CallArg, Expr, Program, Span, Spanned};
 
 use crate::error::TypeErrorKind;
@@ -349,7 +347,7 @@ impl Checker {
                 if fn_name == "cidr_contains" {
                     if let Some(arg) = arg_by_pos_or_name(args, 1, "ip") {
                         if let Some(ip) = self.eval_const_string(arg) {
-                            if ip.parse::<IpAddr>().is_err() {
+                            if !is_valid_ipnet_ip(&ip) {
                                 self.emit_stdlib_warning(
                                     &arg.1,
                                     format!("invalid IP address `{ip}` in `ipnet.cidr_contains`"),
@@ -677,27 +675,163 @@ fn validate_env_name(name: &str) -> Option<&'static str> {
     None
 }
 
+/// Mirror `read_number` in `std/net/ipnet/ipnet.hew`.
+fn ipnet_read_number(
+    data: &[u8],
+    start: usize,
+    radix: u32,
+    max_digits: usize,
+    upto: u32,
+    allow_leading_zero: bool,
+) -> Option<(u32, usize)> {
+    let mut pos = start;
+    let mut count = 0usize;
+    let mut val = 0u32;
+    let mut has_leading_zero = false;
+    while pos < data.len() {
+        let ch = data[pos];
+        let digit = if ch.is_ascii_digit() {
+            u32::from(ch - b'0')
+        } else if radix > 10 && (b'A'..=b'F').contains(&ch) {
+            u32::from(ch - b'A') + 10
+        } else if radix > 10 && (b'a'..=b'f').contains(&ch) {
+            u32::from(ch - b'a') + 10
+        } else {
+            break;
+        };
+        if count == 0 && ch == b'0' {
+            has_leading_zero = true;
+        }
+        val = val * radix + digit;
+        count += 1;
+        pos += 1;
+        if count > max_digits || val >= upto {
+            return None;
+        }
+    }
+    if count == 0 || (!allow_leading_zero && has_leading_zero && count > 1) {
+        return None;
+    }
+    Some((val, pos))
+}
+
+/// Mirror `parse_v4_at` in `std/net/ipnet/ipnet.hew`.
+fn ipnet_parse_v4_at(data: &[u8], start: usize, allow_leading_zero: bool) -> Option<usize> {
+    let mut pos = start;
+    for i in 0..4 {
+        if i > 0 {
+            if pos >= data.len() || data[pos] != b'.' {
+                return None;
+            }
+            pos += 1;
+        }
+        let (_, next) = ipnet_read_number(data, pos, 10, 3, 256, allow_leading_zero)?;
+        pos = next;
+    }
+    Some(pos)
+}
+
+/// Mirror `read_v6_groups` in `std/net/ipnet/ipnet.hew`.
+fn ipnet_read_v6_groups(
+    data: &[u8],
+    start: usize,
+    limit: usize,
+    allow_v4_leading_zero: bool,
+) -> (usize, bool, usize) {
+    let mut segs = 0usize;
+    let mut pos = start;
+    let mut i = 0usize;
+    while i < limit {
+        let sep_pos = if i > 0 {
+            if pos >= data.len() || data[pos] != b':' {
+                return (segs, false, pos);
+            }
+            pos + 1
+        } else {
+            pos
+        };
+        if i + 1 < limit {
+            if let Some(next) = ipnet_parse_v4_at(data, sep_pos, allow_v4_leading_zero) {
+                return (segs + 2, true, next);
+            }
+        }
+        if let Some((_, next)) = ipnet_read_number(data, sep_pos, 16, 4, 65_536, true) {
+            segs += 1;
+            pos = next;
+            i += 1;
+        } else {
+            return (segs, false, pos);
+        }
+    }
+    (segs, false, pos)
+}
+
+/// Mirror `parse_v6_at` in `std/net/ipnet/ipnet.hew`.
+fn ipnet_parse_v6_at(data: &[u8], start: usize, cidr_quirks: bool) -> Option<usize> {
+    let (head_len, has_v4, head_next) = ipnet_read_v6_groups(data, start, 8, cidr_quirks);
+    if head_len == 8 {
+        return Some(head_next);
+    }
+    if has_v4 {
+        return None;
+    }
+    if head_next + 1 >= data.len() || data[head_next] != b':' || data[head_next + 1] != b':' {
+        return None;
+    }
+    let after_ellipsis = head_next + 2;
+    let tail_limit = if cidr_quirks {
+        8 - head_len
+    } else {
+        7 - head_len
+    };
+    let (_, _, tail_next) = ipnet_read_v6_groups(data, after_ellipsis, tail_limit, cidr_quirks);
+    Some(tail_next)
+}
+
+/// Mirror `parse_ip` in `std/net/ipnet/ipnet.hew`.
+fn is_valid_ipnet_ip(addr: &str) -> bool {
+    let data = addr.as_bytes();
+    let n = data.len();
+    if !(2..=45).contains(&n) {
+        return false;
+    }
+    if n <= 15 && ipnet_parse_v4_at(data, 0, false) == Some(n) {
+        return true;
+    }
+    ipnet_parse_v6_at(data, 0, false) == Some(n)
+}
+
+/// Mirror `parse_cidr` in `std/net/ipnet/ipnet.hew`.
 fn validate_cidr(cidr: &str) -> Option<&'static str> {
-    let Some((addr_str, prefix_str)) = cidr.split_once('/') else {
+    if !cidr.contains('/') {
         return Some("CIDR must contain `/` separating address and prefix length");
-    };
-    let Ok(addr) = addr_str.parse::<IpAddr>() else {
-        return Some("invalid IP address in CIDR");
-    };
-    if prefix_str.is_empty() || !prefix_str.bytes().all(|b| b.is_ascii_digit()) {
-        return Some("invalid CIDR prefix length");
     }
-    let Ok(prefix) = prefix_str.parse::<u8>() else {
-        return Some("CIDR prefix length is out of range");
-    };
-    let max_prefix = match addr {
-        IpAddr::V4(_) => 32,
-        IpAddr::V6(_) => 128,
-    };
-    if prefix > max_prefix {
-        return Some("CIDR prefix length exceeds address bit width");
+    let data = cidr.as_bytes();
+    let n = data.len();
+    if !(4..=49).contains(&n) {
+        return Some("CIDR length is out of range");
     }
-    None
+    if let Some(v4_next) = ipnet_parse_v4_at(data, 0, true) {
+        if v4_next < n && data[v4_next] == b'/' {
+            if let Some((_, prefix_next)) = ipnet_read_number(data, v4_next + 1, 10, 2, 33, true) {
+                if prefix_next == n {
+                    return None;
+                }
+            }
+            return Some("IPv4 CIDR prefix length must be 1 to 2 digits in `0..=32`");
+        }
+    }
+    if let Some(v6_next) = ipnet_parse_v6_at(data, 0, true) {
+        if v6_next < n && data[v6_next] == b'/' {
+            if let Some((_, prefix_next)) = ipnet_read_number(data, v6_next + 1, 10, 3, 129, true) {
+                if prefix_next == n {
+                    return None;
+                }
+            }
+            return Some("IPv6 CIDR prefix length must be 1 to 3 digits in `0..=128`");
+        }
+    }
+    Some("invalid IP address in CIDR")
 }
 
 fn validate_semver(input: &str) -> Option<&'static str> {

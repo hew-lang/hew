@@ -1524,6 +1524,13 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
+symbol = "hew_string_cursor_step"
+result = "none"
+params = ["borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
 symbol = "hew_string_ends_with"
 result = "none"
 params = ["borrow", "borrow"]
@@ -1534,6 +1541,13 @@ discharge-depth = "none"
 symbol = "hew_string_find"
 result = "none"
 params = ["borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_string_find_from"
+result = "none"
+params = ["borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 

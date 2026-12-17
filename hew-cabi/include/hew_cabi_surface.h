@@ -6341,7 +6341,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1332] = {
      "HewStringCursorStep\", \"wasm32-wasip1\": \"fn hew_string_cursor_step( "
      "*const HewString, i64, ) -> HewStringCursorStep\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_string_drop",
      "{\"native\": \"fn hew_string_drop( *mut HewString)\", \"wasm32-wasip1\": "
      "\"fn hew_string_drop( *mut HewString)\"}",
@@ -6376,7 +6376,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1332] = {
      "hew_string_find_from( *const HewString, *const HewString, i64, ) -> "
      "i64\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_string_get",
      "{\"native\": \"fn hew_string_get( *const HewString, i64) -> i32\", "
      "\"wasm32-wasip1\": \"fn hew_string_get( *const HewString, i64) -> i32\"}",

@@ -365,6 +365,8 @@ import std.net.url;
 
 fn main() {
     let _network = ipnet.cidr_contains("10.0.0.0/08", "10.1.2.3");
+    let _padded = ipnet.cidr_contains("010.0.0.0/8", "10.1.2.3");
+    let _v6 = ipnet.cidr_hosts("2001:db8::/032");
     let _url = url.parse("ht\ttp\ns://example.com:8\r080/path");
 }
 "#,
@@ -376,6 +378,23 @@ fn main() {
             .all(|warning| warning.kind != TypeErrorKind::Lint(LintId::InvalidStdlibLiteral)),
         "{warnings:#?}"
     );
+
+    let (errors, warnings) = check_with_stdlib_full(
+        r#"
+import std.net.ipnet;
+
+fn main() {
+    let _bad_v4 = ipnet.cidr_hosts("10.0.0.0/008");
+    let _bad_v6 = ipnet.cidr_hosts("2001:db8::/0032");
+}
+"#,
+    );
+    assert!(errors.is_empty(), "{errors:#?}");
+    let stdlib_warnings: Vec<_> = warnings
+        .iter()
+        .filter(|warning| warning.kind == TypeErrorKind::Lint(LintId::InvalidStdlibLiteral))
+        .collect();
+    assert_eq!(stdlib_warnings.len(), 2, "{stdlib_warnings:#?}");
 }
 
 #[test]

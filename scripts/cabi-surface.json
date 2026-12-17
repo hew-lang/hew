@@ -19416,7 +19416,15 @@
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
-      "ownership": "unmeasured",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
       "signature": {
         "native": "fn hew_string_cursor_step( *const HewString, i64, ) -> HewStringCursorStep",
         "wasm32-wasip1": "fn hew_string_cursor_step( *const HewString, i64, ) -> HewStringCursorStep"
@@ -19529,7 +19537,16 @@
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
-      "ownership": "unmeasured",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
+          "borrow",
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
       "signature": {
         "native": "fn hew_string_find_from( *const HewString, *const HewString, i64, ) -> i64",
         "wasm32-wasip1": "fn hew_string_find_from( *const HewString, *const HewString, i64, ) -> i64"

@@ -45,6 +45,7 @@ use crate::ty::{Substitution, Ty};
 
 use super::types::SpanKey;
 
+mod dead_error_handler;
 mod len_zero_comparison;
 mod monitor_dropped;
 mod must_use;
@@ -113,6 +114,13 @@ pub enum LintId {
     /// or `let _ = monitor(x)`: the monitor closes at once and no DOWN
     /// notification arrives.
     MonitorDropped,
+    /// A fallible standard-library parser or constructor called with a
+    /// compile-time constant argument that is provably invalid and will fail
+    /// at run time.
+    InvalidStdlibLiteral,
+    /// A `handle` clause or `?` operator applied to an infallible
+    /// `Result<T, Never>`, making the error path unreachable.
+    DeadErrorHandler,
 }
 
 impl LintId {
@@ -136,6 +144,8 @@ impl LintId {
         LintId::VarParamMutationLost,
         LintId::ForkOutlivesTimedSelect,
         LintId::MonitorDropped,
+        LintId::InvalidStdlibLiteral,
+        LintId::DeadErrorHandler,
     ];
 
     /// The stable, lowercase string name for this lint.
@@ -161,6 +171,8 @@ impl LintId {
             LintId::VarParamMutationLost => "var_param_mutation_lost",
             LintId::ForkOutlivesTimedSelect => "fork_outlives_timed_select",
             LintId::MonitorDropped => "monitor_dropped",
+            LintId::InvalidStdlibLiteral => "invalid_stdlib_literal",
+            LintId::DeadErrorHandler => "dead_error_handler",
         }
     }
 
@@ -191,7 +203,9 @@ impl LintId {
             | LintId::InvisibleCodepointInComment
             | LintId::VarParamMutationLost
             | LintId::ForkOutlivesTimedSelect
-            | LintId::MonitorDropped => LintLevel::Warn,
+            | LintId::MonitorDropped
+            | LintId::InvalidStdlibLiteral
+            | LintId::DeadErrorHandler => LintLevel::Warn,
             LintId::TextDirectionCodepointInComment => LintLevel::Deny,
         }
     }
@@ -238,6 +252,12 @@ impl LintId {
             }
             LintId::MonitorDropped => {
                 "`MonitorRef` dropped where it is made, closing the monitor at once."
+            }
+            LintId::InvalidStdlibLiteral => {
+                "Fallible standard-library call receives a provably invalid constant argument."
+            }
+            LintId::DeadErrorHandler => {
+                "`handle` or `?` is applied to an infallible `Result<T, Never>`."
             }
         }
     }
@@ -520,6 +540,7 @@ pub(super) fn lint_block(
     must_use::check(ctx, levels, body, out);
     monitor_dropped::check(ctx, levels, body, out);
     semaphore_progress::check(ctx, levels, body, out);
+    dead_error_handler::check(ctx, levels, body, out);
 }
 
 /// Run receive-handler-only lints over one actor message handler body.

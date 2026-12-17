@@ -36,6 +36,7 @@ pub use self::calls::retired_builtin_call;
 pub mod cleanup_effects;
 mod closure_inference;
 mod coerce;
+mod compile_time_checks;
 pub mod const_eval;
 mod constants;
 mod default_arguments;
@@ -94,6 +95,7 @@ mod return_inference;
 pub mod scope;
 mod serializable;
 mod statements;
+mod stdlib_literals;
 #[cfg(test)]
 mod tests;
 mod type_members;
@@ -3817,6 +3819,8 @@ impl Checker {
         self.drain_deferred_bound_checks();
         self.check_qualified_projection_obligations();
         self.drain_deferred_wire_codecs();
+        self.check_compile_time_invariants(program);
+        self.check_stdlib_literals(program);
 
         // Semantic lint sweep. Runs after inference + defaulting have settled
         // so each lint can trust fully-resolved expression types. Findings are

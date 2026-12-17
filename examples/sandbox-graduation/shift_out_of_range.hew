@@ -1,4 +1,5 @@
 fn main() {
     let value = 1;
-    println(value << 64);
+    let shift = 64;
+    println(value << shift);
 }

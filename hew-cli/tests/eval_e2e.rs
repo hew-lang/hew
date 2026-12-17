@@ -3233,7 +3233,7 @@ fn eval_divide_by_zero_surfaces_cause() {
     require_codegen();
     // Checked language faults report their cause and exit code directly.
     let output = Command::new(hew_binary())
-        .args(["eval", "1 / 0"])
+        .args(["eval", "{ let zero = 0; 1 / zero }"])
         .current_dir(repo_root())
         .output()
         .unwrap();
@@ -3255,7 +3255,7 @@ fn eval_divide_by_zero_json_surfaces_cause() {
     // The child supplies the checked-fault message. JSON preserves it as
     // runtime stderr without synthesizing a compiler diagnostic.
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", "1 / 0"])
+        .args(["eval", "--json", "{ let zero = 0; 1 / zero }"])
         .current_dir(repo_root())
         .output()
         .unwrap();
@@ -3316,7 +3316,7 @@ fn eval_repl_recovers_after_worker_trap_and_type_error() {
     require_codegen();
     let output = run_eval_with_stdin(
         &["eval", "--quiet"],
-        "1 / 0\nlet bad: i64 = \"oops\";\n6 * 7\n:quit\n",
+        "{ let zero = 0; 1 / zero }\nlet bad: i64 = \"oops\";\n6 * 7\n:quit\n",
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "REPL did not recover: {stderr}");

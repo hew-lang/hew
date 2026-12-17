@@ -101,7 +101,7 @@ fn assert_once_field_transfer(source: &str) {
 
 #[test]
 fn temporary_record_and_tuple_fields_transfer_without_copying_siblings() {
-    for value in ["42", "100 / 0"] {
+    for value in ["42", "{ let zero = 0; 100 / zero }"] {
         let source = format!(
             r#"
             type Job {{ label: string; run: fn[once](i64) -> i64; }}

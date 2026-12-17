@@ -71,6 +71,8 @@ const WS_INVALID_ARGUMENT: i64 = -1;
 
 const WS_TIMED_OUT: i64 = -2;
 
+const WS_CLOSED: i64 = -3;
+
 // `hew_ws_recv_next` statuses mirrored from `hew-std/src/websocket.rs`.
 const RECV_TEXT: i32 = 0;
 
@@ -85,18 +87,19 @@ fn last_net_error() -> net.NetError {
     let errno = unsafe {
         hew_ws_last_errno()
     };
+    let detail = unsafe {
+        hew_ws_last_error()
+    };
     if errno == WS_INVALID_ARGUMENT {
-        net.NetError.InvalidArgument(unsafe {
-            hew_ws_last_error()
-        })
+        net.NetError.InvalidArgument(detail)
     } else if errno == WS_TIMED_OUT {
         net.NetError.TimedOut(0)
+    } else if errno == WS_CLOSED {
+        net.NetError.Closed(detail)
     } else if errno == 0 {
-        net.NetError.Protocol(unsafe {
-            hew_ws_last_error()
-        })
+        net.NetError.Protocol(detail)
     } else {
-        net.net_error_from_errno(errno)
+        net.net_error_from_parts(0, errno, detail)
     }
 }
 

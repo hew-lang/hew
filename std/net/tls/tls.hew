@@ -75,11 +75,24 @@ const TLS_STATUS_IO_ERROR: i32 = 3;
 
 fn tls_error_from_status(status: i32) -> net.NetError { // INTERNAL-ABI: TLS FFI bridge reports a small status enum; capture detail before the next operation
     if status == TLS_STATUS_RETRYABLE {
-        net.NetError.TimedOut(0)
-    } else {
+        net.NetError.TimedOut(unsafe {
+            hew_tls_last_errno()
+        })
+    } else if status == TLS_STATUS_TLS_ERROR {
         net.NetError.Protocol(unsafe {
             hew_tls_last_error()
         })
+    } else {
+        let kind = unsafe {
+            hew_tls_last_error_kind()
+        } as i64;
+        let errno = unsafe {
+            hew_tls_last_errno()
+        };
+        let detail = unsafe {
+            hew_tls_last_error()
+        };
+        net.net_error_from_parts(kind, errno, detail)
     }
 }
 
@@ -222,14 +235,16 @@ pub fn connect(host: string, port: i64, options: TlsOptions) -> TlsStream fails 
         }
         let failure = hew_tls_connect_failure();
         let errno = hew_tls_connect_errno();
+        let kind = hew_tls_last_error_kind() as i64;
+        let detail = hew_tls_last_error();
         if failure == TLS_CONNECT_INVALID_ARGUMENT {
-            return error net.NetError.InvalidArgument(hew_tls_last_error());
+            return error net.NetError.InvalidArgument(detail);
         } else if failure == TLS_CONNECT_TIMED_OUT {
             return error net.NetError.TimedOut(errno);
         } else if failure == TLS_CONNECT_OS {
-            return error net.net_error_from_errno(errno);
+            return error net.net_error_from_parts(kind, errno, detail);
         } else {
-            return error net.NetError.Protocol(hew_tls_last_error());
+            return error net.NetError.Protocol(detail);
         }
     }
 }
@@ -241,6 +256,8 @@ extern "C" {
     fn hew_tls_connect_failure() -> i32;
     fn hew_tls_connect_errno() -> i64;
     fn hew_tls_last_error() -> string;
+    fn hew_tls_last_errno() -> i64;
+    fn hew_tls_last_error_kind() -> i32;
     fn hew_tls_write_result(stream: TlsStream, data: bytes) -> TlsWriteFfiResult;
     fn hew_tls_read_result(stream: TlsStream, size: i32) -> TlsReadFfiResult;
     fn hew_tls_close(consume stream: TlsStream);

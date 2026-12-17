@@ -290,7 +290,7 @@ impl Drop for ActiveCallGuard<'_> {
 enum HewWsAcceptResult {
     Accepted(Box<HewWs>),
     Cancelled,
-    Error,
+    Error(i64, String),
 }
 
 /// One `receive` outcome. Control frames are answered by tungstenite and
@@ -315,9 +315,11 @@ const RECV_TIMED_OUT: i32 = 3;
 const RECV_FAILED: i32 = 4;
 
 /// Error-slot errno sentinels for failures without an OS errno, mirrored by
-/// `websocket.hew`: an argument refused before any I/O, and a deadline.
+/// `websocket.hew`: an argument refused before any I/O, a deadline, and a
+/// closed connection.
 const WS_INVALID_ARGUMENT: i64 = -1;
 const WS_TIMED_OUT: i64 = -2;
+const WS_CLOSED: i64 = -3;
 
 const READER_READ_TIMEOUT: Duration = Duration::from_millis(250);
 const CLOSE_FRAME_TIMEOUT: Duration = Duration::from_millis(50);
@@ -989,7 +991,10 @@ fn spawn_attach_reader(conn: &HewWsConn, delivery: ActorDelivery) -> Result<(), 
                         break;
                     }
                     if !is_timeout_error(&err) {
-                        eprintln!("[attach-reader] read failed: {err}; exiting");
+                        set_ws_last_error(
+                            ws_errno_of(&err),
+                            format!("websocket.attach: read failed: {err}"),
+                        );
                         notify_close = true;
                         break;
                     }
@@ -1309,8 +1314,9 @@ fn bound_upgrade(
 fn ws_errno_of(err: &tungstenite::Error) -> i64 {
     match err {
         tungstenite::Error::Io(io_err) => ws_io_errno(io_err),
+        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => WS_CLOSED,
         tungstenite::Error::Url(tungstenite::error::UrlError::UnableToConnect(_)) => 0,
-        tungstenite::Error::Url(_) | tungstenite::Error::HttpFormat(_) => -1,
+        tungstenite::Error::Url(_) | tungstenite::Error::HttpFormat(_) => WS_INVALID_ARGUMENT,
         _ => 0,
     }
 }
@@ -1755,20 +1761,26 @@ fn accept_connection(
                 let mut stream = match DeadlineTcp::new(stream) {
                     Ok(stream) => stream,
                     Err(error) => {
-                        eprintln!("[accept] failed to prepare socket: {error}");
-                        return HewWsAcceptResult::Error;
+                        return HewWsAcceptResult::Error(
+                            ws_io_errno(&error),
+                            format!("websocket.accept: failed to prepare socket: {error}"),
+                        );
                     }
                 };
                 if let Err(err) = stream.socket.set_nonblocking(true) {
-                    eprintln!("[accept] failed to prepare cancellable handshake: {err}");
-                    return HewWsAcceptResult::Error;
+                    return HewWsAcceptResult::Error(
+                        ws_io_errno(&err),
+                        format!("websocket.accept: failed to prepare cancellable handshake: {err}"),
+                    );
                 }
                 let tls_stream = MaybeTlsStream::Plain(stream);
                 let config = match websocket_config_from_env() {
                     Ok(config) => config,
                     Err(err) => {
-                        eprintln!("[accept] invalid websocket config: {err}");
-                        return HewWsAcceptResult::Error;
+                        return HewWsAcceptResult::Error(
+                            WS_INVALID_ARGUMENT,
+                            format!("websocket.accept: invalid websocket config: {err}"),
+                        );
                     }
                 };
                 match accept_cancellable_handshake(inner, tls_stream, config, request) {
@@ -1776,7 +1788,7 @@ fn accept_connection(
                         return HewWsAcceptResult::Accepted(ws);
                     }
                     HewWsAcceptResult::Cancelled => return HewWsAcceptResult::Cancelled,
-                    HewWsAcceptResult::Error => {
+                    HewWsAcceptResult::Error(_, _) => {
                         // A malformed or expired handshake rejects only that
                         // accepted socket; the server remains available for
                         // the next peer.
@@ -1787,11 +1799,13 @@ fn accept_connection(
                 std::thread::sleep(READER_WAIT_POLL);
             }
             Err(err) => {
-                eprintln!("[accept] listener accept failed: {err}");
                 return if accept_cancelled(inner, request) {
                     HewWsAcceptResult::Cancelled
                 } else {
-                    HewWsAcceptResult::Error
+                    HewWsAcceptResult::Error(
+                        ws_io_errno(&err),
+                        format!("websocket.accept: listener accept failed: {err}"),
+                    )
                 };
             }
         }
@@ -1814,15 +1828,19 @@ fn accept_cancellable_handshake(
                 return HewWsAcceptResult::Cancelled;
             }
             if let Err(err) = set_server_websocket_blocking(&mut ws) {
-                eprintln!("[accept] failed to restore blocking mode: {err}");
-                return HewWsAcceptResult::Error;
+                return HewWsAcceptResult::Error(
+                    ws_io_errno(&err),
+                    format!("websocket.accept: failed to restore blocking mode: {err}"),
+                );
             }
             return HewWsAcceptResult::Accepted(Box::new(ws));
         }
         Err(HandshakeError::Interrupted(handshake)) => handshake,
         Err(HandshakeError::Failure(err)) => {
-            eprintln!("[accept] websocket handshake failed: {err}");
-            return HewWsAcceptResult::Error;
+            return HewWsAcceptResult::Error(
+                ws_errno_of(&err),
+                format!("websocket.accept: handshake failed: {err}"),
+            );
         }
     };
 
@@ -1831,8 +1849,10 @@ fn accept_cancellable_handshake(
             return HewWsAcceptResult::Cancelled;
         }
         if Instant::now() >= deadline {
-            eprintln!("[accept] websocket handshake exceeded {SERVER_HANDSHAKE_TIMEOUT:?}");
-            return HewWsAcceptResult::Error;
+            return HewWsAcceptResult::Error(
+                WS_TIMED_OUT,
+                format!("websocket.accept: handshake exceeded {SERVER_HANDSHAKE_TIMEOUT:?}"),
+            );
         }
         std::thread::sleep(READER_WAIT_POLL);
         match handshake.handshake() {
@@ -1841,8 +1861,10 @@ fn accept_cancellable_handshake(
                     return HewWsAcceptResult::Cancelled;
                 }
                 if let Err(err) = set_server_websocket_blocking(&mut ws) {
-                    eprintln!("[accept] failed to restore blocking mode: {err}");
-                    return HewWsAcceptResult::Error;
+                    return HewWsAcceptResult::Error(
+                        ws_io_errno(&err),
+                        format!("websocket.accept: failed to restore blocking mode: {err}"),
+                    );
                 }
                 if accept_cancelled(inner, request) {
                     return HewWsAcceptResult::Cancelled;
@@ -1851,8 +1873,10 @@ fn accept_cancellable_handshake(
             }
             Err(HandshakeError::Interrupted(next)) => handshake = next,
             Err(HandshakeError::Failure(err)) => {
-                eprintln!("[accept] websocket handshake failed: {err}");
-                return HewWsAcceptResult::Error;
+                return HewWsAcceptResult::Error(
+                    ws_errno_of(&err),
+                    format!("websocket.accept: handshake failed: {err}"),
+                );
             }
         }
     }
@@ -1952,21 +1976,47 @@ pub unsafe extern "C" fn hew_ws_server_port(server: *const HewWsServer) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ws_server_accept(server: *mut HewWsServer) -> *mut HewWsConn {
     if server.is_null() {
+        set_ws_last_error(
+            WS_INVALID_ARGUMENT,
+            "websocket.accept: null server".to_owned(),
+        );
         return std::ptr::null_mut();
     }
     // SAFETY: Caller guarantees `server` is a valid pointer returned by hew_ws_server_new.
     let inner = Arc::clone(&unsafe { &*server }.inner);
     let Some(_accept_guard) = inner.active_accepts.begin(&inner.cancel) else {
+        set_ws_last_error(
+            i64::from(library::CANCELLED_ERRNO),
+            "websocket.accept: server closed".to_owned(),
+        );
         return std::ptr::null_mut();
     };
     match accept_connection(&inner, None) {
-        HewWsAcceptResult::Accepted(ws) => inner
-            .active_accepts
-            .publish_if_open(&inner.cancel, || {
+        HewWsAcceptResult::Accepted(ws) => {
+            if let Some(conn) = inner.active_accepts.publish_if_open(&inner.cancel, || {
                 Box::into_raw(Box::new(HewWsConn::new(*ws, None, Some(inner.runtime))))
-            })
-            .unwrap_or(std::ptr::null_mut()),
-        HewWsAcceptResult::Cancelled | HewWsAcceptResult::Error => std::ptr::null_mut(),
+            }) {
+                clear_ws_last_error();
+                conn
+            } else {
+                set_ws_last_error(
+                    i64::from(library::CANCELLED_ERRNO),
+                    "websocket.accept: server closed".to_owned(),
+                );
+                std::ptr::null_mut()
+            }
+        }
+        HewWsAcceptResult::Cancelled => {
+            set_ws_last_error(
+                i64::from(library::CANCELLED_ERRNO),
+                "websocket.accept: cancelled".to_owned(),
+            );
+            std::ptr::null_mut()
+        }
+        HewWsAcceptResult::Error(errno, detail) => {
+            set_ws_last_error(errno, detail);
+            std::ptr::null_mut()
+        }
     }
 }
 
@@ -4469,5 +4519,20 @@ mod tests {
                 .kind(),
             io::ErrorKind::TimedOut
         );
+    }
+
+    #[test]
+    fn accept_null_and_closed_tungstenite_errors_populate_ws_error_slot() {
+        clear_ws_last_error();
+        // SAFETY: passing null is explicitly tested.
+        assert!(unsafe { hew_ws_server_accept(std::ptr::null_mut()) }.is_null());
+        assert_eq!(hew_ws_last_errno(), WS_INVALID_ARGUMENT);
+        assert_eq!(ws_last_error_text(), "websocket.accept: null server");
+
+        assert_eq!(
+            ws_errno_of(&tungstenite::Error::ConnectionClosed),
+            WS_CLOSED
+        );
+        assert_eq!(ws_errno_of(&tungstenite::Error::AlreadyClosed), WS_CLOSED);
     }
 }

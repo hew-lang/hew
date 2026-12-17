@@ -8,7 +8,11 @@
 
 import std.net;
 
+import std.net.dns;
+
 import std.net.http.client;
+
+import std.net.quic;
 
 fn wrapped_to_500() -> i64 {
     4294967796 // 2^32 + 500: narrows to 500 as i32
@@ -164,4 +168,73 @@ fn test_http_client_timeout_above_abi_range_is_rejected() {
         .Err(_) => panic("expected a 1000 ms HTTP timeout to be accepted"),
     }
     assert(client.set_timeout(0ms).is_ok());
+}
+
+#[test]
+fn test_net_error_from_parts_preserves_closed_and_detail() {
+    let closed = net.net_error_from_parts(5, 0, "hew_tls_read: io error: connection reset");
+    match closed {
+        net.NetError.Closed(detail) => assert(detail == "hew_tls_read: io error: connection reset"),
+        _ => panic(f"expected Closed, got {closed}"),
+    }
+    let message = net.net_error_from_parts(0, 0, "hew_tcp_connect: DNS resolution failed");
+    match message {
+        net.NetError.Message(detail) => assert(detail == "hew_tcp_connect: DNS resolution failed"),
+        _ => panic(f"expected Message, got {message}"),
+    }
+    let refused = net.net_error_from_parts(0, 111, "connection refused");
+    match refused {
+        net.NetError.ConnectionRefused(code) => assert(code == 111),
+        _ => panic(f"expected ConnectionRefused(111), got {refused}"),
+    }
+    let empty_other = net.net_error_from_parts(0, 0, "");
+    match empty_other {
+        net.NetError.Other(code) => assert(code == 0),
+        _ => panic(f"expected Other(0), got {empty_other}"),
+    }
+}
+
+#[test]
+#[real_time]
+fn test_dns_invalid_inputs_and_timed_resolution_return_typed_results() {
+    let empty_res = dns.resolve("");
+    match empty_res {
+        .Err(net.NetError.InvalidArgument(detail)) => assert(!detail.is_empty()),
+        _ => panic("expected InvalidArgument for empty hostname"),
+    }
+    let nul_res = dns.lookup_host("localhost\0suffix");
+    match nul_res {
+        .Err(net.NetError.InvalidArgument(detail)) => assert(detail.contains("NUL")),
+        _ => panic("expected InvalidArgument for NUL hostname"),
+    }
+    let timed_ok = dns.lookup_host_timed("127.0.0.1", 1s);
+    match timed_ok {
+        .Ok(ip) => assert(ip == "127.0.0.1"),
+        .Err(err) => panic(f"expected numeric loopback lookup to succeed, got {err}"),
+    }
+    let timed_addrs = dns.resolve_timed("127.0.0.1", 1s);
+    match timed_addrs {
+        .Ok(addrs) => assert(addrs.len() > 0),
+        .Err(err) => panic(f"expected numeric loopback resolve to succeed, got {err}"),
+    }
+    let timed_bad = dns.resolve_timed("", 1s);
+    match timed_bad {
+        .Err(net.NetError.InvalidArgument(_)) => {}
+        _ => panic("expected InvalidArgument for timed empty hostname"),
+    }
+}
+
+#[test]
+#[real_time]
+fn test_quic_invalid_constructors_return_invalid_argument() {
+    let bad_server = quic.new_server("not-an-address");
+    match bad_server {
+        .Err(net.NetError.InvalidArgument(detail)) => assert(detail.contains("parse failure")),
+        _ => panic("expected InvalidArgument for unparsable QUIC listener address"),
+    }
+    let bad_ca = quic.new_client_with_ca("not a certificate");
+    match bad_ca {
+        .Err(net.NetError.InvalidArgument(detail)) => assert(!detail.is_empty()),
+        _ => panic("expected InvalidArgument for invalid QUIC CA PEM"),
+    }
 }

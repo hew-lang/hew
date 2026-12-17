@@ -4,6 +4,12 @@
 
 ### Added
 
+- `hew build --target wasm32-wasi --link=dynamic` builds a side module of a
+  few kilobytes that imports its runtime from the release's shared
+  `hew_runtime.wasm` (the runtime and standard library as one module, now in
+  the WASI SDK). The new `hew-wasm-host` package runs such a program in a
+  browser, WebView or Node: in-memory files, a stdin buffer, a virtual
+  clock, a time budget, and cancellation through a worker.
 - `extern "C"` blocks declare and call C variadic functions such as
   `printf` with C's own spelling, `fn printf(fmt: *const u8, ...) -> i32;`.
   Arguments after the named parameters take C's default argument

@@ -359,7 +359,10 @@ pub struct LinkArgs {
     /// release's shared runtime (`libhew.so.<version>` on Linux and FreeBSD,
     /// `libhew.<version>.dylib` on macOS) at run time: smaller programs that
     /// share one runtime, which must be installed wherever they run. System
-    /// libraries are linked dynamically either way.
+    /// libraries are linked dynamically either way. For `wasm32-wasi`,
+    /// `dynamic` builds a side module of a few kilobytes that imports the
+    /// runtime from this release's `hew_runtime.wasm`, for hosts that load
+    /// the two together.
     #[arg(long, value_enum, default_value_t = crate::link::RuntimeLink::Static, value_name = "MODE")]
     pub link: crate::link::RuntimeLink,
     /// With `--link=dynamic`: a directory the program searches for the shared

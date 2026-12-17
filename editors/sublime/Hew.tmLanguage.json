@@ -68,7 +68,7 @@
         },
         {
           "name": "comment.line.documentation.hew",
-          "match": "///.*$"
+          "match": "///(?!/).*$"
         },
         {
           "name": "comment.line.double-slash.hew",

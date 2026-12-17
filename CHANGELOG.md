@@ -144,6 +144,11 @@
   pending ticks no longer hold a program open. Under the deterministic
   driver, `timestamp.now()` follows virtual time from the Unix epoch.
 
+- `ActorError.Refused.outcome()` reports `Ran`. Lambda handles lose
+  `.send`. `close`, `#[on(abandon)]` and runtime-called hooks (`Hash`, `Eq`,
+  ordering, `Display`, `Clone`, codec `encode` and `decode`) cannot suspend,
+  and a trait impl cannot supply `close`.
+
 ## [0.14.0] - 2026-12-14
 
 ### Added

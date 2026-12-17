@@ -135,6 +135,22 @@ Old spellings and layouts quoted below are history, not current guidance.
   `import std.encoding.base64 as std_base64;`. Two quoted files with the same
   file name can still be imported together.
 
+- A lambda actor handle has no `.send` method (`E_LAMBDA_ACTOR_SEND`).
+  Call `worker(msg)` to wait for completion, or `mailbox(worker)(msg)` to
+  submit one way to a unit-returning lambda.
+- A `close` on a `#[resource]`, `#[opaque]` or `#[linear]` type and a
+  `#[linear]` type's `#[on(abandon)]` action cannot suspend
+  (`E_RESOURCE_CLOSE_SUSPENDS`). Move waits into an explicit consuming
+  operation, such as `finish`, called before the value goes out of scope.
+- Only an inherent impl may supply `close` on a `#[resource]`, `#[opaque]`
+  or `#[linear]` type. A trait impl that supplies `close` is refused
+  (`E_RESOURCE_TRAIT_CLOSE`); rename the trait operation.
+- Implementations of `Hash.hash`, `Eq.eq`, the `Ord` and `PartialOrd`
+  comparisons, `Display.fmt`, `Clone.clone` and `std.stream.Codec`'s
+  `encode` and `decode` cannot suspend (`E_RUNTIME_HOOK_SUSPENDS`). Fetch
+  the data the hook needs before hashing, comparing, formatting, cloning or
+  framing.
+
 ### Behaviour changes
 
 - `Request.header(name)` and `Response.header(name)` reject empty or
@@ -195,6 +211,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 - Under the deterministic driver, `timestamp.now()` starts at the Unix
   epoch and advances with `instant.now()`. Tests that need the host's date
   use `#[real_time]`.
+
+- `ActorError.Refused.outcome()` is `CallOutcome.Ran`: the refusing
+  interceptor and any outer layers ran and may have had effects. Retry a
+  refused call only when the operation is safe to repeat.
 
 ### Native, ABI and wire changes
 

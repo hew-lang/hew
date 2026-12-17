@@ -5992,7 +5992,7 @@ Install each enrolment alongside its matching key. Keep the authority key with
 the operator. The account that runs the node must own the files and have
 exclusive access. On Unix, run `install -m 600 issued.enrollment node.enrollment`
 as that account when copying an issued enrolment.
-Add `--json` to `hew node identity` to get both the public `credential` for
+Add `--format json` to `hew node identity` to get both the public `credential` for
 enrolment and the `node_id` to use for service grants. This reads the same
 key without starting a session.
 `std.net.quic` remains a separate socket API.

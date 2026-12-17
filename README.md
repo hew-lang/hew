@@ -71,7 +71,7 @@ keyword — `type Name { ... }` declares a record.)
 hew eval
 hew eval -f script.hew
 hew eval "1 + 2"
-hew eval --json -f script.hew
+hew eval --format json -f script.hew
 ```
 
 For non-interactive runs, `-f -` reads from stdin and `--target wasm32-wasi`

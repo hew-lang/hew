@@ -183,10 +183,7 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
     let input_paths: Vec<String> = args.input.iter().map(|p| p.display().to_string()).collect();
     let output_dir = args.output_dir.display().to_string();
     let open_after = args.open;
-    let use_markdown = matches!(
-        args.format,
-        crate::args::DocFormat::Markdown | crate::args::DocFormat::Md
-    );
+    let use_markdown = matches!(args.format, crate::args::DocFormat::Markdown);
     let mut site_config = match args.site_config.as_deref() {
         Some(path) => config::DocSiteConfig::load(path).unwrap_or_else(|error| {
             eprintln!("Error: {error}");

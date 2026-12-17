@@ -32,7 +32,10 @@ fn eval_lines_preserves_order_empty_lines_unicode_and_unterminated_input() {
             .replace("\r\n", "\n"),
         "[one]\n[]\n[雪]\n[last]\n"
     );
-    let lossy = eval(&["--lines", "--json", "println(line);"], b"a\xff\n");
+    let lossy = eval(
+        &["--lines", "--format", "json", "println(line);"],
+        b"a\xff\n",
+    );
     assert!(
         lossy.status.success(),
         "{}",
@@ -91,7 +94,7 @@ fn eval_lines_diagnostics_use_the_authored_source() {
     let file = source.path().join("filter.hew");
     std::fs::write(&file, "println(line + missing_value);\n").unwrap();
     let output = eval(
-        &["--lines", "--json", "-f", file.to_str().unwrap()],
+        &["--lines", "--format", "json", "-f", file.to_str().unwrap()],
         b"data\n",
     );
     assert!(!output.status.success());
@@ -109,7 +112,12 @@ fn eval_lines_empty_input_and_runtime_failure() {
     assert!(empty.status.success());
     assert!(empty.stdout.is_empty());
     let failed = eval(
-        &["--lines", "--json", "println(line); assert(false);"],
+        &[
+            "--lines",
+            "--format",
+            "json",
+            "println(line); assert(false);",
+        ],
         b"seen\n",
     );
     assert!(!failed.status.success());

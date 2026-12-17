@@ -18,7 +18,7 @@ pub(crate) use renderer::{offset_to_line_col, render_ownership, source_hash, Lin
 // ---------------------------------------------------------------------------
 //
 // When active, all `diag_println` calls append to a string buffer instead of
-// writing to stderr.  Used by `hew eval --json` to collect diagnostic text
+// writing to stderr.  Used by `hew eval --format json` to collect diagnostic text
 // into the JSON run contract without altering the normal (non-JSON) path.
 
 thread_local! {

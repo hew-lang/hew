@@ -1958,7 +1958,7 @@ fn eval_wasm_file_runtime_failure_exits_with_child_code_and_preserves_stdout() {
 
 // ── JSON run contract ─────────────────────────────────────────────────────────
 //
-// `hew eval --json` must emit a single JSON object on stdout whose
+// `hew eval --format json` must emit a single JSON object on stdout whose
 // `status` field is one of "ok", "compile_error", or "runtime_failure".
 //
 // Contract invariants (all three outcomes):
@@ -1975,7 +1975,7 @@ fn eval_json_ok_inline_expression() {
     require_codegen();
 
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", "1 + 2"])
+        .args(["eval", "--format", "json", "1 + 2"])
         .current_dir(repo_root())
         .output()
         .unwrap();
@@ -1983,7 +1983,7 @@ fn eval_json_ok_inline_expression() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "expected exit 0 with --json, stderr: {}",
+        "expected exit 0 with --format json, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -2003,7 +2003,7 @@ fn eval_json_runtime_failure() {
     require_codegen();
 
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", r#"panic("deliberate")"#])
+        .args(["eval", "--format", "json", r#"panic("deliberate")"#])
         .current_dir(repo_root())
         .output()
         .unwrap();
@@ -2048,10 +2048,13 @@ fn eval_json_runtime_failure_preserves_stdout() {
 
     let mut command = Command::new(hew_binary());
     command
-        .args(["eval", "--json", "-f"])
+        .args(["eval", "--format", "json", "-f"])
         .arg(&path)
         .current_dir(dir.path());
-    let output = run_bounded_eval(command, format!("hew eval --json -f {}", path.display()));
+    let output = run_bounded_eval(
+        command,
+        format!("hew eval --format json -f {}", path.display()),
+    );
 
     assert_eq!(output.status.code(), Some(1));
 
@@ -2076,14 +2079,21 @@ fn eval_wasm_json_ok_inline_expression() {
     support::require_wasi_runner();
 
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", "--target", "wasm32-wasi", "1 + 2"])
+        .args([
+            "eval",
+            "--format",
+            "json",
+            "--target",
+            "wasm32-wasi",
+            "1 + 2",
+        ])
         .current_dir(repo_root())
         .output()
         .unwrap();
 
     assert!(
         output.status.success(),
-        "expected exit 0 with --json on success, stderr: {}",
+        "expected exit 0 with --format json on success, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -2098,7 +2108,7 @@ fn eval_wasm_json_ok_inline_expression() {
     assert_eq!(v["diagnostics"], "", "diagnostics must be empty on ok: {v}");
 }
 
-/// `--json` keeps a WASI runtime failure inside the JSON contract: the module's
+/// `--format json` keeps a WASI runtime failure inside the JSON contract: the module's
 /// stderr is captured, never leaked to the parent, and the exit status is the
 /// one native reports for the same program.
 #[test]
@@ -2113,14 +2123,21 @@ fn eval_wasm_json_runtime_failure_captures_stderr_without_leaking() {
         .output()
         .unwrap();
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", "--target", "wasm32-wasi", expression])
+        .args([
+            "eval",
+            "--format",
+            "json",
+            "--target",
+            "wasm32-wasi",
+            expression,
+        ])
         .current_dir(repo_root())
         .output()
         .unwrap();
 
     assert!(
         !output.status.success(),
-        "expected non-zero exit with --json runtime failure"
+        "expected non-zero exit with --format json runtime failure"
     );
     let parent_stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -2152,7 +2169,7 @@ fn eval_json_compile_error() {
     require_codegen();
 
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", "this_does_not_exist_at_all()"])
+        .args(["eval", "--format", "json", "this_does_not_exist_at_all()"])
         .current_dir(repo_root())
         .output()
         .unwrap();
@@ -2208,7 +2225,7 @@ fn eval_json_compile_error_exits_nonzero() {
     let output = Command::new(hew_binary())
         .args(["eval", "-f"])
         .arg(&path)
-        .arg("--json")
+        .args(["--format", "json"])
         .current_dir(dir.path())
         .output()
         .unwrap();
@@ -2231,7 +2248,7 @@ fn eval_json_manifest_message_diagnostic_stays_in_json() {
     std::fs::write(&path, "import math;\n\n1 + 2\n").unwrap();
 
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", "-f"])
+        .args(["eval", "--format", "json", "-f"])
         .arg(&path)
         .current_dir(dir.path())
         .output()
@@ -2263,21 +2280,21 @@ fn eval_json_manifest_message_diagnostic_stays_in_json() {
 
 #[test]
 fn eval_json_requires_non_interactive() {
-    // --json without -f and without an expression (interactive mode) is rejected.
+    // --format json without -f and without an expression (interactive mode) is rejected.
     let output = Command::new(hew_binary())
-        .args(["eval", "--json"])
+        .args(["eval", "--format", "json"])
         .current_dir(repo_root())
         .output()
         .unwrap();
 
     assert!(
         !output.status.success(),
-        "expected failure for --json in interactive mode"
+        "expected failure for --format json in interactive mode"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("--json"),
-        "expected --json in error message: {stderr}"
+        stderr.contains("--format json"),
+        "expected --format json in error message: {stderr}"
     );
 }
 
@@ -2290,13 +2307,16 @@ fn eval_json_file_ok() {
     std::fs::write(&path, "42\n").unwrap();
 
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", "-f"])
+        .args(["eval", "--format", "json", "-f"])
         .arg(&path)
         .current_dir(dir.path())
         .output()
         .unwrap();
 
-    assert!(output.status.success(), "expected exit 0 with --json");
+    assert!(
+        output.status.success(),
+        "expected exit 0 with --format json"
+    );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let v: serde_json::Value = serde_json::from_str(&stdout)
@@ -2388,7 +2408,7 @@ fn eval_json_file_cross_chunk_failure_preserves_prior_chunk_stdout() {
     let path = write_cross_chunk_failure_file(dir.path());
 
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", "-f"])
+        .args(["eval", "--format", "json", "-f"])
         .arg(&path)
         .current_dir(dir.path())
         .output()
@@ -2398,7 +2418,7 @@ fn eval_json_file_cross_chunk_failure_preserves_prior_chunk_stdout() {
     assert_eq!(
         output.status.code(),
         Some(1),
-        "expected runtime failure exit 1 with --json{ctx}"
+        "expected runtime failure exit 1 with --format json{ctx}"
     );
 
     let raw = String::from_utf8_lossy(&output.stdout);
@@ -3009,7 +3029,7 @@ fn w4_047_static_trait_dispatch_concrete_return_totality() {
 // ---------------------------------------------------------------------------
 // `hew eval` reliability fixes, verified end-to-end:
 //   * whole-program completeness lints stay silent for REPL fragments
-//   * runtime failures surface a cause in both raw and `--json` output
+//   * runtime failures surface a cause in both raw and `--format json` output
 //   * Removed execution-mode flags are rejected by the CLI
 // ---------------------------------------------------------------------------
 
@@ -3208,7 +3228,7 @@ fn eval_divide_by_zero_json_surfaces_cause() {
     // The child supplies the checked-fault message. JSON preserves it as
     // runtime stderr without synthesizing a compiler diagnostic.
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", "1 / 0"])
+        .args(["eval", "--format", "json", "1 / 0"])
         .current_dir(repo_root())
         .output()
         .unwrap();
@@ -3245,7 +3265,7 @@ fn eval_rejects_removed_jit_flag() {
     for args in [
         vec!["eval", "--jit=worker"],
         vec!["eval", "--jit", "auto", "1 + 2"],
-        vec!["eval", "--jit=inprocess", "--json", "1 + 2"],
+        vec!["eval", "--jit=inprocess", "--format", "json", "1 + 2"],
         vec!["eval", "--target", "wasm32-wasi", "--jit=auto", "1 + 2"],
     ] {
         let output = Command::new(hew_binary())
@@ -3349,7 +3369,7 @@ fn eval_inline_block_body_json_returns_ok_output() {
     require_codegen();
 
     let output = Command::new(hew_binary())
-        .args(["eval", "--json", "let x = [1, 2]; x.len()"])
+        .args(["eval", "--format", "json", "let x = [1, 2]; x.len()"])
         .current_dir(repo_root())
         .output()
         .unwrap();

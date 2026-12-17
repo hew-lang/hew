@@ -34,6 +34,7 @@ pub(crate) trait CommandDispatcher {
     fn observe(&mut self, args: &args::ObserveArgs);
     fn symbolize(&mut self, args: &crate::symbolize::SymbolizeArgs);
     fn lsp(&mut self, args: &args::LspArgs);
+    fn agent(&mut self, args: &args::AgentCommand);
     fn pkg(&mut self, cmd: &hew_pkg::cli::PkgCommand);
 }
 
@@ -128,6 +129,10 @@ impl CommandDispatcher for MainCommandDispatcher {
 
     fn completions(&mut self, args: &args::CompletionsArgs) {
         crate::cmd_completions(args);
+    }
+
+    fn agent(&mut self, args: &args::AgentCommand) {
+        crate::agent::cmd_agent(args);
     }
 
     fn version(&mut self, args: args::VersionArgs) {
@@ -229,6 +234,7 @@ pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl 
         Some(Command::Observe(args)) => dispatcher.observe(args),
         Some(Command::Symbolize(args)) => dispatcher.symbolize(args),
         Some(Command::Lsp(args)) => dispatcher.lsp(args),
+        Some(Command::Agent(args)) => dispatcher.agent(args),
         Some(Command::Pkg(cmd)) => dispatcher.pkg(cmd),
         None => dispatcher.help(),
     }
@@ -408,7 +414,7 @@ mod tests {
             linking: crate::args::LinkArgs::default(),
             emit_deps: None,
             common: crate::args::CommonBuildArgs::default(),
-            format: crate::args::DiagnosticFormat::Text,
+            format: crate::args::OutputFormat::Text,
         });
         let mut dispatcher = RecordingDispatcher::default();
 
@@ -447,7 +453,7 @@ mod tests {
                 dump_defs: false,
                 target: None,
                 opt_level: "0".to_string(),
-                format: crate::args::DiagnosticFormat::Text,
+                format: crate::args::OutputFormat::Text,
             }),
         });
         let mut dispatcher = RecordingDispatcher::default();
@@ -556,6 +562,10 @@ mod tests {
 
         fn init(&mut self, _args: &crate::args::InitArgs) {
             self.calls.push("init".to_string());
+        }
+
+        fn agent(&mut self, _args: &crate::args::AgentCommand) {
+            self.calls.push("agent".to_string());
         }
 
         fn new_project(&mut self, _args: &crate::args::NewArgs) {

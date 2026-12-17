@@ -13,7 +13,7 @@ pub(super) fn eval(
     target: Option<&str>,
 ) -> Result<String, CliEvalError> {
     let (_directory, binary) = compile(args, target)?;
-    run(&binary, args.json, timeout, target.is_some())
+    run(&binary, args.format.is_json(), timeout, target.is_some())
 }
 
 fn compile(

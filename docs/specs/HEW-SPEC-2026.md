@@ -5647,7 +5647,7 @@ JSON includes declaration IDs, parent IDs and formatted source logic;
 
 ```
 hew machine diagram traffic_light.hew                   # Mermaid (default)
-hew machine diagram traffic_light.hew --format graphviz # Graphviz DOT
+hew machine diagram traffic_light.hew --format dot      # Graphviz DOT
 hew machine diagram traffic_light.hew --format json     # JSON schema
 hew machine diagram traffic_light.hew --machine Name    # filter one machine
 hew machine diagram traffic_light.hew --no-check        # skip the checks

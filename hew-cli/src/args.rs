@@ -112,6 +112,12 @@ pub enum Command {
     Symbolize(crate::symbolize::SymbolizeArgs),
     /// Serve the Language Server Protocol over stdin/stdout.
     Lsp(LspArgs),
+    /// Print every command and flag for a coding agent, in one call.
+    ///
+    /// Without a subcommand, prints a Markdown guide: the work loop, the
+    /// output conventions and every command with its flags. `hew agent
+    /// schema` prints the same tree as JSON.
+    Agent(AgentCommand),
     #[command(flatten)]
     Pkg(hew_pkg::cli::PkgCommand),
 }
@@ -164,8 +170,8 @@ pub struct CompileArgs {
     #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "0", value_name = "LEVEL")]
     pub opt_level: String,
     /// Diagnostic output format: `text` (default) or `json`.
-    #[arg(long, value_enum, default_value_t = DiagnosticFormat::Text, value_name = "FORMAT")]
-    pub format: DiagnosticFormat,
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
 }
 
 /// `hew version` / `hew --version`.
@@ -178,24 +184,31 @@ pub struct VersionArgs {
 }
 
 // ---------------------------------------------------------------------------
-// Diagnostic output format
+// Output format
 // ---------------------------------------------------------------------------
 
-/// Output format for compiler diagnostics on `check`, `run`, and `compile`.
+/// The `--format` of every command whose output is text or JSON. The
+/// `HEW_FORMAT` environment variable sets it for a whole session; the flag
+/// wins over the variable.
 ///
-/// `text` is the human-readable Rust/Elm-style rendering with source context
-/// and `^^^` underlines. `json` emits a machine-readable JSON array of
-/// structured diagnostics on stdout — one object per diagnostic with a stable
-/// `code`, `severity`, `file`, `span`, `message`, `notes`, and machine-checked
-/// `fixes`. The JSON shape mirrors the LSP diagnostic substrate so agentic
-/// tooling can apply fixes without re-parsing prose.
+/// For diagnostics, `text` is the human-readable rendering with source
+/// context and `^^^` underlines, and `json` is a JSON array on stdout with
+/// one object per diagnostic: a stable `code`, `severity`, `file`, `span`,
+/// `message`, `notes` and machine-checked `fixes`, mirroring the LSP
+/// diagnostic so tools can apply fixes without parsing prose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum DiagnosticFormat {
-    /// Human-readable diagnostics with source context (default).
+pub enum OutputFormat {
+    /// Human-readable text (default).
     #[default]
     Text,
-    /// Machine-readable JSON array of structured diagnostics on stdout.
+    /// One JSON document on stdout.
     Json,
+}
+
+impl OutputFormat {
+    pub fn is_json(self) -> bool {
+        self == Self::Json
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -503,8 +516,8 @@ pub struct RunArgs {
     #[arg(long = "show-stack-hints")]
     pub show_stack_hints: bool,
     /// Diagnostic output format: `text` (default) or `json`.
-    #[arg(long, value_enum, default_value_t = DiagnosticFormat::Text, value_name = "FORMAT")]
-    pub format: DiagnosticFormat,
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
     /// Arguments to pass to the compiled program (after --).
     #[arg(last = true)]
     pub program_args: Vec<String>,
@@ -628,8 +641,8 @@ pub struct CheckArgs {
     #[arg(long = "show-stack-hints")]
     pub show_stack_hints: bool,
     /// Diagnostic output format: `text` (default) or `json`.
-    #[arg(long, value_enum, default_value_t = DiagnosticFormat::Text, value_name = "FORMAT")]
-    pub format: DiagnosticFormat,
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
 }
 
 impl CheckArgs {
@@ -748,8 +761,8 @@ pub struct BuildArgs {
     #[command(flatten)]
     pub common: CommonBuildArgs,
     /// Diagnostic output format: `text` (default) or `json`.
-    #[arg(long, value_enum, default_value_t = DiagnosticFormat::Text, value_name = "FORMAT")]
-    pub format: DiagnosticFormat,
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
 }
 
 impl BuildArgs {
@@ -822,7 +835,6 @@ fn parse_path_remap(value: &str) -> Result<PathRemap, String> {
 pub enum DocFormat {
     Html,
     Markdown,
-    Md,
 }
 
 #[derive(Debug, Args)]
@@ -830,6 +842,9 @@ pub struct ExplainArgs {
     /// The error code, as printed in `error[E_CODE]`; case and the `E_`
     /// prefix are optional.
     pub code: Option<String>,
+    /// `json` prints the page, or the list of codes, as one JSON document.
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
 }
 
 #[derive(Debug, Args)]
@@ -840,7 +855,7 @@ pub struct DocArgs {
     #[arg(long, short = 'o', default_value = "./doc", value_name = "DIR")]
     pub output_dir: PathBuf,
     /// Output format.
-    #[arg(long, short = 'f', value_enum, default_value = "html")]
+    #[arg(long, value_enum, default_value = "html")]
     pub format: DocFormat,
     /// TOML presentation and collection settings for a published site.
     #[arg(long, value_name = "FILE")]
@@ -859,10 +874,6 @@ pub struct DocArgs {
 
 #[derive(Debug, Args)]
 #[command(after_help = EVAL_AFTER_HELP)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent command-line switches"
-)]
 pub struct EvalArgs {
     /// Execute file in REPL context (`-` reads from stdin).
     #[arg(short = 'f')]
@@ -879,7 +890,7 @@ pub struct EvalArgs {
     /// Compilation target triple (e.g. `wasm32-wasi`).
     #[arg(long, value_name = "TRIPLE")]
     pub target: Option<String>,
-    /// Emit a machine-readable JSON run contract on stdout instead of raw program output.
+    /// `json` prints a JSON run contract on stdout instead of raw program output.
     ///
     /// The JSON object always contains:
     ///   `status`   — `"ok"`, `"compile_error"`, or `"runtime_failure"`
@@ -892,8 +903,8 @@ pub struct EvalArgs {
     ///
     /// Incompatible with interactive REPL mode; requires `-f` or an inline
     /// expression.
-    #[arg(long)]
-    pub json: bool,
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
     /// Suppress the interactive REPL's startup banner and help line.
     ///
     /// The banner is already suppressed automatically when stdout is not a
@@ -932,7 +943,8 @@ pub struct BenchArgs {
     /// Compare measurements against this saved baseline.
     #[arg(long)]
     pub compare: Option<String>,
-    #[arg(long, value_enum, default_value = "text")]
+    /// Output format.
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value = "text")]
     pub format: BenchFormat,
 }
 
@@ -975,7 +987,7 @@ pub struct TestArgs {
     #[arg(long, value_name = "PARTITION")]
     pub partition: Option<String>,
     /// Output format.
-    #[arg(long, value_enum, default_value = "text")]
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value = "text")]
     pub format: TestFormat,
     /// Execute on the native runtime or the sandbox VM.
     #[arg(long, value_enum, default_value = "native")]
@@ -1141,8 +1153,6 @@ pub enum MachineFormat {
     /// Mermaid `stateDiagram-v2` (default).
     Mermaid,
     /// Graphviz DOT.
-    Graphviz,
-    /// Graphviz DOT (alias for `graphviz`).
     Dot,
     /// Stable JSON schema for tooling.
     Json,
@@ -1152,12 +1162,9 @@ pub enum MachineFormat {
 pub struct MachineDiagramArgs {
     /// Input .hew file.
     pub input: PathBuf,
-    /// Output Graphviz DOT format instead of Mermaid (shorthand for `--format graphviz`).
-    #[arg(long, conflicts_with = "format")]
-    pub dot: bool,
-    /// Output format. Default: mermaid.
-    #[arg(long, value_enum)]
-    pub format: Option<MachineFormat>,
+    /// Output format.
+    #[arg(long, value_enum, default_value = "mermaid")]
+    pub format: MachineFormat,
     /// Only render the named machine (useful for multi-machine files).
     #[arg(long = "machine", value_name = "NAME")]
     pub machine_name: Option<String>,
@@ -1312,9 +1319,9 @@ pub struct ExpandArgs {
     /// Select the innermost expansion at this one-based LINE:COL.
     #[arg(long)]
     pub at: Option<String>,
-    /// Emit inspection text and original-file byte-span provenance as JSON.
-    #[arg(long)]
-    pub json: bool,
+    /// `json` adds original-file byte-span provenance to the inspection text.
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
 }
 
 #[derive(Debug, Args)]
@@ -1324,6 +1331,29 @@ pub struct GenerateArgs {
     /// Regenerate in scratch space and refuse changed output.
     #[arg(long)]
     pub check: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Agent
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Args)]
+pub struct AgentCommand {
+    #[command(subcommand)]
+    pub command: Option<AgentSubcommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentSubcommand {
+    /// Print the command tree, or one command's subtree, as JSON.
+    Schema(AgentSchemaArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AgentSchemaArgs {
+    /// Command path to describe, such as `wire check`; omit for every command.
+    #[arg(value_name = "COMMAND")]
+    pub command: Vec<String>,
 }
 
 // Command libraries own their options so help and execution share one schema.
@@ -1353,9 +1383,9 @@ pub struct NodeIdentityArgs {
     /// Persistent private identity file (created only when absent).
     #[arg(long)]
     pub key: PathBuf,
-    /// Print the public credential and its node ID as JSON.
-    #[arg(long)]
-    pub json: bool,
+    /// `json` prints the public credential and its node ID as JSON.
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
 }
 
 #[derive(Debug, Args)]

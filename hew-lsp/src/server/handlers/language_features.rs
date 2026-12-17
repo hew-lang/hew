@@ -421,7 +421,13 @@ pub(crate) fn document_link(
     let uri = &params.text_document.uri;
     let doc = server.documents.get(uri)?;
 
-    let links = build_document_links(uri, &doc.source, &doc.line_offsets, &doc.parse_result);
+    let links = build_document_links(
+        uri,
+        &doc.source,
+        &doc.line_offsets,
+        &doc.parse_result,
+        &server.extra_pkg_paths,
+    );
     non_empty(links)
 }
 

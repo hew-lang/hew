@@ -1,6 +1,6 @@
 [[case]]
 id = "returns_receiver_consuming_result"
-intent = "A consuming `#[returns_receiver]` method releases a destructured argument without its destructor and transfers its receiver into a Result whose owner closes once."
+intent = "A consuming builder method releases a destructured argument without its destructor and transfers its receiver into a Result whose owner closes once."
 source = "../vertical-slice/accept/returns_receiver_consuming_result.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15

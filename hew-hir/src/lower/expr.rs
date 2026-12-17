@@ -1571,7 +1571,7 @@ impl LowerCtx<'_> {
                             name,
                         },
                         span.clone(),
-                        stdlib_catalog::missing_import_hint(module).replace("::", "."),
+                        stdlib_catalog::missing_import_hint(module),
                     ));
                     (
                         HirExprKind::FieldAccess {
@@ -1765,19 +1765,26 @@ impl LowerCtx<'_> {
                 // Expression-position pattern condition — delegates to the
                 // shared chain lowering.
                 // The result type is looked up from the checker's `resolved_expr_types`
-                // side-table, mirroring `Expr::If` (same authority path).
-                let result_ty = self
-                    .checked_resolved_type(&self.mk_key(&span))
-                    .map_or(ResolvedTy::Unit, Cow::into_owned);
-                let lowered = self.lower_condition_chain(
-                    conditions,
-                    body,
-                    &span,
-                    ConditionFallthrough::Else(else_body.as_deref()),
-                    &result_ty,
-                    &span,
-                );
-                (lowered.into_parts().0, result_ty)
+                // side-table, mirroring `Expr::If` (same authority path), failing closed
+                // if missing.
+                if let Some(result_ty) = self.checker_resolved_expr_ty(&span, "if let expression") {
+                    let lowered = self.lower_condition_chain(
+                        conditions,
+                        body,
+                        &span,
+                        ConditionFallthrough::Else(else_body.as_deref()),
+                        &result_ty,
+                        &span,
+                    );
+                    (lowered.into_parts().0, result_ty)
+                } else {
+                    (
+                        HirExprKind::Unsupported(
+                            "if let expression has no checker result type".to_string(),
+                        ),
+                        ResolvedTy::Unit,
+                    )
+                }
             }
             // `b"AB"` — byte-string literal. The parser already decoded the
             // escape sequences; `inner` is the raw byte sequence.

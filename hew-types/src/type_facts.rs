@@ -1981,17 +1981,10 @@ impl TypeFacts {
         let send = match ty.callable_body() {
             ty if ty.generator_parts().is_some() => SendFact::DeferredToGeneratorFacts,
             ResolvedTy::Closure { .. } => SendFact::DeferredToClosureFacts,
-            // MARKED SHORTCUT - a trait object's send fact is `false` here.
-            // WHY: the type-fact contract makes it "the bound list contains `Send`", and that is
-            // sound *only* because the class table's `CoerceToDynTrait` wall refuses a
-            // coercion into a `+ Send` object whose concrete is not `Send`. The
-            // wall does not exist yet, so the bound list would let a
-            // `dyn ... + Send` over an `Rc`-holding concrete be shared between
-            // actors and race a non-atomic count.
-            // WHEN: the coercion wall lands with the closure send facts.
-            // WHAT: this constructor takes the caller's decided fact, which is
-            // then the bound list the type-fact contract names.
-            ResolvedTy::TraitObject { .. } => SendFact::Known(false),
+            ResolvedTy::TraitObject { traits } => SendFact::Known(traits.iter().any(|bound| {
+                bound.trait_id.and_then(crate::DefTable::as_predicate)
+                    == Some(crate::Predicate::Send)
+            })),
             _ => send,
         };
         Self {
@@ -3063,12 +3056,11 @@ fn main() {}"#,
         assert_eq!(CloneKind::None, authored_clone_none.clone);
     }
 
-    /// A trait object's send fact is not the bound list yet: the type-fact contract makes that
-    /// reading sound only through the class table's `CoerceToDynTrait` wall, which has not
-    /// landed, so the row publishes the fail-closed verdict rather than one a
-    /// consumer could act on unsoundly.
+    /// A trait object's `Send` fact derives directly from whether its trait
+    /// bounds carry the `Send` predicate, matching `TraitRegistry` and the
+    /// `CoerceToDynTrait` boundary in `coerce.rs`.
     #[test]
-    fn a_trait_object_row_does_not_publish_a_wall_less_send_fact() {
+    fn trait_object_send_fact_is_derived_from_send_bound() {
         let decls = declarations();
         let context = ClassContext::new(&decls);
         let dyn_show = ResolvedTy::TraitObject {
@@ -3089,6 +3081,121 @@ fn main() {}"#,
         )
         .expect("a trait object has a class");
         assert_eq!(SendFact::Known(false), facts.send);
+
+        let dyn_show_send = ResolvedTy::TraitObject {
+            traits: vec![
+                ResolvedTraitBound {
+                    trait_name: "Show".to_string(),
+                    trait_id: None,
+                    args: vec![],
+                    assoc_bindings: vec![],
+                },
+                ResolvedTraitBound {
+                    trait_name: "Send".to_string(),
+                    trait_id: Some(crate::DefTable::predicate(crate::Predicate::Send)),
+                    args: vec![],
+                    assoc_bindings: vec![],
+                },
+            ],
+        };
+        let send_facts = TypeFacts::of_type(
+            &dyn_show_send,
+            &context,
+            SendFact::Known(false),
+            false,
+            false,
+            false,
+        )
+        .expect("a dyn Trait + Send object has a class");
+        assert_eq!(SendFact::Known(true), send_facts.send);
+    }
+
+    #[test]
+    fn checked_dyn_trait_send_fact_matches_send_bounds_and_rejects_non_send_coercion() {
+        let send_ok = r"
+trait Show {
+    fn show(self) -> i64;
+}
+type Label {
+    value: i64;
+}
+impl Show for Label {
+    fn show(self) -> i64 { self.value }
+}
+fn require_send<T: Send>(item: T) {}
+fn main() {
+    let item: dyn (Show + Send) = Label { value: 7 };
+    require_send(item);
+}
+";
+        let parsed = hew_parser::parse(send_ok);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let output = crate::Checker::new(crate::module_registry::ModuleRegistry::new(vec![]))
+            .check_program(&parsed.program);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        assert!(
+            output.type_facts.iter().any(|(key, facts)| {
+                matches!(&key.0, ResolvedTy::TraitObject { traits } if traits.len() == 2)
+                    && facts.send == SendFact::Known(true)
+            }),
+            "dyn (Show + Send) must publish SendFact::Known(true): {:#?}",
+            output.type_facts
+        );
+
+        let non_send_dyn = r"
+trait Show {
+    fn show(self) -> i64;
+}
+type Label {
+    value: i64;
+}
+impl Show for Label {
+    fn show(self) -> i64 { self.value }
+}
+fn require_send<T: Send>(item: T) {}
+fn main() {
+    let item: dyn Show = Label { value: 7 };
+    require_send(item);
+}
+";
+        let parsed = hew_parser::parse(non_send_dyn);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let output = crate::Checker::new(crate::module_registry::ModuleRegistry::new(vec![]))
+            .check_program(&parsed.program);
+        assert!(
+            !output.errors.is_empty(),
+            "passing `dyn Show` without `+ Send` to a `T: Send` bound must be rejected"
+        );
+        assert!(
+            output.type_facts.iter().all(|(key, facts)| {
+                !matches!(&key.0, ResolvedTy::TraitObject { .. })
+                    || facts.send == SendFact::Known(false)
+            }),
+            "dyn Show without + Send must never publish SendFact::Known(true)"
+        );
+
+        let non_send_coercion = r"
+trait Show {
+    fn show(self) -> i64;
+}
+type Local {
+    shared: Rc<i64>;
+}
+impl Show for Local {
+    fn show(self) -> i64 { 1 }
+}
+fn main() {
+    let item: dyn (Show + Send) = Local { shared: Rc.new(1) };
+}
+";
+        let parsed = hew_parser::parse(non_send_coercion);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let output = crate::Checker::new(crate::module_registry::ModuleRegistry::new(vec![]))
+            .check_program(&parsed.program);
+        assert!(
+            !output.errors.is_empty(),
+            "coercing non-Send `Rc`-holding concrete into `dyn (Show + Send)` must be rejected"
+        );
     }
 
     /// Declarations that reach themselves, for the recursion cases below.

@@ -1723,6 +1723,18 @@ pub enum TypeErrorKind {
         /// The closed intrinsic catalogue key.
         intrinsic_key: String,
     },
+    /// A compiler-internal substrate attribute (e.g. `#[lang_item]`,
+    /// `#[intrinsic]`, `#[runtime_capability]`, `#[runtime]`) was used outside
+    /// the canonical standard library (`std/`).
+    ///
+    /// Per HEW-SPEC-2026 §12.6, substrate attributes outside `std/` report
+    /// `E_UNKNOWN_ATTRIBUTE` in the same way an invented attribute name does.
+    ///
+    /// Envelope code: `E_UNKNOWN_ATTRIBUTE`.
+    UnknownAttribute {
+        /// The attribute name (without `#[...]`).
+        name: String,
+    },
     /// A struct-init expression attempted to directly construct an `#[opaque]`
     /// handle type.
     ///
@@ -1950,6 +1962,7 @@ impl TypeErrorKind {
             Self::IntrinsicOutsideFloor { .. } => "E_INTRINSIC_OUTSIDE_FLOOR",
             Self::IntrinsicOnMethod { .. } => "E_INTRINSIC_ON_METHOD",
             Self::IntrinsicSignatureMismatch { .. } => "E_INTRINSIC_SIGNATURE_MISMATCH",
+            Self::UnknownAttribute { .. } => "E_UNKNOWN_ATTRIBUTE",
             Self::RefutableLetPattern { .. } => "E_REFUTABLE_LET",
             Self::LetElseDoesNotDiverge => "E_LET_ELSE_FALLTHROUGH",
             Self::NamedArgUnknown => "E_NAMED_ARG_UNKNOWN",
@@ -2268,6 +2281,7 @@ impl TypeErrorKind {
             Self::IntrinsicSignatureMismatch { .. } => {
                 "`#[intrinsic(\"...\")]` declaration signature disagrees with the runtime contract."
             }
+            Self::UnknownAttribute { .. } => "An attribute is not defined.",
             Self::RefutableLetPattern { .. } => {
                 "Refutable pattern used in a `let` binding without `else`; use `if let`, `let ... else`, or `match`."
             }
@@ -2515,6 +2529,9 @@ impl TypeErrorKind {
             },
             Self::IntrinsicSignatureMismatch {
                 intrinsic_key: "alloc".into(),
+            },
+            Self::UnknownAttribute {
+                name: "lang_item".into(),
             },
             Self::RefutableLetPattern {
                 kind_label: "literal".into(),

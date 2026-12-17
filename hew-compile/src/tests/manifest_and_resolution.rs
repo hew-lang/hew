@@ -302,13 +302,11 @@ fn check_file_rejects_direct_non_floor_intrinsic_source() {
             FrontendDiagnosticKind::Type(error)
                 if matches!(
                     &error.kind,
-                    hew_types::error::TypeErrorKind::IntrinsicOutsideFloor {
-                        intrinsic_key,
-                        ..
-                    } if intrinsic_key == "math.abs"
-                )
+                    hew_types::error::TypeErrorKind::UnknownAttribute { name }
+                        if name == "intrinsic"
+                ) && error.kind.as_kind_str() == "E_UNKNOWN_ATTRIBUTE"
         )),
-        "expected IntrinsicOutsideFloor for temp math.hew, got: {:?}",
+        "expected E_UNKNOWN_ATTRIBUTE for temp math.hew outside std/, got: {:?}",
         failure.diagnostics
     );
 }

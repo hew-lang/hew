@@ -4229,10 +4229,9 @@ fn parse_scope_deadline_preserves_duration_and_result() {
 }
 
 #[test]
-fn trait_method_preserves_receiver_identity_and_consuming_self() {
+fn trait_method_preserves_consuming_self_and_consume_param() {
     let source = r"
 trait Fluent {
-    #[returns_receiver]
     fn with(consume self, consume child: Child) -> Self;
 }
 ";
@@ -4245,8 +4244,7 @@ trait Fluent {
         panic!("expected method");
     };
     assert!(m.consumes_self);
-    assert_eq!(m.attributes.len(), 1);
-    assert_eq!(m.attributes[0].name, "returns_receiver");
+    assert!(m.attributes.is_empty());
     assert_eq!(m.params.len(), 2);
     assert_eq!(m.params[0].name, Ident::new("self"));
     assert_eq!(m.params[1].name, Ident::new("child"));

@@ -1917,6 +1917,46 @@ fn machine_release_proves_the_resource_close() {
     }
 }
 
+/// Releasing a `#[linear]` value implicitly runs its `#[on(abandon)]` hook, so
+/// the machine purity proof must inspect that hook wherever a transition, its
+/// helpers, or a concrete instantiation's states and events can reach the
+/// linear type. An effect-free `#[on(abandon)]` hook keeps the machine pure.
+#[test]
+fn machine_release_proves_the_linear_abandon_hook() {
+    let source = |abandon: &str, rest: &str| {
+        format!(
+            "
+        #[linear]
+        type Ticket {{ id: i64; }}
+        impl Ticket {{
+            #[on(abandon)]
+            fn discard(consume self) {{ {abandon} }}
+            fn consume_ticket(consume self) -> i64 {{ self.id }}
+        }}
+        {rest}
+        "
+        )
+    };
+    let local_body = "machine Direct {\n    events {\n        Bump;\n    }\n    state Idle;\n    state Live { n: i64; }\n    on Bump: Idle => Live {\n        let t = Ticket { id: 7 };\n        .Live { n: t.consume_ticket() }\n    }\n    default { state }\n}\n\nfn main() {\n    var d: Direct = .Idle;\n    let _ = d.step(.Bump).expect(\"machine step failed\");\n}\n";
+    let helper = "fn weigh(n: i64) -> i64 {\n    let t = Ticket { id: n };\n    t.consume_ticket() + 1\n}\n\nmachine Counter {\n    events {\n        Bump;\n    }\n    state Idle;\n    state Live { n: i64; }\n    on Bump: Idle => Live { n: weigh(1) }\n    on Bump: Live => Live reenter { n: state.n + 1 }\n    default { state }\n}\n\nfn main() {\n    var c: Counter = .Idle;\n    let _ = c.step(.Bump).expect(\"machine step failed\");\n}\n";
+    let event_payload = "machine Inbox {\n    events {\n        Submit { ticket: Ticket; }\n    }\n    state Idle;\n    state Done { n: i64; }\n    on Submit { ticket }: Idle => Done { n: ticket.consume_ticket() }\n    default { state }\n}\n\nfn main() {\n    var box: Inbox = .Idle;\n    let _ = box.step(.Submit { ticket: Ticket { id: 3 } }).expect(\"machine step failed\");\n}\n";
+    for rest in [local_body, helper, event_payload] {
+        let refused = typecheck_isolated(&source("println(f\"abandon {self.id}\");", rest));
+        assert!(
+            refused.errors.iter().any(|error| {
+                error.message.contains("not demonstrably pure:")
+                    && error.message.contains(
+                        "releasing `Ticket` runs its `#[on(abandon)]` hook: `println(...)` is not admitted",
+                    )
+            }),
+            "{rest}: {:#?}",
+            refused.errors
+        );
+        let accepted = typecheck_isolated(&source("", rest));
+        assert!(accepted.errors.is_empty(), "{rest}: {:#?}", accepted.errors);
+    }
+}
+
 #[test]
 fn machine_transition_supervisor_spawn_refused_as_impure() {
     // Spawning a supervisor from a transition body is refused by machine

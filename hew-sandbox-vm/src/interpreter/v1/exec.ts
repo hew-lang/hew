@@ -4277,6 +4277,23 @@ class ExecutorV1 {
     }
   }
 
+  /// Re-raise in the spawning delivery without changing the lifecycle
+  /// diagnostic retained by the child or its cleanup budget.
+  private raiseConstructionFault(
+    act: Activation,
+    fault: Fault,
+    unwind: Edge | null,
+  ): void {
+    const stage = act.context.stage;
+    this.raiseFault(
+      act,
+      stage === undefined
+        ? fault
+        : { ...fault, primary: fault.primary ?? fault, stage },
+      unwind,
+    );
+  }
+
   /// Raise a fault at a call site: enter the named unwind edge, or end the
   /// program when the call names none.
   private raiseFault(act: Activation, fault: Fault, unwind: Edge | null): void {
@@ -6440,7 +6457,7 @@ class ExecutorV1 {
       location(siteType, origin.site),
       // A capture that names no Hew frame is no trace, as on native.
       option(traceType, origin.frames?.length ? frames : undefined),
-      optionalTag(stageType, origin.stage),
+      optionalTag(stageType, fault.stage ?? origin.stage),
     ]);
     if (value.kind !== "record")
       throw new Error("crash payload is not a record");
@@ -6626,7 +6643,7 @@ class ExecutorV1 {
                   this.notifyMonitorsOnEnd(actor);
                   this.retireActor(actor);
                   for (const closed of actor.closed.splice(0)) closed();
-                  this.raiseFault(
+                  this.raiseConstructionFault(
                     act,
                     combineFaults(retained, sweepFault)!,
                     term.unwind,
@@ -7367,7 +7384,7 @@ class ExecutorV1 {
           fault = cause;
           owner.closed.push(() => {
             act.context.cancel = undefined;
-            this.raiseFault(act, fault!, term.unwind);
+            this.raiseConstructionFault(act, fault!, term.unwind);
             this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
           });
           if (owner.constructor)
@@ -11432,7 +11449,13 @@ function combineFaults(
     ? diagnostics.filter((fault) => !control(fault))
     : diagnostics;
   const [first, ...rest] = retained.length ? retained : diagnostics;
-  return { ...first!, primary: first!, secondary: rest };
+  const view =
+    first === (primary.primary ?? primary)
+      ? primary
+      : first === (secondary.primary ?? secondary)
+        ? secondary
+        : first!;
+  return { ...view, primary: first!, secondary: rest };
 }
 
 function faultCrashKindRole(fault: Fault): CrashKindRole {

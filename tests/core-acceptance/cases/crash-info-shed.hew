@@ -1,0 +1,54 @@
+actor Worker {
+    receive fn fail() {
+        panic("x".repeat(400));
+    }
+}
+
+// The failure message alone exceeds this recipient's budget. Adoption
+// must discard the trace, then the site, before it can drop the message.
+#[max_heap(256)]
+actor Observer {
+    receive fn observe(target: Worker) {
+        match target.fail() {
+            .Err(.Trapped(info)) => {
+                assert(info.stage == .Some(DeliveryStage.InHandler));
+                assert(info.message.is_empty());
+                match info.site {
+                    .Some(_) => panic("site retained"),
+                    .None => println("site shed"),
+                }
+                match info.trace {
+                    .Some(_) => panic("trace retained"),
+                    .None => println("trace shed"),
+                }
+            }
+            _ => panic("missing failure"),
+        }
+    }
+}
+
+supervisor Group {
+    child target: Worker;
+}
+
+fn main() {
+    let g = spawn Group;
+    let target = g.target;
+    match target.fail() {
+        .Err(.Trapped(info)) => {
+            assert(info.stage == .Some(DeliveryStage.InHandler));
+            assert(info.message.len() == 400);
+            match info.site {
+                .Some(_) => println("site captured"),
+                .None => panic("missing site"),
+            }
+        }
+        _ => panic("missing failure"),
+    }
+    restarted(target);
+    let observer = spawn Observer;
+    observer.observe(target).expect("observe");
+    stop(observer);
+    stop(g);
+    stopped(g);
+}

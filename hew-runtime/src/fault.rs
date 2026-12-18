@@ -33,8 +33,8 @@ pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
 /// shared across terminal observers so propagation never reports it twice.
 #[derive(Debug)]
 pub struct HewFault {
-    primary: Arc<FaultDiagnostic>,
-    secondary: Vec<Arc<FaultDiagnostic>>,
+    primary: ObservedFault,
+    secondary: Vec<ObservedFault>,
     /// The cleanup window this failure opened in the account whose frame it
     /// began in, held until recovery or disposal settles it.
     reserve: Option<crate::owned_value_budget::CleanupReserve>,
@@ -44,10 +44,27 @@ pub struct HewFault {
 impl Clone for HewFault {
     fn clone(&self) -> Self {
         Self {
-            primary: Arc::clone(&self.primary),
+            primary: self.primary.clone(),
             secondary: self.secondary.clone(),
             reserve: None,
         }
+    }
+}
+
+/// A failed spawn re-raises a lifecycle failure in the spawning delivery.
+/// Keep that view separate from the diagnostic shared with the child's
+/// observers, including when cleanup promotes a secondary to primary.
+#[derive(Clone, Debug)]
+struct ObservedFault {
+    diagnostic: Arc<FaultDiagnostic>,
+    rethrow: Option<Arc<crate::failure_snapshot::FailureSnapshot>>,
+}
+
+impl std::ops::Deref for ObservedFault {
+    type Target = FaultDiagnostic;
+
+    fn deref(&self) -> &Self::Target {
+        &self.diagnostic
     }
 }
 
@@ -256,19 +273,22 @@ impl HewFault {
             Mutex::new(record)
         });
         Self {
-            primary: Arc::new(FaultDiagnostic {
-                origin,
-                stage,
-                code,
-                message,
-                assertion,
-                record,
-                site_file: OnceLock::new(),
-                image_frames: OnceLock::new(),
-                snapshot: OnceLock::new(),
-                raised: AtomicBool::new(false),
-                reported: Mutex::new(false),
-            }),
+            primary: ObservedFault {
+                rethrow: None,
+                diagnostic: Arc::new(FaultDiagnostic {
+                    origin,
+                    stage,
+                    code,
+                    message,
+                    assertion,
+                    record,
+                    site_file: OnceLock::new(),
+                    image_frames: OnceLock::new(),
+                    snapshot: OnceLock::new(),
+                    raised: AtomicBool::new(false),
+                    reported: Mutex::new(false),
+                }),
+            },
             secondary: Vec::new(),
             // A runtime-raised external fault belongs to no frame here.
             reserve: if capture { cleanup_reserve(code) } else { None },
@@ -295,6 +315,9 @@ impl HewFault {
     /// The caller retains the code image containing the failure record's
     /// source and symbol tables until this call returns.
     pub(crate) unsafe fn snapshot(&self) -> Option<Arc<crate::failure_snapshot::FailureSnapshot>> {
+        if let Some(view) = &self.primary.rethrow {
+            return Some(Arc::clone(view));
+        }
         self.primary
             .snapshot
             .get_or_init(|| {
@@ -405,7 +428,10 @@ impl HewFault {
     }
 
     pub(crate) fn stage(&self) -> Option<DeliveryStage> {
-        self.primary.stage
+        self.primary
+            .rethrow
+            .as_ref()
+            .map_or(self.primary.stage, |view| view.stage)
     }
 
     pub(crate) fn code(&self) -> i32 {
@@ -432,8 +458,8 @@ impl HewFault {
         let mut remaining = std::iter::once(&self.primary)
             .chain(self.secondary.iter())
             .filter(|d| d.code != HEW_FAULT_CANCELLED);
-        let primary = Arc::clone(remaining.next()?);
-        let secondary = remaining.map(Arc::clone).collect();
+        let primary = remaining.next()?.clone();
+        let secondary = remaining.cloned().collect();
         Some(Self {
             primary,
             secondary,
@@ -457,7 +483,9 @@ impl HewFault {
     pub(crate) fn cancellation(code: i32, retained: Option<&Self>) -> Self {
         let origin = match retained {
             Some(request) if request.code() == code => match &request.primary.origin {
-                FaultOrigin::External => FaultOrigin::Drain(Arc::clone(&request.primary)),
+                FaultOrigin::External => {
+                    FaultOrigin::Drain(Arc::clone(&request.primary.diagnostic))
+                }
                 FaultOrigin::Drain(first) => FaultOrigin::Drain(Arc::clone(first)),
                 FaultOrigin::Checked => FaultOrigin::Checked,
             },
@@ -489,7 +517,7 @@ impl HewFault {
     }
 
     fn diagnostics(&self) -> impl Iterator<Item = &FaultDiagnostic> {
-        std::iter::once(self.primary.as_ref()).chain(self.secondary.iter().map(AsRef::as_ref))
+        std::iter::once(&*self.primary).chain(self.secondary.iter().map(std::ops::Deref::deref))
     }
 }
 
@@ -807,6 +835,28 @@ pub unsafe extern "C" fn hew_fault_new_linked_exit(
             | Err(_) => (HEW_TRAP_USER_PANIC, Some("linked actor exited".into())),
         };
     Box::into_raw(Box::new(HewFault::new(code, message)))
+}
+
+/// Re-raise a failed construction in the spawning continuation after its
+/// stage has been restored. A successful construction leaves a null slot.
+///
+/// # Safety
+/// A non-null fault is exclusively borrowed. The caller retains the
+/// originating image until the diagnostic has been captured.
+#[no_mangle]
+pub unsafe extern "C" fn hew_fault_rethrow_construction(fault: *mut HewFault) {
+    // SAFETY: the caller has just taken the constructor's fault output.
+    let Some(fault) = (unsafe { fault.as_mut() }) else {
+        return;
+    };
+    let Some(stage) = crate::actor_caller::current_stage() else {
+        return;
+    };
+    // SAFETY: the caller keeps the originating image live through capture.
+    if let Some(mut view) = unsafe { fault.snapshot() } {
+        Arc::make_mut(&mut view).stage = Some(stage);
+        fault.primary.rethrow = Some(view);
+    }
 }
 
 /// Combine optional fault owners, preserving the primary code and message.
@@ -1494,7 +1544,7 @@ pub(crate) fn report_trap_code(code: i32) {
 
 /// Hand a terminal fault to the `hew test` report.
 fn note_terminal(fault: &HewFault) {
-    let primary = fault.primary.as_ref();
+    let primary = &*fault.primary;
     crate::test_report::note_terminal_failure(
         &primary.report_record(),
         primary.message.as_deref(),

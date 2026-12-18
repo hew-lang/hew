@@ -1121,6 +1121,7 @@ non-declarable = [
   "hew_fault_raise",
   "hew_fault_report",
   "hew_fault_report_entry",
+  "hew_fault_rethrow_construction",
   "hew_fault_set_site",
   "hew_fault_set_site_in_image",
   "hew_fault_take_message",
@@ -6073,6 +6074,13 @@ discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_fault_report"
+result = "none"
+params = ["borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_fault_rethrow_construction"
 result = "none"
 params = ["borrow"]
 release-symbol = ""

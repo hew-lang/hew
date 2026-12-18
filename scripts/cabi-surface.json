@@ -7301,6 +7301,28 @@
       "ownership": {
         "discharge_depth": "none",
         "params": [
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_fault_rethrow_construction( *mut HewFault)",
+        "wasm32-wasip1": "fn hew_fault_rethrow_construction( *mut HewFault)"
+      },
+      "symbol": "hew_fault_rethrow_construction"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
           "borrow",
           "borrow"
         ],

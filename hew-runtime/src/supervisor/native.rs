@@ -577,6 +577,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_take(
             }
             return HewLocalPidId::INVALID;
         }
+        crate::fault::hew_fault_rethrow_construction(op_fault);
         *fault = op_fault;
         result
     }

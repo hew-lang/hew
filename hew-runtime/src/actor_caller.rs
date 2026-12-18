@@ -257,11 +257,15 @@ mod tests {
             let mut failure = crate::fault::HewFault::with_message(212, "handler".into());
             crate::coro_state::hew_coro_state_init_construction(child.as_mut_ptr(), parent);
             let lifecycle = crate::fault::HewFault::with_message(212, "start".into());
+            let mut rethrown = lifecycle.clone();
+            assert_eq!(lifecycle.snapshot().unwrap().stage, None);
             crate::coro_state::hew_coro_state_free(child.as_mut_ptr());
+            crate::fault::hew_fault_rethrow_construction(&raw mut rethrown);
             assert_eq!(current_stage(), Some(DeliveryStage::In));
             hew_call_set_stage(2);
             assert_eq!(lifecycle.snapshot().unwrap().stage, None);
-            failure.append(lifecycle);
+            assert_eq!(rethrown.snapshot().unwrap().stage, Some(DeliveryStage::In));
+            failure.append(rethrown);
             assert_eq!(failure.snapshot().unwrap().stage, Some(DeliveryStage::In));
             crate::actor_native::hew_actor_coro_finish(parent, std::ptr::null_mut());
         }

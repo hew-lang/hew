@@ -287,7 +287,7 @@ impl StructuralGlue {
                 .iter()
                 .map(|variant| {
                     let fields = variant
-                        .fields
+                        .visible_fields()
                         .iter()
                         .map(|field| {
                             Ok(PhysicalStructuralField {

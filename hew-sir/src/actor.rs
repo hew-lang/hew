@@ -73,7 +73,7 @@ pub struct SemActorHandler {
     pub declaration: DefId,
     pub name: String,
     pub message_id: u32,
-    pub wire_identity: String,
+    pub wire_declaration: String,
     /// Periodic cadence selected from the checked duration literal.
     pub every_ns: Option<i64>,
     pub callable: CallableId,
@@ -195,6 +195,8 @@ pub struct SemActor {
     /// Protocol adapters without a source contract require complete state.
     pub method_fields: std::collections::BTreeMap<CallableId, Vec<u32>>,
     pub handlers: Vec<SemActorHandler>,
+    /// Canonical graph shared by all acquisitions of this specialization.
+    pub service_contract: Option<std::sync::Arc<[u8]>>,
     pub mailbox_capacity: Option<u32>,
     pub overflow: SemActorOverflow,
     /// `Some` exactly when `overflow` is [`SemActorOverflow::Coalesce`].
@@ -223,10 +225,38 @@ pub(crate) fn local_actor_instance(
 }
 
 impl SemActor {
+    /// Check the descriptor against exactly the operations with wire codecs.
+    #[must_use]
+    pub fn has_matching_contract(&self) -> bool {
+        let mut handlers = self
+            .handlers
+            .iter()
+            .filter(|handler| handler.codec.is_some());
+        let Some(bytes) = &self.service_contract else {
+            // Local codecs need no distributed descriptor.
+            return true;
+        };
+        let Ok(contract) = hew_codec::contract::Contract::decode(bytes) else {
+            return false;
+        };
+        let mut operations = contract.operations;
+        handlers.all(|handler| {
+            operations
+                .remove(&handler.wire_declaration)
+                .is_some_and(|sig| {
+                    sig.fails == handler.declared_failure
+                        && sig.request.len() == handler.params.len()
+                })
+        }) && operations.is_empty()
+    }
+
     /// A provider can have private handlers. An import promises that every
     /// operation on its public handle can be encoded and called.
     #[must_use]
     pub fn admits_service(&self, export: bool) -> bool {
+        if self.service_contract.is_none() {
+            return false;
+        }
         if export {
             self.handlers.iter().any(|handler| handler.codec.is_some())
         } else {

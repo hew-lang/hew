@@ -374,8 +374,8 @@ pub(super) unsafe fn add_connection_on_transport(
         local_hs.enrollment = admission.bundle().to_vec();
     }
     #[cfg(test)]
-    if super::handshake::withheld_commit::applies(mgr) {
-        local_hs.feature_flags &= !super::HEW_FEATURE_RESPONDER_COMMIT;
+    {
+        local_hs.feature_flags &= !super::handshake::withheld_feature::mask(mgr);
     }
     local_hs.sign(signer, &exporter);
     // SAFETY: admission owns this protected connection and its local record.

@@ -218,10 +218,19 @@ impl Checker {
             }
         }
         self.refuse_key_collisions(td, &members);
+        let mut reserved = td
+            .wire
+            .iter()
+            .flat_map(|wire| &wire.reserved)
+            .flat_map(|group| group.numbers.iter().copied().map(u64::from))
+            .collect::<Vec<_>>();
+        reserved.sort_unstable();
         self.serial_layouts.insert(
             declaration,
             SerialLayout {
                 tagged,
+                reserved,
+                version: td.wire.as_ref().and_then(|wire| wire.version),
                 open: tagged && td.is_open,
                 positional: false,
                 members,
@@ -263,6 +272,8 @@ impl Checker {
                 declaration,
                 SerialLayout {
                     tagged: false,
+                    version: None,
+                    reserved: Vec::new(),
                     open: false,
                     positional,
                     members,

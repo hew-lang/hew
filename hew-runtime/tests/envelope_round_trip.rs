@@ -415,7 +415,7 @@ fn service_offer_and_request_reject_noncanonical_authority() {
         grant_id: 7,
         target: location(1, 8, 2),
         recipient: node_session(2, 4),
-        handlers: vec!["tests.Service.read".into()],
+        contract: service_contract("tests.Service.read"),
     };
     let bytes = encode_service_offer_payload(&offer).unwrap();
     assert_eq!(
@@ -433,13 +433,10 @@ fn service_offer_and_request_reject_noncanonical_authority() {
                     (int(2u64), int(4u32)),
                 ])
             ),
-            (
-                int(4u64),
-                Value::Array(vec![Value::Text("tests.Service.read".into())])
-            ),
             (int(5u64), int(3u64)),
+            (int(6u64), Value::Bytes(offer.contract.encode().unwrap())),
         ])),
-        "preserve the existing service-offer CBOR bytes"
+        "encode the structural descriptor at a fresh tag"
     );
     assert_eq!(decode_service_offer_payload(&bytes).unwrap(), offer);
     let mut trailing = bytes.clone();
@@ -451,16 +448,17 @@ fn service_offer_and_request_reject_noncanonical_authority() {
     };
     entries.push(entries[0].clone());
     assert!(decode_service_offer_payload(&value_to_cbor(&duplicate)).is_err());
-    for handlers in [
-        vec![],
-        vec!["tests.Service.read".into(); 2],
-        vec!["bad\0handler".into()],
-    ] {
-        let invalid = ServiceOfferPayload {
-            handlers,
-            ..offer.clone()
+    for invalid in [b"tests.Service.read".to_vec(), vec![], vec![0; 65_537]] {
+        let mut value = decode_value(&bytes);
+        let Value::Map(entries) = &mut value else {
+            panic!("offer map")
         };
-        assert!(encode_service_offer_payload(&invalid).is_err());
+        entries
+            .iter_mut()
+            .find(|(key, _)| *key == int(6u64))
+            .unwrap()
+            .1 = Value::Bytes(invalid);
+        assert!(decode_service_offer_payload(&value_to_cbor(&value)).is_err());
     }
     let mut request = minimal_envelope();
     request.request_id = 3;
@@ -472,7 +470,7 @@ fn service_offer_and_request_reject_noncanonical_authority() {
         RequestKind::SendDropNewest,
     ] {
         request.message = EnvelopeMessage::Service {
-            handler: offer.handlers[0].clone(),
+            handler: "tests.Service.read".into(),
             grant_id: 7,
             kind,
         };
@@ -486,7 +484,7 @@ fn service_offer_and_request_reject_noncanonical_authority() {
     assert!(decode_envelope_frame(&to_cbor(&request)).is_err());
     request.request_id = 3;
     request.message = EnvelopeMessage::Service {
-        handler: offer.handlers[0].clone(),
+        handler: "tests.Service.read".into(),
         grant_id: 0,
         kind: RequestKind::CallReject,
     };
@@ -2409,6 +2407,21 @@ fn fields_at<'a>(value: &'a mut Value, path: &[u64]) -> &'a mut Vec<(Value, Valu
     }
 }
 
+fn service_contract(name: &str) -> hew_codec::contract::Contract {
+    use hew_codec::contract::{Contract, Shape, Signature};
+    Contract::single(
+        name,
+        Signature {
+            arguments: vec![],
+            request: vec![],
+            reply: "unit".into(),
+            fails: false,
+        },
+        [("unit".into(), Shape::Unit)].into(),
+    )
+    .unwrap()
+}
+
 fn checked_control_values() -> (Value, Value) {
     use hew_runtime::envelope::{encode_service_offer_payload, ServiceOfferPayload};
     let offer = ServiceOfferPayload {
@@ -2416,7 +2429,7 @@ fn checked_control_values() -> (Value, Value) {
         grant_id: 7,
         target: location(1, 8, 2),
         recipient: node_session(2, 4),
-        handlers: vec!["tests.Service.read".into()],
+        contract: service_contract("tests.Service.read"),
     };
     let offer_value = decode_value(&encode_service_offer_payload(&offer).unwrap());
     let down = MonitorDownPayload {
@@ -2833,4 +2846,34 @@ fn monitor_and_link_req_refuse_nested_unknown_duplicate_and_missing_fields() {
             }
         }
     }
+}
+
+#[test]
+fn maximum_service_contract_fits_the_complete_offer() {
+    use hew_codec::contract::MAX_BYTES;
+    use hew_runtime::envelope::{
+        decode_service_offer_payload, encode_service_offer_payload, ServiceOfferPayload,
+        MAX_SERVICE_OFFER_BYTES,
+    };
+    let mut contract = service_contract("tests.Service.read");
+    // An opaque generic argument pads the descriptor to its exact binary limit.
+    let arguments = |contract: &mut hew_codec::contract::Contract, size| {
+        contract.operations.values_mut().next().unwrap().arguments = vec!["A".repeat(size)];
+    };
+    arguments(&mut contract, 512);
+    let padding = MAX_BYTES - contract.encode().unwrap().len() + 512;
+    arguments(&mut contract, padding + 1);
+    assert!(contract.encode().is_err());
+    arguments(&mut contract, padding);
+    assert_eq!(contract.encode().unwrap().len(), MAX_BYTES);
+    let offer = ServiceOfferPayload {
+        request_id: u64::MAX,
+        grant_id: u64::MAX,
+        target: location(1, u64::MAX, u32::MAX),
+        recipient: node_session(2, u32::MAX),
+        contract,
+    };
+    let bytes = encode_service_offer_payload(&offer).unwrap();
+    assert!(bytes.len() <= MAX_SERVICE_OFFER_BYTES);
+    assert_eq!(decode_service_offer_payload(&bytes).unwrap(), offer);
 }

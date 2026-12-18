@@ -187,7 +187,7 @@ fn setup_remote_ask(
                         Some(target),
                         source,
                         crate::envelope::EnvelopeMessage::Service {
-                            handler: codec.identity.to_string(),
+                            handler: codec.declaration.to_string(),
                             grant_id: grant,
                             kind,
                         },

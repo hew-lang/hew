@@ -31,8 +31,9 @@ pub type ServiceOffer {
     grant_id: u64 @1;
     target: WireLocation @2;
     recipient: WireSession @3;
-    handlers: Vec<string> @4;
+    reserved @4;
     request_id: u64 @5;
+    contract: bytes @6;
 }
 
 #[wire]

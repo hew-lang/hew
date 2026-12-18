@@ -1,99 +1,28 @@
 //! Wire schema compatibility and service interface emission.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
+use hew_codec::contract::{
+    compare_shape, Comparison, Contract, Key, Member, Payload, Shape, Signature, Table,
+};
 use hew_parser::ast::{
     ActorDecl, Item, Program, Spanned, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, VariantKind,
     Visibility,
 };
-use hew_types::service_contract::Operation;
+use hew_types::service_contract::Payloads;
 use hew_types::{
     ActorHandlerDescriptor, DeclarationKind, DeclarationOccurrence, ModuleId, ParamHead,
     ResolvedTy, TypeFactService, TypeHead,
 };
 
-// Snapshots of checked schema facts for comparison across independent compilations.
-
-#[derive(Debug, PartialEq)]
-enum WireSchemaKind {
-    Struct,
-    Enum,
-}
-
-#[derive(Debug)]
-struct WireSchemaField {
-    name: String,
-    key: String,
-    ty: SchemaType,
-    field_number: u32,
-    is_optional: bool,
-    is_deprecated: bool,
-}
-
-#[derive(Debug)]
-struct WireSchema {
-    name: String,
-    kind: WireSchemaKind,
-    open: bool,
-    parameters: usize,
-    fields: Vec<WireSchemaField>,
-    variants: Vec<WireVariant>,
-}
-
-#[derive(Debug)]
-struct WireVariant {
-    name: String,
-    tag: u32,
-    payload: WirePayload,
-}
-
-#[derive(Debug)]
-enum WirePayload {
-    Unit,
-    Tuple(Vec<SchemaType>),
-    Struct(Vec<(String, SchemaType)>),
-}
-
-/// Equality uses the declaration's generic parameter positions, so renaming
-/// a binder cannot change a schema. Diagnostics show those positions as well.
-#[derive(Debug, Clone)]
-struct SchemaType {
-    spelling: String,
-    identity: String,
-}
-
-impl SchemaType {
-    fn new(ty: &ResolvedTy, parameters: &[ParamHead], local: &WireModule<'_>) -> Self {
-        Self {
-            spelling: ty.user_facing().to_string(),
-            identity: schema_type_identity(ty, parameters, local),
-        }
-    }
-}
-
-impl PartialEq for SchemaType {
-    fn eq(&self, other: &Self) -> bool {
-        self.identity == other.identity
-    }
-}
-
-impl std::fmt::Display for SchemaType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.identity == self.spelling {
-            f.write_str(&self.spelling)
-        } else {
-            write!(f, "{} (schema {})", self.spelling, self.identity)
-        }
-    }
-}
-
-/// A wire schema with optional version metadata.
 struct VersionedWireSchema {
-    schema: WireSchema,
+    name: String,
+    parameters: usize,
+    shape: Shape,
     version: Option<u32>,
     min_version: Option<u32>,
-    /// Per-field `since` version, keyed by field number.
-    field_since: BTreeMap<u32, u32>,
+    deprecated: BTreeSet<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -174,7 +103,7 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
         // An emitted interface projects just one service. A sibling service's
         // records cannot add required fields to the published contract.
         let required = build_wire_map(&baseline_schemas);
-        current_schemas.retain(|schema| required.contains_key(schema.schema.name.as_str()));
+        current_schemas.retain(|schema| required.contains_key(schema.name.as_str()));
     }
     let mut report = compare_wire_schemas(&current_schemas, &baseline_schemas);
     if !published.is_empty() {
@@ -183,23 +112,31 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
                 None => report
                     .errors
                     .push(format!("missing service operation `{operation}`")),
-                Some(found) if found.identity != signature.identity => {
-                    report.errors.push(format!(
-                        "service operation `{operation}` {}",
-                        found.explain(signature)
-                    ));
+                Some(found) => {
+                    if let Err(difference) = found
+                        .contract
+                        .compare(&signature.contract, Comparison::Against)
+                    {
+                        let explanation = found.explain(signature);
+                        let reason = if explanation.is_empty() {
+                            difference.reason
+                        } else {
+                            explanation
+                        };
+                        report
+                            .errors
+                            .push(format!("service operation `{operation}` {reason}"));
+                    }
                 }
-                _ => {}
             }
         }
     }
     Ok(report)
 }
 
-// Keep the checked facts beside the admission key. Only the key is published.
+// Keep source spellings for diagnostics alongside the portable contract.
 struct ServiceSignature {
-    identity: String,
-    concrete: Option<Operation>,
+    contract: Contract,
     parameters: usize,
     request: Vec<String>,
     reply: String,
@@ -209,21 +146,26 @@ struct ServiceSignature {
 impl ServiceSignature {
     fn new(
         handler: &ActorHandlerDescriptor,
-        concrete: Option<Operation>,
+        concrete: Option<Contract>,
         parameters: &[ParamHead],
         module: &WireModule<'_>,
     ) -> Result<Self, String> {
         let ty = |t: &ResolvedTy| schema_type_identity(t, parameters, module);
         let request = handler.param_tys.iter().map(ty).collect::<Vec<_>>();
-        let identity = match &concrete {
-            Some(operation) => operation.identity()?,
-            None => format!(
-                "{}({})->{} fails={}",
-                parameters.len(),
-                request.join(","),
-                ty(&handler.return_ty),
-                handler.declared_failure
-            ),
+        let contract = match concrete {
+            Some(contract) => contract,
+            None => Contract::single(
+                &handler.wire_declaration,
+                Signature {
+                    arguments: (0..parameters.len())
+                        .map(|n| format!("$parameter{n}"))
+                        .collect(),
+                    request: request.clone(),
+                    reply: ty(&handler.return_ty),
+                    fails: handler.declared_failure,
+                },
+                BTreeMap::new(),
+            )?,
         };
         // A declared failure lowers to Result, which can also be an ordinary reply.
         let (reply, failure) = if handler.declared_failure {
@@ -243,8 +185,7 @@ impl ServiceSignature {
             (ty(&handler.return_ty), None)
         };
         Ok(Self {
-            identity,
-            concrete,
+            contract,
             parameters: parameters.len(),
             request,
             reply,
@@ -281,27 +222,9 @@ impl ServiceSignature {
             (Some(from), None) => changes.push(format!("removed `fails {from}`")),
             _ => {}
         }
-        if let (Some(before), Some(after)) = (&old.concrete, &self.concrete) {
-            if before.arguments != after.arguments {
-                changes.push(format!(
-                    "changed type arguments from `<{}>` to `<{}>`",
-                    before.arguments.join(", "),
-                    after.arguments.join(", ")
-                ));
-            }
-            changes.extend(after.schema_changes(before));
-        }
-        if changes.is_empty() {
-            // Opaque generic data can change which plans are reachable
-            // without changing a member of a shared schema.
-            return "changed the set of payload schemas".into();
-        }
         changes.join(", ")
     }
 }
-
-// Each reachable declaration needs a unique name in the standalone module.
-type Payloads = BTreeMap<hew_parser::ast::Symbol, hew_types::NominalId>;
 
 // A package entry is checked through a synthetic importing root. Use the
 // selected file's module for both the items and their declaration identities.
@@ -342,7 +265,7 @@ impl<'a> WireModule<'a> {
         let defs = &checked.defs;
         if module == defs.root_module() {
             return Some(Self {
-                payloads: Payloads::new(),
+                payloads: Payloads::default(),
                 checked,
                 program,
                 items: &program.items,
@@ -371,7 +294,7 @@ impl<'a> WireModule<'a> {
             .map(|path| defs.module_for_source(path))
             .collect();
         Some(Self {
-            payloads: Payloads::new(),
+            payloads: Payloads::default(),
             checked,
             program,
             items: &source.items,
@@ -429,13 +352,20 @@ fn service_signatures(
         if !local && (protocol.is_interface || protocol.wire_owner.is_none()) {
             continue;
         }
+        let mut payloads = Payloads::default();
         for handler in protocol.handlers.iter().filter(|h| h.wire) {
-            if published.is_some_and(|operations| !operations.contains_key(&handler.wire_identity))
+            for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
+                payloads.collect(ty, &facts);
+            }
+        }
+        for handler in protocol.handlers.iter().filter(|h| h.wire) {
+            if published
+                .is_some_and(|operations| !operations.contains_key(&handler.wire_declaration))
             {
                 continue;
             }
             for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-                collect_data(ty, &facts, &mut module.payloads)?;
+                module.payloads.collect(ty, &facts);
             }
             let decl = facts
                 .context()
@@ -448,21 +378,21 @@ fn service_signatures(
                     .as_ref()
                     .map_or(&[][..], |(_, args)| args.as_slice());
                 let operation = facts.service_operation(
-                    &handler.wire_identity,
+                    handler,
                     args,
                     &handler.param_tys,
                     &handler.return_ty,
-                    handler.declared_failure,
                     hew_types::PointerWidth::Bits64,
+                    &payloads,
                 )?;
                 ServiceSignature::new(handler, Some(operation), &[], module)?
             } else {
                 ServiceSignature::new(handler, None, &decl.type_params, module)?
             };
-            let key = handler.wire_identity.clone();
+            let key = handler.wire_declaration.clone();
             if operations
                 .get(&key)
-                .is_some_and(|old| old.identity != signature.identity)
+                .is_some_and(|old| old.contract != signature.contract)
             {
                 return Err(format!("ambiguous service operation `{key}`"));
             }
@@ -549,9 +479,9 @@ fn emit_interface(
         .ok_or_else(|| format!("cannot locate service declaration for `{actor}`"))?;
     let facts = TypeFactService::new(checked.type_fact_context.clone(), BTreeMap::new());
     validate_payloads(provider, &facts)?;
-    let mut needed = Payloads::new();
+    let mut needed = Payloads::default();
     let interface = public_interface(declaration, protocol, &facts, &mut needed)?;
-    let mut output = wire_data_program(&module, &facts, needed)?;
+    let mut output = wire_data_program(&module, &facts, &needed)?;
     output.items.push((Item::Actor(interface), 0..0));
     let source = hew_parser::fmt::format_program(&output);
     // A source alias or a bound may still depend on names outside this module.
@@ -583,15 +513,20 @@ fn write_contract_package(
         .ok_or("expected a new directory named for the contract package")?;
     manifest::check_importable(name)?;
     let module = manifest::package_root_source(name);
-    let operations: BTreeMap<_, _> =
-        service_signatures(&mut WireModule::select(generated, "interface.hew")?, None)?
-            .into_iter()
-            .map(|(name, signature)| (name, signature.identity))
-            .collect();
-    let metadata = serde_json::to_vec_pretty(&serde_json::json!({
-        "package": name, "operations": operations,
-    }))
-    .map_err(|error| error.to_string())?;
+    let mut selected = WireModule::select(generated, "interface.hew")?;
+    let mut operations = service_signatures(&mut selected, None)?.into_values();
+    let mut contract = operations.next().ok_or("empty service contract")?.contract;
+    for operation in operations {
+        contract.extend(operation.contract)?;
+    }
+    if contract.schemas.is_empty() {
+        for schema in extract_wire_schemas(&selected, &Payloads::default())? {
+            contract.schemas.insert(schema.name, schema.shape);
+        }
+    }
+    let mut metadata = serde_json::to_value(contract).map_err(|error| error.to_string())?;
+    metadata["package"] = name.into();
+    let metadata = serde_json::to_vec_pretty(&metadata).map_err(|error| error.to_string())?;
     let readme = format!(
         "# {name}\n\nImport the public module with `import {name};`.\n\n```hew\n{source}\n```\n\nCheck a provider before deployment with `hew wire check provider.hew --against {module}`.\n"
     );
@@ -657,7 +592,7 @@ fn wire_declaration<'a>(
 fn wire_data_program(
     module: &WireModule<'_>,
     facts: &TypeFactService,
-    needed: Payloads,
+    needed: &Payloads,
 ) -> Result<Program, String> {
     let mut output = Program {
         items: Vec::new(),
@@ -666,7 +601,8 @@ fn wire_data_program(
         expansions: hew_parser::macro_syntax::ExpansionMap::default(),
     };
     let defs = facts.defs();
-    for id in needed.into_values().collect::<BTreeSet<_>>() {
+    needed.require_flat(defs)?;
+    for id in needed.declarations().collect::<BTreeSet<_>>() {
         let name = defs.name(id.declaration());
         let mut data = wire_declaration(module, id)?.clone();
         if !module.owns(id) && data.visibility != Visibility::Pub {
@@ -806,7 +742,7 @@ fn validate_payloads(
             }) {
                 return Err(format!(
                     "cannot emit `{}`: `{}` is {}",
-                    handler.wire_identity,
+                    handler.wire_declaration,
                     reason.ty.user_facing(),
                     reason.describe()
                 ));
@@ -847,15 +783,15 @@ fn public_interface(
             .receive_fns
             .get(handler.msg_id as usize)
             .filter(|method| method.name.name.as_str() == handler.name)
-            .ok_or_else(|| format!("missing declaration for `{}`", handler.wire_identity))?;
+            .ok_or_else(|| format!("missing declaration for `{}`", handler.wire_declaration))?;
         if method.is_generator || method.type_params.is_some() || method.where_clause.is_some() {
             return Err(format!(
                 "cannot represent `{}` as an interface signature",
-                handler.wire_identity
+                handler.wire_declaration
             ));
         }
         for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-            collect_data(ty, facts, needed)?;
+            needed.collect(ty, facts);
         }
         let project = |ty: &ResolvedTy| projected_type(ty, facts.defs(), &actor.type_params);
         let mut signature = method.clone();
@@ -892,51 +828,6 @@ fn public_interface(
     Ok(interface)
 }
 
-/// Follow checked identities once per declaration, including recursive enums.
-fn collect_data(
-    ty: &ResolvedTy,
-    facts: &TypeFactService,
-    needed: &mut Payloads,
-) -> Result<(), String> {
-    let children = match ty {
-        ResolvedTy::Named { head, args, .. } => {
-            if let TypeHead::Nominal(nominal) = head {
-                let defs = facts.defs();
-                let name = defs.name(nominal.id.declaration());
-                if let Some(previous) = needed.insert(name, nominal.id) {
-                    if previous != nominal.id {
-                        return Err(format!(
-                            "ambiguous wire name `{name}`: `{}` and `{}`",
-                            defs.path(previous.declaration()),
-                            defs.path(nominal.id.declaration())
-                        ));
-                    }
-                } else {
-                    let declaration =
-                        facts
-                            .context()
-                            .declarations()
-                            .get(&nominal.id)
-                            .ok_or_else(|| {
-                                format!("no checked wire declaration for `{}`", ty.user_facing())
-                            })?;
-                    for member in &declaration.members {
-                        collect_data(member, facts, needed)?;
-                    }
-                }
-            }
-            args
-        }
-        ResolvedTy::Tuple(items) => items,
-        ResolvedTy::Array(element, _) => return collect_data(element, facts, needed),
-        _ => return Ok(()),
-    };
-    for child in children {
-        collect_data(child, facts, needed)?;
-    }
-    Ok(())
-}
-
 fn extract_wire_schemas(
     module: &WireModule<'_>,
     counterpart: &Payloads,
@@ -966,11 +857,9 @@ fn extract_wire_schemas(
             .nominal(module.site(ordinal, kind))
             .ok_or_else(|| format!("wire `{}` has no checked declaration", declaration.name))?;
         let name = declaration.name.name;
-        if counterpart.contains_key(&name)
-            && module
-                .payloads
-                .get(&name)
-                .is_some_and(|selected| *selected != identity)
+        if counterpart.has_name(name)
+            && module.payloads.has_name(name)
+            && !module.payloads.contains(&checked.defs, identity)
         {
             continue;
         }
@@ -983,8 +872,8 @@ fn extract_wire_schemas(
     }
     // Compare the service's own payload, even when one side imports it and
     // the other side carries a standalone projection. Do not export imports.
-    for (name, &id) in &module.payloads {
-        if !module.owns(id) && counterpart.contains_key(name) {
+    for id in module.payloads.declarations() {
+        if !module.owns(id) && counterpart.has_name(checked.defs.name(id.declaration())) {
             schemas.push(schema_from_declaration(
                 wire_declaration(module, id)?,
                 id,
@@ -1040,106 +929,103 @@ fn schema_from_declaration(
         .ok_or("wire declaration has no checked serialization layout")?;
     let parameters = &declaration.type_params;
     let ty = declaration_type(identity, facts)?;
-    let kind = match td.kind {
-        TypeDeclKind::Struct => WireSchemaKind::Struct,
-        TypeDeclKind::Enum => WireSchemaKind::Enum,
-    };
-    let mut fields = Vec::new();
-    let mut variants = Vec::new();
-    match kind {
-        WireSchemaKind::Struct => {
-            let (_, checked_fields) = facts.record_fields(&ty)?;
-            if checked_fields.len() != layout.members.len() {
+    let ty_name = |ty: &ResolvedTy| schema_type_identity(ty, parameters, local);
+    let shape = match td.kind {
+        TypeDeclKind::Struct => {
+            let (_, fields) = facts.record_fields(&ty)?;
+            if fields.len() != layout.members.len() {
                 return Err("wire field types disagree with their checked layout".into());
             }
-            for ((name, ty), member) in checked_fields.iter().zip(&layout.members) {
-                if member.flags & hew_codec::Member::SKIP != 0 {
-                    continue;
+            let mut members = Vec::new();
+            for ((_, ty), member) in fields.iter().zip(&layout.members) {
+                if member.flags & hew_codec::Member::SKIP == 0 {
+                    members.push(Member {
+                        label: member.key.clone(),
+                        key: Key::Tag(member.tag),
+                        flags: member.flags,
+                        value: ty_name(ty),
+                    });
                 }
-                let field_number = u32::try_from(member.tag)
-                    .map_err(|_| "wire field tag exceeds its declaration range")?;
-                fields.push(WireSchemaField {
-                    name: name.clone(),
-                    key: member.key.clone(),
-                    ty: SchemaType::new(ty, parameters, local),
-                    field_number,
-                    is_optional: member.flags & hew_codec::Member::ACCEPT_ABSENT != 0,
-                    is_deprecated: wire
-                        .field_meta
+            }
+            Shape::Record(schema_table(layout, members))
+        }
+        TypeDeclKind::Enum => {
+            let variants = facts.data_variants(&ty)?;
+            if variants.len() != layout.members.len() {
+                return Err("wire variant types disagree with their checked layout".into());
+            }
+            let mut members = Vec::new();
+            for (variant, member) in variants.iter().zip(&layout.members) {
+                let value = if variant.named {
+                    if variant.fields.len() != member.fields.len() {
+                        return Err("wire variant fields disagree with their checked layout".into());
+                    }
+                    let mut fields = variant
+                        .fields
                         .iter()
-                        .any(|meta| meta.field_number == field_number && meta.is_deprecated),
+                        .zip(&member.fields)
+                        .map(|((_, ty), field)| Member {
+                            label: field.key.clone(),
+                            key: Key::Text(field.key.clone()),
+                            flags: field.flags,
+                            value: ty_name(ty),
+                        })
+                        .collect::<Vec<_>>();
+                    fields.sort_by(|a, b| a.key.cmp(&b.key));
+                    Payload::Record(fields)
+                } else {
+                    match variant.fields.as_slice() {
+                        [] => Payload::Unit,
+                        [(_, ty)] => Payload::Single(ty_name(ty)),
+                        fields => {
+                            Payload::Tuple(fields.iter().map(|(_, ty)| ty_name(ty)).collect())
+                        }
+                    }
+                };
+                members.push(Member {
+                    label: member.key.clone(),
+                    key: Key::Tag(member.tag),
+                    flags: member.flags,
+                    value,
                 });
             }
+            Shape::Enum(schema_table(layout, members))
         }
-        WireSchemaKind::Enum => {
-            variants = schema_variants(&ty, layout, parameters, facts, local)?;
-        }
-    }
+    };
     Ok(VersionedWireSchema {
-        schema: WireSchema {
-            name: td.name.to_string(),
-            kind,
-            open: layout.open,
-            parameters: parameters.len(),
-            fields,
-            variants,
-        },
+        name: local.payloads.name(&local.checked.defs, identity),
+        parameters: parameters.len(),
+        shape,
         version: wire.version,
         min_version: wire.min_version,
-        field_since: wire
+        deprecated: wire
             .field_meta
             .iter()
-            .filter_map(|meta| meta.since.map(|since| (meta.field_number, since)))
+            .filter(|meta| meta.is_deprecated)
+            .map(|meta| u64::from(meta.field_number))
             .collect(),
     })
 }
 
-fn schema_variants(
-    ty: &ResolvedTy,
+fn schema_table<T>(
     layout: &hew_types::data_shape::SerialLayout,
-    parameters: &[ParamHead],
-    facts: &TypeFactService,
-    local: &WireModule<'_>,
-) -> Result<Vec<WireVariant>, String> {
-    let mut variants = Vec::new();
-    let checked_variants = facts.data_variants(ty)?;
-    if checked_variants.len() != layout.members.len() {
-        return Err("wire variant types disagree with their checked layout".into());
+    mut members: Vec<Member<T>>,
+) -> Table<T> {
+    members.sort_by(|a, b| a.key.cmp(&b.key));
+    Table {
+        tagged: layout.tagged,
+        open: layout.open,
+        version: layout.version,
+        reserved: layout.reserved.clone(),
+        members,
     }
-    for (variant, member) in checked_variants.iter().zip(&layout.members) {
-        let payload = if variant.named {
-            if variant.fields.len() != member.fields.len() {
-                return Err("wire variant fields disagree with their checked layout".into());
-            }
-            WirePayload::Struct(
-                variant
-                    .fields
-                    .iter()
-                    .zip(&member.fields)
-                    .map(|((_, ty), field)| {
-                        (field.key.clone(), SchemaType::new(ty, parameters, local))
-                    })
-                    .collect(),
-            )
-        } else if member.flags & hew_codec::Member::PAYLOAD != 0 {
-            WirePayload::Tuple(
-                variant
-                    .fields
-                    .iter()
-                    .map(|(_, ty)| SchemaType::new(ty, parameters, local))
-                    .collect(),
-            )
-        } else {
-            WirePayload::Unit
-        };
-        variants.push(WireVariant {
-            name: member.key.clone(),
-            tag: u32::try_from(member.tag)
-                .map_err(|_| "wire variant tag exceeds its declaration range")?,
-            payload,
-        });
-    }
-    Ok(variants)
+}
+
+fn build_wire_map(decls: &[VersionedWireSchema]) -> BTreeMap<&str, &VersionedWireSchema> {
+    decls
+        .iter()
+        .map(|schema| (schema.name.as_str(), schema))
+        .collect()
 }
 
 fn compare_wire_schemas(
@@ -1147,327 +1033,62 @@ fn compare_wire_schemas(
     baseline: &[VersionedWireSchema],
 ) -> CompatibilityReport {
     let mut report = CompatibilityReport::default();
-
-    let current_by_name = build_wire_map(current);
-    let baseline_by_name = build_wire_map(baseline);
-
-    for (name, current_vws) in &current_by_name {
-        // Report version progression
-        if let Some(v) = current_vws.version {
-            if let Some(baseline_vws) = baseline_by_name.get(name) {
-                if let Some(bv) = baseline_vws.version {
-                    if v > bv {
-                        report
-                            .warnings
-                            .push(format!("wire `{name}` version advanced from {bv} to {v}"));
-                    }
+    let mut previous = build_wire_map(baseline);
+    for schema in current {
+        let name = &schema.name;
+        let old = previous.remove(name.as_str());
+        if let Some(old) = old {
+            if let Some(bv) = old.version {
+                if let Some(v) = schema.version.filter(|v| *v > bv) {
+                    report
+                        .warnings
+                        .push(format!("wire `{name}` version advanced from {bv} to {v}"));
+                }
+                if let Some(min_v) = schema.min_version.filter(|v| *v > bv) {
+                    report.errors.push(format!("wire `{name}`: min_version {min_v} is higher than baseline version {bv} — old clients cannot decode"));
                 }
             }
-        }
-
-        // Check min_version vs baseline version
-        if let (Some(min_v), Some(baseline_vws)) =
-            (current_vws.min_version, baseline_by_name.get(name))
-        {
-            if let Some(bv) = baseline_vws.version {
-                if min_v > bv {
-                    report.errors.push(format!(
-                        "wire `{name}`: min_version {min_v} is higher than baseline version \
-                         {bv} — old clients cannot decode"
-                    ));
-                }
-            }
-        }
-
-        if let Some(baseline_vws) = baseline_by_name.get(name) {
-            if baseline_vws.schema.kind != current_vws.schema.kind {
-                report.errors.push(format!(
-                    "wire `{name}` changed declaration kind from {:?} to {:?}",
-                    baseline_vws.schema.kind, current_vws.schema.kind
-                ));
-                continue;
-            }
-            if baseline_vws.schema.parameters != current_vws.schema.parameters {
+            if old.parameters != schema.parameters {
                 report.errors.push(format!(
                     "wire `{name}` changed generic parameter count: {} -> {}",
-                    baseline_vws.schema.parameters, current_vws.schema.parameters
+                    old.parameters, schema.parameters
                 ));
             }
-            match current_vws.schema.kind {
-                WireSchemaKind::Struct => {
-                    compare_wire_struct(name, current_vws, baseline_vws, &mut report);
-                }
-                WireSchemaKind::Enum => {
-                    compare_wire_enum(name, current_vws, baseline_vws, &mut report);
-                }
-            }
-        } else if current_vws.schema.kind == WireSchemaKind::Struct {
-            warn_new_required_and_deprecated_fields(name, &current_vws.schema, &mut report);
-        }
-    }
-
-    for (name, baseline_vws) in &baseline_by_name {
-        if current_by_name.contains_key(name) {
-            continue;
-        }
-        match baseline_vws.schema.kind {
-            WireSchemaKind::Struct => {
-                for field in baseline_vws.schema.fields.iter().filter(|f| !f.is_optional) {
-                    report.errors.push(format!(
-                        "removed required field `{name}.{} @{}` (wire type removed)",
-                        field.name, field.field_number
-                    ));
-                }
-            }
-            WireSchemaKind::Enum => {
-                report
-                    .errors
-                    .push(format!("removed wire enum `{name}` (wire type removed)"));
-            }
-        }
-    }
-
-    report
-}
-
-fn build_wire_map(decls: &[VersionedWireSchema]) -> BTreeMap<&str, &VersionedWireSchema> {
-    decls
-        .iter()
-        .map(|decl| (decl.schema.name.as_str(), decl))
-        .collect()
-}
-
-fn compare_wire_struct(
-    wire_name: &str,
-    current: &VersionedWireSchema,
-    baseline: &VersionedWireSchema,
-    report: &mut CompatibilityReport,
-) {
-    let current_fields = build_field_map(&current.schema);
-    let baseline_fields = build_field_map(&baseline.schema);
-
-    for (number, current_field) in &current_fields {
-        if let Some(baseline_field) = baseline_fields.get(number) {
-            if current_field.key != baseline_field.key {
-                report.errors.push(format!(
-                    "reused field number @{number} in `{wire_name}`: `{}` became `{}`",
-                    baseline_field.key, current_field.key
-                ));
-            }
-            if current_field.ty != baseline_field.ty {
-                report.errors.push(format!(
-                    "changed field type for `{wire_name}.{} @{number}`: `{}` -> `{}`",
-                    current_field.name, baseline_field.ty, current_field.ty
-                ));
-            }
-            if baseline_field.is_optional != current_field.is_optional {
-                let baseline_presence = if baseline_field.is_optional {
-                    "optional"
-                } else {
-                    "required"
-                };
-                let current_presence = if current_field.is_optional {
-                    "optional"
-                } else {
-                    "required"
-                };
-                report.errors.push(format!(
-                    "changed field presence for `{wire_name}.{} @{number}`: \
-                     `{baseline_presence}` -> `{current_presence}`",
-                    current_field.name
-                ));
-            }
-        } else {
-            // New field — suppress "no default" warning if it has `since` and
-            // that version is newer than the baseline schema version
-            let is_expected_new = current
-                .field_since
-                .get(number)
-                .is_some_and(|since| baseline.version.is_some_and(|bv| *since > bv));
-            if !current_field.is_optional && !is_expected_new {
-                report.warnings.push(format!(
-                    "new required field `{wire_name}.{} @{number}` has no default",
-                    current_field.name
-                ));
-            }
-        }
-
-        if current_field.is_deprecated {
-            report.warnings.push(format!(
-                "deprecated field usage: `{wire_name}.{} @{number}`",
-                current_field.name
-            ));
-        }
-    }
-
-    for (number, baseline_field) in &baseline_fields {
-        if !baseline_field.is_optional && !current_fields.contains_key(number) {
-            report.errors.push(format!(
-                "removed required field `{wire_name}.{} @{number}`",
-                baseline_field.name
-            ));
-        }
-    }
-}
-
-/// Variants match by their stable `@N` tag, so reordering is compatible;
-/// a removed, added or renamed tag is not (text formats key by name).
-fn compare_wire_enum(
-    wire_name: &str,
-    current: &VersionedWireSchema,
-    baseline: &VersionedWireSchema,
-    report: &mut CompatibilityReport,
-) {
-    for baseline_variant in &baseline.schema.variants {
-        let tag = baseline_variant.tag;
-        let Some(current_variant) = current
-            .schema
-            .variants
-            .iter()
-            .find(|variant| variant.tag == baseline_variant.tag)
-        else {
-            report.errors.push(format!(
-                "removed variant `{wire_name}.{}` @{tag}",
-                baseline_variant.name
-            ));
-            continue;
-        };
-        if current_variant.name != baseline_variant.name {
-            report.errors.push(format!(
-                "renamed variant @{tag} of `{wire_name}`: `{}` -> `{}`",
-                baseline_variant.name, current_variant.name
-            ));
-            continue;
-        }
-        compare_wire_enum_variant_payload(wire_name, current_variant, baseline_variant, report);
-    }
-    if baseline.schema.open {
-        if !current.schema.open {
-            report
-                .errors
-                .push(format!("wire enum `{wire_name}` is no longer open"));
-        }
-        return;
-    }
-    for variant in &current.schema.variants {
-        if !baseline
-            .schema
-            .variants
-            .iter()
-            .any(|baseline_variant| baseline_variant.tag == variant.tag)
-        {
-            report.errors.push(format!(
-                "added variant `{wire_name}.{}` @{}",
-                variant.name, variant.tag
-            ));
-        }
-    }
-}
-
-fn compare_wire_enum_variant_payload(
-    wire_name: &str,
-    current_variant: &WireVariant,
-    baseline_variant: &WireVariant,
-    report: &mut CompatibilityReport,
-) {
-    match (&current_variant.payload, &baseline_variant.payload) {
-        (WirePayload::Unit, WirePayload::Unit) => {}
-        (WirePayload::Tuple(current), WirePayload::Tuple(baseline)) => {
-            compare_wire_enum_payload_types(
-                wire_name,
-                &current_variant.name,
-                current.iter().cloned(),
-                baseline.iter().cloned(),
-                report,
-            );
-        }
-        (WirePayload::Struct(current), WirePayload::Struct(baseline)) => {
-            if current.len() != baseline.len() {
-                report.errors.push(format!(
-                    "changed payload arity for `{wire_name}.{}`: {} -> {}",
-                    current_variant.name,
-                    baseline.len(),
-                    current.len()
-                ));
-                return;
-            }
-            for (index, ((current_name, current_ty), (baseline_name, baseline_ty))) in
-                current.iter().zip(baseline).enumerate()
+            if let Err(difference) =
+                compare_shape(name, &old.shape, &schema.shape, Comparison::Against)
             {
-                let position = index + 1;
-                if current_name != baseline_name {
-                    report.errors.push(format!("changed payload field name for `{wire_name}.{}` item {position}: `{baseline_name}` -> `{current_name}`", current_variant.name));
+                report.errors.push(difference.reason);
+            }
+        }
+        if let Shape::Record(table) = &schema.shape {
+            for member in &table.members {
+                let Key::Tag(tag) = member.key else { continue };
+                let path = format!("{name}.{} @{tag}", member.label);
+                if old.is_none() && member.flags & hew_codec::Member::ACCEPT_ABSENT == 0 {
+                    report
+                        .warnings
+                        .push(format!("new required field `{path}` has no default"));
                 }
-                if current_ty != baseline_ty {
-                    report.errors.push(format!("changed payload type for `{wire_name}.{}` item {position}: `{baseline_ty}` -> `{current_ty}`", current_variant.name));
+                if schema.deprecated.contains(&tag) {
+                    report
+                        .warnings
+                        .push(format!("deprecated field usage: `{path}`"));
                 }
             }
         }
-        _ => report.errors.push(format!(
-            "changed payload shape for `{wire_name}.{}`",
-            current_variant.name
-        )),
     }
-}
-
-fn build_field_map(schema: &WireSchema) -> BTreeMap<u32, &WireSchemaField> {
-    schema
-        .fields
-        .iter()
-        .map(|field| (field.field_number, field))
-        .collect()
-}
-
-fn compare_wire_enum_payload_types(
-    wire_name: &str,
-    variant_name: &str,
-    current_payload: impl Iterator<Item = SchemaType>,
-    baseline_payload: impl Iterator<Item = SchemaType>,
-    report: &mut CompatibilityReport,
-) {
-    let current_payload: Vec<SchemaType> = current_payload.collect();
-    let baseline_payload: Vec<SchemaType> = baseline_payload.collect();
-
-    if current_payload.len() != baseline_payload.len() {
-        report.errors.push(format!(
-            "changed payload arity for `{wire_name}.{variant_name}`: {} -> {}",
-            baseline_payload.len(),
-            current_payload.len()
-        ));
-        return;
-    }
-
-    for (index, (current_ty, baseline_ty)) in
-        current_payload.iter().zip(&baseline_payload).enumerate()
-    {
-        if current_ty != baseline_ty {
-            let payload_position = index + 1;
-            report.errors.push(format!(
-                "changed payload type for `{wire_name}.{variant_name}` item {payload_position}: `{baseline_ty}` -> `{current_ty}`"
-            ));
+    for (name, schema) in previous {
+        let mut message = format!("removed wire type `{name}`");
+        if let Shape::Record(table) = &schema.shape {
+            for member in &table.members {
+                if let Key::Tag(tag) = member.key {
+                    let _ = write!(message, " `{name}.{} @{tag}`", member.label);
+                }
+            }
         }
+        report.errors.push(message);
     }
-}
-
-fn warn_new_required_and_deprecated_fields(
-    wire_name: &str,
-    schema: &WireSchema,
-    report: &mut CompatibilityReport,
-) {
-    for field in &schema.fields {
-        if !field.is_optional {
-            report.warnings.push(format!(
-                "new required field `{wire_name}.{} @{}` has no default",
-                field.name, field.field_number
-            ));
-        }
-        if field.is_deprecated {
-            report.warnings.push(format!(
-                "deprecated field usage: `{wire_name}.{} @{}`",
-                field.name, field.field_number
-            ));
-        }
-    }
+    report
 }
 
 fn schema_type_identity(
@@ -1490,10 +1111,8 @@ fn schema_type_identity(
                 TypeHead::Nominal(identity) => {
                     let id = identity.id.declaration();
                     let defs = &local.checked.defs;
-                    if local.owns(identity.id)
-                        || local.payloads.get(&defs.name(id)) == Some(&identity.id)
-                    {
-                        defs.name(id).to_string()
+                    if local.owns(identity.id) || local.payloads.contains(defs, identity.id) {
+                        local.payloads.name(defs, identity.id)
                     } else {
                         defs.path(id).to_string()
                     }
@@ -1564,7 +1183,7 @@ mod tests {
                     failure.message
                 ));
             }
-            extract_wire_schemas(&WireModule::select(&state, label)?, &Payloads::new())
+            extract_wire_schemas(&WireModule::select(&state, label)?, &Payloads::default())
         }
 
         let mut frontend =
@@ -1617,13 +1236,8 @@ mod tests {
                 "#[wire] type Message { value: i64 @1; }",
             ),
             (
-                "since_suppresses_new_required_field_warning",
-                "#[wire(version = 2)]\ntype Msg {\n    id: string @1;\n    extra: i32 @2 since 2;\n}\n",
-                "#[wire(version = 1)]\ntype Msg {\n    id: string @1;\n}\n",
-            ),
-            (
                 "allows_removed_optional_field",
-                "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
+                "#[wire]\ntype Msg {\n    reserved @2;\n    id: string @1;\n}\n",
                 "#[wire]\ntype Msg {\n    id: string @1;\n    tag: Option<string> @2 optional;\n}\n",
             ),
             (
@@ -1647,31 +1261,12 @@ mod tests {
             let report = check_wire_sources(current, baseline)
                 .unwrap_or_else(|e| panic!("{name} failed frontend: {e}"));
             assert!(!report.has_errors(), "{name}: {:?}", report.errors);
-            match name {
-                "since_suppresses_new_required_field_warning" => assert!(
-                    !report.warnings.iter().any(|w| w.contains("Msg.extra @2")),
-                    "{name} expected no new-required-field warning: {:?}",
-                    report.warnings
-                ),
-                "allows_removed_optional_field" => assert!(
-                    report.warnings.is_empty(),
-                    "{name} expected no warnings: {:?}",
-                    report.warnings
-                ),
-                _ => {}
-            }
         }
     }
 
     #[test]
     fn wire_schema_warning_cases() {
         let warning_cases: &[(&str, &str, &str, &str)] = &[
-            (
-                "new_required_field_without_since",
-                "#[wire]\ntype Msg {\n    id: string @1;\n    extra: i32 @2;\n}\n",
-                "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
-                "Msg.extra @2",
-            ),
             (
                 "deprecated_field",
                 "#[wire]\ntype Msg {\n    id: string @1;\n    legacy: i32 @2 deprecated;\n}\n",
@@ -1772,6 +1367,25 @@ mod tests {
                 "",
                 "#[wire]\ntype Request {\n    id: string @1;\n    payload: string @2;\n}\n",
                 &["Request.id @1"],
+            ),
+        ];
+        assert_incompatible_cases(cases);
+    }
+
+    #[test]
+    fn wire_schema_distinguishes_openness_from_reservation_loss() {
+        let cases: &[(&str, &str, &str, &[&str])] = &[
+            (
+                "changed_openness",
+                "#[open] #[wire] enum Event { A @0; }",
+                "#[wire] enum Event { A @0; }",
+                &["changed openness of `Event`"],
+            ),
+            (
+                "removed_reservation",
+                "#[wire] type Msg { value: i64 @1; }",
+                "#[wire] type Msg { value: i64 @1; reserved @2; }",
+                &["removed a reservation in `Msg` for @2"],
             ),
         ];
         assert_incompatible_cases(cases);

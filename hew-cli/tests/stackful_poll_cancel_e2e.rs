@@ -9,23 +9,22 @@ use support::{describe_output, hew_binary, require_codegen, run_bounded_command,
 #[test]
 fn stackful_poll_observes_cancellation_arriving_while_parked() {
     require_codegen();
-    let source = r#"fn spin_and_mark(limit: i64) -> i64 {
+    let source = r#"fn spin_and_mark() -> i64 {
     var i: i64 = 0;
     defer println(f"DEFER_AT:{i}");
-    var acc: i64 = 1;
+    // A native worker can start before the parent enqueues the sibling.
+    // Only cancellation can finish this turn, regardless of that head start.
     // The stackful poll runs at iteration `k * 4000 - 2` (3998, 7998, ...).
     // When `park_turn()` yields to `fail_now()`, `fail_now()` cancels the scope
     // while this frame is parked. On resume, `hew_stackful_poll` must observe
     // that cancellation immediately instead of running another 4000 iterations
     // and printing `AFTER_POLL:...`.
-    while i < limit {
+    loop {
         if i % 4000 == 3999 {
             println(f"AFTER_POLL:{i}");
         }
-        acc = (acc * 1103515245 + 12345 + i) % 2147483647;
         i = i + 1;
     }
-    acc
 }
 
 fn fail_now() -> i64 {
@@ -36,9 +35,8 @@ fn fail_now() -> i64 {
 }
 
 fn main() {
-    let limit = timestamp.now().unix_secs_floor() * 0 + 200000;
     scope {
-        let a = fork spin_and_mark(limit);
+        let a = fork spin_and_mark();
         let b = fork fail_now();
         let _ = await a;
         let _ = await b;

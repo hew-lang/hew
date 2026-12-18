@@ -1,6 +1,6 @@
 grant_id = 7
-handlers = ["tests.Service.read", "tests.Service.write"]
 request_id = 3
+contract = "lAKtdGVzdHMuU2VydmljZYGydGVzdHMuU2VydmljZS5yZWFklJCQpHVuaXTCgaR1bml0pFVuaXQ="
 
 [target]
 node = "SAAAAAAAAAAAAAAAAAAAAg=="

@@ -1275,10 +1275,14 @@ fn remote_ask_under_partition_fails_closed_not_hang() {
 fn independent_peers(scenario: &str) {
     let server_bin = compile_node("service_server");
     let client_bin = compile_node("service_client");
+    run_independent_peers(scenario, &server_bin, &client_bin);
+}
+
+fn run_independent_peers(scenario: &str, server_bin: &Path, client_bin: &Path) {
     let scene = SecureScenario::new();
-    let mut server = scene.spawn_binary(&server_bin, "server", scenario, &[]);
+    let mut server = scene.spawn_binary(server_bin, "server", scenario, &[]);
     let reader = wait_for_server_ready(&mut server);
-    let client = scene.spawn_binary(&client_bin, "client", scenario, &[]);
+    let client = scene.spawn_binary(client_bin, "client", scenario, &[]);
     let output = run_client_to_completion(client, 0, StderrExpectation::NoFaultDiagnostics);
     assert!(
         output
@@ -2347,4 +2351,114 @@ fn configured_seed_shutdown_joins_a_stalled_handshake() {
         output.contains("PASS persistent_seed_stop active-attempt-joined"),
         "{output}"
     );
+}
+
+#[test]
+fn independent_service_structural_priority() {
+    independent_peers("queued");
+    independent_peers("exact");
+}
+
+#[test]
+fn independent_service_preserves_unknown_keys_in_both_directions() {
+    independent_peers("unknown_keys");
+}
+
+#[test]
+fn independent_service_reverse_contract() {
+    independent_peers("Reverse");
+}
+
+#[test]
+fn independent_service_retired_contract() {
+    independent_peers("Retired");
+}
+
+#[test]
+fn independent_service_open_contract() {
+    independent_peers("Open");
+}
+
+#[test]
+fn independent_service_closed_contract() {
+    independent_peers("Closed");
+}
+
+#[test]
+fn independent_service_presence_contract() {
+    independent_peers("Presence");
+}
+
+#[test]
+fn independent_service_failure_contract() {
+    independent_peers("Failure");
+}
+
+#[test]
+fn independent_service_specialized_contract() {
+    independent_peers("Specialized");
+}
+
+/// Observe the real acquisition boundary after the runtime has registered
+/// each waiter. The probe only acknowledges registration and forwards the
+/// unmodified call, including its borrowed, length-delimited descriptor.
+#[cfg(target_os = "linux")]
+#[test]
+fn independent_service_pending_priority() {
+    let tmp = support::tempdir();
+    let shim = tmp.path().join("registered.c");
+    std::fs::write(&shim,r#"
+#include <assert.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+extern void *__real_hew_service_acquire_new(const void *, uintptr_t, const unsigned char *, size_t, _Bool, int64_t, const void *);
+void *__wrap_hew_service_acquire_new(const void *peer, uintptr_t actor, const unsigned char *bytes, size_t len, _Bool exporting, int64_t deadline, const void *waker) {
+    static atomic_int imports;
+    assert(!exporting && bytes && len);
+    void *call = __real_hew_service_acquire_new(peer, actor, bytes, len, exporting, deadline, waker);
+    char path[4096];
+    int size = snprintf(path, sizeof path, "%s/registered-%d", getenv("HEW_DIST_KX_DIR"), 1 + atomic_fetch_add(&imports,1));
+    assert(size > 0 && (size_t)size < sizeof path);
+    FILE *marker = fopen(path,"w");
+    assert(marker && fclose(marker)==0);
+    return call;
+}
+"#).unwrap();
+    let object = tmp.path().join("registered.o");
+    let output = Command::new("cc")
+        .args(["-c", "-std=c11"])
+        .arg(&shim)
+        .arg("-o")
+        .arg(&object)
+        .output()
+        .unwrap();
+    support::assert_success(&output, "compile registration probe");
+    let server = compile_node("service_server");
+    let compiler = std::env::var_os("HEW_DIST_E2E_HEW_BIN").map_or_else(hew_binary, PathBuf::from);
+    let client = tmp.path().join("pending");
+    let mut build = Command::new(compiler);
+    build
+        .arg("build")
+        .arg(repo_root().join("hew-cli/tests/fixtures/distributed/pending_client.hew"))
+        .env("HEW_STD", repo_root().join("std"))
+        .args([
+            "--link-lib",
+            "-Wl,--wrap=hew_service_acquire_new",
+            "--link-lib",
+        ])
+        .arg(object)
+        .arg("-o")
+        .arg(&client);
+    if let Ok(level) = std::env::var("HEW_DIST_E2E_OPT_LEVEL") {
+        build.args(["--opt-level", &level]);
+    }
+    support::assert_success(
+        &support::run_bounded_command(build, "build pending client"),
+        "build pending client",
+    );
+    for scenario in ["pending", "pending_exact"] {
+        run_independent_peers(scenario, &server, &client);
+    }
 }

@@ -17,6 +17,8 @@ use crate::{BuiltinType, ResolvedTy, TypeFactService};
 /// enum's variant order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerialLayout {
+    pub reserved: Vec<u64>,
+    pub version: Option<u32>,
     /// `#[wire]`: binary formats key members by tag.
     pub tagged: bool,
     /// Only an open wire enum has a decode-only case.

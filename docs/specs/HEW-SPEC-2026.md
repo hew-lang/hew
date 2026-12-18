@@ -10172,7 +10172,9 @@ enum Status {
 
 A closed wire enum refuses a tag it does not know. An `#[open]` wire enum
 decodes an unknown tag, with whatever payload it carries, into the enum's
-built-in unknown-variant value instead. A program cannot name or construct
+built-in unknown-variant value instead. The value retains the tag and any
+payload bytes. Unknowns with different tags or payloads are distinct values,
+including as map keys and set elements. A program cannot name or construct
 that variant. A wildcard or an irrefutable binding matches the value at any
 pattern depth. The final unguarded `_` arm remains mandatory for a direct
 match outside the declaring package (§3.1). Inside the declaring package,
@@ -12590,7 +12592,6 @@ A row is removed when the toolchain enforces its rule.
 | Mailboxes are bounded by default; `mailbox unbounded` is written; queued messages and parked callers are both bounded | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are unbounded. |
 | A sender may only tighten admission; `.Reject` is the one sender policy; the standard library provides `shed` | [§6.2](#62-admission-and-overflow-policies) | `on_full: .Wait` and `on_full: .DropNewest` are accepted, `.Wait` overrides a declared `overflow fail`, and `shed` does not exist. |
 | A transport read failure is a typed error | [§6.4.4](#644-failure-disclosure-normative), [§6.4.7](#647-sockets) | A socket or file read failure traps the reading actor. |
-| Wire admission compares contracts structurally | [§7.2](#72-compatibility-rules-normative), HEW-DIST-SPEC §7.1 | Operations are admitted by an exact SHA-256 digest of their schemas, so any schema change, an added optional field included, fails admission. |
 | One publish verb with visibility; `Node.lookup<A>` returns a handle; closing a `Publication` revokes handles | [§11](#11-distributed-computing) | `Node.register`, `Node.unregister` and `whereis<A>` (local only) are the surface, `Node.lookup` returns a `Location`, and remote handles come only from `peer.export` offers. |
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"

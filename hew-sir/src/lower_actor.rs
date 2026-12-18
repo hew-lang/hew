@@ -244,6 +244,7 @@ impl InstanceService<'_> {
             methods: Vec::new(),
             method_fields: std::collections::BTreeMap::new(),
             handlers: Vec::new(),
+            service_contract: None,
             mailbox_capacity: protocol.mailbox.capacity(),
             overflow,
             coalesce: None,
@@ -408,6 +409,11 @@ impl InstanceService<'_> {
         source: &hew_hir::HirActorDecl,
         substitution: &TypeSubstitution,
     ) -> Result<(), SirLoweringError> {
+        self.actors[id.0 as usize].service_contract = source
+            .protocol_descriptor
+            .service_contracts
+            .get(&substitution.args)
+            .cloned();
         for handler in &source.receive_handlers {
             let row = source
                 .protocol_descriptor
@@ -515,37 +521,13 @@ impl InstanceService<'_> {
             } else {
                 None
             };
-            let public_args =
-                source
-                    .protocol_descriptor
-                    .service_interface
-                    .as_ref()
-                    .map(|(_, args)| {
-                        args.iter()
-                            .map(|arg| substitution.apply(arg))
-                            .collect::<Vec<_>>()
-                    });
-            let wire_identity = if codec.is_some() {
-                self.checked_facts
-                    .service_operation(
-                        &row.wire_identity,
-                        public_args.as_deref().unwrap_or(&substitution.args),
-                        &params,
-                        &return_ty,
-                        row.declared_failure,
-                        self.pointer_width,
-                    )?
-                    .identity()?
-            } else {
-                row.wire_identity.clone()
-            };
             self.actors[id.0 as usize]
                 .handlers
                 .push(crate::SemActorHandler {
                     declaration: handler.declaration,
                     name: handler.name.clone(),
                     message_id: row.msg_id,
-                    wire_identity,
+                    wire_declaration: row.wire_declaration.clone(),
                     every_ns: handler.every_ns,
                     callable,
                     params,

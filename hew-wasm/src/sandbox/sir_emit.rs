@@ -2357,7 +2357,7 @@ fn structural_enum(shape: &hew_sir::SemVariantShape, members: &[u32]) -> Structu
                 hew_sir::SemVariantKind::Struct => StructuralCaseKind::Struct,
             };
             let fields = variant
-                .fields
+                .visible_fields()
                 .iter()
                 .map(|field| {
                     let recipe = members[offset];

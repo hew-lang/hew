@@ -2280,7 +2280,7 @@ fn main() {
 }
 
 #[test]
-fn open_wire_enum_skips_unknown_payloads_and_rejects_encoding() {
+fn open_wire_enum_preserves_unknown_keys_and_rejects_encoding() {
     require_wasi_runner();
     let source = repo_root().join("tests/vertical-slice/accept/wire_cbor_open_enum.hew");
     let output = run_wasi_example(&source);

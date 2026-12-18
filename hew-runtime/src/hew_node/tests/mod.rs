@@ -1,5 +1,6 @@
 use super::*;
 use crate::peer_binding::PeerCredential;
+use crate::xnode_serial::service_contract;
 use std::time::Duration;
 
 mod api;
@@ -79,7 +80,7 @@ fn granted_target_for_node(
     let location = location_for_test_node(owner, actor_id);
     let handler = crate::xnode_serial::lookup_request(dispatch, message)
         .unwrap()
-        .identity
+        .declaration
         .clone();
     // SAFETY: both TestNodes own their running managers through this export.
     let manager = unsafe { &*(*owner.as_ptr()).conn_mgr };
@@ -91,7 +92,12 @@ fn granted_target_for_node(
     let claim = connection::claim_send_by_identity(manager, recipient, None).unwrap();
     let (export, offer) = manager
         .service_exports
-        .export(claim.peer_session(), 1, location, vec![handler.to_string()])
+        .export(
+            claim.peer_session(),
+            1,
+            location,
+            service_contract(&handler),
+        )
         .unwrap();
     GrantedTestTarget {
         location,
@@ -309,6 +315,7 @@ fn inbound_test_codec(
     reply_size: usize,
 ) -> *const c_void {
     let key = dispatch_key(dispatch);
+    let bytes = service_contract("tests.Counter.handle").encode().unwrap();
     // SAFETY: the thunks match the codec ABI.
     unsafe {
         crate::xnode_serial::hew_xnode_register_codec(
@@ -320,6 +327,8 @@ fn inbound_test_codec(
             Some(test_u32_drop),
             std::mem::size_of::<u32>(),
             core::ptr::null(),
+            bytes.as_ptr(),
+            bytes.len(),
         );
         crate::xnode_serial::hew_xnode_register_reply_codec(
             key,
@@ -388,6 +397,9 @@ fn register_test_u32_codec(
     msg_type: i32,
     identity: &'static std::ffi::CStr,
 ) {
+    let bytes = service_contract(identity.to_str().unwrap())
+        .encode()
+        .unwrap();
     // SAFETY: the thunks match the codec ABI.
     unsafe {
         crate::xnode_serial::hew_xnode_register_codec(
@@ -399,6 +411,8 @@ fn register_test_u32_codec(
             Some(test_u32_drop),
             std::mem::size_of::<u32>(),
             core::ptr::null(),
+            bytes.as_ptr(),
+            bytes.len(),
         );
         crate::xnode_serial::hew_xnode_register_reply_codec(
             dispatch,

@@ -3,67 +3,91 @@
 
 use crate::data_plan::{DataKind, DataPayload, DataTable};
 use crate::{DefTable, PointerWidth, ResolvedTy, TypeFactService};
-use serde::Serialize;
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use hew_codec::contract::{Contract, Key, Member, Payload, Shape, Signature, Table};
+use std::collections::{BTreeMap, BTreeSet};
 
-/// A finite graph keyed by portable type names, including recursive schemas.
-/// Keep the revision in the identity in sync with this encoding.
-#[derive(Debug, Serialize)]
-pub struct Operation {
-    pub declaration: String,
-    pub arguments: Vec<String>,
-    pub request: Vec<String>,
-    pub reply: String,
-    pub fails: bool,
-    schemas: BTreeMap<String, Shape>,
-}
+/// Flat projections keep their public names. When two declarations share
+/// one spelling, their checked module paths distinguish every graph edge.
+#[derive(Debug, Default)]
+pub struct Payloads(BTreeMap<hew_parser::ast::Symbol, BTreeSet<crate::NominalId>>);
 
-#[derive(Debug, PartialEq, Serialize)]
-enum Shape {
-    Scalar(Option<u8>),
-    Unit,
-    Tuple(Vec<String>),
-    Array(String, u64),
-    Vector(String),
-    Set(String),
-    Map(String, String),
-    Option(String),
-    Timestamp(u64),
-    Record(Vec<Member<String>>),
-    Enum(Vec<Member<Payload>>),
-    OpenEnum,
-}
+impl Payloads {
+    /// Follow each declaration once, including recursive schemas.
+    pub fn collect(&mut self, ty: &ResolvedTy, facts: &TypeFactService) {
+        let children = match ty {
+            ResolvedTy::Named { head, args, .. } => {
+                if let crate::TypeHead::Nominal(nominal) = head {
+                    let name = facts.defs().name(nominal.id.declaration());
+                    if self.0.entry(name).or_default().insert(nominal.id) {
+                        if let Some(declaration) = facts.context().declarations().get(&nominal.id) {
+                            for member in &declaration.members {
+                                self.collect(member, facts);
+                            }
+                        }
+                    }
+                }
+                args
+            }
+            ResolvedTy::Tuple(items) => items,
+            ResolvedTy::Array(element, _) => return self.collect(element, facts),
+            _ => return,
+        };
+        for child in children {
+            self.collect(child, facts);
+        }
+    }
 
-#[derive(Debug, PartialEq, Serialize)]
-enum Payload {
-    Unit,
-    Single(String),
-    Tuple(Vec<String>),
-    Record(Vec<Member<String>>),
-}
+    pub fn declarations(&self) -> impl Iterator<Item = crate::NominalId> + '_ {
+        self.0.values().flatten().copied()
+    }
 
-#[derive(Debug, Serialize)]
-struct Member<T> {
-    // Tagged member names explain changes but never identify a CBOR member.
-    #[serde(skip)]
-    label: String,
-    key: Key,
-    flags: u32,
-    value: T,
-}
+    #[must_use]
+    pub fn contains(&self, defs: &DefTable, id: crate::NominalId) -> bool {
+        self.0
+            .get(&defs.name(id.declaration()))
+            .is_some_and(|ids| ids.contains(&id))
+    }
 
-impl<T: PartialEq> PartialEq for Member<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.flags == other.flags && self.value == other.value
+    #[must_use]
+    pub fn has_name(&self, name: hew_parser::ast::Symbol) -> bool {
+        self.0.contains_key(&name)
+    }
+
+    #[must_use]
+    pub fn name(&self, defs: &DefTable, id: crate::NominalId) -> String {
+        let name = defs.name(id.declaration());
+        if self.0.get(&name).is_some_and(|ids| ids.len() > 1) {
+            defs.dotted_declaration_path(id.declaration())
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// # Errors
+    /// A standalone module cannot declare two types with one name.
+    pub fn require_flat(&self, defs: &DefTable) -> Result<(), String> {
+        for (name, ids) in &self.0 {
+            let mut ids = ids.iter();
+            if let (Some(a), Some(b)) = (ids.next(), ids.next()) {
+                return Err(format!(
+                    "ambiguous wire name `{name}`: `{}` and `{}`",
+                    defs.path(a.declaration()),
+                    defs.path(b.declaration())
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-enum Key {
-    Tag(u64),
-    Text(String),
+fn schema_table<T>(table: &DataTable, members: Vec<Member<T>>) -> Table<T> {
+    Table {
+        tagged: table.tagged,
+        open: table.open,
+        version: table.version,
+        reserved: table.reserved.clone(),
+        members,
+    }
 }
 
 fn members<T, U>(
@@ -92,35 +116,73 @@ fn members<T, U>(
     Ok(result)
 }
 
-fn portable(defs: &DefTable, ty: &crate::Ty) -> crate::Ty {
-    let mut ty = ty.map_children_pub(&|child| portable(defs, child));
+fn portable(defs: &DefTable, payloads: &Payloads, ty: &crate::Ty) -> crate::Ty {
+    let mut ty = ty.map_children_pub(&|child| portable(defs, payloads, child));
     if let crate::Ty::Named {
         head: crate::TypeHead::Nominal(nominal) | crate::TypeHead::Actor(nominal),
         ..
     } = &mut ty
     {
-        *nominal =
-            crate::NominalHead::new(nominal.id, defs.name(nominal.id.declaration()).as_str());
+        *nominal = crate::NominalHead::new(nominal.id, &payloads.name(defs, nominal.id));
     }
     ty
 }
 
 impl TypeFactService {
+    pub(crate) fn service_descriptor(
+        &self,
+        protocol: &crate::ActorProtocolDescriptor,
+        parameters: &[crate::ParamHead],
+        arguments: &[ResolvedTy],
+        width: PointerWidth,
+    ) -> Result<Vec<u8>, String> {
+        let substitute = |ty: &ResolvedTy| ty.substitute_type_params(parameters, arguments);
+        let public = protocol
+            .service_interface
+            .as_ref()
+            .map(|(_, args)| args.iter().map(substitute).collect::<Vec<_>>());
+        let public = public.as_deref().unwrap_or(arguments);
+        let mut payloads = Payloads::default();
+        let mut handlers = Vec::new();
+        for handler in protocol.handlers.iter().filter(|h| h.wire) {
+            let request = handler.param_tys.iter().map(substitute).collect::<Vec<_>>();
+            let reply = substitute(&handler.return_ty);
+            for ty in request.iter().chain([&reply]) {
+                payloads.collect(ty, self);
+            }
+            handlers.push((handler, request, reply));
+        }
+        for ty in public {
+            payloads.collect(ty, self);
+        }
+        let mut contract: Option<Contract> = None;
+        for (handler, request, reply) in handlers {
+            let operation =
+                self.service_operation(handler, public, &request, &reply, width, &payloads)?;
+            if let Some(graph) = &mut contract {
+                graph.extend(operation)?;
+            } else {
+                contract = Some(operation);
+            }
+        }
+        contract.ok_or("empty service contract")?.encode()
+    }
+
     /// Describe a checked, fully substituted handler using the codec's own plans.
     ///
     /// # Errors
     /// Returns an error if a payload cannot be planned or has ambiguous names.
     pub fn service_operation(
         &self,
-        declaration: &str,
+        handler: &crate::ActorHandlerDescriptor,
         arguments: &[ResolvedTy],
         request: &[ResolvedTy],
         reply: &ResolvedTy,
-        fails: bool,
         width: PointerWidth,
-    ) -> Result<Operation, String> {
+        payloads: &Payloads,
+    ) -> Result<Contract, String> {
         let name = |ty: &ResolvedTy| {
-            ResolvedTy::from_ty(&portable(self.defs(), &ty.to_ty()))
+            ResolvedTy::from_ty(&portable(self.defs(), payloads, &ty.to_ty()))
                 .map(|ty| ty.canonical_string())
                 .map_err(|error| error.to_string())
         };
@@ -132,26 +194,19 @@ impl TypeFactService {
             .iter()
             .filter(|ty| self.data_error(ty, false, &|_, _| false).is_none());
         for root in request.iter().chain([reply]).chain(data_arguments) {
-            // The portable name and open marker identify an open enum.
-            // A fresh case must not add its payload types to the grant key.
-            // A type also reached by another path still contributes there.
-            let plans = self.data_plans_while(
-                root,
-                false,
-                |kind| !matches!(kind, DataKind::Enum { table, .. } if table.open),
-            )?;
+            let plans = self.data_plans(root, false)?;
             for (ty, plan) in plans.plans {
                 let shape = match &plan.kind {
                     DataKind::Scalar => Shape::Scalar(
                         matches!(ty, ResolvedTy::Usize | ResolvedTy::Isize).then(|| width.bits()),
                     ),
                     DataKind::Unit => Shape::Unit,
-                    DataKind::Tuple(fields)
-                    | DataKind::Record {
+                    DataKind::Tuple(fields) => Shape::Tuple(names(fields)?),
+                    DataKind::Record {
                         table: None,
                         fields,
                         ..
-                    } => Shape::Tuple(names(fields)?),
+                    } => Shape::PositionalRecord(names(fields)?),
                     DataKind::Array { element, len } => Shape::Array(name(element)?, *len),
                     DataKind::Vector(value) => Shape::Vector(name(value)?),
                     DataKind::Set(value) => Shape::Set(name(value)?),
@@ -164,8 +219,7 @@ impl TypeFactService {
                         table: Some(table),
                         fields,
                         ..
-                    } => Shape::Record(members(table, fields, name)?),
-                    DataKind::Enum { table, .. } if table.open => Shape::OpenEnum,
+                    } => Shape::Record(schema_table(table, members(table, fields, name)?)),
                     DataKind::Enum {
                         table, variants, ..
                     } => {
@@ -179,7 +233,7 @@ impl TypeFactService {
                                 }
                             })
                         })?;
-                        Shape::Enum(cases)
+                        Shape::Enum(schema_table(table, cases))
                     }
                 };
                 let key = name(&ty)?;
@@ -192,102 +246,17 @@ impl TypeFactService {
                 }
             }
         }
-        Ok(Operation {
-            declaration: declaration.into(),
-            arguments: names(arguments)?,
-            request: names(request)?,
-            reply: name(reply)?,
-            fails,
+        let mut contract = Contract::single(
+            &handler.wire_declaration,
+            Signature {
+                arguments: names(arguments)?,
+                request: names(request)?,
+                reply: name(reply)?,
+                fails: handler.declared_failure,
+            },
             schemas,
-        })
-    }
-}
-
-// Members are already in codec key order. Use labels only to explain a
-// missing tag when the same field or variant is now encoded at another tag.
-fn member_change<T: PartialEq>(
-    name: &str,
-    before: &[Member<T>],
-    after: &[Member<T>],
-    describe: impl Fn(&T) -> String,
-) -> String {
-    for old in before {
-        let path = &old.label;
-        match after.binary_search_by(|member| member.key.cmp(&old.key)) {
-            Ok(i) if old == &after[i] => {}
-            Ok(i) if old.value != after[i].value => {
-                return format!(
-                    "changed payload of `{name}.{path}` from `{}` to `{}`",
-                    describe(&old.value),
-                    describe(&after[i].value)
-                )
-            }
-            Ok(_) => return format!("changed encoding rules for `{name}.{path}`"),
-            Err(_) => {
-                if let Key::Tag(from) = old.key {
-                    if let Some(Key::Tag(to)) = after
-                        .iter()
-                        .find(|member| member.label == old.label)
-                        .map(|member| &member.key)
-                    {
-                        return format!("changed tag of `{name}.{path}` from @{from} to @{to}");
-                    }
-                }
-                return format!("removed `{name}.{path}`");
-            }
-        }
-    }
-    if let Some(added) = after.iter().find(|new| {
-        before
-            .binary_search_by(|member| member.key.cmp(&new.key))
-            .is_err()
-    }) {
-        return format!("added `{name}.{}`", added.label);
-    }
-    format!("changed schema of `{name}`")
-}
-
-impl Operation {
-    /// Explain the first difference in each shared payload schema. The
-    /// operation identity remains the authority for admission.
-    pub fn schema_changes<'a>(&'a self, baseline: &'a Self) -> impl Iterator<Item = String> + 'a {
-        baseline.schemas.iter().filter_map(|(name, before)| {
-            let after = self.schemas.get(name)?;
-            if before == after {
-                return None;
-            }
-            Some(match (before, after) {
-                (Shape::Record(old), Shape::Record(new)) => {
-                    member_change(name, old, new, String::clone)
-                }
-                (Shape::Enum(old), Shape::Enum(new)) => {
-                    member_change(name, old, new, |payload| match payload {
-                        Payload::Unit => "unit".into(),
-                        Payload::Single(value) => value.clone(),
-                        Payload::Tuple(fields) => format!("({})", fields.join(", ")),
-                        Payload::Record(fields) => fields
-                            .iter()
-                            .map(|field| format!("{}: {}", field.label, field.value))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    })
-                }
-                _ => format!("changed schema of `{name}`"),
-            })
-        })
-    }
-
-    /// Bounded wire identity used for both grant selection and dispatch.
-    ///
-    /// # Errors
-    /// Returns an error if the contract cannot be encoded.
-    pub fn identity(&self) -> Result<String, String> {
-        let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
-        let digest = Sha256::digest(bytes);
-        let mut identity = format!("{}#1:", self.declaration);
-        for byte in digest {
-            write!(identity, "{byte:02x}").map_err(|error| error.to_string())?;
-        }
-        Ok(identity)
+        )?;
+        contract.retain_reachable();
+        Ok(contract)
     }
 }

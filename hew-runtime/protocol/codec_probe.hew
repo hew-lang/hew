@@ -5,7 +5,7 @@ import std.encoding.msgpack;
 import std.fs;
 
 fn offer() -> ServiceOffer {
-    ServiceOffer { grant_id: 7, target: WireLocation { node: "0123456789abcdef".to_bytes(), target_id: 4294967297, incarnation: 4, target_kind: 1 }, recipient: WireSession { node: "fedcba9876543210".to_bytes(), incarnation: 2 }, handlers: ["tests.Service.read", "tests.Service.write"], request_id: 3 }
+    ServiceOffer { grant_id: 7, target: WireLocation { node: "0123456789abcdef".to_bytes(), target_id: 4294967297, incarnation: 4, target_kind: 1 }, recipient: WireSession { node: "fedcba9876543210".to_bytes(), incarnation: 2 }, request_id: 3, contract: "portable contract".to_bytes() }
 }
 
 fn down() -> MonitorDown {
@@ -21,7 +21,7 @@ fn check_offer(value: ServiceOffer) {
     assert(value.target.node == "0123456789abcdef".to_bytes());
     assert(value.target.target_id == 4294967297 && value.target.incarnation == 4 && value.target.target_kind == 1);
     assert(value.recipient.node == "fedcba9876543210".to_bytes() && value.recipient.incarnation == 2);
-    assert(value.handlers == ["tests.Service.read", "tests.Service.write"]);
+    assert(value.contract == "portable contract".to_bytes());
 }
 
 fn check_down(value: MonitorDown) {

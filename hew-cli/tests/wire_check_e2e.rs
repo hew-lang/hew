@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use support::{check_paths, hew_binary, repo_root, run_wire_check};
 
 #[test]
-fn wire_check_cli_reports_compatible_warning_and_incompatible_exit_status() {
+fn wire_check_cli_reports_compatible_and_incompatible_exit_status() {
     let clean = run_wire_check(
         "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
         "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
@@ -23,19 +23,19 @@ fn wire_check_cli_reports_compatible_warning_and_incompatible_exit_status() {
         "{clean_stderr}"
     );
 
-    let warn_ok = run_wire_check(
+    let required = run_wire_check(
         "#[wire]\ntype Msg {\n    id: string @1;\n    extra: i32 @2;\n}\n",
         "#[wire]\ntype Msg {\n    id: string @1;\n}\n",
     );
-    let warn_stderr = String::from_utf8_lossy(&warn_ok.stderr);
-    assert!(warn_ok.status.success(), "{warn_stderr}");
+    let required_stderr = String::from_utf8_lossy(&required.stderr);
+    assert!(!required.status.success(), "{required_stderr}");
     assert!(
-        warn_stderr.contains("warning:") && warn_stderr.contains("Msg.extra @2"),
-        "{warn_stderr}"
+        required_stderr.contains("error:") && required_stderr.contains("Msg.extra @2"),
+        "{required_stderr}"
     );
     assert!(
-        warn_stderr.contains("wire check: 0 error(s), 1 warning(s)"),
-        "{warn_stderr}"
+        required_stderr.contains("wire check: 1 error(s), 0 warning(s)"),
+        "{required_stderr}"
     );
 
     let breaking = run_wire_check(
@@ -419,10 +419,8 @@ actor Private: Store {
     let operations = metadata["operations"].as_object().unwrap();
     assert_eq!(operations.len(), 2);
     for name in ["Store.get", "Store.put"] {
-        assert!(operations[name]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("{name}#1:")));
+        assert!(operations[name]["request"].is_array());
+        assert!(operations[name]["reply"].is_string());
     }
 }
 
@@ -533,19 +531,15 @@ fn wire_check_compares_an_emitted_package_in_either_position() {
     let module = package.join("worker.hew");
     let contract = include_str!("../../examples/distributed/closed_worker/contract.hew");
     assert_eq!(std::fs::read_to_string(&module).unwrap(), contract);
-    // The diagnostic field labels must not enter the revision 1 identity.
-    let operations: serde_json::Value =
+    let metadata: serde_json::Value =
         serde_json::from_slice(&std::fs::read(package.join("contract.json")).unwrap()).unwrap();
-    assert_eq!(
-        operations,
-        serde_json::json!({
-            "package": "worker",
-            "operations": {
-                "Worker.compute": "Worker.compute#1:3a594e437eb6e2bcc1ce7c3c4eb723cb68c784522b7691c683e56331556464cf",
-                "Worker.name": "Worker.name#1:28a77fa6db67949c2325364660538b46e16bdf5645e23314acd2501a6a283b8f"
-            }
-        })
-    );
+    assert_eq!(metadata["package"], "worker");
+    let graph: hew_codec::contract::Contract = serde_json::from_value(metadata).unwrap();
+    assert!(graph.valid());
+    assert_eq!(graph.operations.len(), 2);
+    assert!(graph.operations.contains_key("Worker.compute"));
+    assert!(graph.operations.contains_key("Worker.name"));
+    assert!(graph.schemas.contains_key("Operand"));
     let provider = repo_root().join("examples/distributed/closed_worker/reference.hew");
     let output = check_paths(&provider, &module);
     assert!(
@@ -971,10 +965,11 @@ fn qualified_wire_owner_survives_offline_package_install_and_reexport() {
     let api = fs::read(package.join("workers.hew")).unwrap();
     let metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(package.join("contract.json")).unwrap()).unwrap();
-    assert!(metadata["operations"]["acme.queue.Worker.compute"]
-        .as_str()
-        .unwrap()
-        .starts_with("acme.queue.Worker.compute#1:"));
+    assert_eq!(metadata["owner"], "acme.queue.Worker");
+    assert_eq!(
+        metadata["operations"]["acme.queue.Worker.compute"]["reply"],
+        "i64"
+    );
     run(&package, &["pkg", "key", "generate"]);
     run(&package, &["pkg", "publish", "--local"]);
     let copy = support::tempdir();
@@ -1002,4 +997,135 @@ fn qualified_wire_owner_survives_offline_package_install_and_reexport() {
         &check_paths(&client.join("main.hew"), &package.join("workers.hew")),
         "compare the installed provider",
     );
+}
+
+#[test]
+fn wire_check_enforces_direction_for_nested_optional_members() {
+    let schema = |field: &str| {
+        format!("#[wire] type Value {{ value: i64 @1; {field} }} #[wire] type Entry {{ amount: Value @1; }} interface Ledger {{ receive fn post(request: Entry) -> Entry; }}")
+    };
+    let original = schema("");
+    let extended = schema("memo: Option<string> @2 optional;");
+    let retired = schema("reserved @2;");
+    for (next, previous) in [(&extended, &original), (&retired, &extended)] {
+        let output = run_wire_check(next, previous);
+        assert!(
+            output.status.success(),
+            "{}",
+            support::describe_output(&output)
+        );
+        let reverse = run_wire_check(previous, next);
+        assert!(
+            !reverse.status.success(),
+            "{}",
+            support::describe_output(&reverse)
+        );
+    }
+}
+
+#[test]
+fn wire_check_refuses_unreserved_deletion_and_required_additions_even_with_since() {
+    let original = "#[wire(version = 1)] type Value { value: i64 @1; }";
+    let extended =
+        "#[wire(version = 2)] type Value { value: i64 @1; memo: Option<string> @2 optional; }";
+    let required = "#[wire(version = 2)] type Value { value: i64 @1; memo: string @2 since 2; }";
+    for (next, previous) in [(original, extended), (required, original)] {
+        let output = run_wire_check(next, previous);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{}",
+            support::describe_output(&output)
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Value.memo"));
+    }
+}
+
+#[test]
+fn service_payloads_with_the_same_leaf_keep_their_declaration_paths() {
+    let roots = [support::tempdir(), support::tempdir()];
+    let service = |root: &Path, field: &str| {
+        std::fs::write(
+            root.join("left.hew"),
+            "#[wire] pub type Value { n: i64 @1; }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("right.hew"),
+            format!("#[wire] pub type Value {{ s: {field} @1; }}"),
+        )
+        .unwrap();
+        let file = root.join("main.hew");
+        std::fs::write(&file, "import left; import right as r; interface Api { receive fn put(a: left.Value, b: r.Value) -> i64; }").unwrap();
+        file
+    };
+    let baseline = service(roots[0].path(), "string");
+    let current = service(roots[1].path(), "string");
+    support::assert_success(
+        &check_paths(&current, &baseline),
+        "independent Value declarations",
+    );
+    service(roots[1].path(), "bytes");
+    let changed = check_paths(&current, &baseline);
+    let error = String::from_utf8_lossy(&changed.stderr);
+    assert!(
+        !changed.status.success() && error.contains("right.Value.s"),
+        "{error}"
+    );
+}
+
+#[test]
+fn large_actor_needs_an_encodable_contract_only_for_peer_operations() {
+    use std::fmt::Write as _;
+    let root = support::tempdir();
+    let file = root.path().join("main.hew");
+    let program = |count, width| {
+        let mut source = String::from("import std.net; actor Big {\n");
+        let suffix = "a".repeat(width);
+        for i in 0..count {
+            writeln!(
+                source,
+                "#[wire] receive fn op_{i}_{suffix}() -> i64 {{ 1 }}"
+            )
+            .unwrap();
+        }
+        source.push_str("}\nfn main() { let _ = spawn Big; }\n");
+        source
+    };
+    std::fs::write(&file, program(257, 256)).unwrap();
+    let local = Command::new(hew_binary())
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
+    support::assert_success(&local, "local wide actor");
+
+    for (mut source, reason) in [
+        (program(257, 1), "257 operations"),
+        (program(256, 256), "encoded bytes"),
+    ] {
+        source.push_str(
+            r"
+            fn publish(peer: net.PeerSession, target: Big) {
+                let _grant = peer.export(target);
+            }
+            fn acquire(peer: net.PeerSession) {
+                let _ = peer.receive_service<Big>();
+            }
+        ",
+        );
+        std::fs::write(&file, source).unwrap();
+        let check = Command::new(hew_binary())
+            .arg("check")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&check.stderr);
+        assert!(!check.status.success() && error.contains(reason), "{error}");
+        assert_eq!(
+            error.matches("error[E_WIRE_SERVICE_CONTRACT]").count(),
+            2,
+            "{error}"
+        );
+    }
 }

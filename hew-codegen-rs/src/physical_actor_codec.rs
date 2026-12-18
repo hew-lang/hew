@@ -5,6 +5,28 @@ use hew_mir::physical::SemActorHandler;
 use inkwell::types::StructType;
 use inkwell::values::AsValueRef;
 
+/// One immutable byte range serves both registration and acquisition.
+pub(super) fn service_descriptor<'ctx>(
+    ctx: &'ctx Context,
+    llvm: &Module<'ctx>,
+    actor: &hew_mir::physical::SemActor,
+) -> CodegenResult<(PointerValue<'ctx>, u64)> {
+    let bytes = actor
+        .service_contract
+        .as_deref()
+        .ok_or_else(|| CodegenError::FailClosed("actor codec lacks a service contract".into()))?;
+    let name = format!("__hew_service_contract_{}", actor.id.0);
+    let global = llvm.get_global(&name).unwrap_or_else(|| {
+        let initializer = ctx.const_string(bytes, false);
+        let global = llvm.add_global(initializer.get_type(), None, &name);
+        global.set_initializer(&initializer);
+        global.set_constant(true);
+        global.set_linkage(Linkage::Private);
+        global
+    });
+    Ok((global.as_pointer_value(), bytes.len() as u64))
+}
+
 impl<'ctx> ModuleEmitter<'ctx, '_> {
     fn codec_runtime(
         &self,
@@ -53,6 +75,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         && candidate.handle_ty == actor.handle_ty
                 })
                 .expect("the current actor has its own codec identity");
+            // Only an acquired service has a descriptor. Publish it on the
+            // first request registration for this dispatch.
+            let mut descriptor = actor
+                .service_contract
+                .as_ref()
+                .map(|_| service_descriptor(self.ctx, &self.llvm, actor))
+                .transpose()?;
             for handler in &actor.handlers {
                 let Some(codec) = &handler.codec else {
                     continue;
@@ -122,7 +151,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     registrations.push((
                         dispatch,
                         handler.message_id,
-                        handler.wire_identity.clone(),
+                        handler.wire_declaration.clone(),
+                        descriptor.take().unwrap_or((ptr.const_null(), 0)),
                         encode,
                         decode,
                         drop,
@@ -153,34 +183,43 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let builder = self.ctx.create_builder();
         builder.position_at_end(self.ctx.append_basic_block(init, "entry"));
         let size_ty = self.ctx.ptr_sized_int_type(self.target_data, None);
-        for (dispatch, message, identity, encode, decode, drop, size, reply, layout) in
-            registrations
+        for (
+            dispatch,
+            message,
+            declaration,
+            (data, len),
+            encode,
+            decode,
+            drop,
+            size,
+            reply,
+            layout,
+        ) in registrations
         {
-            let identity = builder
-                .build_global_string_ptr(&identity, "actor.wire.identity")
+            let declaration = builder
+                .build_global_string_ptr(&declaration, "actor.wire.declaration")
                 .llvm_ctx("emit wire declaration identity")?;
-            self.codec_runtime(
-                &builder,
-                if reply {
-                    "hew_xnode_register_reply_codec"
-                } else {
-                    "hew_xnode_register_codec"
-                },
-                None,
-                &[
-                    dispatch.as_global_value().as_pointer_value().into(),
-                    self.ctx
-                        .i32_type()
-                        .const_int(u64::from(message), false)
-                        .into(),
-                    identity.as_pointer_value().into(),
-                    encode.as_global_value().as_pointer_value().into(),
-                    decode.as_global_value().as_pointer_value().into(),
-                    drop.into(),
-                    size_ty.const_int(size, false).into(),
-                    layout.into(),
-                ],
-            )?;
+            let mut args: Vec<BasicValueEnum<'ctx>> = vec![
+                dispatch.as_global_value().as_pointer_value().into(),
+                self.ctx
+                    .i32_type()
+                    .const_int(u64::from(message), false)
+                    .into(),
+                declaration.as_pointer_value().into(),
+                encode.as_global_value().as_pointer_value().into(),
+                decode.as_global_value().as_pointer_value().into(),
+                drop.into(),
+                size_ty.const_int(size, false).into(),
+                layout.into(),
+            ];
+            let register = if reply {
+                "hew_xnode_register_reply_codec"
+            } else {
+                args.push(data.into());
+                args.push(size_ty.const_int(len, false).into());
+                "hew_xnode_register_codec"
+            };
+            self.codec_runtime(&builder, register, None, &args)?;
         }
         builder
             .build_return(None)

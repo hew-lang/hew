@@ -180,6 +180,12 @@ fn fixture_key(compiler: &std::path::Path, source: &std::path::Path, args: &[&st
         }
     }
     stamp_tree(&mut hasher, &super::repo_root().join("std"));
+    if source
+        .file_stem()
+        .is_some_and(|name| name == "service_server")
+    {
+        stamp_tree(&mut hasher, &source.with_file_name("revisions"));
+    }
     std::fs::read(source)
         .expect("read fixture source")
         .hash(&mut hasher);

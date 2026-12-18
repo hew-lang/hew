@@ -9,6 +9,7 @@ use crate::lifetime::live_actors::{self, ActorIncarnation};
 use crate::lifetime::local_handles::{self, HewLocalPidId};
 use crate::node_identity::{Location, Target};
 use crate::util::MutexExt;
+use hew_codec::contract::{Comparison, Contract};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -77,44 +78,23 @@ struct Retraction {
     target: Location,
 }
 
-// A peer can supply several unrelated services in any order. The dotted
-// owner selects a conversation only. Admission checks each requested
-// operation, including its schema digest, against the issued grant.
-fn operation_owner(identity: &str) -> Option<&str> {
-    let (operation, _) = identity.split_once("#1:")?;
-    operation.rsplit_once('.').map(|(owner, _)| owner)
-}
-
-// Both arrival orders use the same preference. Stop at the first exact
-// grant, otherwise keep FIFO order within each compatibility class.
+// The owner selects a queue within the authenticated session. An exact
+// graph wins over a compatible projection regardless of arrival order.
 fn select_contract<'a>(
-    candidates: impl Iterator<Item = (usize, &'a [String], &'a [String])>,
+    candidates: impl Iterator<Item = (usize, &'a Contract, &'a Contract)>,
 ) -> Option<(usize, bool)> {
     let mut compatible = None;
     let mut mismatch = None;
     for (index, offered, required) in candidates {
+        if offered.owner != required.owner {
+            continue;
+        }
         if offered == required {
             return Some((index, true));
         }
-        if compatible.is_some() {
-            continue;
+        if compatible.is_none() && offered.compare(required, Comparison::Admission).is_ok() {
+            compatible = Some(index);
         }
-        let provider = offered.first().and_then(|id| operation_owner(id));
-        let client = required.first().and_then(|id| operation_owner(id));
-        if let (Some(provider), Some(client)) = (provider, client) {
-            if provider != client {
-                continue;
-            }
-            if offered.len() > required.len()
-                && offered.iter().all(|id| operation_owner(id) == Some(client))
-                && required.iter().all(|id| offered.binary_search(id).is_ok())
-            {
-                compatible = Some(index);
-                continue;
-            }
-        }
-        // Legacy identities lack a service selector and schema evidence.
-        // Fail promptly unless another candidate matches.
         mismatch.get_or_insert(index);
     }
     compatible
@@ -208,7 +188,7 @@ fn export_metadata(location: Location) -> Result<(ExportAuthority, usize), AskEr
 
 struct ImportWaiter {
     issuer: NodeSessionIdentity,
-    handlers: Vec<String>,
+    contract: Contract,
     pending: Weak<PendingReply>,
 }
 
@@ -317,12 +297,19 @@ impl ServiceState {
         &mut self,
         pending: &PendingReply,
         offer: &ServiceOfferPayload,
+        required: &Contract,
         session_scoped: bool,
     ) -> Result<bool, AskError> {
         if session_scoped && self.imported.len() >= SERVICE_IMPORTED_LIMIT {
             return Err(AskError::WorkerAtCapacity);
         }
-        let data = crate::envelope::encode_service_offer_payload(offer)
+        // Keep the original offer for replay checks. The handle carries only
+        // provider declarations authorized by this particular receive.
+        let selected = ServiceOfferPayload {
+            contract: offer.contract.projection(required),
+            ..*offer
+        };
+        let data = crate::envelope::encode_service_offer_payload(&selected)
             .map_err(|_| AskError::EncodeFailed)?;
         if super::reply_table()
             .remove_if_connection(pending.request_id, pending.connection, pending.kind)
@@ -487,10 +474,12 @@ impl ServiceExports {
         recipient: NodeSessionIdentity,
         request_id: u64,
         location: Location,
-        mut handlers: Vec<String>,
+        contract: Contract,
     ) -> Result<(ExportLease, ServiceOfferPayload), AskError> {
-        handlers.sort();
         let (authority, dispatch) = export_metadata(location)?;
+        let contract =
+            crate::xnode_serial::local_contract(dispatch as *const std::ffi::c_void, contract)
+                .ok_or(AskError::Refused)?;
         let mut state = self.state.lock_or_recover();
         if state.closed {
             return Err(AskError::LocalShutdown);
@@ -499,28 +488,20 @@ impl ServiceExports {
             return Err(AskError::WorkerAtCapacity);
         }
         let grant_id = state.next_grant;
-        state.next_grant = grant_id.checked_add(1).ok_or(AskError::WorkerAtCapacity)?;
+
         let offer = ServiceOfferPayload {
             request_id,
             grant_id,
             target: location,
             recipient,
-            handlers,
+            contract,
         };
         crate::envelope::encode_service_offer_payload(&offer)
             .map_err(|_| AskError::EncodeFailed)?;
         if !authority.live() {
             return Err(AskError::StaleRef);
         }
-        let dispatch_ptr = dispatch as *const std::ffi::c_void;
-        if !offer.handlers.iter().all(|handler| {
-            crate::xnode_serial::local_message(dispatch_ptr, handler).is_some_and(|message| {
-                crate::xnode_serial::lookup_request(dispatch_ptr, message).is_some()
-                    && crate::xnode_serial::lookup_reply(dispatch_ptr, message).is_some()
-            })
-        }) {
-            return Err(AskError::Unauthorized);
-        }
+        state.next_grant = grant_id.checked_add(1).ok_or(AskError::WorkerAtCapacity)?;
         state.exports.insert(
             grant_id,
             ExportRecord {
@@ -594,6 +575,7 @@ impl ServiceExports {
         offer: ServiceOfferPayload,
         session_scoped: bool,
     ) -> Result<(), AskError> {
+        crate::envelope::encode_service_offer_payload(&offer).map_err(|_| AskError::Refused)?;
         let mut state = self.state.lock_or_recover();
         if state.closed {
             return Err(AskError::LocalShutdown);
@@ -624,14 +606,13 @@ impl ServiceExports {
                 .iter()
                 .enumerate()
                 .filter(|(_, waiter)| waiter.issuer == issuer)
-                .map(|(index, waiter)| {
-                    (index, offer.handlers.as_slice(), waiter.handlers.as_slice())
-                }),
+                .map(|(index, waiter)| (index, &offer.contract, &waiter.contract)),
         ) {
             let pending = state.waiters[index].pending.upgrade();
             if let Some(pending) = pending {
                 if compatible {
-                    if state.complete_import(&pending, &offer, session_scoped)? {
+                    let required = state.waiters[index].contract.clone();
+                    if state.complete_import(&pending, &offer, &required, session_scoped)? {
                         state.waiters.remove(index);
                         return Ok(());
                     }
@@ -665,10 +646,9 @@ impl ServiceExports {
     pub(super) fn receive(
         &self,
         issuer: NodeSessionIdentity,
-        mut handlers: Vec<String>,
+        contract: Contract,
         pending: &Arc<PendingReply>,
     ) -> Result<(), AskError> {
-        handlers.sort();
         let mut state = self.state.lock_or_recover();
         if state.closed {
             return Err(AskError::LocalShutdown);
@@ -679,16 +659,14 @@ impl ServiceExports {
                 .iter()
                 .enumerate()
                 .filter(|(_, queued)| issuer_session(&queued.offer) == issuer)
-                .map(|(index, queued)| {
-                    (index, queued.offer.handlers.as_slice(), handlers.as_slice())
-                }),
+                .map(|(index, queued)| (index, &queued.offer.contract, &contract)),
         ) {
             if !compatible {
                 return Err(AskError::Refused);
             }
             let offer = state.offers[index].offer.clone();
             let session_scoped = state.offers[index].session_scoped;
-            if state.complete_import(pending, &offer, session_scoped)? {
+            if state.complete_import(pending, &offer, &contract, session_scoped)? {
                 state.offers.remove(index);
             }
             return Ok(());
@@ -701,7 +679,7 @@ impl ServiceExports {
         }
         state.waiters.push(ImportWaiter {
             issuer,
-            handlers,
+            contract,
             pending: Arc::downgrade(pending),
         });
         Ok(())
@@ -816,11 +794,7 @@ impl ServiceExports {
             || !record.authority.accepts(target)
             || record.dispatch != dispatch
             || record.offer.recipient != peer
-            || record
-                .offer
-                .handlers
-                .binary_search_by(|candidate| candidate.as_str().cmp(handler))
-                .is_err()
+            || !record.offer.contract.operations.contains_key(handler)
         {
             return Err(AskError::Unauthorized);
         }

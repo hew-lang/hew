@@ -195,6 +195,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   types and write `|consume value| ...` for closures. A missing key still
   skips the callback and returns `.None`.
 
+- `hew wire check --against` now fails on new required fields and on
+  optional fields removed without `reserved`, even when a field carries
+  `since`. Run it before deploying.
+
 ### Behaviour changes
 
 - `Request.header(name)` and `Response.header(name)` reject empty or
@@ -403,6 +407,20 @@ Old spellings and layouts quoted below are history, not current guidance.
 - The fixed-extent supervisor pool ABI is replaced by children-set
   declaration descriptors and start operations. Rebuild native and sandbox
   artefacts.
+- Service acquisition and request codec registration take a
+  length-delimited structural contract, and peers advertise structural
+  service contracts in the authenticated handshake; the old offer field is
+  reserved. Rebuild native actors and upgrade all nodes together. Rust
+  embedders use the checked handler's `wire_declaration` and
+  `hew_codec::contract::Contract` in place of `Operation::identity`.
+  Emitted `contract.json` packages are version 2: operation signatures and
+  shared schemas replace digest strings.
+- A service acquired by a peer may have at most 256 operations and a
+  65,408-byte compact descriptor; larger published interfaces are refused
+  at the peer call with `E_WIRE_SERVICE_CONTRACT`. Local-only actors have no
+  such limit. Open wire enums hold an unknown value as its tag and payload,
+  so native layouts of open wire enums changed; rebuild services and clients
+  together.
 
 ## Hew 0.14.0
 

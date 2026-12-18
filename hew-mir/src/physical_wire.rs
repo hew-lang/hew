@@ -146,7 +146,8 @@ pub(super) fn verify_wire_plan(
                     .find(|glue| glue.ty == plan.ty)
                     .ok_or_else(mismatch)?;
                 if variants.len() + usize::from(table.open) != glue.variants.len()
-                    || table.open && !glue.variants[variants.len()].fields.is_empty()
+                    || table.open
+                        && !matches!(glue.variants[variants.len()].fields.as_slice(), [field] if field.ty == ResolvedTy::Bytes)
                 {
                     return Err(mismatch());
                 }
@@ -167,6 +168,11 @@ pub(super) fn verify_wire_plan(
 /// Verify each portable protocol against its selected handler signature.
 pub(super) fn verify_actor_codecs(module: &PhysicalModule) -> Result<(), PhysicalError> {
     for actor in &module.actors {
+        if !actor.has_matching_contract() {
+            return Err(PhysicalError::new(
+                "service contract differs from its wire handlers",
+            ));
+        }
         for handler in &actor.handlers {
             if let Some(codec) = &handler.codec {
                 if codec.params.len() != handler.params.len()

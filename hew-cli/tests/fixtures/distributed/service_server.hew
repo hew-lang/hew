@@ -3,6 +3,8 @@ import std.fs;
 import std.net;
 import std.net.cluster;
 import std.net.service;
+import revisions.v1;
+import revisions.v3;
 
 extern "C" {
     fn hew_dist_bound_port() -> i64;
@@ -28,6 +30,7 @@ actor Engine: Worker {
 #[wire]
 type Value {
     value: i64 @1;
+    memo: Option<string> @2 optional;
 }
 
 #[wire]
@@ -75,7 +78,7 @@ actor PrivateLedger: Ledger {
 
     receive fn post(request: Entry) -> Entry {
         total += request.amount.value;
-        Entry { amount: Value { value: total } }
+        Entry { amount: Value { value: total, memo: Option.Some("reply") } }
     }
     receive fn read() -> i64 {
         total
@@ -108,6 +111,171 @@ actor ReplyProbe {
     }
 }
 
+#[wire]
+type ReverseValue {
+    value: i64 @1;
+}
+
+#[wire]
+type ReverseEntry {
+    amount: ReverseValue @1;
+}
+
+actor ReverseLedger {
+    #[wire]
+    receive fn post(request: ReverseEntry) -> ReverseEntry {
+        ReverseEntry { amount: ReverseValue { value: 37 + request.amount.value } }
+    }
+}
+
+#[wire]
+type RetiredValue {
+    value: i64 @1;
+    reserved @2;
+}
+
+#[wire]
+type RetiredEntry {
+    amount: RetiredValue @1;
+}
+
+actor RetiredLedger {
+    #[wire]
+    receive fn post(request: RetiredEntry) -> RetiredEntry {
+        RetiredEntry { amount: RetiredValue { value: 37 + request.amount.value } }
+    }
+}
+
+#[open]
+#[wire]
+enum Shared {
+    A(i64) @0;
+}
+
+actor OpenProbe {
+    var calls: i64 = 0;
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        // Only the server's local audit call may enter the interceptor.
+        assert(call.handler_name() == "count");
+        call.proceed()
+    }
+    #[wire]
+    receive fn handle(value: Shared) -> i64 {
+        calls += 1;
+        0
+    }
+    receive fn count() -> i64 {
+        calls
+    }
+}
+
+#[wire]
+enum Closed {
+    A @0;
+    B @1;
+}
+
+actor ClosedProbe {
+    var calls: i64 = 0;
+    #[wire]
+    receive fn handle(value: Closed) -> i64 {
+        calls += 1;
+        0
+    }
+    receive fn count() -> i64 {
+        calls
+    }
+}
+
+#[wire]
+type Note {
+    memo: Option<string> @1;
+}
+
+actor PresenceProbe {
+    var calls: i64 = 0;
+    #[wire]
+    receive fn handle(value: Note) -> i64 {
+        calls += 1;
+        0
+    }
+    receive fn count() -> i64 {
+        calls
+    }
+}
+
+actor FailureProbe {
+    var calls: i64 = 0;
+    #[wire]
+    receive fn handle() -> i64 {
+        calls += 1;
+        0
+    }
+    receive fn count() -> i64 {
+        calls
+    }
+}
+
+actor SpecializedProbe<T> {
+    var calls: i64 = 0;
+    #[wire]
+    receive fn handle() -> i64 {
+        calls += 1;
+        0
+    }
+    receive fn count() -> i64 {
+        calls
+    }
+}
+
+#[open]
+#[wire]
+enum Input {
+    A @0;
+}
+
+#[wire]
+type InputBag {
+    keys: HashSet<Input> @1;
+    entries: HashMap<Input, i64> @2;
+}
+
+#[open]
+#[wire]
+enum Output {
+    A @0;
+    C @1;
+    D @2;
+}
+
+#[wire]
+type OutputBag {
+    keys: HashSet<Output> @1;
+    entries: HashMap<Output, i64> @2;
+}
+
+actor Exchange {
+    #[wire]
+    receive fn count(request: InputBag) -> OutputBag {
+        assert(request.keys.len() == 2);
+        assert(request.entries.len() == 2);
+        var keys: HashSet<Output> = HashSet.new();
+        keys.insert(Output.C);
+        keys.insert(Output.D);
+        var entries: HashMap<Output, i64> = HashMap.new();
+        for (key, value) in request.entries {
+            assert(request.keys.contains(key));
+            match key {
+                .A => panic("expected an unknown tag"),
+                _ => {}
+            }
+            entries.insert(if value == 40 { Output.C } else { Output.D }, value);
+        }
+        OutputBag { keys: keys, entries: entries }
+    }
+}
+
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
@@ -120,11 +288,94 @@ fn main() {
     let peer: net.PeerSession = Node.peer(client.node_id()).expect("client session");
     let requests = spawn RequestProbe;
     let replies = spawn ReplyProbe;
-    if scenario == "open_reply" {
+    if scenario == "unknown_keys" {
+        let exchange = spawn Exchange;
+        let grant = peer.export(exchange).expect("offer mixed contract");
+        wait_done(kx);
+        grant.close();
+    } else if scenario == "open_reply" {
         let worker = spawn Engine;
         Node.register("worker", worker).expect("register worker");
         let grant = service.offer(client.node_id(), worker).expect("offer worker");
         wait_done(kx);
+        grant.close();
+    } else if scenario == "pending" || scenario == "pending_exact" {
+        let original = spawn v1.Provider;
+        let required = spawn v3.Provider;
+        let _ = cluster.wait_registered("waiting").expect("imports registered");
+        let first = peer.export(original).expect("offer V1");
+        let third = peer.export(required).expect("settle V3");
+        if scenario == "pending_exact" {
+            let second = peer.export(ledger).expect("settle V2");
+            wait_done(kx);
+            assert(ledger.read().expect("V2") == 42);
+            second.close();
+        } else {
+            wait_done(kx);
+        }
+        assert(original.read().expect("V1") == 42);
+        assert(required.read().expect("V3") == 37);
+        third.close();
+        first.close();
+    } else if scenario == "queued" || scenario == "exact" {
+        let required = spawn v3.Provider;
+        let compatible = peer.export(ledger).expect("offer V2");
+        let incompatible = peer.export(required).expect("offer V3");
+        if scenario == "exact" {
+            let original = spawn v1.Provider;
+            let exact = peer.export(original).expect("offer V1");
+            Node.register("queued", required).expect("fence grants");
+            wait_done(kx);
+            assert(original.read().expect("V1") == 42);
+            assert(ledger.read().expect("V2") == 37);
+            exact.close();
+        } else {
+            Node.register("queued", required).expect("fence grants");
+            wait_done(kx);
+            assert(ledger.read().expect("V2") == 42);
+        }
+        assert(required.read().expect("V3") == 37);
+        incompatible.close();
+        compatible.close();
+    } else if scenario == "Reverse" {
+        let target = spawn ReverseLedger;
+        let grant = peer.export(target).expect("offer ledger");
+        wait_done(kx);
+        grant.close();
+    } else if scenario == "Retired" {
+        let target = spawn RetiredLedger;
+        let grant = peer.export(target).expect("offer ledger");
+        wait_done(kx);
+        grant.close();
+    } else if scenario == "Open" {
+        let probe = spawn OpenProbe;
+        let grant = peer.export(probe).expect("offer probe");
+        wait_done(kx);
+        assert(probe.count().expect("dispatches") == 0);
+        grant.close();
+    } else if scenario == "Closed" {
+        let probe = spawn ClosedProbe;
+        let grant = peer.export(probe).expect("offer probe");
+        wait_done(kx);
+        assert(probe.count().expect("dispatches") == 0);
+        grant.close();
+    } else if scenario == "Presence" {
+        let probe = spawn PresenceProbe;
+        let grant = peer.export(probe).expect("offer probe");
+        wait_done(kx);
+        assert(probe.count().expect("dispatches") == 0);
+        grant.close();
+    } else if scenario == "Failure" {
+        let probe = spawn FailureProbe;
+        let grant = peer.export(probe).expect("offer probe");
+        wait_done(kx);
+        assert(probe.count().expect("dispatches") == 0);
+        grant.close();
+    } else if scenario == "Specialized" {
+        let probe = spawn SpecializedProbe<i64>;
+        let grant = peer.export(probe).expect("offer probe");
+        wait_done(kx);
+        assert(probe.count().expect("dispatches") == 0);
         grant.close();
     } else if scenario == "request" {
         let probe = peer.export(requests).expect("offer request probe");

@@ -413,7 +413,9 @@ impl<'a> Walk<'a> {
             }
             Node::Variant(cases) | Node::OpenVariant(cases) => {
                 let tag = source.variant(self.table(id))?;
-                let payload = if let Some(child) = cases.get(tag).and_then(|case| case.1) {
+                let payload = if tag == cases.len() {
+                    json!(source.read_bytes()?)
+                } else if let Some(child) = cases.get(tag).and_then(|case| case.1) {
                     self.decode(source, child, depth + 1, error)
                 } else {
                     Bridge::Null

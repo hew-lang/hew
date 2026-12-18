@@ -1281,7 +1281,10 @@ fn sem_variants_from_decl(
         variants.push(SemVariant {
             name: "<unknown>".into(),
             kind: SemVariantKind::UnknownWire,
-            fields: Vec::new(),
+            fields: vec![SemVariantField {
+                name: "wire".into(),
+                ty: ResolvedTy::Bytes,
+            }],
         });
     }
     Ok(variants)

@@ -107,7 +107,7 @@ const HEW_FEATURE_SUPPORTS_GOSSIP: u32 = 1 << 1;
 // Required cluster protocol bit: both ends must advertise it to settle
 // admission through the responder's commit (`handshake::send_commit`); peers
 // lacking it are refused with no fallback.
-const HEW_FEATURE_RESPONDER_COMMIT: u32 = 1 << 4;
+pub(crate) const HEW_FEATURE_RESPONDER_COMMIT: u32 = 1 << 4;
 // Service offers are acknowledged per peer session and closed grants are
 // retracted with `CTRL_SERVICE_RETRACT`. Both ends must set this bit.
 const HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS: u32 = 1 << 5;
@@ -115,6 +115,8 @@ const HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS: u32 = 1 << 5;
 const HEW_FEATURE_SUPPORTS_TERMINAL_FAULT: u32 = 1 << 6;
 // The peer follows wait-cycle probes (`wait-probe` envelopes) after requests.
 const HEW_FEATURE_SUPPORTS_WAIT_PROBES: u32 = 1 << 7;
+// Service grants carry a length-delimited structural contract.
+pub(crate) const HEW_FEATURE_STRUCTURAL_CONTRACTS: u32 = 1 << 8;
 const MAX_REGISTRY_GOSSIP_FLUSH_EVENTS: usize = 64;
 
 /// Ceiling on retry ATTEMPTS for a parked registry-gossip flush (finding:

@@ -899,6 +899,9 @@ fn handle_service_frame(
     publication: u64,
     control: &ControlFrame,
 ) {
+    if !super::supports_structural_contracts(peer_feature_flags) {
+        return;
+    }
     let Some((_, peer)) = authenticated_peer_identity(mgr, conn_id, publication, "service") else {
         return;
     };

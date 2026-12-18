@@ -1,0 +1,27 @@
+#[wire]
+pub type Value {
+    value: i64 @1;
+}
+
+#[wire]
+pub type Entry {
+    amount: Value @1;
+}
+
+pub interface Ledger {
+    receive fn post(request: Entry) -> Entry;
+    receive fn read() -> i64;
+}
+
+pub actor Provider: Ledger {
+    var total: i64 = 37;
+
+    receive fn post(request: Entry) -> Entry {
+        total += request.amount.value;
+        Entry { amount: Value { value: total } }
+    }
+
+    receive fn read() -> i64 {
+        total
+    }
+}

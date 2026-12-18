@@ -175,7 +175,9 @@ function* fromBridge(
       child =
         "OpenVariant" in node && tag === cases.length ? null : cases[tag]![1];
     let payload: VmValue[] = [];
-    if (child !== null) {
+    if ("OpenVariant" in node && tag === cases.length) {
+      payload = [bytesValue(array(pair[1]!).map(Number))];
+    } else if (child !== null) {
       const decoded = yield* fromBridge(pkg, shape, child, pair[1]!, context);
       payload = shape.grouped_payloads[child] ? fields(decoded) : [decoded];
     }

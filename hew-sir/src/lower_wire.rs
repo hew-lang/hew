@@ -40,6 +40,15 @@ impl InstanceService<'_> {
         for (ty, plan) in data.plans {
             self.require_type_facts(&ty)?;
             let kind = self.bind_data_storage(&ty, plan.kind)?;
+            if matches!(&kind, SemWireKind::Enum { table, .. } if table.open) {
+                plans.insert(
+                    ResolvedTy::Bytes,
+                    SemWirePlan {
+                        ty: ResolvedTy::Bytes,
+                        kind: SemWireKind::Scalar,
+                    },
+                );
+            }
             plans.insert(ty.clone(), SemWirePlan { ty, kind });
         }
         Ok(SemWirePlans {
@@ -91,6 +100,8 @@ impl InstanceService<'_> {
                     plan.kind = SemWireKind::Enum {
                         shape: *shape,
                         table: SemWireTable {
+                            reserved: Vec::new(),
+                            version: None,
                             tagged: false,
                             open: false,
                             members,

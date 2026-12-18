@@ -601,14 +601,21 @@ impl<'t> Source<'t> {
             .iter()
             .position(|member| self.is_key(&table, member, &key))
         else {
-            // The whole value, including any payload, has already been
-            // removed from the parent. Close it like a fieldless variant.
+            // The hidden case owns one opaque byte string. Use the same
+            // binary representation for all readers so equality and hashing
+            // include both the unsigned tag and any payload, even null.
             if table.open
                 && table.tagged
                 && !self.format.is_text()
                 && matches!(key, Value::Int(tag) if u64::try_from(tag).is_ok())
             {
-                self.stack.push(Frame::Variant { payload: false });
+                let unknown = match payload {
+                    Some(value) => Value::Map(vec![(key, value)]),
+                    None => key,
+                };
+                self.staged = Some(Value::Bytes(crate::formats::write(Format::Cbor, &unknown)));
+                self.path.push(".<unknown>".into());
+                self.stack.push(Frame::Variant { payload: true });
                 return Ok(table.members().len());
             }
             return Err(DecodeError::UnknownVariant {

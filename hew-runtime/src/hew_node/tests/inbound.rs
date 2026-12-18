@@ -814,7 +814,7 @@ fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
                 claim.peer_session(),
                 42,
                 location,
-                vec!["tests.Counter.handle".into()],
+                super::service_contract("tests.Counter.handle"),
             )
             .unwrap();
         let request_deadline = crate::request_deadline::RequestDeadline::after(60_000_000_000);
@@ -932,7 +932,7 @@ fn service_revocation_refuses_an_already_queued_dispatch_claim() {
             claim.peer_session(),
             99,
             location,
-            vec!["tests.Counter.handle".into()],
+            super::service_contract("tests.Counter.handle"),
         )
         .unwrap();
     assert!(matches!(
@@ -1099,7 +1099,7 @@ fn mailbox_admission_precedes_dispatch_and_preserves_queued_authority() {
                     claim.peer_session(),
                     99,
                     location,
-                    vec!["tests.Counter.handle".into()],
+                    super::service_contract("tests.Counter.handle"),
                 )
                 .unwrap();
             assert!(matches!(
@@ -1264,7 +1264,7 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
                 claim.peer_session(),
                 1,
                 location,
-                vec!["tests.Counter.handle".into()],
+                super::service_contract("tests.Counter.handle"),
             )
             .unwrap();
         drop(claim);
@@ -1746,6 +1746,21 @@ fn crossing_dials_switch_to_the_winner_without_suspicion() {
 /// reports why.
 #[test]
 fn peer_without_responder_commit_is_refused_at_both_ends() {
+    check_missing_feature(
+        connection::HEW_FEATURE_RESPONDER_COMMIT,
+        "requires cluster protocol feature 4",
+    );
+}
+
+#[test]
+fn peer_without_structural_contracts_is_refused_at_both_ends() {
+    check_missing_feature(
+        connection::HEW_FEATURE_STRUCTURAL_CONTRACTS,
+        "lacks structural service contracts (feature 8), upgrade the peer",
+    );
+}
+
+fn check_missing_feature(bit: u32, reason: &str) {
     let _guard = crate::runtime_test_guard();
     crate::registry::hew_registry_clear();
     for (lower_lacks, lower_dials) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -1759,8 +1774,10 @@ fn peer_without_responder_commit_is_refused_at_both_ends() {
                     ((&b, port_b), (&a, port_a))
                 };
             let lacking = if lower_lacks { lower } else { higher };
-            let _withheld =
-                connection::withheld_commit::withhold((*lacking.as_ptr()).conn_mgr.cast_const());
+            let _withheld = connection::withheld_feature::withhold(
+                (*lacking.as_ptr()).conn_mgr.cast_const(),
+                bit,
+            );
             let (dialler, port) = if lower_dials {
                 (lower, higher_port)
             } else {
@@ -1774,7 +1791,7 @@ fn peer_without_responder_commit_is_refused_at_both_ends() {
             assert!(
                 dial.1
                     .as_deref()
-                    .is_some_and(|error| error.contains("requires cluster protocol feature 4")),
+                    .is_some_and(|error| error.contains(reason)),
                 "{case}: the dial reports the missing feature: {dial:?}"
             );
             for (local, peer) in [(lower, higher), (higher, lower)] {

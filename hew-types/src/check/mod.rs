@@ -324,6 +324,15 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
             }
         }
 
+        // The decode-only open case owns the encoded tag and payload.
+        if self
+            .checker
+            .serial_layouts
+            .get(&id)
+            .is_some_and(|layout| layout.open)
+        {
+            member_tys.push(Ty::Bytes);
+        }
         let mut members = Vec::with_capacity(member_tys.len());
         for ty in member_tys {
             let ty = self.checker.normalize_for_use(&ty);
@@ -5605,7 +5614,7 @@ fn actor_handler_specs(
         let symbol = format!("{actor_identity}__{}", rf.name);
         specs.push(crate::actor_protocol::ActorHandlerSpec {
             declaration,
-            wire_identity: format!("{wire_owner}.{}", defs.name(declaration)),
+            wire_declaration: format!("{wire_owner}.{}", defs.name(declaration)),
             wire: ad.is_interface
                 || rf
                     .attributes

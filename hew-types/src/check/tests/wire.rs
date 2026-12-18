@@ -834,7 +834,7 @@ fn service_wire_owner_follows_the_composed_interface() {
             .handlers
             .iter()
             .filter(|h| h.wire)
-            .map(|h| h.wire_identity.as_str())
+            .map(|h| h.wire_declaration.as_str())
             .collect();
         operations.sort_unstable();
         assert_eq!(operations, ["inventory.Store.put", "inventory.Store.read"]);
@@ -864,7 +864,7 @@ fn service_interface_selects_only_the_composed_operations() {
             .handlers
             .iter()
             .filter(|h| h.wire)
-            .map(|h| h.wire_identity.as_str())
+            .map(|h| h.wire_declaration.as_str())
             .collect::<Vec<_>>(),
         ["Store.put", "Store.read"]
     );

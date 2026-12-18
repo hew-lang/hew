@@ -2265,6 +2265,19 @@ impl Checker {
                     )
                 });
                 self.bind_scrutinee_pattern(pattern, &elem_ty, true, None, loan);
+                if elem_ty.contains_generator()
+                    && self
+                        .expr_types
+                        .get(&SpanKey::in_module(&iterable.1, self.current_module_idx))
+                        .is_some_and(|ty| {
+                            matches!(
+                                ty.named_builtin(),
+                                Some(BuiltinType::Vec | BuiltinType::VecIter)
+                            )
+                        })
+                {
+                    self.record_pattern_value_sources(pattern, &elem_ty, iterable);
+                }
                 self.require_irrefutable_binding(pattern, &elem_ty, "for");
                 self.in_for_binding = false;
                 if let Some(lbl) = label {

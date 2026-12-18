@@ -14,7 +14,6 @@ mod debug;
 mod defer;
 mod dump;
 mod element_release;
-mod generator_send;
 mod lifetime;
 mod linear;
 mod lower;

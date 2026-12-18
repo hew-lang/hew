@@ -1,0 +1,24 @@
+fn require_send<T: Send>(consume _value: T) {}
+fn id<T>(consume value: T) -> T { value }
+fn forward<T>(consume value: T) {
+    require_send(gen { let _held = value; yield 1; });
+}
+
+gen fn plain() -> i64 { yield 7; }
+
+fn main() {
+    forward(3);
+    forward("text");
+    let items: Vec<Generator<i64, ()>> = [id(plain())];
+    require_send(items);
+    let wrapped: Option<Generator<i64, ()>> = .Some(gen { yield 1; });
+    require_send(wrapped);
+    var work: Vec<Generator<i64, ()>> = [plain(), plain()];
+    let first = work.remove(0);
+    var cursor: dyn Iterator<Item = i64> = first;
+    println(cursor.next().expect("first item"));
+    for g in work.into_iter() {
+        require_send(g);
+        println("sent");
+    }
+}

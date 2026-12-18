@@ -872,17 +872,9 @@ impl TraitRegistry {
                 marker == MarkerTrait::Send
                     && !producers.is_empty()
                     && producers.iter().all(|producer| {
-                        self.generator_frame_types
-                            .get(&producer.body)
-                            .is_some_and(|frame| {
-                                let substitutions = producer.arguments.iter().cloned().collect();
-                                frame.iter().all(|ty| {
-                                    visiting.query(
-                                        &ty.substitute_type_params_parallel(&substitutions),
-                                        marker,
-                                    )
-                                })
-                            })
+                        self.generator_frame(producer).is_some_and(|mut frame| {
+                            frame.all(|(_, member)| visiting.query(&member, marker))
+                        })
                     })
             }
 
@@ -905,6 +897,21 @@ impl TraitRegistry {
                 _ => false,
             },
         }
+    }
+
+    /// Pair each recorded frame member with its type at this construction.
+    /// The marker query and its diagnostic must see the same substitution.
+    pub(crate) fn generator_frame(
+        &self,
+        producer: &crate::ty::GeneratorProducer<Ty>,
+    ) -> Option<impl Iterator<Item = (&Ty, Ty)>> {
+        let frame = self.generator_frame_types.get(&producer.body)?;
+        let substitutions = producer.arguments.iter().cloned().collect();
+        Some(
+            frame
+                .iter()
+                .map(move |ty| (ty, ty.substitute_type_params_parallel(&substitutions))),
+        )
     }
 
     /// Check if a type is safe to send across actor boundaries.

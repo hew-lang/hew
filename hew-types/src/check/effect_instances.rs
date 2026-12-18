@@ -54,7 +54,7 @@ impl Checker {
         declarations
     }
 
-    pub(super) fn effect_construction_contexts(
+    pub(in crate::check) fn effect_construction_contexts(
         &self,
         body: &EffectBody,
         graph: &EffectGraph,

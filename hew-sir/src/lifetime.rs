@@ -251,8 +251,6 @@ pub struct PlaceLifetimes {
     /// the method is refused.
     ambiguous_owners: BTreeSet<PlaceBase>,
     reachable: BTreeSet<BlockId>,
-    /// Existing owners, loans and initialized scalars after a yielded value transfers.
-    generator_residency: BTreeMap<BlockId, BTreeSet<PlaceBase>>,
 }
 
 /// Named bindings definitely available at entry and changes after each operation.
@@ -435,7 +433,6 @@ impl PlaceLifetimes {
             other_owners: BTreeSet::new(),
             ambiguous_owners: BTreeSet::new(),
             reachable: BTreeSet::new(),
-            generator_residency: BTreeMap::new(),
         }
     }
 
@@ -472,15 +469,6 @@ impl PlaceLifetimes {
     #[must_use]
     pub fn is_reachable(&self, block: BlockId) -> bool {
         self.reachable.contains(&block)
-    }
-
-    /// Potentially present ownership and loan contents at each generator yield.
-    /// Aggregate roots are represented by their canonical initialized leaves.
-    /// Copy scalars have no consuming lifetime, so their initialization is
-    /// retained conservatively after their last use.
-    #[must_use]
-    pub fn generator_residency(&self) -> &BTreeMap<BlockId, BTreeSet<PlaceBase>> {
-        &self.generator_residency
     }
 
     /// Whether `leaf` may still hold its value on some path into the
@@ -881,7 +869,6 @@ pub(crate) fn verify(
     lifetimes.receiver_owners.clear();
     lifetimes.other_owners.clear();
     lifetimes.ambiguous_owners.clear();
-    lifetimes.generator_residency.clear();
     lifetimes.reachable.extend(incoming.keys().copied());
     let debug_inputs = DebugInputs::new(&flow);
     for (block, alternatives) in incoming {
@@ -1901,32 +1888,6 @@ impl<'a> Flow<'a> {
             _ => None,
         };
         self.boundary_inputs(id, &block.terminator, &mut state, emit);
-        if matches!(
-            block.terminator,
-            SemTerminator::Suspend {
-                kind: crate::SuspendKind::Yield,
-                ..
-            }
-        ) {
-            let retained = lifetimes.generator_residency.entry(id).or_default();
-            retained.extend(
-                state
-                    .scalar_values
-                    .positions(LIVE)
-                    .map(|index| self.scalars[index])
-                    .filter(|value| !self.guaranteed.contains(value))
-                    .map(PlaceBase::Value),
-            );
-            for index in state.values.positions(LIVE) {
-                let value = self.values[index];
-                if self.projections.leaves(OwnerRoot::Value(value)).is_none() {
-                    retained.insert(PlaceBase::Value(value));
-                }
-            }
-            for index in state.places.positions(LIVE) {
-                retained.insert(PlaceBase::Place(self.places[index].0));
-            }
-        }
         let mut successors = Vec::new();
         match &block.terminator {
             SemTerminator::Materialize {

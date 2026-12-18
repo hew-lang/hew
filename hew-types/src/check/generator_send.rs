@@ -224,7 +224,7 @@ impl Checker {
                 }))
         {
             let ty = self.subst.resolve(&ty);
-            if ty.as_generator().is_some() && !matches!(ty, Ty::Generator { .. }) {
+            if ty.contains_generator() && !matches!(ty, Ty::Generator { .. }) {
                 self.generator_frame_sources
                     .entry(body.clone())
                     .or_default()
@@ -384,9 +384,10 @@ impl Checker {
         for (body, sources) in std::mem::take(&mut self.generator_frame_sources) {
             for (index, candidates) in sources {
                 let ty = &self.registry.generator_frame_types[&body][index];
-                if let Some(settled) = self.generator_value_type(
+                if let Some(settled) = self.project_generator_type(
                     ty,
                     &candidates,
+                    &[],
                     0,
                     &mut environments,
                     &self.effect_graph,
@@ -524,6 +525,27 @@ impl Checker {
                 })
             }
             [] => {
+                if let Ty::Named {
+                    head:
+                        crate::TypeHead::Builtin(
+                            kind @ (crate::BuiltinType::Vec | crate::BuiltinType::Option),
+                        ),
+                    args,
+                } = ty
+                {
+                    let [element] = args.as_slice() else {
+                        return None;
+                    };
+                    let settled = self.project_generator_type(
+                        element,
+                        candidates,
+                        &[],
+                        actuals,
+                        environments,
+                        graph,
+                    )?;
+                    return Some(Ty::builtin_named(*kind, vec![settled]));
+                }
                 if let Ty::Tuple(fields) = ty {
                     return Some(Ty::Tuple(
                         fields
@@ -546,5 +568,110 @@ impl Checker {
                 self.generator_value_type(ty, candidates, actuals, environments, graph)
             }
         }
+    }
+}
+
+impl Checker {
+    /// Resolve a symbolic frame only in the generic instances that construct
+    /// it. A written generator parameter has no such substitution.
+    pub(super) fn check_generator_obligations(
+        &mut self,
+        output: &mut effects::SuspensionEffects,
+        graph: &effects::EffectGraph,
+    ) {
+        use crate::error::{TypeError, TypeErrorKind};
+        let mut errors = Vec::new();
+        for (site, requirements) in &output.send_obligations {
+            let mut checked = HashSet::new();
+            let mut accepted = true;
+            for requirement in requirements {
+                let ty = &requirement.ty;
+                if !ty.contains_generator() {
+                    continue;
+                }
+                let mut contexts = if ty.has_type_parameters() {
+                    output.call_owners.get(site).map_or_else(Vec::new, |owner| {
+                        self.effect_construction_contexts(owner, graph, &mut HashSet::new())
+                    })
+                } else {
+                    vec![(HashMap::new(), None)]
+                };
+                contexts.sort_by(|a, b| a.1.cmp(&b.1));
+                for (types, boundary) in contexts {
+                    let instance = ty.substitute_type_params_parallel(&types);
+                    if !checked.insert(instance.clone()) || self.type_is_send(&instance) {
+                        continue;
+                    }
+                    accepted = false;
+                    let (message, origin) = self.generator_send_failure(&instance);
+                    let mut error =
+                        TypeError::new(TypeErrorKind::InvalidSend, site.start..site.end, message);
+                    error.source_module =
+                        self.expr_type_source_modules.get(site).cloned().flatten();
+                    if let Some((call, module)) = boundary {
+                        error = error.with_note_source(
+                            call.start..call.end,
+                            "this call instantiates the generator's non-Send frame",
+                            module,
+                        );
+                    }
+                    if let Some(effects::EffectBody::GeneratorBlock(origin)) = origin {
+                        error = error.with_note_source(
+                            origin.start..origin.end,
+                            "this generator is constructed here",
+                            self.expr_type_source_modules.get(origin).cloned().flatten(),
+                        );
+                    }
+                    errors.push(error);
+                }
+            }
+            if requirements.iter().any(|req| {
+                req.ty.contains_generator() && req.operand == effects::SendOperand::Transfer
+            }) {
+                if let Some(fact) = output.fork_transfers.get_mut(site) {
+                    fact.is_send = accepted;
+                }
+            }
+        }
+        errors.sort_by_key(|error| error.span.start);
+        self.errors.extend(errors);
+    }
+
+    /// Explain a failed marker derivation using the same instantiated frame.
+    fn generator_send_failure<'a>(&self, ty: &'a Ty) -> (String, Option<&'a effects::EffectBody>) {
+        if let Ty::Generator { producers, .. } = ty {
+            for producer in producers {
+                let Some(frame) = self.registry.generator_frame(producer) else {
+                    continue;
+                };
+                for (member, concrete) in frame {
+                    if !self.type_is_send(&concrete) {
+                        let captured = self
+                            .generator_capture_facts
+                            .get(&producer.body)
+                            .is_some_and(|captures| {
+                                captures.iter().any(|capture| &capture.ty == member)
+                            });
+                        let role = if captured { "captured" } else { "retained" };
+                        return (
+                            format!(
+                                "generator cannot be sent: {role} `{}` is not proven Send",
+                                concrete.user_facing()
+                            ),
+                            Some(&producer.body),
+                        );
+                    }
+                }
+            }
+        }
+        let message = if ty.as_generator().is_some() {
+            "cannot prove generator Send: the producer has no checked concrete frame".into()
+        } else {
+            format!(
+                "cannot send `{}`: its contents are not proven Send",
+                ty.user_facing()
+            )
+        };
+        (message, None)
     }
 }

@@ -792,6 +792,73 @@ impl<'a> EffectSolver<'a> {
         self.may_wait(dependencies)
     }
 
+    /// A stored generator parameter can have both waiting and non-waiting
+    /// callers. Identify the actuals that introduced the wait.
+    pub(super) fn generator_obligation(
+        &mut self,
+        obligation: &super::SuspensionObligation,
+        flows: &HashMap<SpanKey, Vec<super::super::CallableArgumentFlow>>,
+    ) -> Vec<(SpanKey, Option<String>, String)> {
+        let mut failures = Vec::new();
+        if let (Some(EffectBody::Declaration(owner)), Some(candidates)) = (
+            &obligation.owner,
+            self.checker
+                .expression_value_candidates
+                .get(&obligation.key)
+                .cloned(),
+        ) {
+            // Only attribute a wait to a call if the erased value depends on
+            // one of that call's actuals. An unconditional wait belongs here.
+            let mut open = Checker::value_environments(&HashMap::new());
+            self.checker
+                .resolve_callable_values(&candidates, 0, &mut open, Some(self.graph));
+            for (site, arguments) in flows {
+                if !arguments.iter().any(|argument| {
+                    argument.callee == *owner && open.read_formals().contains(&argument.formal)
+                }) {
+                    continue;
+                }
+                let types = Actuals::new();
+                let values = self.checker.callable_environment(
+                    &EffectBody::Declaration(*owner),
+                    Some(site),
+                    (&types, 0),
+                    None,
+                    &mut self.values.borrow_mut(),
+                );
+                let mut dependencies = Dependencies::default();
+                self.generator_dependencies(
+                    Some(&candidates),
+                    Application {
+                        types: &types,
+                        values,
+                        unknown: true,
+                    },
+                    "next()",
+                    &mut dependencies,
+                );
+                if self.may_wait(dependencies) {
+                    let source = self
+                        .checker
+                        .expr_type_source_modules
+                        .get(site)
+                        .cloned()
+                        .flatten();
+                    failures.push((site.clone(), source, "next()".into()));
+                }
+            }
+        }
+        if failures.is_empty() {
+            failures.push((
+                obligation.key.clone(),
+                obligation.source_module.clone(),
+                "next()".into(),
+            ));
+        }
+        failures.sort_by_key(|(site, _, _)| site.start);
+        failures
+    }
+
     fn may_wait(&mut self, dependencies: Dependencies) -> bool {
         let ids: Vec<_> = dependencies
             .bodies

@@ -7,7 +7,6 @@ pub enum SirOwnershipError {
     ConsumeBorrowed,
     DeferredSuspend,
     GuardConsume,
-    InvalidGeneratorSend,
     LinearElementRelease,
     LinearErasure,
     LinearSeatOverwrite,
@@ -26,7 +25,6 @@ impl SirOwnershipError {
         Self::ConsumeBorrowed,
         Self::DeferredSuspend,
         Self::GuardConsume,
-        Self::InvalidGeneratorSend,
         Self::LinearElementRelease,
         Self::LinearErasure,
         Self::LinearSeatOverwrite,
@@ -45,7 +43,6 @@ impl SirOwnershipError {
             Self::ConsumeBorrowed => "E_OWN_CONSUME_BORROWED",
             Self::DeferredSuspend => "E_DEFER_SUSPENDS",
             Self::GuardConsume => "E_OWN_GUARD_CONSUME",
-            Self::InvalidGeneratorSend => "E_NOT_SEND",
             Self::LinearElementRelease => "E_OWN_ELEMENT_RELEASE",
             Self::LinearErasure => "E_OWN_LINEAR_ERASURE",
             Self::LinearSeatOverwrite => "E_MUST_CONSUME",
@@ -73,9 +70,6 @@ impl SirOwnershipError {
             }
             Self::GuardConsume => {
                 "Consuming an owned value inside a match guard, where a failed guard would leave the binding empty."
-            }
-            Self::InvalidGeneratorSend => {
-                "Generator transfer retains a non-`Send` value across a suspension boundary."
             }
             Self::LinearElementRelease => {
                 "Assigning or clearing collection elements of a linear type, which would release them implicitly."

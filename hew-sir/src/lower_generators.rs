@@ -103,7 +103,7 @@ impl Builder<'_, '_> {
             if ty != element {
                 return Err("yield differs from its stream producer's element type".into());
             }
-            let value = self.lower_yield_value(expression, value)?;
+            let value = self.lower_yield_value(expression, value, &ty)?;
             return self
                 .lower_stream_send(sink, value, &[], true, None)
                 .map(|_| ());
@@ -114,7 +114,7 @@ impl Builder<'_, '_> {
         if self.service.closures[closure.0 as usize].generator_yield() != Some(&ty) {
             return Err("yield differs from its generator's checked yield type".into());
         }
-        let value = self.lower_yield_value(expression, value)?;
+        let value = self.lower_yield_value(expression, value, &ty)?;
         self.owned_live.remove(&value);
         let live = self.owned_live.clone();
         let normal = self.new_block(Vec::new());
@@ -145,6 +145,7 @@ impl Builder<'_, '_> {
         &mut self,
         expression: &HirExpr,
         value: Option<&HirExpr>,
+        ty: &ResolvedTy,
     ) -> Result<ValueId, SirLoweringError> {
         let value = if let Some(value) = value {
             let mut transferred = value.clone();
@@ -160,7 +161,7 @@ impl Builder<'_, '_> {
                 SemOpKind::ConstUnit,
             )?
         };
-        Ok(value)
+        self.coerce_value(value, ty, Provenance::Site(expression.site))
     }
 
     /// `Sink.send` / `Sink.try_send`: transfer one element into the sink and

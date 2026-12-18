@@ -1,0 +1,15 @@
+actor Source {
+    receive gen fn rows() -> Generator<i64, ()> {
+        let local = Rc.new(1);
+        yield gen { yield local.get(); };
+    }
+}
+
+fn main() {
+    let source = spawn Source;
+    for row in source.rows() {
+        for n in row {
+            println(n);
+        }
+    }
+}

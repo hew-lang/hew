@@ -26,20 +26,6 @@ impl<'a> CallableFacts<'a> {
             })
     }
 
-    pub(super) fn send_obligations(
-        &self,
-        owner: &EffectBody,
-    ) -> Vec<(SpanKey, hew_types::check::effects::SendObligation)> {
-        self.checked
-            .suspension_effects
-            .send_obligations
-            .iter()
-            .filter(|(site, _)| {
-                self.checked.suspension_effects.call_owners.get(*site) == Some(owner)
-            })
-            .flat_map(|(site, types)| types.iter().cloned().map(|ty| (site.clone(), ty)))
-            .collect()
-    }
     pub(super) fn literal_expect_role(
         &self,
         declaration: DefId,

@@ -94,7 +94,10 @@ pub(super) fn verify_coerce(
         (source_yield, target_yield),
         (source_return, target_return),
     ] {
-        if module.target.layout(source) != module.target.layout(target) {
+        // A never-produced output has no value to transfer between layouts.
+        if *source != ResolvedTy::Never
+            && module.target.layout(source) != module.target.layout(target)
+        {
             return Err(PhysicalError::new(
                 "generator coercion changes an output carrier",
             ));

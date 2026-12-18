@@ -1084,16 +1084,7 @@ pub fn refusals_to_frontend(
                         source: Arc::clone(source),
                         filename: filename.clone(),
                     });
-                    let generator = refusal.generator.and_then(|(site, _)| {
-                        let (source, filename) = sources.unit_source(&site.source)?;
-                        Some(FrontendMessageNote {
-                            message: "this generator is constructed here".into(),
-                            span: site.span,
-                            source,
-                            filename,
-                        })
-                    });
-                    step.into_iter().chain(generator).collect()
+                    step.into_iter().collect()
                 }
                 None => Vec::new(),
             };
@@ -1162,20 +1153,6 @@ pub fn ownership_diagnostics_to_frontend(
     diagnostics
         .into_iter()
         .map(|diagnostic| match diagnostic.kind {
-            hew_sir::SirDiagnosticKind::InvalidGeneratorSend { message, site } => {
-                let located = sources
-                    .unit_source(&site.source)
-                    .map(|(source, filename)| (site.span, source, filename));
-                FrontendDiagnostic::stage_message(
-                    "E_NOT_SEND",
-                    hew_types::error::DiagChannel::User,
-                    DiagnosticSource::Sir,
-                    message,
-                    located,
-                    Vec::new(),
-                    Vec::new(),
-                )
-            }
             hew_sir::SirDiagnosticKind::ReceiverAmbiguous {
                 binding,
                 span,
@@ -1347,8 +1324,7 @@ mod session_error_totality_tests {
             ));
         }
 
-        // 2. SessionError::Ownership — UnconsumedLinear, ReceiverAmbiguous
-        //    and InvalidGeneratorSend.
+        // 2. SessionError::Ownership — UnconsumedLinear, ReceiverAmbiguous.
         cases.push((
             SessionError::Ownership(vec![SirDiagnostic {
                 function: "main".into(),
@@ -1374,18 +1350,6 @@ mod session_error_totality_tests {
             }]),
             Some(16..26),
         ));
-        cases.push((
-            SessionError::Ownership(vec![SirDiagnostic {
-                function: "main".into(),
-                callable: None,
-                kind: SirDiagnosticKind::InvalidGeneratorSend {
-                    message: "generator captures non-Send value".into(),
-                    site: root_site.clone(),
-                },
-            }]),
-            Some(16..26),
-        ));
-
         // 3. SessionError::Refusals — every SirOwnershipError variant.
         for &kind in SirOwnershipError::ALL {
             cases.push((
@@ -1396,7 +1360,6 @@ mod session_error_totality_tests {
                     source: FunctionSourceOrigin::RootUnit,
                     span: Some(16..26),
                     step: Some(step.clone()),
-                    generator: None,
                 }]),
                 Some(16..26),
             ));
@@ -1470,14 +1433,6 @@ mod session_error_totality_tests {
                 SessionError::Semantic(_) => saw[4] = true,
                 SessionError::Selection(_) => saw[5] = true,
             }
-            let is_gen_send = matches!(
-                &error,
-                SessionError::Ownership(diags)
-                    if matches!(
-                        diags.first().map(|d| &d.kind),
-                        Some(SirDiagnosticKind::InvalidGeneratorSend { .. })
-                    )
-            );
             let is_limit = matches!(
                 &error,
                 SessionError::Lowering {
@@ -1495,15 +1450,6 @@ mod session_error_totality_tests {
                 "span mismatch for {}",
                 diag.code()
             );
-            if is_gen_send {
-                assert!(
-                    matches!(diag.kind, FrontendDiagnosticKind::Message(_)),
-                    "generator InvalidSend must be a clean Sir message, not a fake TypeError"
-                );
-                assert_eq!(diag.code(), "E_NOT_SEND");
-                assert_eq!(diag.channel(), DiagChannel::User);
-                assert_eq!(diag.source_stage(), "hew-sir");
-            }
             if is_limit {
                 assert_eq!(diag.code(), "E_LIMIT_SPECIALIZATION");
                 assert_eq!(diag.channel(), DiagChannel::Limitation);

@@ -50,6 +50,14 @@ fn collect_send_operands(
                 projection: projection.clone(),
             });
         }
+        Ty::Named {
+            head: crate::TypeHead::Builtin(crate::BuiltinType::Vec | crate::BuiltinType::Option),
+            args,
+        } => {
+            for ty in args {
+                collect_send_operands(ty, param, index, projection, operands);
+            }
+        }
         Ty::Tuple(fields) => {
             for (field, ty) in fields.iter().enumerate() {
                 projection.push(SendProjection::TupleField(field));
@@ -1819,13 +1827,33 @@ mod send_operand_tests {
     use crate::{BuiltinType, ParamHead};
 
     #[test]
-    fn a_wrapper_cannot_supply_operand_evidence_for_its_type_argument() {
+    fn homogeneous_containers_preserve_their_element_operand() {
+        let parameter = ParamHead::for_test("T");
+        for container in [BuiltinType::Option, BuiltinType::Vec] {
+            let mut operands = Vec::new();
+            collect_send_operands(
+                &Ty::builtin_named(container, vec![Ty::param(parameter)]),
+                parameter,
+                0,
+                &mut Vec::new(),
+                &mut operands,
+            );
+            assert_eq!(
+                operands,
+                [SendOperand::ParameterFromEnd {
+                    index: 0,
+                    projection: Vec::new()
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn an_opaque_wrapper_cannot_supply_operand_evidence_for_its_type_argument() {
         let parameter = ParamHead::for_test("T");
         let binder = Ty::param(parameter);
         for wrapper in [
-            Ty::builtin_named(BuiltinType::Option, vec![binder.clone()]),
             Ty::builtin_named(BuiltinType::Result, vec![Ty::I64, binder.clone()]),
-            Ty::builtin_named(BuiltinType::Vec, vec![binder.clone()]),
             Ty::user_for_test("Wrapper", vec![binder.clone()]),
             Ty::Array(Box::new(binder.clone()), 2),
             Ty::Slice(Box::new(binder.clone())),

@@ -1389,6 +1389,24 @@ impl Checker {
                     self.check_against(&val_expr.0, &val_expr.1, &success);
                     self.yield_ok_coercions
                         .insert(SpanKey::in_module(span, self.current_module_idx));
+                } else if let (
+                    Some((Ty::Var(item), _)),
+                    Ty::Generator {
+                        yields, returns, ..
+                    },
+                ) = (return_ty.as_generator(), &yield_ty)
+                {
+                    // Each yield of a nested generator adds an alternative
+                    // producer to the block's inferred item type.
+                    let item = *item;
+                    let view = Ty::generator((**yields).clone(), (**returns).clone());
+                    let actual = self.check_against(&val_expr.0, &val_expr.1, &view);
+                    if actual.as_generator().is_some() {
+                        let joined = self.unify_branches(&yield_ty, &actual, &val_expr.1);
+                        self.subst.insert(item, &joined).expect(
+                            "resolved alternatives cannot contain the bound yield variable",
+                        );
+                    }
                 } else {
                     self.check_against(&val_expr.0, &val_expr.1, &yield_ty);
                 }

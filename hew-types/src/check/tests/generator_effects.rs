@@ -59,3 +59,103 @@ fn generator_effects_survive_bindings_and_factory_boundaries() {
     );
     assert!(output.errors.is_empty(), "{:?}", output.errors);
 }
+
+#[test]
+fn generator_wait_rejection_identifies_the_waiting_caller() {
+    let source = r"
+        gen fn waiting() -> i64 { let t = fork { 3 }; yield await t; }
+        gen fn plain() -> i64 { yield 1; }
+        fn erase(consume g: Generator<i64, ()>) -> dyn Iterator<Item = i64> { g }
+        fn main() {
+            let _a = erase(plain());
+            let _b = erase(waiting());
+        }
+    ";
+    let errors = check_source(source).errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].message.contains("E_DYN_SLOT_SUSPENDS"),
+        "{errors:?}"
+    );
+    assert_eq!(&source[errors[0].span.clone()], "erase(waiting())");
+}
+
+#[test]
+fn generator_send_rejection_identifies_the_concrete_instantiation() {
+    let source = r"
+        fn require_send<T: Send>(consume _value: T) {}
+        fn wrap<T>(consume v: T) { require_send(gen { let _x = v; yield 1; }); }
+        fn main() { wrap(3); wrap(Rc.new(3)); }
+    ";
+    let errors = check_source(source).errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].message.contains("Rc<i64>"), "{errors:?}");
+    assert!(
+        errors[0]
+            .notes
+            .iter()
+            .any(|(span, _, _)| &source[span.clone()] == "wrap(Rc.new(3))"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn generator_send_reports_one_missing_frame_for_one_erased_actor_argument() {
+    let source = r#"
+        actor A {
+            receive fn take(g: Generator<i64, ()>) { for x in g { println(x); } }
+        }
+        fn forward(a: A, consume g: Generator<i64, ()>) { a.take(g).expect("take"); }
+        fn main() {
+            let r = Rc.new(5);
+            let a = spawn A;
+            forward(a, gen { yield r.get(); });
+        }
+    "#;
+    let errors = check_source(source).errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].kind, crate::error::TypeErrorKind::InvalidSend);
+    assert_eq!(&source[errors[0].span.clone()], "g");
+}
+
+#[test]
+fn generator_vector_operations_keep_all_possible_producers() {
+    let source = r"
+        fn require_send<T: Send>(consume _value: T) {}
+        gen fn plain() -> i64 { yield 1; }
+        gen fn waiting() -> i64 { let t = fork { 3 }; yield await t; }
+        fn main() {
+            let r = Rc.new(7);
+            var values: Vec<Generator<i64, ()>> = [plain()];
+            values.push(gen { yield r.get(); });
+            require_send(values);
+            var work: Vec<Generator<i64, ()>> = [plain()];
+            work.push(waiting());
+            let _cursor: dyn Iterator<Item = i64> = work.remove(0);
+        }
+    ";
+    let errors = check_source(source).errors;
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors.iter().any(
+            |error| &source[error.span.clone()] == "require_send(values)"
+                && error.kind == crate::error::TypeErrorKind::InvalidSend
+        ),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|error| &source[error.span.clone()] == "work.remove(0)"
+                && error.message.contains("E_DYN_SLOT_SUSPENDS")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn generator_container_capabilities_survive_removal_and_iteration() {
+    let output = check_source(include_str!(
+        "../../../../tests/core-acceptance/cases/generator-send-containers.hew"
+    ));
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}

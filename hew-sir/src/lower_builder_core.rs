@@ -5,10 +5,10 @@ use crate::{SirLoweringError, SirOwnershipError};
 use super::{
     lower_initial_value_transfer, projection, require_initial_scalar_read, tasks, BTreeMap,
     BTreeSet, Binding, BindingId, BindingTarget, BlockArg, BlockId, BodySource, Builder,
-    CallableInstance, ControlState, Cow, Drain, Edge, GeneratorSendObligation, HashMap, HirBinding,
-    HirExpr, HirExprKind, HirFn, InstanceService, OpId, Operand, OwnKind, OwnedBindingUse,
-    PendingBlock, PlaceId, PlaceOrigin, Provenance, ResolvedRef, ResolvedTy, SemCallable,
-    SemFunction, SemOp, SemOpKind, SemTerminator, TypeInstanceKey, TypeSubstitution, ValueId,
+    CallableInstance, ControlState, Cow, Drain, Edge, HashMap, HirBinding, HirExpr, HirExprKind,
+    HirFn, InstanceService, OpId, Operand, OwnKind, OwnedBindingUse, PendingBlock, PlaceId,
+    PlaceOrigin, Provenance, ResolvedRef, ResolvedTy, SemCallable, SemFunction, SemOp, SemOpKind,
+    SemTerminator, TypeInstanceKey, TypeSubstitution, ValueId,
 };
 
 impl<'hir, 'service> Builder<'hir, 'service> {
@@ -313,33 +313,6 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         Ok(())
     }
 
-    /// Queue the concrete frame audit each generator's Send
-    /// obligation in this body needs. Ordinary Send facts are discharged by
-    /// the checker.
-    fn record_generator_send_obligations(&mut self) -> Result<(), SirLoweringError> {
-        let Some(owner) = self.service.checked_body(self.callable.id) else {
-            return Ok(());
-        };
-        for (site, requirement) in self.service.callable_facts.send_obligations(&owner) {
-            let ty = ResolvedTy::from_ty(&requirement.ty)
-                .map_err(|error| SirLoweringError::from(error.to_string()))?;
-            if !ty.contains_generator() {
-                continue;
-            }
-            self.service.generator_send_obligations.push((
-                self.callable.id,
-                GeneratorSendObligation {
-                    ty: self.ty(&ty),
-                    site: crate::SourceSite {
-                        span: site.start..site.end,
-                        source: self.callable.source_origin.clone(),
-                    },
-                },
-            ));
-        }
-        Ok(())
-    }
-
     fn lower_body(&mut self, source: BodySource) -> Result<(), SirLoweringError> {
         self.enter_task_scope()?;
         self.lower_safepoint(true)?;
@@ -429,7 +402,6 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             // A refusal names the source step that made it.
             return Err(error.at(self.current_span.clone()));
         }
-        self.record_generator_send_obligations()?;
         let blocks = std::mem::take(&mut self.blocks)
             .into_iter()
             .map(PendingBlock::into_sem_block)

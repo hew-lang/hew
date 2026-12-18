@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-unreachable-output"
+intent = "An endless generator never returns and a return-only generator never yields. Either can pass through a helper with a declared output type."
+source = "cases/generator-unreachable-output.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "1\ntrue\n"
+exit = 0

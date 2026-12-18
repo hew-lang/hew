@@ -13,11 +13,6 @@ use hew_types::ResolvedTy;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SirDiagnosticKind {
-    /// A demanded generator transfer retains a value that is not Send.
-    InvalidGeneratorSend {
-        message: String,
-        site: crate::SourceSite,
-    },
     /// A source linear owner remains at a normal scope exit or replacement.
     UnconsumedLinear {
         binding: Option<String>,
@@ -722,7 +717,6 @@ pub(crate) fn close_body_refusals(
                     ),
                     span: Some(span),
                     step: None,
-                    generator: None,
                     source: function.source_origin.clone(),
                 },
             ))
@@ -1065,9 +1059,6 @@ fn check_module_impl<'a>(
     }
     for function in &module.functions {
         check_deferred_calls(module, function, &functions, &mut diagnostics);
-    }
-    if diagnostics.is_empty() {
-        diagnostics.extend(crate::generator_send::verify(module, &functions));
     }
     if diagnostics.is_empty() {
         Ok(CheckedModule {

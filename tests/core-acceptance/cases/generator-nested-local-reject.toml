@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-nested-local-reject"
+intent = "The first nested producer cannot mask a later producer that retains an Rc."
+source = "cases/generator-nested-local-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 10
+column = 9

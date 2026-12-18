@@ -1043,7 +1043,11 @@ impl Verifier {
                 }
                 if let Some(value) = value {
                     self.expr(value);
-                    if value.ty != *yield_ty {
+                    // An inferred generator can be yielded through a written
+                    // handle type. SIR verifies the view when moving the item.
+                    let generator_view = value.ty.generator_parts().is_some()
+                        && yield_ty.generator_parts().is_some();
+                    if value.ty != *yield_ty && !generator_view {
                         self.diagnostics.push(self.diagnostic(
                             HirDiagnosticKind::CheckerBoundaryViolation {
                                 name: "yield".to_string(),

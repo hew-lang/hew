@@ -1112,22 +1112,19 @@ impl Checker {
         marker: crate::traits::MarkerTrait,
         flows: &HashMap<SpanKey, Vec<CallableArgumentFlow>>,
         graph: &EffectGraph,
-    ) -> (bool, Vec<crate::Ty>) {
-        let mut requirements = Vec::new();
+    ) -> bool {
         let mut environments = OriginEnvironments::default();
         Self::seed_value_sources(flows, &mut environments);
         let actuals = environments.intern(Actuals::new(), HashMap::new(), None);
-        let proven = self.value_marker(
+        self.value_marker(
             ty,
             candidates,
             marker,
             actuals,
             &mut HashSet::new(),
             &mut environments,
-            &mut requirements,
             graph,
-        );
-        (proven, requirements)
+        )
     }
 
     #[expect(
@@ -1143,7 +1140,6 @@ impl Checker {
         actuals: usize,
         seen: &mut HashSet<(SpanKey, usize)>,
         environments: &mut OriginEnvironments,
-        requirements: &mut Vec<crate::Ty>,
         graph: &EffectGraph,
     ) -> bool {
         let ty = self.subst.resolve(ty);
@@ -1154,8 +1150,7 @@ impl Checker {
             |site: &SpanKey,
              actuals,
              seen: &mut HashSet<_>,
-             environments: &mut OriginEnvironments,
-             requirements: &mut Vec<crate::Ty>| {
+             environments: &mut OriginEnvironments| {
                 if !seen.insert((site.clone(), actuals)) {
                     return false;
                 }
@@ -1171,7 +1166,6 @@ impl Checker {
                                 actuals,
                                 seen,
                                 environments,
-                                requirements,
                                 graph,
                             )
                         })
@@ -1184,7 +1178,7 @@ impl Checker {
             ..
         } = ty.callable_body()
         {
-            return captures_have_marker(site, actuals, seen, environments, requirements);
+            return captures_have_marker(site, actuals, seen, environments);
         }
         match &ty {
             generator
@@ -1196,11 +1190,7 @@ impl Checker {
                 else {
                     return false;
                 };
-                let send = self.type_has_marker(&source, marker);
-                if !requirements.contains(&source) {
-                    requirements.push(source);
-                }
-                send
+                self.type_has_marker(&source, marker)
             }
             crate::Ty::Function { .. } | crate::Ty::GenericCallable { .. }
                 if marker != crate::traits::MarkerTrait::Send =>
@@ -1211,28 +1201,15 @@ impl Checker {
                     && !origins.is_empty()
                     && origins.iter().all(|origin| match &origin.candidate {
                         CallableCandidate::Declaration(_) => true,
-                        CallableCandidate::Closure(site) => captures_have_marker(
-                            site,
-                            origin.actuals,
-                            seen,
-                            environments,
-                            requirements,
-                        ),
+                        CallableCandidate::Closure(site) => {
+                            captures_have_marker(site, origin.actuals, seen, environments)
+                        }
                         _ => false,
                     })
             }
             crate::Ty::Tuple(fields) => fields.iter().enumerate().all(|(index, ty)| {
                 let projected = candidates.project_member(None, index);
-                self.value_marker(
-                    ty,
-                    &projected,
-                    marker,
-                    actuals,
-                    seen,
-                    environments,
-                    requirements,
-                    graph,
-                )
+                self.value_marker(ty, &projected, marker, actuals, seen, environments, graph)
             }),
             crate::Ty::Named { head, args } => {
                 if self.registry.denies_marker(*head, marker) {
@@ -1269,7 +1246,6 @@ impl Checker {
                             actuals,
                             seen,
                             environments,
-                            requirements,
                             graph,
                         )
                     })

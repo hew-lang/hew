@@ -10172,7 +10172,9 @@ enum Status {
 
 A closed wire enum refuses a tag it does not know. An `#[open]` wire enum
 decodes an unknown tag, with whatever payload it carries, into the enum's
-built-in unknown-variant value instead. A program cannot name or construct
+built-in unknown-variant value instead. The value retains the tag and any
+payload bytes. Unknowns with different tags or payloads are distinct values,
+including as map keys and set elements. A program cannot name or construct
 that variant. A wildcard or an irrefutable binding matches the value at any
 pattern depth. The final unguarded `_` arm remains mandatory for a direct
 match outside the declaring package (§3.1). Inside the declaring package,

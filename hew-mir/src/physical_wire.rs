@@ -146,7 +146,8 @@ pub(super) fn verify_wire_plan(
                     .find(|glue| glue.ty == plan.ty)
                     .ok_or_else(mismatch)?;
                 if variants.len() + usize::from(table.open) != glue.variants.len()
-                    || table.open && !glue.variants[variants.len()].fields.is_empty()
+                    || table.open
+                        && !matches!(glue.variants[variants.len()].fields.as_slice(), [field] if field.ty == ResolvedTy::Bytes)
                 {
                     return Err(mismatch());
                 }

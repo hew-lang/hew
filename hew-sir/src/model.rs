@@ -756,7 +756,7 @@ pub struct SemVariantField {
 /// same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SemVariantKind {
-    /// Fieldless final case of an open wire enum. Only decoding creates it.
+    /// Opaque tag and payload of an open wire enum. Only decoding creates it.
     UnknownWire,
     /// `Nil` - no payload.
     Unit,
@@ -772,6 +772,18 @@ pub struct SemVariant {
     pub name: String,
     pub kind: SemVariantKind,
     pub fields: Vec<SemVariantField>,
+}
+
+impl SemVariant {
+    /// Structural display must not expose a decode-only case's opaque bytes.
+    #[must_use]
+    pub fn visible_fields(&self) -> &[SemVariantField] {
+        if self.kind == SemVariantKind::UnknownWire {
+            &[]
+        } else {
+            &self.fields
+        }
+    }
 }
 
 /// Exact semantic shape of one concrete enum used by demanded bodies.

@@ -324,6 +324,15 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
             }
         }
 
+        // The decode-only open case owns the encoded tag and payload.
+        if self
+            .checker
+            .serial_layouts
+            .get(&id)
+            .is_some_and(|layout| layout.open)
+        {
+            member_tys.push(Ty::Bytes);
+        }
         let mut members = Vec::with_capacity(member_tys.len());
         for ty in member_tys {
             let ty = self.checker.normalize_for_use(&ty);

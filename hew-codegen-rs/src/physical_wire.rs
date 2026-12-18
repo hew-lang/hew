@@ -564,31 +564,7 @@ impl<'ctx> EncodeEmitter<'_, 'ctx> {
                     .collect::<CodegenResult<Vec<_>>>()?;
                 self.sequence(&slots)
             }
-            SemWireKind::Array { element, len } => {
-                let layout =
-                    self.values.module.target.layout(&plan.ty).ok_or_else(|| {
-                        CodegenError::FailClosed("codec array has no layout".into())
-                    })?;
-                let array_ty = llvm_type(ctx, &layout.repr)?;
-                self.void(
-                    "hew_ser_seq_begin",
-                    &[ctx.i64_type().const_int(*len, false).into()],
-                )?;
-                self.counted(*len, |position| {
-                    // SAFETY: the loop bound is the array's static length.
-                    let element_slot = unsafe {
-                        builder.build_in_bounds_gep(
-                            array_ty,
-                            slot,
-                            &[ctx.i64_type().const_zero(), position],
-                            "wire.element",
-                        )
-                    }
-                    .llvm_ctx("address codec array element")?;
-                    self.child(element, element_slot)
-                })?;
-                self.void("hew_ser_seq_end", &[])
-            }
+            SemWireKind::Array { element, .. } => self.vector(plan, element, slot),
             SemWireKind::Record { fields, .. } | SemWireKind::Timestamp { fields, .. } => {
                 let slots = fields
                     .iter()
@@ -717,18 +693,6 @@ impl<'ctx> EncodeEmitter<'_, 'ctx> {
             SemWireKind::Set(value) => self.associative(plan, value, None, slot),
             SemWireKind::Map { key, value } => self.associative(plan, key, Some(value), slot),
         }
-    }
-    /// Run `body` for each position below `len`.
-    fn counted(
-        &self,
-        len: u64,
-        body: impl Fn(IntValue<'ctx>) -> CodegenResult<()>,
-    ) -> CodegenResult<()> {
-        counted_loop(
-            &self.values,
-            self.values.ctx.i64_type().const_int(len, false),
-            body,
-        )
     }
     fn vector(
         &self,
@@ -1463,39 +1427,7 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
                 let decoded = self.sequence(elements)?;
                 self.aggregate(plan, decoded, output)
             }
-            SemWireKind::Array { element, len } => {
-                let elements = vec![
-                    element.clone();
-                    usize::try_from(*len).map_err(|_| {
-                        CodegenError::FailClosed("codec array length exceeds usize".into())
-                    })?
-                ];
-                let decoded = self.sequence(&elements)?;
-                let layout =
-                    self.values.module.target.layout(&plan.ty).ok_or_else(|| {
-                        CodegenError::FailClosed("codec array has no layout".into())
-                    })?;
-                let mut array = llvm_type(ctx, &layout.repr)?.into_array_type().const_zero();
-                for (position, (value, ty)) in decoded.iter().enumerate() {
-                    array = builder
-                        .build_insert_value(
-                            array,
-                            self.load(value.slot, ty)?,
-                            index(position)?,
-                            "wire.array.element",
-                        )
-                        .llvm_ctx("assemble complete codec array")?
-                        .into_array_value();
-                }
-                builder
-                    .build_store(output.slot, array)
-                    .llvm_ctx("stage complete codec array")?;
-                self.mark(output, true)?;
-                for (value, _) in decoded {
-                    self.mark(value, false)?;
-                }
-                Ok(())
-            }
+            SemWireKind::Array { element, .. } => self.collection(plan, element, None, output),
             SemWireKind::Timestamp {
                 fields,
                 nanoseconds_max,
@@ -1574,9 +1506,15 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
                 self.fail_now()?;
                 if table.open {
                     builder.position_at_end(cases[variants.len()].1);
+                    let bytes = self.child(&ResolvedTy::Bytes)?;
                     self.void("hew_de_variant_end", &[])?;
                     self.check_cursor()?;
-                    self.variant(plan, index(variants.len())?, &[], output)?;
+                    self.variant(
+                        plan,
+                        index(variants.len())?,
+                        &[(bytes, &ResolvedTy::Bytes)],
+                        output,
+                    )?;
                     builder
                         .build_unconditional_branch(done)
                         .llvm_ctx("finish unknown wire variant")?;
@@ -1716,7 +1654,10 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
         let builder = self.values.builder;
         let pointer = ctx.ptr_type(AddressSpace::default());
         let map = value.is_some();
-        let vector = matches!(plan.kind, SemWireKind::Vector(_));
+        let vector = matches!(
+            plan.kind,
+            SemWireKind::Vector(_) | SemWireKind::Array { .. }
+        );
         let collection = if vector {
             let glue = self
                 .values
@@ -1776,6 +1717,8 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
                 "hew_de_map_begin",
                 &[ctx.i8_type().const_int(string_keys, false).into()],
             )?;
+        } else if let SemWireKind::Array { len, .. } = plan.kind {
+            self.void("hew_de_tuple_begin", &[self.i32(len)])?;
         } else if vector {
             self.void("hew_de_seq_begin", &[])?;
         } else {

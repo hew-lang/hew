@@ -82,7 +82,37 @@ fn nested(value: Option<Narrow>) -> string {
     }
 }
 
+#[wire]
+type Short {
+    values: [i32; 2] @1;
+}
+
+#[wire]
+type Packet {
+    values: [i32; 3] @1;
+}
+
 fn main() {
+    let packet = Packet { values: [1, 2, 3] };
+    let decoded = cbor.decode<Packet>(cbor.encode(packet)).expect("fixed array");
+    assert(decoded.values[2] == 3);
+    let wrong = cbor.decode<Packet>(cbor.encode(Short { values: [1, 2] }));
+    assert(wrong.is_err());
+    var keys: HashSet<Wide> = HashSet.new();
+    keys.insert(Wide.C("one"));
+    keys.insert(Wide.C("two"));
+    keys.insert(Wide.D);
+    let unknowns = cbor.decode<HashSet<Narrow>>(cbor.encode(keys)).expect("distinct unknown keys");
+    assert(unknowns.len() == 3);
+    var map: HashMap<Wide, i64> = HashMap.new();
+    map.insert(Wide.C("one"), 40);
+    map.insert(Wide.D, 2);
+    let received = cbor.decode<HashMap<Narrow, i64>>(cbor.encode(map)).expect("unknown map");
+    assert(received.len() == 2);
+    let key = cbor.decode<Narrow>(cbor.encode(Wide.C("one"))).expect("unknown");
+    assert(received.get(key).expect("found") == 40);
+    let other = cbor.decode<Narrow>(cbor.encode(Wide.D)).expect("bare tag");
+    assert(key != other);
     var items: Vec<Wide> = Vec.new();
     items.push(Wide.C("payload"));
     items.push(Wide.D);

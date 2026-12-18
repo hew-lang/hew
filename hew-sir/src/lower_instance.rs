@@ -367,7 +367,7 @@ impl<'a> InstanceService<'a> {
                     .find(|shape| shape.enum_ty == *ty)
                 {
                     for (index, variant) in shape.variants.iter().enumerate() {
-                        for (position, field) in variant.fields.iter().enumerate() {
+                        for (position, field) in variant.visible_fields().iter().enumerate() {
                             let declared = self.checked_facts.rendering_field(
                                 &source,
                                 Some(&variant.name),

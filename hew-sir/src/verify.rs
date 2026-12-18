@@ -492,11 +492,12 @@ fn verify_variant_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic
         }
         let mut variant_names = HashSet::new();
         for variant in &shape.variants {
-            if matches!(
-                variant.kind,
-                crate::SemVariantKind::Unit | crate::SemVariantKind::UnknownWire
-            ) && !variant.fields.is_empty()
+            if variant.kind == crate::SemVariantKind::UnknownWire
+                && !matches!(variant.fields.as_slice(), [field] if field.ty == ResolvedTy::Bytes)
             {
+                refuse("unknown wire case must own its binary value".into());
+            }
+            if variant.kind == crate::SemVariantKind::Unit && !variant.fields.is_empty() {
                 refuse(format!(
                     "unit variant `{}` carries payload fields",
                     variant.name
@@ -1118,7 +1119,12 @@ fn verify_structural_rendering(
                     shape
                         .variants
                         .iter()
-                        .flat_map(|variant| variant.fields.iter().map(|field| field.ty.clone()))
+                        .flat_map(|variant| {
+                            variant
+                                .visible_fields()
+                                .iter()
+                                .map(|field| field.ty.clone())
+                        })
                         .collect()
                 })
             })

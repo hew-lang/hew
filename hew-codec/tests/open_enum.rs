@@ -19,6 +19,9 @@ fn unknown_binary_tags_leave_the_next_element_readable() {
         for index in [1, 1, 0] {
             assert!(reader.seq_next().unwrap());
             assert_eq!(reader.variant(table).unwrap(), index);
+            if index == 1 {
+                assert!(!reader.read_bytes().unwrap().is_empty());
+            }
             reader.variant_end().unwrap();
         }
         assert!(reader.seq_next().unwrap());
@@ -79,7 +82,7 @@ fn portable_unknown_is_decode_only() {
     };
     let decoded = hew_codec::typed::decode(&shape, Format::Cbor, &[0xa1, 2, 0x81, 22]).unwrap();
     assert_eq!(decoded.error, None);
-    assert_eq!(decoded.value, serde_json::json!([1, null]));
+    assert_eq!(decoded.value, serde_json::json!([1, [161, 2, 129, 22]]));
     assert!(matches!(
         hew_codec::typed::encode(&shape, Format::Cbor, &decoded.value),
         Err(DecodeError::Invalid { reason, .. }) if reason.contains("unknown wire variant")

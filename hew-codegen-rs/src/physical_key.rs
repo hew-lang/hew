@@ -87,28 +87,40 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 }
             }
         }
-        for function in &self.module.functions {
-            for block in &function.blocks {
-                let PhysicalTerminator::WireCodec { recipes, .. } = &block.terminator else {
-                    continue;
-                };
-                for ty in recipes.keys() {
-                    let entry = if let Some(glue) =
-                        self.module.map_glue.iter().find(|glue| &glue.ty == ty)
-                    {
-                        Some((map_key_descriptor_symbol(glue.id), &glue.key))
-                    } else {
-                        self.module
-                            .set_glue
-                            .iter()
-                            .find(|glue| &glue.ty == ty)
-                            .map(|glue| (set_key_descriptor_symbol(glue.id), &glue.element))
-                    };
-                    if let Some((name, recipe)) = entry {
-                        if self.llvm.get_global(&name).is_none() {
-                            self.emit_key_descriptor(&name, recipe, &callbacks)?;
-                        }
-                    }
+        // Actor adapters decode collections even if no source expression
+        // constructs one and the program contains no WireCodec terminator.
+        let actor_types = self
+            .module
+            .actors
+            .iter()
+            .flat_map(|a| &a.handlers)
+            .filter_map(|h| h.codec.as_ref())
+            .flat_map(|c| c.params.iter().chain(&c.reply))
+            .flat_map(|plan| plan.plans.keys());
+        let codec_types = self
+            .module
+            .functions
+            .iter()
+            .flat_map(|f| &f.blocks)
+            .filter_map(|b| match &b.terminator {
+                PhysicalTerminator::WireCodec { recipes, .. } => Some(recipes.keys()),
+                _ => None,
+            })
+            .flatten();
+        for ty in actor_types.chain(codec_types).collect::<BTreeSet<_>>() {
+            let entry = if let Some(glue) = self.module.map_glue.iter().find(|glue| &glue.ty == ty)
+            {
+                Some((map_key_descriptor_symbol(glue.id), &glue.key))
+            } else {
+                self.module
+                    .set_glue
+                    .iter()
+                    .find(|glue| &glue.ty == ty)
+                    .map(|glue| (set_key_descriptor_symbol(glue.id), &glue.element))
+            };
+            if let Some((name, recipe)) = entry {
+                if self.llvm.get_global(&name).is_none() {
+                    self.emit_key_descriptor(&name, recipe, &callbacks)?;
                 }
             }
         }

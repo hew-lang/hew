@@ -5517,7 +5517,8 @@ members can break compatibility; pin the numbers when evolving a published
 schema (HEW-SPEC-2026.md §7.2).
 
 Add `#[open]` to a `#[wire]` enum to let older readers accept new numeric
-tags. The reader skips the payload and produces an unnamed value.
+tags. The unnamed value keeps the tag and any payload bytes. Different
+unknown tags or payloads remain distinct in a `HashSet` or as `HashMap` keys.
 A wildcard or a binding matches it, including inside a pattern like
 `.Some(x)`. Outside the declaring package, a direct match still needs
 a final unguarded `_` arm. You cannot construct the unnamed value.

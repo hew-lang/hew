@@ -17,6 +17,12 @@ export class ActorRegistry<T extends { handle: ActorHandle }> {
     this.retired.set(actor.handle, actor);
   }
 
+  /** A retired set role keeps its terminal answer only while a program
+   * holds that handle. Its former slot can leave the supervisor roster. */
+  retireRole(handle: ActorHandle, last: T): void {
+    this.retired.set(handle, last);
+  }
+
   resolve(handle: ActorHandle): T | undefined {
     return this.live.get(handle.id) ?? this.retired.get(handle);
   }

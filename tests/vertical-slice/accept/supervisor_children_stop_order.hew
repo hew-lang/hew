@@ -1,0 +1,24 @@
+actor Worker {
+    let name: string;
+
+    #[on(stop)]
+    fn report() {
+        println(name);
+    }
+}
+
+supervisor Farm {
+    strategy: one_for_one;
+    child first: Worker { name: "first" };
+    children workers: Worker { name: "initial" } count: 1;
+    child last: Worker { name: "last" };
+}
+
+fn main() {
+    let farm = spawn Farm;
+    let _ = spawn farm.workers { name: "one" }.expect("worker one");
+    let _ = spawn farm.workers { name: "two" }.expect("worker two");
+    println(farm.workers.len());
+    stop(farm);
+    stopped(farm);
+}

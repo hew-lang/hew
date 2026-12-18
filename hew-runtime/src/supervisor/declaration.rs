@@ -1,418 +1,16 @@
-//! Supervisor pool management and native (non-Hew) child spawning.
+//! Native supervisor declarations and projection of stable roles.
 #[allow(
     clippy::wildcard_imports,
     reason = "submodule split from a single large file; re-exports its parent scope"
 )]
 use super::*;
 
-/// Register a new pool slot on the supervisor.
-///
-/// Allocates a fresh `HewActorPool` and appends it to `pool_slots`/`pool_specs`,
-/// returning the pool slot index (≥ 0) on success, or -1 on error.
-///
-/// The checker assigns pool slot indices in source-declaration order, matching
-/// the order this function is called during supervisor construction. The returned
-/// index is the `pool_key` parameter for [`hew_supervisor_pool_child_get`] and
-/// sibling pool ABI functions.
-///
-/// # Safety
-///
-/// - `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-/// - `name` must be a valid, null-terminated C string pointer; it is copied
-///   internally and the caller retains ownership.
-pub unsafe extern "C" fn hew_supervisor_pool_add_slot(
-    sup: *mut HewSupervisor,
-    name: *const c_char,
-    strategy: c_int,
-    max_members: usize,
-) -> c_int {
-    cabi_guard!(sup.is_null(), -1);
-
-    let pool_strategy = match strategy {
-        1 => PoolStrategy::Random,
-        _ => PoolStrategy::RoundRobin,
-    };
-
-    // SAFETY: name is guaranteed valid by caller; hew_pool_new copies nothing —
-    // we strdup separately so InternalPoolSpec owns the allocation.
-    let name_copy: *mut c_char = if name.is_null() {
-        ptr::null_mut()
-    } else {
-        // SAFETY: caller guarantees name is a valid C string.
-        // Portable strdup (libc::strdup unavailable on Windows-MSVC).
-        unsafe { crate::cabi::cstr_strdup(name) }
-    };
-
-    // Allocate the pool. hew_pool_new takes a *const c_char that must stay
-    // valid for the pool's lifetime; we pass name_copy which is owned by the
-    // parallel InternalPoolSpec and freed in InternalPoolSpec::drop after the
-    // pool itself is freed.
-    // SAFETY: name_copy is valid (non-null checked below); if null, we pass null.
-    let pool = unsafe { crate::pool::hew_pool_new(name_copy, pool_strategy as c_int) };
-    if pool.is_null() {
-        // Free the duplicated name on allocation failure.
-        if !name_copy.is_null() {
-            // SAFETY: name_copy was allocated with libc::strdup.
-            unsafe { crate::mem::buf_free(name_copy.cast::<c_void>()) }; // ALLOCATOR-PAIRING: GlobalAlloc
-        }
-        return -1;
-    }
-
-    // SAFETY: caller keeps `sup` live; pool metadata shares the roster lock so
-    // static membership cannot race dynamic child removal.
-    let mut guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard serializes this scoped mutable pool-roster access.
-    let s = &mut *guard;
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_possible_wrap,
-        reason = "pool slot count fits in c_int for any realistic supervisor"
-    )]
-    let index = s.pool_slots.len() as c_int;
-    s.pool_slots.push(pool);
-    s.pool_specs.push(InternalPoolSpec {
-        name: name_copy,
-        strategy: pool_strategy,
-        max_members,
-        static_members: Vec::new(),
-    });
-
-    index
-}
-
-/// Add an actor PID to an existing pool slot.
-///
-/// `pool_key` is the index returned by [`hew_supervisor_pool_add_slot`].
-///
-/// Returns 0 on success, -1 if `sup` is null, `pool_key` is out of range, or
-/// the pool's `max_members` limit would be exceeded.
-///
-/// # Safety
-///
-/// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-pub unsafe extern "C" fn hew_supervisor_pool_member_add(
-    sup: *mut HewSupervisor,
-    pool_key: u32,
-    actor_pid: u64,
-) -> c_int {
-    cabi_guard!(sup.is_null(), -1);
-    // SAFETY: caller keeps `sup` live through this membership update.
-    let guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard protects the pool roster and selected pool lifetime.
-    let s = &*guard;
-    let i = pool_key as usize;
-    if i >= s.pool_slots.len() {
-        set_last_error("hew_supervisor_pool_member_add: pool_key out of range");
-        return -1;
-    }
-    let pool = s.pool_slots[i];
-    if pool.is_null() {
-        set_last_error("hew_supervisor_pool_member_add: pool slot is null");
-        return -1;
-    }
-    // Enforce max_members if configured.
-    let max = s.pool_specs[i].max_members;
-    if max > 0 {
-        // SAFETY: pool is valid.
-        let current = unsafe { crate::pool::hew_pool_size(pool) };
-        if current >= max {
-            set_last_error("hew_supervisor_pool_member_add: pool at max_members capacity");
-            return -1;
-        }
-    }
-    // SAFETY: pool is valid.
-    unsafe { crate::pool::hew_pool_add(pool, actor_pid) }
-}
-
-/// Register a STATIC-backed pool member: a pool member whose actor lives in the
-/// supervisor's `children[]` table at `static_idx`.
-///
-/// A static pool (`pool name: Type count: N`) spawns its N members as ordinary
-/// static children, then records each member's static-child index here (in
-/// member order). The accessor [`hew_supervisor_pool_child_get`] resolves member
-/// `i` through the LIVE static slot `children[static_idx]`, so a restarted member
-/// is re-resolved automatically — the restart machinery re-fills the static slot
-/// and the pool view picks up the fresh actor with no stale PID cached.
-///
-/// Returns 0 on success; -1 if `sup` is null, `pool_key` is out of range, the
-/// pool slot is null, `static_idx` is out of range, or the pool's `max_members`
-/// limit would be exceeded.
-///
-/// # Safety
-///
-/// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-pub unsafe extern "C" fn hew_supervisor_pool_member_add_static(
-    sup: *mut HewSupervisor,
-    pool_key: u32,
-    static_idx: u32,
-) -> c_int {
-    cabi_guard!(sup.is_null(), -1);
-    // SAFETY: caller keeps `sup` live through this static membership update.
-    let mut guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard serializes child bounds and pool membership together.
-    let s = &mut *guard;
-    let i = pool_key as usize;
-    if i >= s.pool_slots.len() {
-        set_last_error("hew_supervisor_pool_member_add_static: pool_key out of range");
-        return -1;
-    }
-    if s.pool_slots[i].is_null() {
-        set_last_error("hew_supervisor_pool_member_add_static: pool slot is null");
-        return -1;
-    }
-    let static_idx = static_idx as usize;
-    if static_idx >= s.child_count {
-        set_last_error("hew_supervisor_pool_member_add_static: static_idx out of range");
-        return -1;
-    }
-    // Enforce max_members if configured (counts current static members).
-    let max = s.pool_specs[i].max_members;
-    if max > 0 && s.pool_specs[i].static_members.len() >= max {
-        set_last_error("hew_supervisor_pool_member_add_static: pool at max_members capacity");
-        return -1;
-    }
-    s.pool_specs[i].static_members.push(static_idx);
-    0
-}
-
-/// Remove an actor PID from a pool slot.
-///
-/// Returns 0 on success, -1 if the pool or PID is not found.
-///
-/// # Safety
-///
-/// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-pub unsafe extern "C" fn hew_supervisor_pool_member_remove(
-    sup: *mut HewSupervisor,
-    pool_key: u32,
-    actor_pid: u64,
-) -> c_int {
-    cabi_guard!(sup.is_null(), -1);
-    // SAFETY: caller keeps `sup` live through this membership update.
-    let guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard protects the pool roster and selected pool lifetime.
-    let s = &*guard;
-    let i = pool_key as usize;
-    if i >= s.pool_slots.len() {
-        set_last_error("hew_supervisor_pool_member_remove: pool_key out of range");
-        return -1;
-    }
-    let pool = s.pool_slots[i];
-    if pool.is_null() {
-        return -1;
-    }
-    // SAFETY: pool is valid.
-    unsafe { crate::pool::hew_pool_remove(pool, actor_pid) }
-}
-
-/// Resolve a pool member by its position index within the pool's current
-/// membership snapshot.
-///
-/// Returns a [`ChildLookupResult`] discriminated as:
-///
-/// - `Live(handle)` — `handle` carries the actor PID (u64) of the indexed
-///   member, encoded as a pointer-width integer. Callers route messages via
-///   the PID rather than dereferencing the value as a raw pointer. Use
-///   `hew_pid_resolve` (when available) to obtain the `*mut HewActor` for
-///   direct dispatch.
-/// - `Dead(UnknownSlot)` — `pool_key` is out of range, the pool slot is null,
-///   the supervisor is shut down, or `index` is beyond the current member
-///   count (which may have shrunk due to dynamic pool member removal).
-///
-/// The index is **unstable**: pool members are stored as an unordered set
-/// internally. A member removed between two calls (via
-/// [`hew_supervisor_pool_member_remove`]) may shift other members' indices
-/// because the pool uses `swap_remove`. Do not cache an index across removals.
-///
-/// `index` is `u64` (not `u32`) specifically so this function can
-/// bounds-check the caller's *original, untruncated* index. A pool's real
-/// member count always fits comfortably in a `u32`, so any `index` that does
-/// not itself fit in `usize`/`u32` range is unconditionally out of bounds and
-/// is rejected as `Dead(UnknownSlot)` before any narrowing cast — matching
-/// `Vec[i]` OOB-parity semantics for arbitrarily large indices instead of
-/// silently wrapping.
-///
-/// # Safety
-///
-/// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_supervisor_pool_child_get(
-    sup: *mut HewSupervisor,
-    pool_key: u32,
-    index: u64,
-) -> ChildLookupResult {
-    if sup.is_null() {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
-    }
-    // Fast-path: supervisor-level shutdown.
-    // SAFETY: caller keeps `sup` live for these atomic reads.
-    if unsafe {
-        (*sup).cancelled.load(Ordering::Acquire) || (*sup).running.load(Ordering::Acquire) == 0
-    } {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
-    }
-
-    // `index` arrives untruncated here (u64). No real pool ever has anywhere
-    // near `usize::MAX` members, so any index that overflows `usize` (only
-    // possible on a 32-bit `usize` target) is unconditionally OOB. On the
-    // universally-supported 64-bit targets this `try_into` is infallible, but
-    // a bare `as usize` would reintroduce silent wraparound on 32-bit targets.
-    let Ok(index) = usize::try_from(index) else {
-        return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-    };
-
-    let i = pool_key as usize;
-    // SAFETY: caller keeps `sup` live through this pool/child roster lookup.
-    let roster_guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard protects this scoped pool/child roster access.
-    let s = &*roster_guard;
-    if i >= s.pool_slots.len() {
-        return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-    }
-
-    let pool = s.pool_slots[i];
-    if pool.is_null() {
-        return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-    }
-
-    // ── Static-backed pool path (`pool name: Type count: N`) ────────────────
-    //
-    // A static pool resolves member `i` through the LIVE static child slot, NOT
-    // a cached PID. This is the restart re-resolution contract: the restart
-    // machinery re-fills `children[static_idx]` with a FRESH actor on every
-    // crash, and reading the slot here picks that up automatically — no stale
-    // PID is ever returned, no pointer is cached across restart. The member's
-    // liveness, circuit-breaker, and backoff classification reuse the static
-    // child resolver verbatim.
-    let static_members = &s.pool_specs[i].static_members;
-    if !static_members.is_empty() {
-        let Some(&static_idx) = static_members.get(index) else {
-            // Index beyond the member count → out of bounds (Vec[i] OOB parity).
-            return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-        };
-        // Resolve through the static slot resolver, which holds `roster`
-        // and reads the (pointer, CB-state, backoff) triple coherently.
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "static child count is always small; u32 is the ABI key type"
-        )]
-        let key = static_idx as u32;
-        drop(roster_guard);
-        // SAFETY: sup is valid (checked above); the resolver re-checks bounds.
-        return unsafe { hew_supervisor_child_get(sup, key) };
-    }
-
-    // ── Dynamic PID-set pool path ────────────────────────────────────────────
-    // Resolve the index within the pool's member list via the public ABI so
-    // we stay within the module's encapsulation boundary.
-    // SAFETY: pool was created by hew_pool_new and has not been freed.
-    let pid = unsafe { crate::pool::hew_pool_get_at(pool, index) };
-    if pid == 0 {
-        // 0 is returned both for out-of-range and for an empty pool;
-        // both cases are dead from the caller's perspective.
-        return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-    }
-
-    // Encode the PID as a *mut HewActor. Callers must treat this as an
-    // opaque u64 PID — not a dereferenceable pointer — until hew_pid_resolve
-    // is available to translate it.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "u64 PID encoded as pointer-width integer; caller interprets as u64"
-    )]
-    let handle = pid as usize as *mut HewActor;
-    ChildLookupResult::live(handle)
-}
-
-/// Resolve a static-pool member index to its stable child slot descriptor.
-///
-/// This lookup deliberately ignores the current child incarnation and slot
-/// liveness. A valid pool position remains a valid role while its
-/// member is restarting or permanently stopped; the later role send/ask is the
-/// sole liveness authority and fails closed there. Dynamic PID-set pools have
-/// no stable supervisor child slot and are rejected.
-#[no_mangle]
-pub extern "C" fn hew_local_pid_supervisor_pool_child_ref_get(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    pool_key: u32,
-    index: u64,
-) -> ChildLookupResult {
-    let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
-        return ChildLookupResult::dead(ChildSlotReason::SupervisorShutdown);
-    };
-    let Ok(index) = usize::try_from(index) else {
-        return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-    };
-    let sup = pin.supervisor();
-    // SAFETY: the stable-identity pin keeps the supervisor allocation live.
-    let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    let Ok(pool_index) = usize::try_from(pool_key) else {
-        return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-    };
-    let Some(pool_spec) = roster.pool_specs.get(pool_index) else {
-        return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-    };
-    let Some(&static_slot) = pool_spec.static_members.get(index) else {
-        return ChildLookupResult::dead(ChildSlotReason::UnknownSlot);
-    };
-    // The descriptor word is an integer, not a dereferenceable actor pointer.
-    let descriptor = std::ptr::with_exposed_provenance_mut::<HewActor>(static_slot);
-    ChildLookupResult::live(descriptor)
-}
-
-/// Return the number of live members in a pool slot.
-///
-/// Returns -1 if `sup` is null or `pool_key` is out of range.
-///
-/// # Safety
-///
-/// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
-#[expect(
-    clippy::cast_possible_wrap,
-    reason = "member count fits in i64 for any realistic pool"
-)]
-pub unsafe extern "C" fn hew_supervisor_pool_len(sup: *mut HewSupervisor, pool_key: u32) -> i64 {
-    if sup.is_null() {
-        return -1;
-    }
-    // SAFETY: caller keeps `sup` live through this pool-roster read.
-    let guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard protects this scoped pool metadata access.
-    let s = &*guard;
-    let i = pool_key as usize;
-    if i >= s.pool_slots.len() {
-        return -1;
-    }
-    let pool = s.pool_slots[i];
-    if pool.is_null() {
-        return -1;
-    }
-    // A static-backed pool's size is its fixed static-member count (it never
-    // shrinks; restart re-fills slots in place). A dynamic PID-set pool's size
-    // is the live PID count.
-    let static_members = &s.pool_specs[i].static_members;
-    if !static_members.is_empty() {
-        return static_members.len() as i64;
-    }
-    // SAFETY: pool is valid.
-    unsafe { crate::pool::hew_pool_size(pool) as i64 }
-}
-
-// ---------------------------------------------------------------------------
-// Native declared-supervisor ABI
-// ---------------------------------------------------------------------------
-//
-// A declared supervisor is addressed only by its stable opaque actor token; no
-// supervisor pointer ever becomes a program value. Construction is
-// `new` → `add_child` (once per declared child, in declaration order) →
-// `start`. Lookup slots are indexed within each child kind; restart identities
-// preserve declaration order across both kinds.
-
 /// [`HewNativeChildSpec::role_kind`] for a declared actor child.
 pub const ROLE_KIND_ACTOR: c_int = 0;
 /// [`HewNativeChildSpec::role_kind`] for a declared supervisor child.
 pub const ROLE_KIND_SUPERVISOR: c_int = 1;
+/// An actor set occupies one declaration position.
+pub const ROLE_KIND_SET: c_int = 2;
 
 /// One declared child in construction order.
 #[repr(C)]
@@ -420,10 +18,10 @@ pub const ROLE_KIND_SUPERVISOR: c_int = 1;
 pub struct HewNativeChildSpec {
     /// [`RESTART_PERMANENT`], [`RESTART_TRANSIENT`] or [`RESTART_TEMPORARY`].
     pub restart_policy: c_int,
-    /// [`ROLE_KIND_ACTOR`] or [`ROLE_KIND_SUPERVISOR`].
+    /// [`ROLE_KIND_ACTOR`], [`ROLE_KIND_SUPERVISOR`] or [`ROLE_KIND_SET`].
     pub role_kind: c_int,
     /// The adapter that produces one incarnation from the config.
-    pub spawn: HewNativeChildSpawnFn,
+    pub spawn: Option<HewNativeChildSpawnFn>,
     /// The declared child name as a NUL-terminated string, or null. It labels
     /// the child in the profiler's restart series and tree dump.
     pub name: *const c_char,
@@ -441,9 +39,38 @@ pub struct HewNativeChildSpec {
     /// without delay.
     pub backoff_initial_ns: i64,
     pub backoff_maximum_ns: i64,
+    /// -1 for an empty set, positive for an initial template, zero for a singleton.
+    pub initial_count: i64,
+    /// Positive for a set, zero for a singleton.
+    pub member_max: i64,
 }
 
 impl HewNativeChildSpec {
+    pub(super) fn valid_size(&self) -> bool {
+        match self.role_kind {
+            ROLE_KIND_SET => {
+                (1..=i64::from(i32::MAX)).contains(&self.member_max)
+                    && if self.spawn.is_some() {
+                        (1..=self.member_max).contains(&self.initial_count)
+                    } else {
+                        self.initial_count == -1
+                    }
+            }
+            ROLE_KIND_ACTOR | ROLE_KIND_SUPERVISOR => {
+                self.initial_count == 0 && self.member_max == 0 && self.spawn.is_some()
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn kind(&self) -> c_int {
+        if self.role_kind == ROLE_KIND_SET {
+            ROLE_KIND_ACTOR
+        } else {
+            self.role_kind
+        }
+    }
+
     /// Both zero, or a positive initial delay no larger than the maximum.
     pub(crate) const fn valid_backoff(&self) -> bool {
         (self.backoff_initial_ns == 0 && self.backoff_maximum_ns == 0)
@@ -462,7 +89,7 @@ fn register_native_child(
     book: &RoleBook,
     s: &mut SupervisorRoster,
     child: &HewNativeChildSpec,
-    pool_index: Option<usize>,
+    member: Option<(usize, u64)>,
 ) -> Option<usize> {
     if child.stop_ns < -1 {
         return None;
@@ -474,7 +101,7 @@ fn register_native_child(
     let index = if child.role_kind == ROLE_KIND_SUPERVISOR {
         let spec = SupervisorChildSpec {
             spawn: SupervisorChildSpawn::Native {
-                spawn: child.spawn,
+                spawn: child.spawn?,
                 config: s.config_buf.cast_const(),
             },
             identity: s.next_child_spec_identity,
@@ -486,19 +113,22 @@ fn register_native_child(
         // SAFETY: a reserved role starts vacant; construction publishes it.
         unsafe { s.push_nested(book, ptr::null_mut(), invalid, Some(spec)) }
     } else {
-        let index = s.children.len();
+        let vacated = member.and_then(|(declaration, _)| s.declarations[declaration].vacant.pop());
+        let index = vacated.unwrap_or(s.children.len());
+        i32::try_from(index).ok()?;
         let mut spec = InternalChildSpec::default();
         spec.identity = s.next_child_spec_identity;
+        spec.member = member.map(|(declaration, _)| declaration);
         spec.backoff = child.backoff();
         spec.restart_policy = child.restart_policy;
         spec.stop_ns = child.stop_ns;
-        spec.native_spawn = Some(child.spawn);
+        spec.native_spawn = child.spawn;
         spec.dispatch = child.dispatch;
         spec.config = s.config_buf;
         if !child.name.is_null() {
             // SAFETY: the generated table stores each name as a C string literal.
             let name = unsafe { std::ffi::CStr::from_ptr(child.name) };
-            let member_name = pool_index.map(|index| {
+            let member_name = member.map(|(_, index)| {
                 let mut bytes = name.to_bytes().to_vec();
                 bytes.extend_from_slice(format!("[{index}]").as_bytes());
                 std::ffi::CString::new(bytes).expect("member name contains no NUL")
@@ -507,45 +137,157 @@ fn register_native_child(
             // SAFETY: the name remains live until strdup has copied it.
             spec.name = unsafe { crate::cabi::cstr_strdup(name.as_ptr()) };
         }
-        SupervisorRoster::declare_actor(book, spec.restart_policy, spec.stop_ns);
-        s.child_specs.push(spec);
-        s.children.push(ptr::null_mut());
-        s.child_count += 1;
+        let state = if member.is_some() && child.restart_policy == RESTART_TRANSIENT {
+            // Explicit termination retires a transient member (§5.1).
+            role_book::RoleState::new([false, false, true])
+        } else {
+            role_state(child.restart_policy)
+        }
+        .with_stop_bound(child.stop_ns);
+        if vacated.is_some() {
+            book.replace_temporary(index, state);
+            s.child_specs[index] = spec;
+        } else {
+            book.declare(false, state);
+            s.child_specs.push(spec);
+            s.children.push(ptr::null_mut());
+            s.child_count += 1;
+        }
         index
     };
     s.next_child_spec_identity = next_identity;
     Some(index)
 }
 
-/// Register declaration slots and project the compiler's startup permutation
-/// onto their stable runtime identities. No callbacks run under this lock.
+/// One position in the restart strategy. A set keeps each published actor
+/// slot in start order, even when other declarations start between members.
+pub(super) struct NativeDeclaration {
+    pub(super) spec: HewNativeChildSpec,
+    _name: Option<std::ffi::CString>,
+    pub(super) slots: Vec<usize>,
+    pub(super) reserved: i64,
+    next_member: u64,
+    // Only temporary slots can be recycled. Their handles are direct tokens.
+    vacant: Vec<usize>,
+}
+
+impl NativeDeclaration {
+    pub(super) fn len(&self, book: &RoleBook) -> i64 {
+        book.read(|roles| {
+            self.slots
+                .iter()
+                .filter(|&&index| {
+                    let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
+                    roles
+                        .get(slot)
+                        .is_some_and(|role| !matches!(role.own(), role::Ruling::Gone(_)))
+                })
+                .count()
+                .try_into()
+                .unwrap_or(i64::MAX)
+        })
+    }
+}
+
+impl SupervisorRoster {
+    /// A set occupies its declaration's rank even when members were
+    /// admitted later. Teardown consumes the reverse of this same order.
+    pub(super) fn native_startup_order(&self) -> Vec<u64> {
+        let mut order = self.declarations.iter().collect::<Vec<_>>();
+        order.sort_unstable_by_key(|entry| entry.spec.startup_rank);
+        let mut identities = Vec::new();
+        for entry in order {
+            for &index in &entry.slots {
+                if entry.spec.role_kind == ROLE_KIND_SUPERVISOR {
+                    if let Some(spec) = &self.child_supervisor_specs[index] {
+                        identities.push(spec.identity);
+                    }
+                } else {
+                    identities.push(self.child_specs[index].identity);
+                }
+            }
+        }
+        identities
+    }
+
+    /// Remove a spent member from the live roster and release its replay
+    /// configuration after unlocking. A stable role keeps its terminal ruling.
+    pub(super) fn retire_member(&mut self, slot: usize) -> Option<Arc<member::MemberConfig>> {
+        let spec = &mut self.child_specs[slot];
+        let declaration = &mut self.declarations[spec.member?];
+        spec.native_spawn.take()?;
+        declaration.slots.retain(|&index| index != slot);
+        if spec.restart_policy == RESTART_TEMPORARY {
+            declaration.vacant.push(slot);
+        }
+        spec.release_name();
+        spec.circuit_breaker.release_stats();
+        spec.circuit_breaker.crash_times = std::collections::VecDeque::new();
+        spec.dispatch = None;
+        spec.config = ptr::null_mut();
+        spec.replay.take()
+    }
+
+    pub(super) fn register_member(
+        &mut self,
+        book: &RoleBook,
+        declaration: usize,
+        spawn: HewNativeChildSpawnFn,
+    ) -> Option<usize> {
+        let entry = &self.declarations[declaration];
+        let descriptor = HewNativeChildSpec {
+            spawn: Some(spawn),
+            ..entry.spec
+        };
+        let ordinal = entry.next_member;
+        let slot = register_native_child(book, self, &descriptor, Some((declaration, ordinal)))?;
+        self.declarations[declaration].next_member += 1;
+        Some(slot)
+    }
+}
+
+/// Register singleton slots first so that an earlier set changing size cannot
+/// renumber them in a replacement supervisor. Construction still follows the
+/// compiler's topological order.
 pub(super) fn register_native_roster(
     book: &RoleBook,
     roster: &mut SupervisorRoster,
     children: &[HewNativeChildSpec],
-    declarations: &[(usize, &HewNativeChildSpec)],
-    members: usize,
-    is_pool: bool,
 ) -> Option<Vec<Vec<usize>>> {
-    let mut slots = Vec::new();
-    let mut identities = Vec::new();
-    for child in children {
-        let mut member_slots = Vec::new();
-        let mut member_identities = Vec::new();
-        for member in 0..members {
-            let identity = roster.next_child_spec_identity;
-            let index = register_native_child(book, roster, child, is_pool.then_some(member))?;
-            member_slots.push(index);
-            member_identities.push(identity);
+    let mut projection = vec![None; children.len()];
+    let mut plan = vec![Vec::new(); children.len()];
+    for (position, child) in children.iter().enumerate() {
+        let name = (!child.name.is_null()).then(|| {
+            // SAFETY: descriptor names are NUL-terminated for this call.
+            unsafe { std::ffi::CStr::from_ptr(child.name) }.to_owned()
+        });
+        let mut entry = NativeDeclaration {
+            spec: HewNativeChildSpec {
+                name: name.as_ref().map_or(ptr::null(), |n| n.as_ptr()),
+                ..*child
+            },
+            _name: name,
+            slots: Vec::new(),
+            reserved: 0,
+            next_member: 0,
+            vacant: Vec::new(),
+        };
+        if child.role_kind != ROLE_KIND_SET {
+            let index = register_native_child(book, roster, child, None)?;
+            entry.slots.push(index);
+            plan[position].push(index);
+            projection[position] = Some(u32::try_from(index).ok()?);
         }
-        slots.push(member_slots);
-        identities.push(member_identities);
+        roster.declarations.push(entry);
     }
-    roster.native_startup_order = declarations
-        .iter()
-        .flat_map(|(declaration, _)| identities[*declaration].iter().copied())
-        .collect();
-    Some(slots)
+    book.declarations.set(projection).ok()?;
+    for (position, child) in children.iter().enumerate() {
+        for _ in 0..child.initial_count {
+            let index = roster.register_member(book, position, child.spawn?)?;
+            plan[position].push(index);
+        }
+    }
+    Some(plan)
 }
 
 pub(super) unsafe fn release_unadopted_config(
@@ -593,7 +335,7 @@ pub(super) unsafe fn adopt_native_child(
         let _ = unsafe { roster.publish_nested(&(*sup).book, index, nested, token) };
         return true;
     }
-    if role_kind != ROLE_KIND_ACTOR {
+    if !matches!(role_kind, ROLE_KIND_ACTOR | ROLE_KIND_SET) {
         return false;
     }
     let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
@@ -626,7 +368,15 @@ pub(super) unsafe fn adopt_native_child(
         return false;
     }
     roster.children[index] = actor;
-    // A pool member's role is new, so it holds no request to apply.
+    if let Some(position) = roster.child_specs[index].member {
+        let entry = &mut roster.declarations[position];
+        if role_kind == ROLE_KIND_SET {
+            // Convert one reservation into a published slot atomically.
+            entry.reserved -= 1;
+        }
+        entry.slots.push(index);
+    }
+    // A member's role is new, so it holds no request to apply.
     // SAFETY: construction retains the parent and the pin keeps `actor` live.
     let _ = unsafe {
         publish_actor(
@@ -636,45 +386,6 @@ pub(super) unsafe fn adopt_native_child(
         )
     };
     true
-}
-
-/// The extent of a pool supervisor's roster; none for any other strategy.
-pub(super) fn pool_extent(supervisor: &HewSupervisor, roster: &SupervisorRoster) -> Option<usize> {
-    (supervisor.strategy == STRATEGY_SIMPLE_ONE_FOR_ONE).then_some(roster.child_count)
-}
-
-/// Read the immutable extent of a native pool: from its live roster, or from
-/// the ends its last incarnation recorded once its tree has ended, so its
-/// member roles still answer.
-///
-/// The view under construction holds `token`, the supervisor value its
-/// projection consumed. A refusal produces no view, so it releases that value.
-///
-/// # Safety
-/// `fault` is writable and initially null.
-#[no_mangle]
-pub unsafe extern "C" fn hew_supervisor_native_pool_count(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    fault: *mut *mut crate::fault::HewFault,
-) -> i64 {
-    if let Some(count) = crate::supervisor::last_pool_extent(token) {
-        #[expect(
-            clippy::cast_possible_wrap,
-            reason = "native pool construction bounds the roster count by i32::MAX"
-        )]
-        return count as i64;
-    }
-    crate::lifetime::local_handles::hew_actor_handle_release(token);
-    if !fault.is_null() {
-        // SAFETY: the caller provides a writable, empty fault slot.
-        unsafe {
-            *fault = Box::into_raw(Box::new(crate::fault::HewFault::with_message(
-                crate::internal::types::HEW_TRAP_USER_PANIC,
-                "supervisor pool is no longer available".into(),
-            )));
-        }
-    }
-    0
 }
 
 /// Resolve one declared child's current incarnation, reporting what the role
@@ -710,6 +421,17 @@ pub extern "C" fn hew_supervisor_native_role_owner(
     nested: bool,
 ) -> crate::lifetime::local_handles::HewLocalPidId {
     use crate::lifetime::local_handles::SupervisorRoleKind;
+    let slot = role::supervisor_owner(owner)
+        .and_then(|hop| {
+            hop.book.declarations.get().map(|slots| {
+                slots
+                    .get(slot as usize)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(u32::MAX)
+            })
+        })
+        .unwrap_or(slot);
     crate::lifetime::local_handles::current_supervisor_role_owner(
         owner,
         slot,
@@ -719,20 +441,6 @@ pub extern "C" fn hew_supervisor_native_role_owner(
             SupervisorRoleKind::Actor
         },
     )
-}
-
-/// Record a pool supervisor's extent in its book before its route closes, so
-/// its member roles keep answering by it.
-///
-/// # Safety
-/// `supervisor` is pinned or exclusively owned until this returns.
-pub(crate) unsafe fn record_pool_extent(supervisor: *mut HewSupervisor) {
-    // SAFETY: the caller's pin or teardown claim retains this supervisor.
-    let supervisor = unsafe { &*supervisor };
-    let roster = supervisor.roster.lock_or_recover();
-    if let Some(extent) = pool_extent(supervisor, &roster) {
-        supervisor.book.set_pool_extent(extent);
-    }
 }
 
 /// Request the end of the nested supervisor role `slot` under `owner`,
@@ -789,18 +497,10 @@ pub(crate) fn nested_child_token(
 )]
 #[expect(
     clippy::undocumented_unsafe_blocks,
-    reason = "pool slot unit tests — safety invariants are documented per-test in comments"
+    reason = "supervisor unit tests — safety invariants are documented per-test in comments"
 )]
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    //! Unit tests for the pool slot substrate.
-    //!
-    //! Tests use a stopped supervisor (running == 0) deliberately: pool slot
-    //! lookup checks supervisor shutdown state and returns
-    //! `Dead(SupervisorShutdown)` when `running == 0`. Tests that need `Live`
-    //! results call `hew_supervisor_start` first or set `running` directly
-    //! via the returned raw pointer.
-
     use std::ffi::c_void;
     use std::ptr;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -819,26 +519,22 @@ mod tests {
     use super::{
         actor, install_dynamic_child_reserved_hook_for_test, restart_child_from_spec,
         restart_with_budget_and_strategy, supervisor_sys_dispatch_impl, take_child_slot,
-        ChildEvent, ChildSlotReason, HewChildInitResult, HewChildSpec, HewSupervisor,
-        OVERFLOW_DROP_NEW, RESTART_PERMANENT, RESTART_TEMPORARY,
+        ChildEvent, HewChildInitResult, HewChildSpec, HewSupervisor, OVERFLOW_DROP_NEW,
+        RESTART_PERMANENT, RESTART_TEMPORARY,
     };
     use crate::internal::types::HewActorState;
     use crate::mailbox_header::HewSysMsg;
     use crate::supervisor::{
         hew_supervisor_add_child_dynamic, hew_supervisor_add_child_spec, hew_supervisor_is_running,
-        hew_supervisor_new, hew_supervisor_pool_add_slot, hew_supervisor_pool_child_get,
-        hew_supervisor_pool_len, hew_supervisor_pool_member_add,
-        hew_supervisor_pool_member_add_static, hew_supervisor_pool_member_remove,
-        hew_supervisor_remove_child, hew_supervisor_set_child_state_drop, hew_supervisor_start,
-        hew_supervisor_stop,
+        hew_supervisor_new, hew_supervisor_remove_child, hew_supervisor_set_child_state_drop,
+        hew_supervisor_start, hew_supervisor_stop,
     };
     use crate::util::MutexExt;
 
     const STRATEGY_ONE_FOR_ONE: std::ffi::c_int = 0;
-    const STRATEGY_SIMPLE_ONE_FOR_ONE: std::ffi::c_int = 3;
 
     /// No-op child dispatch for the init-closure tests (mirrors the main test
-    /// module's helper; defined locally to keep `pool_slot_tests` self-contained).
+    /// module's helper; defined locally to keep `supervisor tests` self-contained).
     unsafe extern "C-unwind" fn noop_child_dispatch(
         _ctx: *mut crate::execution_context::HewExecutionContext,
         _state: *mut c_void,
@@ -849,13 +545,12 @@ mod tests {
     ) -> *mut c_void {
         std::ptr::null_mut()
     }
-    const ROUND_ROBIN: std::ffi::c_int = 0;
 
     unsafe fn make_sup() -> *mut HewSupervisor {
         unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 3, 5) }
     }
 
-    /// Mark the supervisor running so `pool_child_get` doesn't short-circuit.
+    /// Mark the supervisor running for the dynamic registration tests.
     unsafe fn mark_running(sup: *mut HewSupervisor) {
         unsafe { (*sup).running.store(1, Ordering::Release) };
     }
@@ -1096,7 +791,9 @@ mod tests {
                 HewNativeChildSpec {
                     restart_policy: RESTART_PERMANENT,
                     role_kind: ROLE_KIND_ACTOR,
-                    spawn: dependent,
+                    spawn: Some(dependent),
+                    initial_count: 0,
+                    member_max: 0,
                     name: ptr::null(),
                     stop_ns: 0,
                     startup_rank: 1,
@@ -1107,7 +804,9 @@ mod tests {
                 HewNativeChildSpec {
                     restart_policy: RESTART_PERMANENT,
                     role_kind: ROLE_KIND_ACTOR,
-                    spawn: prerequisite,
+                    spawn: Some(prerequisite),
+                    initial_count: 0,
+                    member_max: 0,
                     name: ptr::null(),
                     stop_ns: 0,
                     startup_rank: 0,
@@ -1133,7 +832,6 @@ mod tests {
                     Some(drop_config),
                     children.as_ptr(),
                     children.len(),
-                    0,
                     &raw mut fault,
                 );
                 if fail || malformed_order {
@@ -1163,8 +861,8 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn invalid_native_pool_count_releases_config_without_spawning() {
-        use super::{native_spawn_for_test, HewNativeChildSpec, ROLE_KIND_ACTOR};
+    fn invalid_initial_count_releases_config_without_spawning() {
+        use super::{native_spawn_for_test, HewNativeChildSpec};
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         static SPAWNS: AtomicUsize = AtomicUsize::new(0);
         unsafe extern "C" fn drop_config(_config: *mut c_void) {
@@ -1191,10 +889,12 @@ mod tests {
         let _runtime = crate::runtime_test_guard();
         DROPS.store(0, Ordering::SeqCst);
         SPAWNS.store(0, Ordering::SeqCst);
-        let child = HewNativeChildSpec {
+        let mut child = HewNativeChildSpec {
             restart_policy: 0,
-            role_kind: ROLE_KIND_ACTOR,
-            spawn: spawn_child,
+            role_kind: super::ROLE_KIND_SET,
+            spawn: Some(spawn_child),
+            initial_count: 0,
+            member_max: 0,
             name: ptr::null(),
             stop_ns: 0,
             startup_rank: 0,
@@ -1202,10 +902,12 @@ mod tests {
             backoff_initial_ns: 0,
             backoff_maximum_ns: 0,
         };
-        for (index, count) in [-1, 0, i64::from(i32::MAX) + 1, i64::MAX]
+        for (index, count) in [-1, 0, 5, i64::from(i32::MAX) + 1, i64::MAX]
             .into_iter()
             .enumerate()
         {
+            child.initial_count = count;
+            child.member_max = 4;
             // SAFETY: native spawn adopts this allocation and the valid descriptor;
             // the local fault slot is initially empty and consumed below.
             unsafe {
@@ -1213,14 +915,13 @@ mod tests {
                 assert!(!config.is_null());
                 let mut fault = ptr::null_mut();
                 let token = native_spawn_for_test(
-                    STRATEGY_SIMPLE_ONE_FOR_ONE,
+                    STRATEGY_ONE_FOR_ONE,
                     3,
                     5,
                     config,
                     Some(drop_config),
                     &raw const child,
                     1,
-                    count,
                     &raw mut fault,
                 );
                 assert_eq!(
@@ -1311,211 +1012,6 @@ mod tests {
         assert_eq!(s.child_count, 1);
         assert_eq!(s.children, vec![published]);
         drop(roster_guard);
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    #[test]
-    fn pool_child_get_live_returns_pid_as_handle() {
-        // hew_supervisor_stop unregisters from the runtime-owned supervisor
-        // roots, so the test needs a runtime installed (explicit-install model).
-        let _rt = crate::runtime_test_guard();
-        // Arrange: supervisor with one pool slot, two members.
-        let sup = unsafe { make_sup() };
-        assert!(!sup.is_null());
-
-        let name = std::ffi::CString::new("workers").unwrap();
-        let key = unsafe { hew_supervisor_pool_add_slot(sup, name.as_ptr(), ROUND_ROBIN, 0) };
-        assert_eq!(key, 0, "first pool slot index should be 0");
-
-        assert_eq!(unsafe { hew_supervisor_pool_member_add(sup, 0, 1001) }, 0);
-        assert_eq!(unsafe { hew_supervisor_pool_member_add(sup, 0, 2002) }, 0);
-
-        unsafe { mark_running(sup) };
-
-        // Act: look up index 0 and index 1.
-        let r0 = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
-        let r1 = unsafe { hew_supervisor_pool_child_get(sup, 0, 1) };
-
-        // Assert: both are Live; handles encode the PIDs.
-        assert!(r0.is_live(), "index 0 should be Live");
-        assert!(r1.is_live(), "index 1 should be Live");
-        assert_eq!(r0.handle as u64, 1001, "handle encodes PID 1001");
-        assert_eq!(r1.handle as u64, 2002, "handle encodes PID 2002");
-
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    #[test]
-    fn pool_child_get_out_of_range_index_returns_dead_unknown_slot() {
-        let _rt = crate::runtime_test_guard();
-        let sup = unsafe { make_sup() };
-        let name = std::ffi::CString::new("workers").unwrap();
-        unsafe { hew_supervisor_pool_add_slot(sup, name.as_ptr(), ROUND_ROBIN, 0) };
-        unsafe { hew_supervisor_pool_member_add(sup, 0, 42) };
-        unsafe { mark_running(sup) };
-
-        // Index 1 is beyond the single member.
-        let r = unsafe { hew_supervisor_pool_child_get(sup, 0, 1) };
-        assert_eq!(r.tag, 2, "should be Dead");
-        assert_eq!(r.reason, ChildSlotReason::UnknownSlot as u8);
-        assert!(r.handle.is_null());
-
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    /// `index` is a `u64` ABI param so an index of `2^32 + k` is rejected as
-    /// `Dead(UnknownSlot)` rather than wrapping to `k` and aliasing an
-    /// unrelated Live member, independent of codegen's own bounds handling.
-    #[test]
-    fn pool_child_get_huge_index_returns_dead_unknown_slot_not_aliased_member() {
-        let _rt = crate::runtime_test_guard();
-        let sup = unsafe { make_sup() };
-        let name = std::ffi::CString::new("workers").unwrap();
-        unsafe { hew_supervisor_pool_add_slot(sup, name.as_ptr(), ROUND_ROBIN, 0) };
-        // Two members: PID 1001 at index 0, PID 2002 at index 1. If a huge
-        // index silently wrapped instead of failing bounds-checking, these
-        // are exactly the (wrong) Live handles it could alias.
-        unsafe { hew_supervisor_pool_member_add(sup, 0, 1001) };
-        unsafe { hew_supervisor_pool_member_add(sup, 0, 2002) };
-        unsafe { mark_running(sup) };
-
-        // 2^32 would wrap to 0 (aliasing PID 1001) under the old i32-truncating
-        // ABI; 2^32 + 1 would wrap to 1 (aliasing PID 2002). Both must be
-        // rejected as out of bounds now, never resolving to either handle.
-        for huge_index in [1u64 << 32, (1u64 << 32) + 1, u64::MAX] {
-            let r = unsafe { hew_supervisor_pool_child_get(sup, 0, huge_index) };
-            assert_eq!(r.tag, 2, "index {huge_index} should be Dead, not Live");
-            assert_eq!(r.reason, ChildSlotReason::UnknownSlot as u8);
-            assert!(r.handle.is_null());
-            assert_ne!(
-                r.handle as u64, 1001,
-                "index {huge_index} must not alias member 0's PID"
-            );
-            assert_ne!(
-                r.handle as u64, 2002,
-                "index {huge_index} must not alias member 1's PID"
-            );
-        }
-
-        // In-range indices still resolve Live.
-        let r0 = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
-        let r1 = unsafe { hew_supervisor_pool_child_get(sup, 0, 1) };
-        assert!(r0.is_live() && r0.handle as u64 == 1001);
-        assert!(r1.is_live() && r1.handle as u64 == 2002);
-
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    #[test]
-    fn pool_child_get_after_member_removal_returns_dead_unknown_slot() {
-        // Simulates "pool member dynamically scaled out": remove a member,
-        // then look up by the (now-invalid) index → Dead(UnknownSlot).
-        let _rt = crate::runtime_test_guard();
-        let sup = unsafe { make_sup() };
-        let name = std::ffi::CString::new("workers").unwrap();
-        unsafe { hew_supervisor_pool_add_slot(sup, name.as_ptr(), ROUND_ROBIN, 0) };
-        unsafe { hew_supervisor_pool_member_add(sup, 0, 100) };
-        unsafe { mark_running(sup) };
-
-        let before = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
-        assert!(before.is_live(), "should be Live before removal");
-
-        // Remove the member.
-        assert_eq!(unsafe { hew_supervisor_pool_member_remove(sup, 0, 100) }, 0);
-
-        // Now index 0 is beyond the empty member list.
-        let after = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
-        assert_eq!(after.tag, 2, "should be Dead after removal");
-        assert_eq!(after.reason, ChildSlotReason::UnknownSlot as u8);
-
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    #[test]
-    fn pool_child_get_unknown_pool_key_returns_dead() {
-        let _rt = crate::runtime_test_guard();
-        let sup = unsafe { make_sup() };
-        unsafe { mark_running(sup) };
-
-        // No pools added — pool_key 0 is invalid.
-        let r = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
-        assert_eq!(r.tag, 2, "should be Dead");
-        assert_eq!(r.reason, ChildSlotReason::UnknownSlot as u8);
-
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    #[test]
-    fn pool_child_get_null_supervisor_returns_dead_shutdown() {
-        // SAFETY: intentionally passing null to verify guard.
-        let r = unsafe { hew_supervisor_pool_child_get(ptr::null_mut(), 0, 0) };
-        assert_eq!(r.tag, 2, "should be Dead");
-        assert_eq!(r.reason, ChildSlotReason::SupervisorShutdown as u8);
-    }
-
-    #[test]
-    fn pool_child_get_stopped_supervisor_returns_dead_shutdown() {
-        let _rt = crate::runtime_test_guard();
-        let sup = unsafe { make_sup() };
-        // Supervisor was never started (running == 0).
-        let r = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
-        assert_eq!(r.tag, 2, "should be Dead (supervisor not running)");
-        assert_eq!(r.reason, ChildSlotReason::SupervisorShutdown as u8);
-
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    #[test]
-    fn pool_len_tracks_member_add_and_remove() {
-        let _rt = crate::runtime_test_guard();
-        let sup = unsafe { make_sup() };
-        let name = std::ffi::CString::new("sizers").unwrap();
-        let key = unsafe { hew_supervisor_pool_add_slot(sup, name.as_ptr(), ROUND_ROBIN, 0) };
-        assert_eq!(key, 0);
-
-        assert_eq!(unsafe { hew_supervisor_pool_len(sup, 0) }, 0);
-        unsafe { hew_supervisor_pool_member_add(sup, 0, 11) };
-        unsafe { hew_supervisor_pool_member_add(sup, 0, 22) };
-        assert_eq!(unsafe { hew_supervisor_pool_len(sup, 0) }, 2);
-        unsafe { hew_supervisor_pool_member_remove(sup, 0, 11) };
-        assert_eq!(unsafe { hew_supervisor_pool_len(sup, 0) }, 1);
-
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    #[test]
-    fn pool_len_invalid_key_returns_minus_one() {
-        let _rt = crate::runtime_test_guard();
-        let sup = unsafe { make_sup() };
-        assert_eq!(unsafe { hew_supervisor_pool_len(sup, 99) }, -1);
-        unsafe { hew_supervisor_stop(sup) };
-    }
-
-    #[test]
-    fn multiple_pool_slots_have_disjoint_key_spaces() {
-        let _rt = crate::runtime_test_guard();
-        let sup = unsafe { make_sup() };
-        let n0 = std::ffi::CString::new("alpha").unwrap();
-        let n1 = std::ffi::CString::new("beta").unwrap();
-
-        let k0 = unsafe { hew_supervisor_pool_add_slot(sup, n0.as_ptr(), ROUND_ROBIN, 0) };
-        let k1 = unsafe { hew_supervisor_pool_add_slot(sup, n1.as_ptr(), ROUND_ROBIN, 0) };
-        assert_eq!(k0, 0);
-        assert_eq!(k1, 1);
-
-        // Add different PIDs to each pool.
-        unsafe { hew_supervisor_pool_member_add(sup, 0, 111) };
-        unsafe { hew_supervisor_pool_member_add(sup, 1, 222) };
-        unsafe { mark_running(sup) };
-
-        let r0 = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
-        let r1 = unsafe { hew_supervisor_pool_child_get(sup, 1, 0) };
-
-        assert!(r0.is_live());
-        assert!(r1.is_live());
-        assert_eq!(r0.handle as u64, 111);
-        assert_eq!(r1.handle as u64, 222);
-
         unsafe { hew_supervisor_stop(sup) };
     }
 
@@ -2036,208 +1532,8 @@ mod tests {
         assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
     }
 
-    // ── Static-backed pool (S3/S4): members resolve through live static slots ──
-
-    /// Register N static children, then bind them as pool members via
-    /// `pool_member_add_static`. The accessor resolves each member through its
-    /// LIVE static slot, `pool_len` reports N, and an OOB index is Dead.
     #[test]
-    fn static_backed_pool_resolves_members_through_live_slots() {
-        let _rt = crate::runtime_test_guard();
-        INIT_CLOSURE_LIVE_OWNED.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_THUNK_CALLS.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_FAIL_NEXT.store(false, Ordering::SeqCst);
-
-        let sup = unsafe { hew_supervisor_new(STRATEGY_SIMPLE_ONE_FOR_ONE, 5, 60) };
-        assert!(!sup.is_null());
-        let (cfg, cfg_size) = make_config_buf(3);
-
-        // Spawn 3 fungible members as static children (the bootstrap shape).
-        for _ in 0..3 {
-            let spec = init_closure_spec(cfg, cfg_size);
-            assert_eq!(
-                unsafe { hew_supervisor_add_child_spec(sup, &raw const spec) },
-                0
-            );
-        }
-        for idx in 0..3 {
-            unsafe { hew_supervisor_set_child_state_drop(sup, idx, init_closure_drop) };
-        }
-
-        // Register the pool slot and bind each static child as a member.
-        let name = std::ffi::CString::new("workers").unwrap();
-        let key = unsafe { hew_supervisor_pool_add_slot(sup, name.as_ptr(), ROUND_ROBIN, 0) };
-        assert_eq!(key, 0);
-        for idx in 0..3u32 {
-            assert_eq!(
-                unsafe { hew_supervisor_pool_member_add_static(sup, 0, idx) },
-                0,
-                "static member {idx} registered"
-            );
-        }
-
-        unsafe { (*sup).running.store(1, Ordering::Release) };
-
-        // len reports the fixed static-member count.
-        assert_eq!(unsafe { hew_supervisor_pool_len(sup, 0) }, 3);
-
-        // Each member resolves Live to its static slot's actor.
-        for idx in 0..3u32 {
-            let r = unsafe { hew_supervisor_pool_child_get(sup, 0, u64::from(idx)) };
-            assert!(r.is_live(), "member {idx} should be Live");
-            let expected = unsafe { locked_roster!(sup).children[idx as usize] };
-            assert_eq!(
-                r.handle, expected,
-                "member {idx} resolves to its live static-slot actor"
-            );
-        }
-
-        // OOB index → Dead(UnknownSlot) (Vec[i] OOB parity).
-        let oob = unsafe { hew_supervisor_pool_child_get(sup, 0, 3) };
-        assert_eq!(oob.tag, 2, "index 3 is beyond the 3 members → Dead");
-        assert_eq!(oob.reason, ChildSlotReason::UnknownSlot as u8);
-
-        unsafe { hew_supervisor_stop(sup) };
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
-    }
-
-    /// After a static-backed member crashes and restarts, the accessor
-    /// re-resolves to the FRESH actor — no stale PID is cached. This is the
-    /// load-bearing restart re-resolution contract for the static pool.
-    #[test]
-    fn static_backed_pool_member_reresolves_after_restart() {
-        let _rt = crate::runtime_test_guard();
-        INIT_CLOSURE_LIVE_OWNED.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_THUNK_CALLS.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_FAIL_NEXT.store(false, Ordering::SeqCst);
-
-        let sup = unsafe { hew_supervisor_new(STRATEGY_SIMPLE_ONE_FOR_ONE, 5, 60) };
-        let (cfg, cfg_size) = make_config_buf(42);
-        // Two members.
-        for _ in 0..2 {
-            let spec = init_closure_spec(cfg, cfg_size);
-            assert_eq!(
-                unsafe { hew_supervisor_add_child_spec(sup, &raw const spec) },
-                0
-            );
-        }
-        for idx in 0..2 {
-            unsafe { hew_supervisor_set_child_state_drop(sup, idx, init_closure_drop) };
-        }
-        let name = std::ffi::CString::new("workers").unwrap();
-        unsafe { hew_supervisor_pool_add_slot(sup, name.as_ptr(), ROUND_ROBIN, 0) };
-        for idx in 0..2u32 {
-            unsafe { hew_supervisor_pool_member_add_static(sup, 0, idx) };
-        }
-        unsafe { (*sup).running.store(1, Ordering::Release) };
-
-        // Snapshot member 1's actor before the crash.
-        let before = unsafe { hew_supervisor_pool_child_get(sup, 0, 1) };
-        assert!(before.is_live());
-        let crashed_actor = before.handle;
-        let thunks_before = INIT_CLOSURE_THUNK_CALLS.load(Ordering::SeqCst);
-        // Crash member 1: free its static slot (mirrors the crash teardown), then
-        // restart it through the per-child helper (the SIMPLE_ONE_FOR_ONE arm
-        // calls exactly this).
-        unsafe {
-            let old = take_child_slot(&raw mut *sup, 1);
-            assert_eq!(old, crashed_actor);
-            actor::hew_actor_free(old);
-        }
-        // While the slot is null, the accessor reports the member as restarting
-        // (Transient), NEVER the freed actor — a stale-PID cache would return the
-        // crashed handle here.
-        let mid = unsafe { hew_supervisor_pool_child_get(sup, 0, 1) };
-        assert_ne!(
-            mid.tag, 0,
-            "a null slot must not resolve as Live (no stale PID)"
-        );
-
-        let new_actor = unsafe { restart_child_from_spec(sup, 1) };
-        assert!(!new_actor.is_null(), "member 1 restarted");
-        assert_eq!(
-            INIT_CLOSURE_THUNK_CALLS.load(Ordering::SeqCst),
-            thunks_before + 1,
-            "restart RE-RAN the per-member init thunk"
-        );
-
-        // The accessor re-resolves member 1 to the FRESH actor through the LIVE
-        // static slot — no stale PID is cached in the pool. (Comparing against the
-        // crashed pointer proves nothing: a freed wrapper's address can be
-        // reused; the live-slot identity is the real proof.)
-        let after = unsafe { hew_supervisor_pool_child_get(sup, 0, 1) };
-        assert!(after.is_live(), "member 1 is Live again after restart");
-        assert_eq!(
-            after.handle, new_actor,
-            "pool re-resolves to the restarted actor through the live static slot"
-        );
-        assert_eq!(after.handle, unsafe { locked_roster!(sup).children[1] });
-
-        // Member 0 is untouched by the SIMPLE_ONE_FOR_ONE per-member restart.
-        let member0 = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
-        assert!(member0.is_live(), "member 0 stayed live");
-
-        unsafe { hew_supervisor_stop(sup) };
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
-    }
-
-    /// Driving the `SIMPLE_ONE_FOR_ONE` strategy arm (not the helper directly)
-    /// restarts the crashed pool member per-member and the pool re-resolves it.
-    /// This proves the arm is wired (it was previously an empty no-op).
-    #[test]
-    fn simple_one_for_one_arm_restarts_crashed_pool_member() {
-        let _rt = crate::runtime_test_guard();
-        INIT_CLOSURE_LIVE_OWNED.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_THUNK_CALLS.store(0, Ordering::SeqCst);
-        INIT_CLOSURE_FAIL_NEXT.store(false, Ordering::SeqCst);
-
-        let sup = unsafe { hew_supervisor_new(STRATEGY_SIMPLE_ONE_FOR_ONE, 5, 60) };
-        let (cfg, cfg_size) = make_config_buf(13);
-        for _ in 0..2 {
-            let spec = init_closure_spec(cfg, cfg_size);
-            assert_eq!(
-                unsafe { hew_supervisor_add_child_spec(sup, &raw const spec) },
-                0
-            );
-        }
-        for idx in 0..2 {
-            unsafe { hew_supervisor_set_child_state_drop(sup, idx, init_closure_drop) };
-        }
-        let name = std::ffi::CString::new("workers").unwrap();
-        unsafe { hew_supervisor_pool_add_slot(sup, name.as_ptr(), ROUND_ROBIN, 0) };
-        for idx in 0..2u32 {
-            unsafe { hew_supervisor_pool_member_add_static(sup, 0, idx) };
-        }
-        unsafe { (*sup).running.store(1, Ordering::Release) };
-
-        let thunks_before = INIT_CLOSURE_THUNK_CALLS.load(Ordering::SeqCst);
-        let failed_identity = unsafe { (*sup).roster.lock_or_recover().child_specs[0].identity };
-        // Crash member 0: free its slot, then drive the strategy arm (which now
-        // routes SIMPLE_ONE_FOR_ONE → restart_child_from_spec for the member).
-        unsafe {
-            let old = take_child_slot(sup, 0);
-            actor::hew_actor_free(old);
-        }
-        unsafe { restart_with_budget_and_strategy(sup, failed_identity, FaultRecord::NONE) };
-
-        assert_eq!(
-            INIT_CLOSURE_THUNK_CALLS.load(Ordering::SeqCst),
-            thunks_before + 1,
-            "the SIMPLE_ONE_FOR_ONE arm restarted the member (re-ran its thunk)"
-        );
-        let after = unsafe { hew_supervisor_pool_child_get(sup, 0, 0) };
-        assert!(
-            after.is_live(),
-            "member 0 is Live again after the arm restart"
-        );
-        assert_eq!(after.handle, unsafe { locked_roster!(sup).children[0] });
-
-        unsafe { hew_supervisor_stop(sup) };
-        assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn release_unadopted_config_and_native_pool_count_handle_null() {
+    fn release_unadopted_config_handle_null() {
         static DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         unsafe extern "C" fn drop_cfg(_p: *mut c_void) {
             DROPS.fetch_add(1, Ordering::SeqCst);
@@ -2248,13 +1544,6 @@ mod tests {
             DROPS.store(0, Ordering::SeqCst);
             super::release_unadopted_config(ptr::null_mut(), Some(drop_cfg));
             assert_eq!(DROPS.load(Ordering::SeqCst), 0);
-            assert_eq!(
-                super::hew_supervisor_native_pool_count(
-                    crate::lifetime::local_handles::HewLocalPidId::INVALID,
-                    ptr::null_mut(),
-                ),
-                0
-            );
         }
     }
 }

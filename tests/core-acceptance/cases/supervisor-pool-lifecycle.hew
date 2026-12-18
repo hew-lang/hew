@@ -27,29 +27,35 @@ fn pool_size(size: i64, label: string) -> i64 {
 }
 
 supervisor Farm(size: i64, label: string) {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 5 within 60s;
 
-    pool workers: Worker { id: size, tag: label } count: pool_size(size, label);
+    children workers: Worker max: pool_size(size, label) restart: permanent;
 }
 
 fn main() {
     let farm = spawn Farm { size: 3, label: "pool-member" };
     let workers = farm.workers;
-    println(workers.len());
-    match workers.get(4) {
-        .Some(_) => println("member 4 resolved"),
-        .None => println("no member 4"),
+    var roles: Vec<Worker> = [];
+    for _ in 0..4 {
+        let member = spawn farm.workers { id: 3, tag: "pool-member" }.expect("start");
+        roles.push(member);
     }
-    // Give every member its own mutation, so a whole-pool restart would show.
-    for i in 0 .. 4 {
-        match workers[i].bump() {
+    println(workers.len());
+    let extra = spawn farm.workers { id: 4, tag: "extra" };
+    match extra {
+        .Err(.Full(_)) => println("full"),
+        _ => panic("expected four members"),
+    }
+    // Give every member its own mutation, so a restart of the entire set would show.
+    for i in 0..4 {
+        match roles[i].bump() {
             .Ok(value) => println(value),
             .Err(_) => println("bump failed"),
         }
     }
     // Member 0 mutates its owned state, then crashes.
-    let m0 = workers[0];
+    let m0 = roles[0];
     match m0.shrink() {
         .Ok(value) => println(value),
         .Err(_) => println("shrink failed"),
@@ -57,11 +63,8 @@ fn main() {
     let _ = m0.crash_me();
     // Only member 0's slot restarts; its init template is re-applied, owned
     // state and all.
-    let fresh = {
-        let __hew_migrated_role_1325 = farm.workers[0];
-        restarted(__hew_migrated_role_1325);
-        __hew_migrated_role_1325
-    };
+    restarted(m0);
+    let fresh = m0;
     match fresh.id_of() {
         .Ok(value) => println(value),
         .Err(_) => println("read failed"),
@@ -71,8 +74,8 @@ fn main() {
         .Err(_) => println("read failed"),
     }
     // The other members kept their own mutation: the restart was per member.
-    for i in 1 .. 4 {
-        match workers[i].id_of() {
+    for i in 1..4 {
+        match roles[i].id_of() {
             .Ok(value) => println(value),
             .Err(_) => println("read failed"),
         }

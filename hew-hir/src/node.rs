@@ -7,8 +7,8 @@ use hew_parser::ast::{BinaryOp, Span, UnaryOp};
 use hew_types::RcIntrinsicOp;
 use hew_types::TryConversionKind;
 use hew_types::{
-    ChildSlot, DefId, ExecutionContextReader, ImplId, MethodTargetFamily, PoolAccessor, ResolvedTy,
-    TyPattern, VariantMatch,
+    ChildSlot, DefId, ExecutionContextReader, ImplId, MethodTargetFamily, ResolvedTy, TyPattern,
+    VariantMatch,
 };
 
 use crate::ids::{BindingId, HirNodeId, ItemId, ResolvedRef, ScopeId, SiteId};
@@ -91,16 +91,9 @@ pub struct HirModule {
     /// concrete callee.
     pub call_site_type_args: HashMap<SiteId, Vec<ResolvedTy>>,
     /// Supervisor child accessor sites, translated from the checker's
-    /// span-keyed `supervisor_child_slots`. Lowering reads this before
-    /// `record_field_orders` so a supervisor-typed receiver becomes
-    /// `hew_supervisor_child_get` (static) or `hew_supervisor_pool_route`
-    /// (pool) rather than a field load.
+    /// span-keyed `supervisor_child_slots`. The declaration determines whether
+    /// the projection produces a singleton or a children set.
     pub supervisor_child_slots: HashMap<SiteId, ChildSlot>,
-    /// Resolved static-pool accessor sites (`sup.pool[i]` / `.get(i)` /
-    /// `.len()`), keyed by the `SiteId` of the `Index`/`MethodCall` expression.
-    /// MIR lowering reads this to emit `hew_supervisor_pool_child_get` /
-    /// `hew_supervisor_pool_len`.
-    pub pool_accessor_sites: HashMap<SiteId, PoolAccessor>,
     /// Distinct regex patterns used in match arms, deduplicated by pattern
     /// string. Each entry's `literal_id` is its index here, which later layers
     /// use directly as the global-slot reference.
@@ -509,7 +502,7 @@ pub struct HirSupervisorDecl {
     pub span: Span,
 }
 
-/// One child or pool entry within a supervisor declaration.
+/// One singleton or children set within a supervisor declaration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirSupervisorChild {
     pub name: String,
@@ -518,20 +511,16 @@ pub struct HirSupervisorChild {
     /// Complete checked child handle, including any supervisor type parameters.
     pub ty: ResolvedTy,
     pub restart_policy: Option<HirRestartPolicy>,
-    pub is_pool: bool,
-    /// Source-order index within the child's slot space: static children
-    /// index `HewSupervisor.children[]`, pools index
-    /// `HewSupervisor.pool_slots[]`. The two spaces are disjoint.
+    pub is_set: bool,
+    /// Position among all sibling declarations.
     pub slot_index: u32,
-    /// Keyed init values (`child w: Worker { id: 7 }`). For a pool, the
-    /// reserved `count:` is split into [`Self::pool_count`] and the rest is
-    /// the template shared by every member.
     pub init_args: Vec<(String, HirExpr)>,
     /// The checker's binding of the child's keys, as on
     /// [`HirExprKind::Spawn`].
     pub init_slots: Vec<HirSpawnSlot>,
-    /// A pool's `count:` expression; `None` for a static child.
-    pub pool_count: Option<HirExpr>,
+    /// Presence of a count distinguishes a set with an initial template.
+    pub count: Option<HirExpr>,
+    pub max: Option<HirExpr>,
     /// Per-child graceful-stop deadline from the `stop:` clause.
     /// `None` means the supervisor default applies.
     pub stop: Option<HirExpr>,
@@ -550,8 +539,6 @@ pub enum HirSupervisorStrategy {
     OneForOne,
     OneForAll,
     RestForOne,
-    /// Dynamic pool strategy; used with `pool` child declarations.
-    SimpleOneForOne,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1040,6 +1027,11 @@ impl HirExprKind {
                 pending.extend(std::mem::take(fields).into_iter().map(|(_, value)| value));
                 optional(base, pending);
             }
+            Self::ChildrenOperation { receiver, .. } => take(receiver, pending),
+            Self::StartMember { owner, args, .. } => {
+                take(owner, pending);
+                pending.extend(std::mem::take(args).into_iter().map(|(_, value)| value));
+            }
             Self::Spawn { args, .. } => {
                 pending.extend(std::mem::take(args).into_iter().map(|(_, value)| value));
             }
@@ -1356,6 +1348,17 @@ pub enum HirExprKind {
         /// The checker's binding: one slot per key the target accepts, in
         /// declaration order, naming the written value or the default.
         slots: Vec<HirSpawnSlot>,
+    },
+    /// Checked start against a supervisor declaration, with keys in evaluation order.
+    StartMember {
+        owner: Box<HirExpr>,
+        child: u32,
+        args: Vec<(String, HirExpr)>,
+        slots: Vec<HirSpawnSlot>,
+    },
+    ChildrenOperation {
+        operation: hew_types::ChildrenOp,
+        receiver: Box<HirExpr>,
     },
     /// Owned message construction; this does not enqueue or suspend.
     ActorMessage {

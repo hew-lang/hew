@@ -5,14 +5,14 @@ actor Worker {
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 3 within 10s;
-    pool workers: Worker count: 2;
+    children workers: Worker restart: permanent;
 }
 
 pub fn first_ping() -> i64 {
     let pool = spawn Pool;
-    let answer = pool.workers[0].ping() handle _ { -1 };
+    let answer = spawn pool.workers {}.expect("member").ping() handle _ { -1 };
     stop(pool);
     stopped(pool);
     answer

@@ -56,6 +56,34 @@ test("unbounded descriptor propagation does not acquire opaque payloads", () => 
   assert.equal(bounded.liveBytes, 0n);
 });
 
+test("sealed start keys retain their typed fields until retry or disposal", () => {
+  const layouts = new ManagedLayouts(
+    [
+      ...rows,
+      { id: 4, kind: "handle", category: "actor", slot_bytes: "8" },
+      { id: 5, kind: "variant", shape: 0, cases: [[4], [4]], slot_bytes: "12" },
+    ],
+    undefined,
+    [{ runtime_tags: { StartErrorFull: 0, StartErrorStopping: 1 } }],
+  );
+  assert.equal(layouts.needsAdoption(5), true);
+  const keys = {
+    kind: "start_keys",
+    owner: "supervisor:1",
+    declaration: 0,
+    spawn: 1,
+    keys: [stringValue("abc"), integer(5)],
+    types: [1, 0],
+  };
+  const root = { value: keys, type: 4 };
+  assert.throws(() => cloneValue(keys), /cannot be copied/);
+  const budget = new ManagedBudget(layouts, 19n);
+  const lease = budget.retain(root);
+  assert.equal(budget.liveBytes, 19n);
+  lease.release();
+  assert.equal(budget.liveBytes, 0n);
+});
+
 test("managed aliases charge backing once per retaining incarnation", () => {
   const layouts = new ManagedLayouts(rows);
   const source = new ManagedBudget(layouts, 3n);

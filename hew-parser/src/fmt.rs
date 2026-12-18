@@ -3230,9 +3230,6 @@ impl<'a> Formatter<'a> {
                         Some(SupervisorStrategy::OneForOne) => self.write("one_for_one"),
                         Some(SupervisorStrategy::OneForAll) => self.write("one_for_all"),
                         Some(SupervisorStrategy::RestForOne) => self.write("rest_for_one"),
-                        Some(SupervisorStrategy::SimpleOneForOne) => {
-                            self.write("simple_one_for_one");
-                        }
                         None => {}
                     }
                 }
@@ -3314,10 +3311,10 @@ impl<'a> Formatter<'a> {
 
     fn format_child_spec(&mut self, spec: &ChildSpec) {
         self.write_indent();
-        // `pool` vs `child` is load-bearing — a pool is a dynamic
-        // simple_one_for_one child, not a static one. The old formatter always
-        // wrote `child`, silently dropping pool-ness; preserve it here.
-        self.write(if spec.is_pool { "pool " } else { "child " });
+        self.write(match spec.kind {
+            crate::ast::ChildKind::Set => "children ",
+            crate::ast::ChildKind::Static => "child ",
+        });
         self.write_ident(spec.name);
         self.write(": ");
         self.format_path(&spec.actor_type);
@@ -3328,7 +3325,9 @@ impl<'a> Formatter<'a> {
             });
             self.write(">");
         }
-        if !spec.args.is_empty() {
+        if spec.count.is_some() && spec.args.is_empty() {
+            self.write(" {}");
+        } else if !spec.args.is_empty() {
             self.format_record_literal_body(&spec.args, &spec.arg_labels, None, None);
         }
         // Suffix clauses are order-independent; reprint them as written. A
@@ -3337,6 +3336,7 @@ impl<'a> Formatter<'a> {
         let order: &[ChildClause] = if spec.clause_order.is_empty() {
             &[
                 ChildClause::Count,
+                ChildClause::Max,
                 ChildClause::Restart,
                 ChildClause::Backoff,
                 ChildClause::Stop,
@@ -3357,6 +3357,12 @@ impl<'a> Formatter<'a> {
                 if let Some(count) = &spec.count {
                     self.write(" count: ");
                     self.format_expr(count);
+                }
+            }
+            ChildClause::Max => {
+                if let Some(max) = &spec.max {
+                    self.write(" max: ");
+                    self.format_expr(max);
                 }
             }
             ChildClause::Restart => {
@@ -5162,6 +5168,7 @@ impl<'a> Formatter<'a> {
                 type_args,
                 args,
                 arg_labels,
+                empty_keys,
             } => {
                 self.write("spawn ");
                 self.format_expr(target);
@@ -5170,8 +5177,11 @@ impl<'a> Formatter<'a> {
                     self.comma_sep(type_args, Formatter::format_type_expr);
                     self.write(">");
                 }
-                // An empty key list is written without braces.
-                if !args.is_empty() {
+                // Keep empty member-start keys so a following method call
+                // cannot become part of the dotted target.
+                if *empty_keys {
+                    self.write(" {}");
+                } else if !args.is_empty() {
                     self.format_record_literal_body(
                         args,
                         arg_labels,

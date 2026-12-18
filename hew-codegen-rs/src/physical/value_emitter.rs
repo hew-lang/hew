@@ -715,12 +715,12 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     .basic()
                     .ok_or_else(|| CodegenError::FailClosed("actor retain returned void".into()))
             }
-            CloneAction::PoolRetain => {
+            CloneAction::ChildrenRetain => {
                 let view = value.into_struct_value();
                 let token = self
                     .builder
-                    .build_extract_value(view, 0, "pool.view.supervisor")
-                    .llvm_ctx("read the pool view's supervisor")?;
+                    .build_extract_value(view, 0, "children.supervisor")
+                    .llvm_ctx("read the children set's supervisor")?;
                 let function = get_or_declare_external(
                     self.llvm,
                     "hew_actor_handle_retain",
@@ -728,14 +728,14 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 )?;
                 let shared = self
                     .builder
-                    .build_call(function, &[token.into()], "pool.view.retain")
-                    .llvm_ctx("share the pool view's supervisor")?
+                    .build_call(function, &[token.into()], "children.retain")
+                    .llvm_ctx("share the children set's supervisor")?
                     .try_as_basic_value()
                     .basic()
                     .ok_or_else(|| CodegenError::FailClosed("actor retain returned void".into()))?;
                 Ok(self
                     .builder
-                    .build_insert_value(view, shared, 0, "pool.view.clone")
+                    .build_insert_value(view, shared, 0, "children.clone")
                     .llvm_ctx("copy the pool view")?
                     .into_struct_value()
                     .into())
@@ -936,11 +936,24 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     .llvm_ctx("release actor descriptor")?;
                 Ok(())
             }
-            DestroyAction::PoolRelease => {
+            DestroyAction::StartKeysRelease => {
+                let release = get_or_declare_external(
+                    self.llvm,
+                    "hew_supervisor_member_free",
+                    self.ctx
+                        .void_type()
+                        .fn_type(&[value.get_type().into()], false),
+                )?;
+                self.builder
+                    .build_call(release, &[value.into()], "")
+                    .llvm_ctx("release sealed member keys")?;
+                Ok(())
+            }
+            DestroyAction::ChildrenRelease => {
                 let token = self
                     .builder
-                    .build_extract_value(value.into_struct_value(), 0, "pool.view.supervisor")
-                    .llvm_ctx("read the pool view's supervisor")?;
+                    .build_extract_value(value.into_struct_value(), 0, "children.supervisor")
+                    .llvm_ctx("read the children set's supervisor")?;
                 let function = get_or_declare_external(
                     self.llvm,
                     "hew_actor_handle_release",
@@ -950,7 +963,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 )?;
                 self.builder
                     .build_call(function, &[token.into()], "")
-                    .llvm_ctx("release the pool view's supervisor")?;
+                    .llvm_ctx("release the children set's supervisor")?;
                 Ok(())
             }
             DestroyAction::Callable => {
@@ -1006,7 +1019,8 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     | DestroyAction::RcRelease(_)
                     | DestroyAction::WeakRelease
                     | DestroyAction::ActorRelease
-                    | DestroyAction::PoolRelease
+                    | DestroyAction::StartKeysRelease
+                    | DestroyAction::ChildrenRelease
                     | DestroyAction::Aggregate(_) => {
                         unreachable!("matched primitive release")
                     }
@@ -1032,7 +1046,8 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     | DestroyAction::RcRelease(_)
                     | DestroyAction::WeakRelease
                     | DestroyAction::ActorRelease
-                    | DestroyAction::PoolRelease
+                    | DestroyAction::StartKeysRelease
+                    | DestroyAction::ChildrenRelease
                     | DestroyAction::Aggregate(_) => {
                         unreachable!("matched primitive release")
                     }

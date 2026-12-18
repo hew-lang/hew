@@ -1359,6 +1359,11 @@ fn expected_runtime_roles(
             (Role::CallerTimer, "Timer"),
             (Role::CallerNode, "Node"),
         ],
+        head if *head == KnownDecl::StartError.head() => &[
+            (Role::StartErrorFull, "Full"),
+            (Role::StartErrorStopping, "Stopping"),
+            (Role::StartErrorFaulted, "Faulted"),
+        ],
         head if *head == KnownDecl::ActorError.head() => &[
             (Role::ActorErrorRejected, "Rejected"),
             (Role::ActorErrorFailed, "Failed"),
@@ -1793,9 +1798,7 @@ fn is_initial_call_value(ty: &ResolvedTy) -> bool {
         || ty.is_actor()
         || ty.is_builtin(hew_types::BuiltinType::ActorHandle)
         || ty.is_builtin(hew_types::BuiltinType::ActorFn)
-        // A pool view is the same fixed-width pair a role is: the owning
-        // supervisor and a slot.
-        || ty.is_builtin(hew_types::BuiltinType::SupervisorPool)
+        || ty.is_builtin(hew_types::BuiltinType::Children) || ty.is_builtin(hew_types::BuiltinType::StartKeys)
         // Distributed identity carriers are fixed-width BitCopy values. Their
         // source fields are intentionally not constructible, so they enter SIR
         // as exact compiler-owned ABI carriers rather than user records.

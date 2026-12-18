@@ -1010,7 +1010,7 @@ fn scan_item_for_regex_literal(item: &hew_parser::ast::Item, finder: &mut RegexL
                 walk_expr(backoff, span, finder);
             }
             for child in &sd.children {
-                for (_, (arg, span)) in &child.args {
+                for (arg, span) in child.expressions() {
                     walk_expr(arg, span, finder);
                 }
             }

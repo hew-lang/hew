@@ -1,0 +1,34 @@
+actor Worker {
+    receive fn ready() -> bool {
+        true
+    }
+}
+
+actor Observer {
+    var watched: Children<Worker>;
+    init(jobs: Children<Worker>) {
+        self.watched = jobs;
+    }
+    receive fn members() -> i64 {
+        watched.len()
+    }
+}
+
+supervisor Farm {
+    child counter: Observer wired_to: { jobs: jobs };
+    children jobs: Worker {} count: 1;
+    children counters: Observer wired_to: { jobs: jobs };
+}
+
+fn main() {
+    let farm = spawn Farm;
+    println(farm.counter.members().expect("initial"));
+    let observer = spawn farm.counters {}.expect("observer");
+    let job = spawn farm.jobs {}.expect("second");
+    println(observer.members().expect("added"));
+    stop(job);
+    stopped(job);
+    println(observer.members().expect("removed"));
+    stop(farm);
+    stopped(farm);
+}

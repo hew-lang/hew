@@ -1,0 +1,28 @@
+actor Worker {
+    let value: i64;
+    receive fn id() -> i64 {
+        value
+    }
+}
+
+supervisor Farm {
+    strategy: one_for_one;
+    children workers: Worker max: 1 restart: transient;
+}
+
+fn main() {
+    let farm = spawn Farm;
+    let stale = spawn farm.workers { value: 7 }.expect("first worker");
+    terminate(stale);
+    stopped(stale);
+    println(farm.workers.len());
+    let active = spawn farm.workers { value: 8 }.expect("next worker");
+    match stale.id() {
+        .Err(.Dead) => println("retired"),
+        _ => panic("retired role resolved to another member"),
+    }
+    stop(stale);
+    println(active.id().expect("replacement remains live"));
+    stop(farm);
+    stopped(farm);
+}

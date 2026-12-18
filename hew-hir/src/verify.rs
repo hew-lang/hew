@@ -205,7 +205,7 @@ impl Verifier {
             self.block(&interceptor.body);
         }
         // Register each child's declaration site and every
-        // init-arg/pool-count expression's real site. Without
+        // key and size expression's real site. Without
         // this, MIR diagnostics that carry a supervisor child's
         // site (a missing required field, an unknown field name)
         // key into the analysis source map with an ID the table
@@ -218,8 +218,9 @@ impl Verifier {
                 self.expr(arg);
             }
             for expr in child
-                .pool_count
+                .count
                 .iter()
+                .chain(child.max.iter())
                 .chain(child.stop.iter())
                 .chain(child.backoff.iter())
             {
@@ -763,6 +764,15 @@ impl Verifier {
                 self.expr(callee);
                 for arg in args {
                     self.expr(arg);
+                }
+            }
+            HirExprKind::ChildrenOperation { receiver: x, .. } => {
+                self.expr(x);
+            }
+            HirExprKind::StartMember { owner: x, args, .. } => {
+                self.expr(x);
+                for (_, x) in args {
+                    self.expr(x);
                 }
             }
             HirExprKind::Spawn { args, .. } => {
@@ -1519,7 +1529,6 @@ mod tests {
             call_site_type_args: HashMap::new(),
 
             supervisor_child_slots: HashMap::new(),
-            pool_accessor_sites: HashMap::new(),
             regex_literals: Vec::new(),
             defs: Arc::default(),
         }

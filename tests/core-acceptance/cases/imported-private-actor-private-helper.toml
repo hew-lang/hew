@@ -1,6 +1,6 @@
 [[case]]
 id = "imported-private-actor-private-helper"
-intent = "A private actor reached through an imported spawning function or supervisor pool calls its module's private helpers."
+intent = "A private actor reached through an imported spawning function or supervised set calls its module's private helpers."
 source = "fixtures/imported-private-actor-private-helper/main.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

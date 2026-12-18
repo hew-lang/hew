@@ -851,16 +851,12 @@ pub struct TypeCheckOutput {
     /// of field-access expressions whose object resolves to `S`'s own
     /// actor-handle type, where `S` is a known supervisor type.
     ///
-    /// The `index` field is the position of the child within its own slot space:
-    /// - `Static` children index into `HewSupervisor.children[]` (0-based, source order).
-    /// - `Pool` children index into `HewSupervisor.pool_slots[]` (0-based, source order).
-    ///
+    /// Slots identify declarations in source order, including empty sets.
     /// Missing entry means the checker could not resolve the child (e.g. unknown
     /// field); MIR lowering must fail closed on a missing entry.
     pub supervisor_child_slots: HashMap<SpanKey, ChildSlot>,
-    /// Resolved static-pool accessors (`pool[i]` / `.get(i)` / `.len()`),
-    /// keyed by the OUTER expression span (the `Index` or `MethodCall`).
-    pub pool_accessor_sites: HashMap<SpanKey, PoolAccessor>,
+    /// Checked children operations, keyed by the method-call expression.
+    pub children_sites: HashMap<SpanKey, ChildrenOp>,
     /// Per-call-site `T → dyn Trait` coercion metadata used by the MIR
     /// trait-object lowering and the LLVM vtable emitter.
     ///
@@ -1481,16 +1477,16 @@ pub struct DynMethodCall {
     pub signature: FnSig,
 }
 
-/// Compile-time slot descriptor for a supervisor child access.
-///
-/// Produced by the checker at every `supervisor.child_name` field-access site.
-/// MIR lowering reads this to emit the correct `hew_supervisor_child_get` (for
-/// `Static`) or `hew_supervisor_pool_route` (for `Pool`) ABI call.
+pub use hew_parser::ast::ChildKind;
+
+/// The maximum number of members when a set omits `max:`.
+pub const DEFAULT_CHILDREN_MAX: i64 = 1024;
+
+/// The declaration selected by a supervisor field or member start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildSlot {
-    /// Whether this child occupies a static slot or a pool slot.
     pub kind: ChildKind,
-    /// 0-based index within the child's slot space (static or pool, disjoint).
+    /// Index in the supervisor's declaration table.
     pub index: u32,
     /// Declared actor type of the child (e.g. `"CacheActor"`).
     pub child_ty: String,
@@ -1504,36 +1500,11 @@ pub struct ChildSlot {
     pub supervisor: String,
 }
 
-/// Discriminates a static child slot from a pool child slot.
-///
-/// Static and pool indices live in disjoint spaces, matching the runtime layout
-/// (`HewSupervisor.children[]` for static, `HewSupervisor.pool_slots[]` for pool).
+/// An operation on a set or a sealed refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChildKind {
-    /// Child declared with `child name: Type`. Indexed in `HewSupervisor.children[]`.
-    Static,
-    /// Child declared with `pool name: Type`. Indexed in `HewSupervisor.pool_slots[]`.
-    Pool,
-}
-
-/// A resolved static-pool accessor: `pool[i]`, `pool.get(i)`, or `pool.len()`.
-/// The receiver is a first-class `SupervisorPool<S, T>` value carrying the
-/// supervisor handle and pool key at runtime.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PoolAccessor {
-    /// Which accessor form this site is.
-    pub kind: PoolAccessorKind,
-}
-
-/// The three supported static-pool accessor forms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PoolAccessorKind {
-    /// `sup.pool[i]` — trapping member access (`Vec[i]` OOB parity).
-    Index,
-    /// `sup.pool.get(i)` — `Option<T>` member access (`None` on OOB).
-    Get,
-    /// `sup.pool.len()` — `i64` member count.
+pub enum ChildrenOp {
     Len,
+    Retry,
 }
 
 /// Checked supervisor restart budget (`intensity: <max_restarts> within <window>`).
@@ -1574,19 +1545,13 @@ pub(super) struct SupervisorChildEdge {
     pub(super) source_module: Option<String>,
 }
 
-/// Partitioned child lists for a supervisor declaration.
-///
-/// Static and pool children occupy disjoint slot spaces. The slot index for each
-/// child is its 0-based position within its own list (`statics` or `pools`).
-/// Supervisor names map to this type via `Checker::supervisor_children`.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct SupervisorChildren {
-    /// Children declared with `child name: Type`, in source order.
-    /// Slot index = position in this vec.
-    pub(crate) statics: Vec<(String, Ty)>,
-    /// Children declared with `pool name: Type`, in source order.
-    /// Slot index = position in this vec.
-    pub(crate) pools: Vec<(String, Ty)>,
+/// A supervisor's child declarations, in source order.
+#[derive(Debug, Clone)]
+pub(super) struct SupervisorChild {
+    pub(super) kind: ChildKind,
+    pub(super) name: String,
+    pub(super) ty: Ty,
+    pub(super) wiring: Vec<(String, usize)>,
 }
 
 // ── Pattern-resolution side table ────────────────────────────────────────────
@@ -4238,22 +4203,15 @@ pub struct Checker {
     /// Inner: method name → resolved `FnSig` (receiver already filtered).
     pub(super) primitive_trait_impls:
         HashMap<(String, crate::DefId), HashMap<String, Vec<PrimitiveTraitMethod>>>,
-    /// Maps supervisor name to its partitioned child lists.
-    ///
-    /// Static children (declared with `child name: Type`) are in `statics`,
-    /// pool children (declared with `pool name: Type`) are in `pools`.
-    /// The slot index for each child is its 0-based position within its own list,
-    /// matching the runtime layout (`HewSupervisor.children[]` for static,
-    /// `HewSupervisor.pool_slots[]` for pool).
-    pub(super) supervisor_children: HashMap<String, SupervisorChildren>,
+    /// The one declaration table for child access, wiring and member starts.
+    pub(super) supervisor_children: HashMap<String, Vec<SupervisorChild>>,
     /// Side-table populated during field-access type-checking for supervisor children.
     ///
     /// Keyed by the `SpanKey` of the field-access expression. Moved into
     /// `TypeCheckOutput::supervisor_child_slots` at the end of `check_program`.
     pub(super) supervisor_child_slots: HashMap<SpanKey, ChildSlot>,
-    /// Resolved static-pool accessors. Moved into
-    /// `TypeCheckOutput::pool_accessor_sites` at the end of `check_program`.
-    pub(super) pool_accessor_sites: HashMap<SpanKey, PoolAccessor>,
+    /// Resolved children operations, published in the type-check output.
+    pub(super) children_sites: HashMap<SpanKey, ChildrenOp>,
     /// Side-table populated during `T → dyn Trait` coercion checking.
     ///
     /// Keyed by the `SpanKey` of the call-site argument expression. Moved
@@ -4705,7 +4663,7 @@ pub struct Checker {
     /// Insertion order preserves the dependency walk.
     pub(super) deferred_constants:
         indexmap::IndexMap<crate::DefId, super::constants::DeferredConstant>,
-    pub(super) deferred_pool_counts: Vec<super::items::DeferredPoolCount>,
+    pub(super) deferred_set_sizes: Vec<super::items::DeferredSetSize>,
     /// Constants currently on the dependency-evaluation stack (cycle detection).
     pub(super) evaluating_constants: Vec<crate::DefId>,
     /// Constants whose initializers have already been checked.
@@ -5084,7 +5042,7 @@ impl Checker {
             primitive_trait_impls: HashMap::new(),
             supervisor_children: HashMap::new(),
             supervisor_child_slots: HashMap::new(),
-            pool_accessor_sites: HashMap::new(),
+            children_sites: HashMap::new(),
             dyn_trait_coercions: HashMap::new(),
             structural_witnesses: Vec::new(),
             trait_object_layouts: HashMap::new(),
@@ -5185,7 +5143,7 @@ impl Checker {
             source_constants: HashMap::new(),
             typed_constants: HashMap::new(),
             deferred_constants: indexmap::IndexMap::new(),
-            deferred_pool_counts: Vec::new(),
+            deferred_set_sizes: Vec::new(),
             evaluating_constants: Vec::new(),
             checked_constants: HashSet::new(),
             failed_constants: HashSet::new(),

@@ -23,13 +23,17 @@ fn symbol(supervisor: &SemSupervisor, suffix: &str) -> String {
     format!("__hew_supervisor_{}_{suffix}", supervisor.id.0)
 }
 
+fn key_index(index: usize) -> CodegenResult<u32> {
+    u32::try_from(index)
+        .map_err(|_| CodegenError::FailClosed("member key index exceeds u32".into()))
+}
+
 fn strategy_code(strategy: SemRestartStrategy) -> u64 {
     use hew_runtime::supervisor as rt;
     let code = match strategy {
         SemRestartStrategy::OneForOne => rt::STRATEGY_ONE_FOR_ONE,
         SemRestartStrategy::OneForAll => rt::STRATEGY_ONE_FOR_ALL,
         SemRestartStrategy::RestForOne => rt::STRATEGY_REST_FOR_ONE,
-        SemRestartStrategy::SimpleOneForOne => rt::STRATEGY_SIMPLE_ONE_FOR_ONE,
     };
     code as u64
 }
@@ -64,10 +68,10 @@ fn native_child_spec_type<'ctx>(
 fn config_type<'ctx>(
     module: &PhysicalModule,
     ctx: &'ctx Context,
-    supervisor: &SemSupervisor,
+    types: &[ResolvedTy],
+    one_shot: bool,
 ) -> CodegenResult<inkwell::types::StructType<'ctx>> {
-    let fields = supervisor
-        .config
+    let mut fields = types
         .iter()
         .map(|ty| {
             llvm_type(
@@ -84,17 +88,53 @@ fn config_type<'ctx>(
             )
         })
         .collect::<CodegenResult<Vec<_>>>()?;
+    if one_shot {
+        fields.push(ctx.bool_type().into());
+    }
     Ok(ctx.struct_type(&fields, false))
 }
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
     pub(super) fn emit_supervisor_descriptors(&self) -> CodegenResult<()> {
         for supervisor in &self.module.supervisors {
-            self.emit_supervisor_config_drop(supervisor)?;
-            for child in 0..supervisor.children.len() {
-                self.emit_supervisor_child_spawn(supervisor, child)?;
+            self.emit_supervisor_config_drop(
+                &supervisor.config,
+                &symbol(supervisor, "config_drop"),
+                false,
+            )?;
+            for (index, child) in supervisor.children.iter().enumerate() {
+                if let Some(spawn) = child.spawn {
+                    self.emit_supervisor_child_spawn(
+                        spawn,
+                        &symbol(supervisor, &format!("child_{index}_spawn")),
+                        &supervisor.config,
+                        false,
+                    )?;
+                }
             }
             self.emit_supervisor_children(supervisor)?;
+        }
+        for body in &self.module.callables {
+            if let hew_mir::physical::CallableInstance::SupervisorMember {
+                supervisor, child, ..
+            } = body.instance
+            {
+                let one_shot =
+                    self.module.supervisors[supervisor.0 as usize].children[child as usize].restart
+                        == SemRestartPolicy::Temporary;
+                let keys: Vec<_> = body.params.iter().skip(1).map(|p| p.ty.clone()).collect();
+                self.emit_supervisor_config_drop(
+                    &keys,
+                    &format!("{}_release", body.symbol),
+                    one_shot,
+                )?;
+                self.emit_supervisor_child_spawn(
+                    body.id,
+                    &format!("{}_start", body.symbol),
+                    &keys,
+                    one_shot,
+                )?;
+            }
         }
         Ok(())
     }
@@ -105,12 +145,15 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let entry_ty = native_child_spec_type(self.ctx, self.target_data);
         let mut entries = Vec::new();
         for (index, child) in supervisor.children.iter().enumerate() {
-            let spawn = self
-                .llvm
-                .get_function(&symbol(supervisor, &format!("child_{index}_spawn")))
-                .ok_or_else(|| {
-                    CodegenError::FailClosed("declared child lacks its spawn adapter".into())
-                })?;
+            let spawn = if child.spawn.is_some() {
+                self.llvm
+                    .get_function(&symbol(supervisor, &format!("child_{index}_spawn")))
+                    .ok_or_else(|| CodegenError::FailClosed("missing child constructor".into()))?
+                    .as_global_value()
+                    .as_pointer_value()
+            } else {
+                self.ctx.ptr_type(AddressSpace::default()).const_null()
+            };
             let name = c_string_literal(
                 self.ctx,
                 &self.llvm,
@@ -147,14 +190,26 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                             runtime_abi::native_child_spec::ROLE_KIND,
                             self.ctx
                                 .i32_type()
-                                .const_int(role_kind(&child.role), false)
+                                .const_int(
+                                    if child.is_set {
+                                        hew_runtime::supervisor::ROLE_KIND_SET as u64
+                                    } else {
+                                        role_kind(&child.role)
+                                    },
+                                    false,
+                                )
                                 .into(),
                         ),
-                        (
-                            runtime_abi::native_child_spec::SPAWN,
-                            spawn.as_global_value().as_pointer_value().into(),
-                        ),
+                        (runtime_abi::native_child_spec::SPAWN, spawn.into()),
                         (runtime_abi::native_child_spec::NAME, name.into()),
+                        (
+                            runtime_abi::native_child_spec::INITIAL_COUNT,
+                            self.ctx.i64_type().const_zero().into(),
+                        ),
+                        (
+                            runtime_abi::native_child_spec::MEMBER_MAX,
+                            self.ctx.i64_type().const_zero().into(),
+                        ),
                         (
                             runtime_abi::native_child_spec::STOP_NS,
                             self.ctx
@@ -219,9 +274,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
 
     /// Release what the config's fields own, once, at supervisor teardown.
     /// Emitted only when a config field actually owns something.
-    fn emit_supervisor_config_drop(&self, supervisor: &SemSupervisor) -> CodegenResult<()> {
-        let owned: Vec<_> = supervisor
-            .config
+    fn emit_supervisor_config_drop(
+        &self,
+        types: &[ResolvedTy],
+        name: &str,
+        one_shot: bool,
+    ) -> CodegenResult<()> {
+        let owned: Vec<_> = types
             .iter()
             .enumerate()
             .filter_map(|(index, ty)| {
@@ -235,10 +294,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         if owned.is_empty() {
             return Ok(());
         }
-        let config_ty = config_type(self.module, self.ctx, supervisor)?;
+        let config_ty = config_type(self.module, self.ctx, types, one_shot)?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let function = self.llvm.add_function(
-            &symbol(supervisor, "config_drop"),
+            name,
             self.ctx.void_type().fn_type(&[ptr.into()], false),
             Some(Linkage::Internal),
         );
@@ -254,6 +313,25 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             value: function,
             fault_sink: None,
         };
+        // The adapter takes the entire temporary pack before entering init.
+        // On refusal the sealed pack still owns every key.
+        if one_shot {
+            let flag = builder
+                .build_struct_gep(config_ty, config, key_index(types.len())?, "pack.moved")
+                .llvm_ctx("address pack transfer flag")?;
+            let moved = builder
+                .build_load(self.ctx.bool_type(), flag, "moved")
+                .llvm_ctx("read pack transfer flag")?
+                .into_int_value();
+            let skip = self.ctx.append_basic_block(function, "moved");
+            let release = self.ctx.append_basic_block(function, "release");
+            builder
+                .build_conditional_branch(moved, skip, release)
+                .llvm_ctx("test pack ownership")?;
+            builder.position_at_end(skip);
+            builder.build_return(None).llvm_ctx("skip moved keys")?;
+            builder.position_at_end(release);
+        }
         for (index, ty, action) in owned {
             let layout = self.module.target.layout(&ty).ok_or_else(|| {
                 CodegenError::FailClosed("supervisor config field lacks its target layout".into())
@@ -280,16 +358,18 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     /// owns the output, fault and completion state until the returned frame ends.
     fn emit_supervisor_child_spawn(
         &self,
-        supervisor: &SemSupervisor,
-        child: usize,
+        id: CallableId,
+        name: &str,
+        types: &[ResolvedTy],
+        one_shot: bool,
     ) -> CodegenResult<()> {
-        let spawn = callable(self.module, supervisor.children[child].spawn)?;
-        let config_ty = config_type(self.module, self.ctx, supervisor)?;
+        let spawn = callable(self.module, id)?;
+        let config_ty = config_type(self.module, self.ctx, types, one_shot)?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let target = self.target_data;
         let word = self.ctx.ptr_sized_int_type(target, None);
         let function = self.llvm.add_function(
-            &symbol(supervisor, &format!("child_{child}_spawn")),
+            name,
             ptr.fn_type(
                 &[word.into(), ptr.into(), ptr.into(), ptr.into(), ptr.into()],
                 false,
@@ -308,7 +388,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 "child spawn callable produces no handle".into(),
             ));
         }
-        if spawn.params.len() != supervisor.config.len() + 1 {
+        if spawn.params.len() != types.len() + 1 {
             return Err(CodegenError::FailClosed(
                 "child spawn callable does not take the supervisor config".into(),
             ));
@@ -331,6 +411,14 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .llvm_ctx("read config argument")?
                     .into(),
             });
+        }
+        if one_shot {
+            let flag = builder
+                .build_struct_gep(config_ty, config, key_index(types.len())?, "pack.moved")
+                .llvm_ctx("address key transfer flag")?;
+            builder
+                .build_store(flag, self.ctx.bool_type().const_int(1, false))
+                .llvm_ctx("transfer all temporary keys")?;
         }
         arguments.push(handle.into());
         arguments.push(fault.into());
@@ -376,6 +464,64 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     ) -> CodegenResult<Option<IntValue<'ctx>>> {
         use hew_mir::physical::ActorOperation;
         match operation {
+            ActorOperation::SupervisorReplay {
+                child, spawn, keys, ..
+            } => {
+                let [adapter, data, drop, code] = self.member_pack(*spawn, keys, false, sources)?;
+                let ptr = self.ctx.ptr_type(AddressSpace::default());
+                let owner = self.load(sources[0], "replay.owner")?;
+                let install = get_or_declare_external(
+                    self.llvm,
+                    "hew_supervisor_member_replay",
+                    self.ctx.void_type().fn_type(
+                        &[
+                            owner.get_type().into(),
+                            self.ctx.i32_type().into(),
+                            ptr.into(),
+                            ptr.into(),
+                            ptr.into(),
+                            ptr.into(),
+                        ],
+                        false,
+                    ),
+                )?;
+                self.builder
+                    .build_call(
+                        install,
+                        &[
+                            owner.into(),
+                            self.ctx
+                                .i32_type()
+                                .const_int(u64::from(*child), false)
+                                .into(),
+                            adapter.into(),
+                            data.into(),
+                            drop.into(),
+                            code.into(),
+                        ],
+                        "",
+                    )
+                    .llvm_ctx("retain initial member keys")?;
+                for source in sources {
+                    self.clear_owned(*source)?;
+                }
+                Ok(Some(self.ctx.i32_type().const_zero()))
+            }
+            ActorOperation::SupervisorStart {
+                supervisor,
+                child,
+                spawn,
+                keys,
+                result: ty,
+            } => {
+                let one_shot = self.supervisor(*supervisor)?.children[*child as usize].restart
+                    == SemRestartPolicy::Temporary;
+                self.emit_member_start(Some((*child, *spawn, keys, one_shot)), sources, ty, result)
+                    .map(Some)
+            }
+            ActorOperation::RetryStart { result: ty, .. } => {
+                self.emit_member_start(None, sources, ty, result).map(Some)
+            }
             ActorOperation::SupervisorSpawn(id) => {
                 self.emit_supervisor_spawn(*id, sources, result).map(Some)
             }
@@ -384,7 +530,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             } => self
                 .emit_supervisor_child(*supervisor, *child, false, sources, result)
                 .map(Some),
-            ActorOperation::SupervisorPoolView {
+            ActorOperation::SupervisorChildren {
                 supervisor, child, ..
             } => self
                 .emit_supervisor_child(*supervisor, *child, true, sources, result)
@@ -395,17 +541,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
 
     /// Construction cancellation is a drain: retain the operation and config
     /// until the runtime has joined callbacks and rolled back adopted children.
-    fn poll_supervisor_construction(
+    fn poll_construction(
         &self,
         operation: PointerValue<'ctx>,
-    ) -> CodegenResult<IntValue<'ctx>> {
+        poll_symbol: &str,
+    ) -> CodegenResult<()> {
         let frame = self.frame.as_ref().ok_or_else(|| {
             CodegenError::FailClosed("supervisor construction requires a resumable body".into())
         })?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let poll_fn = get_or_declare_external(
             self.llvm,
-            "hew_supervisor_native_spawn_poll",
+            poll_symbol,
             self.ctx
                 .i32_type()
                 .fn_type(&[ptr.into(), self.ctx.i32_type().into()], false),
@@ -483,6 +630,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             frame.invalid_destroy,
         )?;
         self.builder.position_at_end(complete);
+        Ok(())
+    }
+
+    fn poll_supervisor_construction(
+        &self,
+        operation: PointerValue<'ctx>,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        self.poll_construction(operation, "hew_supervisor_native_spawn_poll")?;
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
         let target = self.target_data;
         let word = self.ctx.ptr_sized_int_type(target, None);
         let take = get_or_declare_external(
@@ -522,10 +678,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let result = result.ok_or_else(|| {
             CodegenError::FailClosed("supervisor spawn lacks its handle output".into())
         })?;
-        let is_pool = supervisor
+        let sets: Vec<_> = supervisor
             .children
             .iter()
-            .any(|child| child.pool_count.is_some());
+            .enumerate()
+            .filter_map(|(i, c)| c.is_set.then_some(i))
+            .collect();
         let backoff_children: Vec<usize> = supervisor.backoff_children().collect();
         let stop_children: Vec<usize> = supervisor
             .stop_bound_children()
@@ -535,18 +693,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             != supervisor.config.len()
                 + 2 * backoff_children.len()
                 + stop_children.len()
-                + usize::from(is_pool)
+                + sets.len() * 2
         {
             return Err(CodegenError::FailClosed(
                 "supervisor spawn does not transfer its exact config".into(),
             ));
         }
-        let pool_count = if is_pool {
-            self.load(sources[sources.len() - 1], "supervisor.pool.count")?
-                .into_int_value()
-        } else {
-            self.ctx.i64_type().const_zero()
-        };
+        let sizes = &sources[sources.len() - sets.len() * 2..];
         let backoffs = &sources[supervisor.config.len()..][..2 * backoff_children.len()];
         let stop_bounds =
             &sources[supervisor.config.len() + backoffs.len()..][..stop_children.len()];
@@ -556,7 +709,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let target = self.target_data;
         let word = self.ctx.ptr_sized_int_type(target, None);
-        let config_ty = config_type(self.module, self.ctx, supervisor)?;
+        let config_ty = config_type(self.module, self.ctx, &supervisor.config, false)?;
         let config = if supervisor.config.is_empty() {
             ptr.const_null()
         } else {
@@ -589,7 +742,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 CodegenError::FailClosed("supervisor lacks its declared child table".into())
             })?
             .as_pointer_value();
-        let children = if !backoff_children.is_empty() || !stop_children.is_empty() {
+        let children = if !backoff_children.is_empty()
+            || !stop_children.is_empty()
+            || !sets.is_empty()
+        {
             let entry_ty = native_child_spec_type(self.ctx, self.target_data);
             let array_ty = entry_ty.array_type(child_count);
             let local = self
@@ -634,6 +790,24 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     self.builder
                         .build_store(field, self.load(*source, "supervisor.child.backoff.value")?)
                         .llvm_ctx("set the child restart delay")?;
+                }
+            }
+            for (slot, pair) in sets.iter().zip(sizes.chunks_exact(2)) {
+                let descriptor = entry(*slot)?;
+                for (field, source) in [
+                    runtime_abi::native_child_spec::INITIAL_COUNT,
+                    runtime_abi::native_child_spec::MEMBER_MAX,
+                ]
+                .into_iter()
+                .zip(pair)
+                {
+                    let dest = self
+                        .builder
+                        .build_struct_gep(entry_ty, descriptor, field, "set.size")
+                        .llvm_ctx("address set size")?;
+                    self.builder
+                        .build_store(dest, self.load(*source, "size")?)
+                        .llvm_ctx("set initial count or maximum")?;
                 }
             }
             for (slot, source) in stop_children.iter().zip(stop_bounds) {
@@ -696,7 +870,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     ptr.into(),
                     ptr.into(),
                     word.into(),
-                    self.ctx.i64_type().into(),
                     ptr.into(),
                     ptr.into(),
                     ptr.into(),
@@ -737,7 +910,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     drop.into(),
                     children.into(),
                     word.const_int(u64::from(child_count), false).into(),
-                    pool_count.into(),
                     waker.into(),
                     self.llvm
                         .get_global(hew_cabi::live::SYMBOL_CODE_OWNER)
@@ -778,7 +950,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         &self,
         id: SupervisorId,
         child: u32,
-        is_pool: bool,
+        is_set: bool,
         sources: &[StorageId],
         result: Option<StorageId>,
     ) -> CodegenResult<IntValue<'ctx>> {
@@ -790,11 +962,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         };
         let result = result
             .ok_or_else(|| CodegenError::FailClosed("child lookup lacks its role output".into()))?;
-        let slot = supervisor
-            .slot(child as usize)
-            .ok_or_else(|| CodegenError::FailClosed("declared child has no runtime slot".into()))?;
+        let slot = child;
         let token = self.load_supervisor_owner(*source)?;
-        if !is_pool {
+        if !is_set {
             let nested = matches!(
                 supervisor.children[child as usize].role,
                 hew_mir::physical::SemSupervisedRole::Supervisor(_)
@@ -808,10 +978,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             return Ok(self.ctx.i32_type().const_zero());
         }
         let role = self.slots[result.0 as usize];
-        let mut fields = vec![token.get_type(), self.ctx.i32_type().into()];
-        if is_pool {
-            fields.push(self.ctx.i64_type().into());
-        }
+        let fields = [token.get_type(), self.ctx.i32_type().into()];
         let role_ty = self.ctx.struct_type(&fields, false);
         let handle = self
             .builder
@@ -827,52 +994,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder
             .build_store(key, self.ctx.i32_type().const_int(u64::from(slot), false))
             .llvm_ctx("record the role's slot")?;
-        if is_pool {
-            let count_fn = get_or_declare_external(
-                self.llvm,
-                "hew_supervisor_native_pool_count",
-                self.ctx.i64_type().fn_type(
-                    &[token.get_type().into(), self.active_fault.get_type().into()],
-                    false,
-                ),
-            )?;
-            let count = self
-                .builder
-                .build_call(
-                    count_fn,
-                    &[token.into(), self.active_fault.into()],
-                    "pool.count",
-                )
-                .llvm_ctx("read pool extent")?
-                .try_as_basic_value()
-                .basic()
-                .ok_or_else(|| CodegenError::FailClosed("pool count returned void".into()))?
-                .into_int_value();
-            let extent = self
-                .builder
-                .build_struct_gep(role_ty, role, 2, "pool.extent")
-                .llvm_ctx("address pool extent")?;
-            self.builder
-                .build_store(extent, count)
-                .llvm_ctx("record pool extent")?;
-            let refused = self
-                .builder
-                .build_int_compare(
-                    IntPredicate::EQ,
-                    count,
-                    self.ctx.i64_type().const_zero(),
-                    "pool.refused",
-                )
-                .llvm_ctx("check pool extent")?;
-            return self
-                .builder
-                .build_int_z_extend(refused, self.ctx.i32_type(), "pool.status")
-                .llvm_ctx("pool view status");
-        }
         Ok(self.ctx.i32_type().const_zero())
     }
 
-    pub(super) fn emit_supervisor_pool_len(
+    pub(super) fn emit_children_len(
         &self,
         sources: &[StorageId],
         result: StorageId,
@@ -880,105 +1005,295 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     ) -> CodegenResult<()> {
         let [view] = sources else {
             return Err(CodegenError::FailClosed(
-                "pool length requires its view".into(),
+                "children length requires its handle".into(),
             ));
         };
-        let view = self.load(*view, "pool.view")?.into_struct_value();
-        let count = self
+        let view = self.load(*view, "children")?.into_struct_value();
+        let owner = self
             .builder
-            .build_extract_value(view, 2, "pool.count")
-            .llvm_ctx("read pool extent")?;
+            .build_extract_value(view, 0, "owner")
+            .llvm_ctx("read supervisor")?;
+        let child = self
+            .builder
+            .build_extract_value(view, 1, "child")
+            .llvm_ctx("read declaration index")?;
+        let len = get_or_declare_external(
+            self.llvm,
+            "hew_supervisor_children_len",
+            self.ctx
+                .i64_type()
+                .fn_type(&[owner.get_type().into(), child.get_type().into()], false),
+        )?;
+        let count = call_value(
+            &self.builder,
+            len,
+            &[owner.into(), child.into()],
+            "children.len",
+        )?;
         self.store(result, count)?;
         self.emit_result_edge(Some(result), normal)
     }
 
-    /// `pool[i]` and `pool.get(i)`: one member's role
-    /// from the view and the caller's index. The
-    /// members occupy consecutive slots from the view's base, so the member is
-    /// arithmetic once the index is proved to be one of them.
-    pub(super) fn emit_supervisor_pool_member(
+    fn member_pack(
         &self,
-        option: Option<hew_mir::physical::PhysicalVariantId>,
+        spawn: CallableId,
+        keys: &[ResolvedTy],
+        temporary: bool,
         sources: &[StorageId],
-        result: StorageId,
-        normal: &hew_mir::physical::PhysicalEdge,
-        failure: Option<&hew_mir::physical::PhysicalEdge>,
-    ) -> CodegenResult<()> {
-        let [view, index] = sources else {
-            return Err(CodegenError::FailClosed(
-                "supervisor pool member takes its view and index".into(),
-            ));
-        };
-        let view = self.load(*view, "pool.view")?.into_struct_value();
-        let token = self
-            .builder
-            .build_extract_value(view, 0, "pool.supervisor")
-            .llvm_ctx("read the pool's supervisor")?
-            .into_int_value();
-        let base = self
-            .builder
-            .build_extract_value(view, 1, "pool.base")
-            .llvm_ctx("read the pool's first slot")?
-            .into_int_value();
-        let index = self.load(*index, "pool.index")?.into_int_value();
-        let count = self
-            .builder
-            .build_extract_value(view, 2, "pool.count")
-            .llvm_ctx("read pool extent")?
-            .into_int_value();
-        // Unsigned comparison also rejects every negative signed index, and the
-        // caller's index is never narrowed before the test.
-        let in_range = self
-            .builder
-            .build_int_compare(IntPredicate::ULT, index, count, "pool.index.in.range")
-            .llvm_ctx("check pool member bounds")?;
-        let present = self
-            .ctx
-            .append_basic_block(self.value, "pool.member.present");
-        let absent = self
-            .ctx
-            .append_basic_block(self.value, "pool.member.absent");
-        self.builder
-            .build_conditional_branch(in_range, present, absent)
-            .llvm_ctx("select pool member outcome")?;
-        self.builder.position_at_end(absent);
-        if let Some(option) = option {
-            self.write_variant_value(self.slots[result.0 as usize], 1, &[], option)?;
-            self.emit_result_edge(Some(result), normal)?;
-        } else {
-            self.emit_edge(failure.ok_or_else(|| {
-                CodegenError::FailClosed("trapping pool member lacks its bounds edge".into())
-            })?)?;
-        }
-        self.builder.position_at_end(present);
-        let offset = self
-            .builder
-            .build_int_truncate(index, self.ctx.i32_type(), "pool.offset")
-            .llvm_ctx("narrow the proved pool index")?;
-        let slot = self
-            .builder
-            .build_int_add(base, offset, "pool.slot")
-            .llvm_ctx("address the pool member's slot")?;
-        // The mint consumes its owner; the view keeps its own supervisor value.
-        let retain = get_or_declare_external(
+    ) -> CodegenResult<[PointerValue<'ctx>; 4]> {
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let body = callable(self.module, spawn)?;
+        let pack = config_type(self.module, self.ctx, keys, temporary)?;
+        let size = self.target_data.get_abi_size(&pack.as_basic_type_enum());
+        let data = super::actor::allocate(
+            self.ctx,
+            self.target_data,
             self.llvm,
-            "hew_actor_handle_retain",
-            token.get_type().fn_type(&[token.get_type().into()], false),
+            &self.builder,
+            size.max(1),
         )?;
-        let owner = self
-            .builder
-            .build_call(retain, &[token.into()], "pool.owner")
-            .llvm_ctx("share the pool's supervisor")?
-            .try_as_basic_value()
-            .basic()
-            .ok_or_else(|| CodegenError::FailClosed("actor retain returned void".into()))?;
-        let role = self.mint_actor_role(owner, slot.into(), false)?;
-        if let Some(option) = option {
-            self.write_variant_value(self.slots[result.0 as usize], 0, &[role], option)?;
-        } else {
-            self.store(result, role)?;
+        for (index, source) in sources.iter().skip(1).enumerate() {
+            let dest = self
+                .builder
+                .build_struct_gep(pack, data, key_index(index)?, "start.field")
+                .llvm_ctx("address start key")?;
+            self.builder
+                .build_store(dest, self.load(*source, "start.key")?)
+                .llvm_ctx("store start key")?;
         }
-        self.emit_result_edge(Some(result), normal)
+        if temporary {
+            let flag = self
+                .builder
+                .build_struct_gep(pack, data, key_index(keys.len())?, "start.moved")
+                .llvm_ctx("address transfer flag")?;
+            self.builder
+                .build_store(flag, self.ctx.bool_type().const_zero())
+                .llvm_ctx("retain temporary keys until admission")?;
+        }
+        let adapter = self
+            .llvm
+            .get_function(&format!("{}_start", body.symbol))
+            .ok_or_else(|| CodegenError::FailClosed("member start has no adapter".into()))?
+            .as_global_value()
+            .as_pointer_value();
+        let drop = self
+            .llvm
+            .get_function(&format!("{}_release", body.symbol))
+            .map_or(ptr.const_null(), |f| f.as_global_value().as_pointer_value());
+        let code = self
+            .llvm
+            .get_global(hew_cabi::live::SYMBOL_CODE_OWNER)
+            .map_or(ptr.const_null(), |owner| owner.as_pointer_value());
+        Ok([adapter, data, drop, code])
+    }
+
+    fn emit_member_start(
+        &self,
+        start: Option<(u32, CallableId, &[ResolvedTy], bool)>,
+        sources: &[StorageId],
+        ty: &ResolvedTy,
+        result: Option<StorageId>,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let output = result
+            .ok_or_else(|| CodegenError::FailClosed("member start requires a result".into()))?;
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let frame = self.frame.as_ref().ok_or_else(|| {
+            CodegenError::FailClosed("member start requires a resumable body".into())
+        })?;
+        let wake = get_or_declare_external(
+            self.llvm,
+            "hew_coro_state_waker",
+            ptr.fn_type(&[ptr.into()], false),
+        )?;
+        let waker = call_value(&self.builder, wake, &[frame.state.into()], "start.waker")?;
+        let first = self.load(sources[0], "start.owner")?;
+        let op = if let Some((child, spawn, keys, temporary)) = start {
+            let [adapter, data, drop, code] = self.member_pack(spawn, keys, temporary, sources)?;
+            let new = get_or_declare_external(
+                self.llvm,
+                "hew_supervisor_member_new",
+                ptr.fn_type(
+                    &[
+                        word.into(),
+                        self.ctx.i32_type().into(),
+                        ptr.into(),
+                        ptr.into(),
+                        ptr.into(),
+                        ptr.into(),
+                        ptr.into(),
+                    ],
+                    false,
+                ),
+            )?;
+            call_value(
+                &self.builder,
+                new,
+                &[
+                    first.into(),
+                    self.ctx
+                        .i32_type()
+                        .const_int(u64::from(child), false)
+                        .into(),
+                    adapter.into(),
+                    data.into(),
+                    drop.into(),
+                    waker.into(),
+                    code.into(),
+                ],
+                "start",
+            )?
+        } else {
+            let retry = get_or_declare_external(
+                self.llvm,
+                "hew_supervisor_member_retry",
+                ptr.fn_type(&[ptr.into(), ptr.into()], false),
+            )?;
+            call_value(&self.builder, retry, &[first.into(), waker.into()], "retry")?
+        }
+        .into_pointer_value();
+        for source in sources {
+            self.clear_owned(*source)?;
+        }
+        self.poll_construction(op, "hew_supervisor_member_poll")?;
+        self.take_member_start(op, ty, output)
+    }
+
+    fn take_member_start(
+        &self,
+        op: PointerValue<'ctx>,
+        ty: &ResolvedTy,
+        output: StorageId,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        use hew_mir::RuntimeVariantRole as Role;
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let int = self.ctx.i32_type();
+        let values = self.value_emitter();
+        let pid = values.entry_scratch(word.into(), "start.pid")?;
+        let failure = values.entry_scratch(ptr.into(), "start.failure")?;
+        let take = get_or_declare_external(
+            self.llvm,
+            "hew_supervisor_member_take",
+            int.fn_type(&[ptr.into(), ptr.into(), ptr.into()], false),
+        )?;
+        let outcome = call_value(
+            &self.builder,
+            take,
+            &[op.into(), pid.into(), failure.into()],
+            "start.outcome",
+        )?
+        .into_int_value();
+        let variant = |ty: &ResolvedTy| {
+            self.module
+                .variant_glue
+                .iter()
+                .find(|g| g.ty == *ty)
+                .ok_or_else(|| {
+                    CodegenError::FailClosed("start lacks verified variant layout".into())
+                })
+        };
+        let tag = |glue: &PhysicalVariantGlue, role| {
+            glue.runtime_tag(role)
+                .ok_or_else(|| CodegenError::FailClosed(format!("start lacks {role:?}")))
+        };
+        let result = variant(ty)?;
+        let ok = tag(result, Role::ResultOk)?;
+        let err = tag(result, Role::ResultErr)?;
+        let error = variant(&result.variants[err as usize].fields[0].ty)?;
+        let err_layout = self.layout(&error.ty)?;
+        let err_slot =
+            values.entry_scratch(llvm_type(self.ctx, &err_layout.repr)?, "start.error")?;
+        let out = self.slots[output.0 as usize];
+        let block = |name| self.ctx.append_basic_block(self.value, name);
+        let started = block("started");
+        let full = block("full");
+        let stopping = block("stopping");
+        let faulted = block("faulted");
+        let cancelled = block("cancelled");
+        let complete = block("start.complete");
+        let done = block("start.done");
+        self.builder
+            .build_switch(
+                outcome,
+                cancelled,
+                &[
+                    (int.const_zero(), started),
+                    (int.const_int(1, false), full),
+                    (int.const_int(2, false), stopping),
+                    (int.const_int(3, false), faulted),
+                ],
+            )
+            .llvm_ctx("classify member start")?;
+        self.builder.position_at_end(started);
+        let handle = self
+            .builder
+            .build_load(word, pid, "member")
+            .llvm_ctx("take new member")?;
+        self.write_variant_value(out, ok, &[handle], result.id)?;
+        self.free_handle("hew_supervisor_member_free", op)?;
+        self.builder
+            .build_unconditional_branch(complete)
+            .llvm_ctx("finish start")?;
+        for (branch, role) in [
+            (full, Role::StartErrorFull),
+            (stopping, Role::StartErrorStopping),
+            (faulted, Role::StartErrorFaulted),
+        ] {
+            self.builder.position_at_end(branch);
+            let case = tag(error, role)?;
+            let payload = if role == Role::StartErrorFaulted {
+                let snapshot = self
+                    .builder
+                    .build_load(ptr, failure, "init.failure")
+                    .llvm_ctx("borrow init failure")?
+                    .into_pointer_value();
+                let kind_fn = get_or_declare_external(
+                    self.llvm,
+                    "hew_failure_snapshot_kind",
+                    int.fn_type(&[ptr.into()], false),
+                )?;
+                let kind = call_value(&self.builder, kind_fn, &[snapshot.into()], "init.kind")?
+                    .into_int_value();
+                let info_ty = &error.variants[case as usize].fields[0].ty;
+                let layout = self.layout(info_ty)?;
+                let info = values.entry_scratch(llvm_type(self.ctx, &layout.repr)?, "init.info")?;
+                values.emit_failure_info(info_ty, info, snapshot, kind)?;
+                self.free_handle("hew_supervisor_member_free", op)?;
+                values.load_value(info, layout, "init.fault")?
+            } else {
+                // The refused operation owns its supervisor and unconsumed key pack.
+                op.into()
+            };
+            self.write_variant_value(err_slot, case, &[payload], error.id)?;
+            let value = values.load_value(err_slot, err_layout, "start.error.value")?;
+            self.write_variant_value(out, err, &[value], result.id)?;
+            self.builder
+                .build_unconditional_branch(complete)
+                .llvm_ctx("return start error")?;
+        }
+        self.builder.position_at_end(complete);
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("return start result")?;
+        self.builder.position_at_end(cancelled);
+        self.free_handle("hew_supervisor_member_free", op)?;
+        self.initialize_cancellation_fault()?;
+        let status = self
+            .builder
+            .build_load(int, self.active_status, "cancel.status")
+            .llvm_ctx("read start cancellation")?;
+        let cancel_end = self.builder.get_insert_block().expect("cancellation block");
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("propagate start cancellation")?;
+        self.builder.position_at_end(done);
+        let result = self
+            .builder
+            .build_phi(int, "start.status")
+            .llvm_ctx("select start status")?;
+        result.add_incoming(&[(&int.const_zero(), complete), (&status, cancel_end)]);
+        Ok(result.as_basic_value().into_int_value())
     }
 
     fn mint_actor_role(
@@ -1038,7 +1353,7 @@ mod abi_tests {
     use hew_runtime::supervisor::HewNativeChildSpec;
     use std::mem::{align_of, offset_of, size_of};
 
-    fn fields() -> [(usize, usize); 9] {
+    fn fields() -> [(usize, usize); 11] {
         [
             (
                 offset_of!(HewNativeChildSpec, restart_policy),
@@ -1075,6 +1390,14 @@ mod abi_tests {
             (
                 offset_of!(HewNativeChildSpec, backoff_maximum_ns),
                 field_size(|spec: &HewNativeChildSpec| &spec.backoff_maximum_ns),
+            ),
+            (
+                offset_of!(HewNativeChildSpec, initial_count),
+                field_size(|spec: &HewNativeChildSpec| &spec.initial_count),
+            ),
+            (
+                offset_of!(HewNativeChildSpec, member_max),
+                field_size(|spec: &HewNativeChildSpec| &spec.member_max),
             ),
         ]
     }

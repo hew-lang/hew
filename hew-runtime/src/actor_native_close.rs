@@ -1097,7 +1097,6 @@ mod tests {
                 Some(drop_config),
                 [].as_ptr(),
                 0,
-                0,
                 &raw mut fault,
             );
             assert!(fault.is_null());
@@ -1329,7 +1328,6 @@ mod tests {
                 Some(drop_child),
                 [].as_ptr(),
                 0,
-                0,
                 &raw mut fault,
             );
             assert!(fault.is_null());
@@ -1343,7 +1341,9 @@ mod tests {
             let children = [HewNativeChildSpec {
                 restart_policy: 0,
                 role_kind: 1,
-                spawn: adopt_child,
+                spawn: Some(adopt_child),
+                initial_count: 0,
+                member_max: 0,
                 name: std::ptr::null(),
                 stop_ns: -1,
                 startup_rank: 0,
@@ -1359,7 +1359,6 @@ mod tests {
                 Some(drop_parent),
                 children.as_ptr(),
                 children.len(),
-                0,
                 &raw mut fault,
             );
             assert!(fault.is_null());

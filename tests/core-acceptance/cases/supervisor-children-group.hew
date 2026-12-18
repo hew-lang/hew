@@ -1,0 +1,36 @@
+actor Worker {
+    var n: i64 = 0;
+    receive fn bump() -> i64 {
+        n += 1;
+        n
+    }
+    receive fn fail() {
+        panic("crash");
+    }
+}
+
+supervisor Team {
+    strategy: one_for_all;
+    children stable: Worker restart: permanent;
+    child leader: Worker;
+    children jobs: Worker;
+}
+
+fn main() {
+    let team = spawn Team;
+    let a = spawn team.stable {}.expect("first");
+    let b = spawn team.stable {}.expect("second");
+    let c = spawn team.jobs {}.expect("temporary");
+    println(b.bump().expect("first bump"));
+    let _ = a.fail();
+    restarted(a);
+    println(b.bump().expect("second bump"));
+    println(team.jobs.len());
+    let _ = team.leader.fail();
+    restarted(b);
+    stopped(c);
+    println(b.bump().expect("reset"));
+    println(team.jobs.len());
+    stop(team);
+    stopped(team);
+}

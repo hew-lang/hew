@@ -60,8 +60,8 @@ supervisor Inner {
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
-    pool members: Member { lease: lease() } count: 2;
+    strategy: one_for_one;
+    children members: Member { lease: lease() } count: 2;
 }
 
 supervisor Outer {

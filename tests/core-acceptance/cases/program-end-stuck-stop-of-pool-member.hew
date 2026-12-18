@@ -1,4 +1,4 @@
-// A stop of a pool whose member waits on nothing, while main waits for the
+// A stop of a supervisor whose member waits on nothing, while main waits for the
 // stop, stalls the program: it is reported, main is cancelled, the stuck turn
 // is cancelled, and every member's hook still runs. The run exits 1.
 
@@ -27,15 +27,14 @@ actor Consumer {
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
-    pool cs: Consumer count: 2;
+    strategy: one_for_one;
+    children cs: Consumer {} count: 1;
 }
 
 fn main() {
     let pool = spawn Pool;
-    let members = pool.cs;
-    let _ = mailbox(members[1]).drain();
-    sleep(10ms);
+    let member = spawn pool.cs {}.expect("member");
+    let _ = mailbox(member).drain();
     stop(pool);
     stopped(pool);
     println("main after stop");

@@ -1,6 +1,6 @@
 // A failure's role line names the actor the failure ends: a spawning actor's
-// own role when the `init` of what it spawns faults, a pool member by its
-// place in the pool, and a stopping actor whose stop hook faults.
+// own role when the `init` of what it spawns faults, a set member by its
+// start order, and a stopping actor whose stop hook faults.
 actor Built {
     var value: i64;
     init() {
@@ -39,14 +39,14 @@ supervisor Crew {
 }
 
 supervisor Team {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 3 within 60s;
-    pool members: Member count: 2 restart: temporary;
+    children members: Member {} count: 1 restart: temporary;
 }
 
 fn main() {
     let team = spawn Team;
-    let _ = team.members.get(1).expect("member").fail();
+    let _ = spawn team.members {}.expect("member").fail();
     stop(team);
     stopped(team);
     let crew = spawn Crew;

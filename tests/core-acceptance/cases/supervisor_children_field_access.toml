@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor_children_field_access"
+intent = "A retained Children handle sees starts and final retirement through an ordinary parameter."
+source = "../vertical-slice/accept/supervisor_children_field_access.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "2\n8\n3\n0\n"
+exit = 0

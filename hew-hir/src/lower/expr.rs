@@ -1707,7 +1707,7 @@ impl LowerCtx<'_> {
     }
 
     /// Build the expression lowered at `span` and apply the checker's
-    /// pool-accessor and `dyn` coercion facts for that span.
+    /// `dyn` coercion facts for that span.
     pub(super) fn finish_inner_expr(
         &mut self,
         kind: HirExprKind,
@@ -1726,10 +1726,6 @@ impl LowerCtx<'_> {
             span: span.clone(),
         };
         self.supply_actor_method_fields(&mut inner);
-        let pool_accessor_key = self.mk_key(&span);
-        if let Some(accessor) = self.pool_accessor_sites_checker.get(&pool_accessor_key) {
-            self.pool_accessor_sites.insert(site, accessor.clone());
-        }
         let coercion_key = self.mk_key(&span);
         if let Some(coercion) = self.dyn_trait_coercions.get(&coercion_key).cloned() {
             return self.wrap_dyn_coercion(inner, &coercion, intent, span);

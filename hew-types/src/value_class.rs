@@ -583,8 +583,8 @@ fn visit_class_inputs(
 ) {
     visit(ty);
     if let ResolvedTy::Named { head, args, .. } = ty {
-        // Actor protocols and pool roles are identities, not nested values.
-        if head.is_actor() || head.builtin() == Some(BuiltinType::SupervisorPool) {
+        // Actor protocols and children sets are identities, not nested values.
+        if head.is_actor() || head.builtin() == Some(BuiltinType::Children) {
             return;
         }
         let declaration = member_declaration(ty, decls);
@@ -900,11 +900,11 @@ fn classify_uncached(
             args,
             ..
         } => match builtin {
-            // A pool view carries its owning supervisor's handle, and a lambda
+            // A children set carries its owning supervisor's handle, and a lambda
             // actor's handle names its identity, so copying either shares that
             // handle exactly as an actor value does: each copy retains the
             // identity and each drop releases it.
-            BuiltinType::SupervisorPool | BuiltinType::ActorFn => {
+            BuiltinType::Children | BuiltinType::ActorFn => {
                 (ValueClass::PersistentShare, CloneKind::Retain)
             }
             BuiltinType::NodeId
@@ -986,7 +986,7 @@ fn classify_uncached(
             | BuiltinType::MonitorRef
             | BuiltinType::CancellationToken
             | BuiltinType::Task
-            | BuiltinType::ActorCall => affine_none,
+            | BuiltinType::ActorCall | BuiltinType::StartKeys => affine_none,
             // Never the type of a value: `Iterator` is the std trait name, and
             // `ActorState`/`MachineState` are compiler-internal payload carriers.
             BuiltinType::Iterator | BuiltinType::ActorState | BuiltinType::MachineState => {

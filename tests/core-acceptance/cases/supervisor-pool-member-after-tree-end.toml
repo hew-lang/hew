@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-pool-member-after-tree-end"
-intent = "A call to a pool member after its pool or the tree holding it has ended answers Dead instead of faulting on the pool's extent."
+intent = "A retained set member answers Dead after its supervisor or the tree holding it ends."
 source = "cases/supervisor-pool-member-after-tree-end.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

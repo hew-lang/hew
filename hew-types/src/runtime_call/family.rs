@@ -6,7 +6,7 @@
 )]
 
 use super::value_kinds::*;
-use super::{declared, ArrayValueOp, AsyncIoOp, FileReadOp, SupervisorPoolOp, TcpOp};
+use super::{declared, ArrayValueOp, AsyncIoOp, FileReadOp, TcpOp};
 use crate::ResolvedTy;
 use serde::{Deserialize, Serialize};
 use strum::EnumIter;
@@ -401,16 +401,8 @@ pub enum RuntimeCallFamily {
     /// return the current incarnation's opaque actor token.
     LocalPidSupervisorChildGet,
     SupervisorNestedGet,
-    /// `hew_supervisor_pool_child_get(sup, pool_key, index) -> ChildLookupResult`
-    /// — resolve a static-pool member through its live static slot. Emitted by
-    /// the MIR static-pool accessor (`sup.pool[i]` / `.get(i)`).
-    SupervisorPoolChildGet,
-    /// Resolve a static-pool index to its stable static-child slot without
-    /// consulting the member incarnation or liveness state.
-    LocalPidSupervisorPoolChildRefGet,
-    /// `hew_supervisor_pool_len(sup, pool_key) -> i64` — the static-pool member
-    /// count (`sup.pool.len()`).
-    SupervisorPoolLen,
+    /// The live member count of a children set.
+    ChildrenLen,
     SupervisorStop,
 
     // --- Active transport attach (network actor binding) -------------------
@@ -427,8 +419,6 @@ pub enum RuntimeCallFamily {
     /// Final semantic values; target lowering chooses layout-backed runtime entry points.
     Vector(VecValueOp),
     Array(ArrayValueOp),
-    /// `sup.pool[i]`, `sup.pool.get(i)` and `await_restart sup.pool[i]`.
-    SupervisorPool(SupervisorPoolOp),
     Map(MapValueOp),
     Set(SetValueOp),
     VecNew,
@@ -1484,9 +1474,6 @@ impl RuntimeCallFamily {
             | Self::SupervisorChildGet
             | Self::LocalPidSupervisorChildGet
             | Self::SupervisorNestedGet
-            | Self::SupervisorPoolChildGet
-            | Self::LocalPidSupervisorPoolChildRefGet
-            | Self::SupervisorPoolLen
             | Self::SupervisorStop
             | Self::TlsAttachLocal
             | Self::WebSocketAttachLocal
@@ -1494,7 +1481,7 @@ impl RuntimeCallFamily {
             | Self::GeneratorFree
             | Self::Vector(_)
             | Self::Array(_)
-            | Self::SupervisorPool(_)
+            | Self::ChildrenLen
             | Self::Map(_)
             | Self::Set(_)
             | Self::VtableDispatchPanicOnOob => false,

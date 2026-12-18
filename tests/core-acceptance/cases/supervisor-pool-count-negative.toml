@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-pool-count-negative"
-intent = "Invalid construction-time pool counts fail specifically before any child bootstrap and unwind the caller."
+intent = "An invalid initial count fails supervisor construction before any child starts and unwinds the caller."
 source = "cases/supervisor-pool-count-negative.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

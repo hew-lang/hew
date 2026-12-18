@@ -24,10 +24,10 @@ supervisor Tree {
 }
 
 supervisor Spares {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 5 within 60s;
 
-    pool members: Peer count: 2;
+    children members: Peer restart: permanent;
 }
 
 supervisor Region {
@@ -116,13 +116,16 @@ fn main() {
     println(f"stop(tree), observed before: {heard(early)}");
     println(f"stop(tree), observed after: {heard(observe(stopping.kept))}");
     let spares = spawn Spares;
-    let pooled = observe(spares.members[1]);
+    let member = spawn spares.members {}.expect("member");
+    let pooled = observe(member);
     stop(spares);
     stopped(spares);
     println(f"stop(pool), member observed before: {heard(pooled)}");
-    println(f"stop(pool), member observed after: {heard(observe(spares.members[1]))}");
+    println(f"stop(pool), member observed after: {heard(observe(member))}");
     let region = spawn Region;
+    let branch = region.spares;
+    let nested_member = spawn branch.members {}.expect("nested");
     terminate(region);
     stopped(region);
-    println(f"terminate(tree), nested pool member observed after: {heard(observe(region.spares.members[0]))}");
+    println(f"terminate(tree), nested pool member observed after: {heard(observe(nested_member))}");
 }

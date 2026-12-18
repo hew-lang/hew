@@ -2,7 +2,6 @@ use std::ffi::c_int;
 pub const STRATEGY_ONE_FOR_ONE: c_int = 0;
 pub const STRATEGY_ONE_FOR_ALL: c_int = 1;
 pub const STRATEGY_REST_FOR_ONE: c_int = 2;
-pub const STRATEGY_SIMPLE_ONE_FOR_ONE: c_int = 3;
 /// One stable child identity in the parent's declaration order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RestartChildRole {
@@ -18,30 +17,38 @@ impl RestartChildRole {
     }
 }
 
+/// The stable roles currently occupying one supervisor declaration. Only
+/// the roles still eligible to restart participate in group selection.
+pub(crate) struct Declaration {
+    pub(crate) set: bool,
+    pub(crate) roles: Vec<RestartChildRole>,
+}
+
 pub(crate) fn choose_roles(
-    roles: impl Iterator<Item = (RestartChildRole, bool)>,
+    declarations: &[Declaration],
     strategy: c_int,
     failed: RestartChildRole,
 ) -> Vec<RestartChildRole> {
-    let mut roles: Vec<_> = roles
-        .filter_map(|(role, spent)| (!spent).then_some(role))
-        .collect();
-    roles.sort_unstable_by_key(|role| role.identity());
-    let selected: Vec<_> = roles
-        .into_iter()
-        .filter(|role| match strategy {
-            STRATEGY_ONE_FOR_ONE | STRATEGY_SIMPLE_ONE_FOR_ONE => *role == failed,
-            STRATEGY_ONE_FOR_ALL => true,
-            STRATEGY_REST_FOR_ONE => role.identity() >= failed.identity(),
-            _ => unreachable!("unknown supervisor restart strategy"),
-        })
-        .collect();
-    if selected.contains(&failed) {
-        selected
-    } else {
-        Vec::new()
+    let Some(position) = declarations
+        .iter()
+        .position(|entry| entry.roles.contains(&failed))
+    else {
+        return Vec::new();
+    };
+    if declarations[position].set || strategy == STRATEGY_ONE_FOR_ONE {
+        return vec![failed];
     }
+    let selected = match strategy {
+        STRATEGY_ONE_FOR_ALL => declarations,
+        STRATEGY_REST_FOR_ONE => &declarations[position..],
+        _ => return Vec::new(),
+    };
+    selected
+        .iter()
+        .flat_map(|entry| entry.roles.iter().copied())
+        .collect()
 }
+
 /// Order `items` the way a supervisor stops them: the last started first.
 /// `startup_order` lists stable identities in start order, the compiler's
 /// declaration order adjusted by `wired_to`. A role it does not list, one

@@ -1,4 +1,4 @@
-// A supervisor child accessor yields the child's actor type: the pool member
+// A supervisor child accessor yields the child's actor type: the started member
 // and the static role are called through the child's own receive handlers and
 // return the child's own reply types. A supervisor is addressed by its own name
 // the way an actor is, and a plain spawned actor of the same declaration still
@@ -16,8 +16,8 @@ actor Worker {
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
-    pool workers: Worker { id: 3 } count: 2;
+    strategy: one_for_one;
+    children workers: Worker restart: permanent;
 }
 
 supervisor Desk {
@@ -33,14 +33,16 @@ fn ask(worker: Worker, n: i64) -> i64 {
 
 fn main() {
     let pool: Pool = spawn Pool;
+    let first = spawn pool.workers { id: 3 }.expect("first");
+    let second = spawn pool.workers { id: 3 }.expect("second");
     let desk: Desk = spawn Desk;
-    // A pool member is the child's actor type: its handlers and their reply
+    // A set member is the child's actor type: its handlers and their reply
     // types are the child's own.
-    match pool.workers[0].work(4) {
+    match first.work(4) {
         .Ok(v) => println(v),
         .Err(_) => panic("pool member refused its call"),
     }
-    match pool.workers[1].seen_count() {
+    match second.seen_count() {
         .Ok(v) => println(v),
         .Err(_) => panic("pool member lost its state"),
     }

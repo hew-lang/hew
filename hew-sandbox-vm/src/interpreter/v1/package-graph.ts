@@ -323,7 +323,10 @@ export function validatePackageGraph(pkg: PackageV1): void {
   }
   for (const supervisor of supervisors)
     for (const child of supervisor.children) {
-      callable(child.spawn);
+      if (child.spawn != null) callable(child.spawn);
+      else require(child.is_set === true, "singleton lacks a constructor");
+      if (child.is_set)
+        require("actor" in child.role, "children set must name an actor");
       if ("actor" in child.role) at(actors, child.role.actor, "actor");
       else at(supervisors, child.role.supervisor, "supervisor");
     }
@@ -417,12 +420,25 @@ export function validatePackageGraph(pkg: PackageV1): void {
         at(supervisors, operation.supervisor, "supervisor");
         break;
       case "supervisor_child":
-      case "supervisor_pool_view":
-        at(
+      case "supervisor_start":
+      case "supervisor_replay":
+      case "supervisor_children": {
+        const spec = at(
           at(supervisors, operation.supervisor, "supervisor").children,
           operation.child,
           "supervisor child",
         );
+        require(Boolean(spec.is_set) ===
+          (operation.op !==
+            "supervisor_child"), "supervisor operation disagrees with its child declaration");
+        if (
+          operation.op === "supervisor_start" ||
+          operation.op === "supervisor_replay"
+        )
+          callable(operation.spawn);
+        break;
+      }
+      case "retry_start":
         break;
       default:
         exhaustive(operation);
@@ -820,8 +836,26 @@ export function validatePackageGraph(pkg: PackageV1): void {
           break;
         case "actor.call":
           actorOperation(term.operation);
-          variant(term.result_shape);
-          variant(term.error_shape);
+          if (
+            term.operation.op === "supervisor_start" ||
+            term.operation.op === "retry_start"
+          ) {
+            const error = variant(term.error_shape);
+            const result = variant(term.result_shape);
+            require(result?.runtime_tags?.ResultOk != null &&
+              result.runtime_tags.ResultErr !=
+                null, "member start lacks a Result descriptor");
+            require(error?.runtime_tags?.StartErrorFull != null &&
+              error.runtime_tags.StartErrorStopping != null &&
+              error.runtime_tags.StartErrorFaulted !=
+                null, "member start lacks a StartError descriptor");
+            if (term.operation.op === "retry_start")
+              require(term.args.length ===
+                1, "retry takes one sealed key owner");
+          } else {
+            variant(term.result_shape);
+            variant(term.error_shape);
+          }
           if (term.submission_shapes) {
             variant(term.submission_shapes.success);
             aggregate(term.submission_shapes.failure);

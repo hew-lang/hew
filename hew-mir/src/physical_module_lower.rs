@@ -831,7 +831,7 @@ pub(crate) fn clone_action_for_type(
         {
             CloneAction::ActorRetain
         }
-        CloneKind::Retain if ty.is_builtin(BuiltinType::SupervisorPool) => CloneAction::PoolRetain,
+        CloneKind::Retain if ty.is_builtin(BuiltinType::Children) => CloneAction::ChildrenRetain,
         CloneKind::Retain if ty.is_builtin(BuiltinType::Rc) => CloneAction::RcRetain,
         CloneKind::Retain if ty.is_builtin(BuiltinType::Weak) => CloneAction::WeakRetain,
         CloneKind::DeepCopy if encoding_format(ty).is_some() => {
@@ -893,7 +893,8 @@ pub(crate) fn destroy_action_for_type(
             ..
         } => Some(DestroyAction::ActorRelease),
         _ if ty.is_builtin(BuiltinType::ActorFn) => Some(DestroyAction::ActorRelease),
-        _ if ty.is_builtin(BuiltinType::SupervisorPool) => Some(DestroyAction::PoolRelease),
+        _ if ty.is_builtin(BuiltinType::StartKeys) => Some(DestroyAction::StartKeysRelease),
+        _ if ty.is_builtin(BuiltinType::Children) => Some(DestroyAction::ChildrenRelease),
         _ if ty.is_builtin(BuiltinType::Rc) => {
             ids.shared.get(ty).copied().map(DestroyAction::RcRelease)
         }

@@ -237,84 +237,23 @@ impl LowerCtx<'_> {
         span: Span,
         site: SiteId,
     ) -> (HirExprKind, ResolvedTy) {
-        // `sup.pool.get(i)` / `sup.pool.len()` lower to a `Call` that later
-        // stages route by site through `pool_accessor_sites`.
-        let pool_key = self.mk_key(&span);
-        if let Some(accessor) = self.pool_accessor_sites_checker.get(&pool_key).cloned() {
-            let Some(ty) = self.checked_expr_type(&pool_key) else {
-                self.diagnostics.push(HirDiagnostic::new(
-                    HirDiagnosticKind::CheckerBoundaryViolation {
-                        name: format!("supervisor pool accessor `{method}`"),
-                        reason: "missing checker expression type".to_string(),
-                    },
-                    span.clone(),
-                    "a supervisor pool accessor must carry its checker-resolved return type; generic machine payloads cannot default to i64",
-                ));
-                return (
-                    HirExprKind::Unsupported(format!(
-                        "supervisor pool accessor `{method}` is missing its return type"
-                    )),
-                    ResolvedTy::Unit,
-                );
+        if let Some(&operation) = self.children_sites_checker.get(&self.mk_key(&span)) {
+            let ty = self
+                .checked_ty(&span)
+                .map_or(ResolvedTy::Unit, Cow::into_owned);
+            let intent = match operation {
+                hew_types::ChildrenOp::Retry => IntentKind::Consume,
+                hew_types::ChildrenOp::Len => IntentKind::Read,
             };
-            let result_ty = match ResolvedTy::from_ty(&ty) {
-                Ok(resolved) => resolved,
-                Err(err) => {
-                    self.diagnostics.push(HirDiagnostic::new(
-                        HirDiagnosticKind::CheckerBoundaryViolation {
-                            name: format!("supervisor pool accessor `{method}`"),
-                            reason: err.to_string(),
-                        },
-                        span.clone(),
-                        "a supervisor pool accessor must carry its checker-resolved return type; generic machine payloads cannot default to i64",
-                    ));
-                    return (
-                        HirExprKind::Unsupported(format!(
-                            "supervisor pool accessor `{method}` has an unresolved return type"
-                        )),
-                        ResolvedTy::Unit,
-                    );
-                }
-            };
-            let lowered_receiver = self.lower_expr(receiver, IntentKind::Read);
-            let mut call_args = vec![lowered_receiver];
-            for arg in args {
-                let (expr, sp) = arg.expr();
-                call_args.push(self.lower_expr(&(expr.clone(), sp.clone()), IntentKind::Read));
-            }
-            // The callee only has to pass the call-shape gate and the verifier;
-            // routing is by site, never by this name.
-            let callee_symbol = match accessor.kind {
-                hew_types::PoolAccessorKind::Len => "hew_supervisor_pool_len",
-                _ => "hew_supervisor_pool_child_get",
-            };
-            let callee = HirExpr {
-                node: self.ids.node(),
-                site: self.ids.site(),
-                ty: ResolvedTy::Unit,
-                intent: IntentKind::Read,
-                kind: HirExprKind::BindingRef {
-                    name: callee_symbol.to_string(),
-                    resolved: ResolvedRef::Item(crate::ids::ItemId(u32::MAX)),
-                },
-                span: span.clone(),
-            };
+            let receiver = Box::new(self.lower_expr(receiver, intent));
             return (
-                HirExprKind::Call {
-                    target: CallTarget::Runtime(match accessor.kind {
-                        hew_types::PoolAccessorKind::Len => {
-                            hew_types::runtime_call::RuntimeCallFamily::SupervisorPoolLen
-                        }
-                        _ => hew_types::runtime_call::RuntimeCallFamily::SupervisorPoolChildGet,
-                    }),
-                    callee: Box::new(callee),
-                    args: call_args,
-                    evaluation_order: Vec::new(),
+                HirExprKind::ChildrenOperation {
+                    operation,
+                    receiver,
                 },
-                result_ty,
+                ty,
             );
         }
-
         let key = self.mk_key(&span);
         let enum_ctor_type_name = match self.method_call_receiver_kinds.get(&key) {
             Some(MethodCallReceiverKind::EnumConstructorPath { head }) => {

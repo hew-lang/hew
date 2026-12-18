@@ -1,0 +1,17 @@
+[[case]]
+id = "supervisor-children-retired"
+intent = "The former strategy and declaration each explain the migration to children sets."
+source = "cases/supervisor-children-retired.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_SUPERVISOR_POOL_RETIRED"
+line = 6
+column = 15
+
+[[case.expected.diagnostics]]
+code = "E_SUPERVISOR_POOL_RETIRED"
+line = 7
+column = 5

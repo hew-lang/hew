@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-group"
+intent = "A member fault restarts only that role. A singleton fault resets permanent members and retires temporary ones."
+source = "cases/supervisor-children-group.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "1\n2\n1\n1\n0\n"
+exit = 0

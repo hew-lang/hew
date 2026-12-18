@@ -9,4 +9,4 @@ kind = "reject"
 [[case.expected.diagnostics]]
 code = "E_SYNTAX"
 line = 16
-column = 47
+column = 39

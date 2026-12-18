@@ -44,6 +44,13 @@ fn visit_expr<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
                 visit_expr(value, out);
             }
         }
+        HirExprKind::ChildrenOperation { receiver, .. } => visit_expr(receiver, out),
+        HirExprKind::StartMember { owner, args, .. } => {
+            visit_expr(owner, out);
+            for (_, arg) in args {
+                visit_expr(arg, out);
+            }
+        }
         HirExprKind::Spawn { args, .. } => {
             for (_, arg) in args {
                 visit_expr(arg, out);

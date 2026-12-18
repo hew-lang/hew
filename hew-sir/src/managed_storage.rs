@@ -284,7 +284,8 @@ pub fn managed_storage_shape(
                     BuiltinType::NodeId | BuiltinType::Location => S::Scalar,
                     BuiltinType::ActorHandle
                     | BuiltinType::ActorFn
-                    | BuiltinType::SupervisorPool => S::Handle(ManagedHandleKind::Actor),
+                    | BuiltinType::StartKeys
+                    | BuiltinType::Children => S::Handle(ManagedHandleKind::Actor),
                     BuiltinType::CancellationToken => S::Handle(ManagedHandleKind::Cancellation),
                     BuiltinType::ActorCall => managed_actor_call_shape(module, ty)?,
                     BuiltinType::Task | BuiltinType::Stream | BuiltinType::Sink => {
@@ -437,7 +438,7 @@ fn slot(
                 | BuiltinType::Rc | BuiltinType::Weak | BuiltinType::Task
                 | BuiltinType::ActorCall | BuiltinType::Generator | BuiltinType::Stream
                 | BuiltinType::Sink | BuiltinType::ActorHandle | BuiltinType::ActorFn
-                | BuiltinType::SupervisorPool
+                | BuiltinType::StartKeys | BuiltinType::Children
                 | BuiltinType::CancellationToken
             ),
             ..
@@ -625,16 +626,16 @@ mod tests {
     }
 
     #[test]
-    fn pool_roles_and_canonical_semaphores_have_no_retained_payload() {
+    fn children_and_canonical_semaphores_have_no_retained_payload() {
         let module = SemModule::default();
-        let pool = ResolvedTy::Named {
-            head: TypeHead::Builtin(BuiltinType::SupervisorPool),
-            args: vec![ResolvedTy::String, ResolvedTy::Bytes],
+        let children = ResolvedTy::Named {
+            head: TypeHead::Builtin(BuiltinType::Children),
+            args: vec![ResolvedTy::Bytes],
             is_opaque: false,
         };
-        assert_eq!(managed_slot(&module, &pool).unwrap().bytes, 8);
+        assert_eq!(managed_slot(&module, &children).unwrap().bytes, 8);
         assert_eq!(
-            managed_storage_shape(&module, &pool).unwrap(),
+            managed_storage_shape(&module, &children).unwrap(),
             ManagedStorageShape::Handle(ManagedHandleKind::Actor)
         );
         let semaphore = ResolvedTy::Named {

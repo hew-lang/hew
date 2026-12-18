@@ -615,7 +615,7 @@ mod tests {
             stack_hints: Vec::new(),
             actor_handler_state_guards: HashMap::new(),
             supervisor_child_slots: HashMap::new(),
-            pool_accessor_sites: HashMap::new(),
+            children_sites: HashMap::new(),
             dyn_trait_coercions: HashMap::new(),
             error_conversions: HashMap::new(),
             dyn_trait_method_calls: HashMap::new(),

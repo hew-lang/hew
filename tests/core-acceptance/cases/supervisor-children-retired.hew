@@ -1,0 +1,14 @@
+actor Job {
+    receive fn run() {}
+}
+
+supervisor Jobs {
+    strategy: simple_one_for_one;
+    pool jobs: Job count: 2;
+}
+
+fn main() {
+    let jobs = spawn Jobs;
+    stop(jobs);
+    stopped(jobs);
+}

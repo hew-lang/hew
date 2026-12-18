@@ -5,8 +5,8 @@ use crate::error::TypeErrorKind;
 use crate::{Ty, TypeError};
 use hew_parser::ast::{
     Block, ConditionItem, Expr, FnDecl, Ident, Item, MatchArm, NominalPatternPayload, Param, Path,
-    Pattern, PatternField, Program, RecordKind, Span, Spanned, Stmt, StopBound, StringPart,
-    TraitBound, TraitItem, TypeBodyItem, TypeExpr, TypeParam, VariantKind, Visibility, WhereClause,
+    Pattern, PatternField, Program, RecordKind, Span, Spanned, Stmt, StringPart, TraitBound,
+    TraitItem, TypeBodyItem, TypeExpr, TypeParam, VariantKind, Visibility, WhereClause,
 };
 use hew_parser::macro_syntax::{MacroTemplate, Origin, TemplateBody};
 
@@ -505,16 +505,7 @@ impl TemplateNames<'_> {
                 }
                 for child in &mut supervisor.children {
                     self.path(&child.actor_type, Namespace::Type)?;
-                    for (_, value) in &mut child.args {
-                        self.expr(value)?;
-                    }
-                    if let Some(value) = child.stop.as_mut().map(StopBound::expr_mut) {
-                        self.expr(value)?;
-                    }
-                    if let Some(value) = &mut child.backoff {
-                        self.expr(value)?;
-                    }
-                    if let Some(value) = &mut child.count {
+                    for value in child.expressions_mut() {
                         self.expr(value)?;
                     }
                 }

@@ -824,7 +824,11 @@ impl Builder<'_, '_> {
             }
             _ => &self.callable.instance,
         };
-        let CallableInstance::SupervisorChild { supervisor, child } = instance else {
+        let (CallableInstance::SupervisorChild { supervisor, child }
+        | CallableInstance::SupervisorMember {
+            supervisor, child, ..
+        }) = instance
+        else {
             return None;
         };
         self.service
@@ -1445,17 +1449,21 @@ impl Builder<'_, '_> {
             }
             _ => (None, Vec::new(), Vec::new()),
         };
-        let pool_count = match &operation {
+        let sizes: Vec<_> = match &operation {
             crate::ActorOperation::SupervisorSpawn(id) => self.service.supervisors[id.0 as usize]
                 .children
                 .iter()
-                .find_map(|child| child.pool_count),
-            _ => None,
+                .filter(|c| c.is_set)
+                .flat_map(|c| {
+                    [
+                        (c.count, -1),
+                        (c.max, i128::from(hew_types::DEFAULT_CHILDREN_MAX)),
+                    ]
+                })
+                .collect(),
+            _ => Vec::new(),
         };
-        if argument_order.len()
-            + 2 * child_backoffs.len()
-            + stop_bounds.len()
-            + usize::from(pool_count.is_some())
+        if argument_order.len() + 2 * child_backoffs.len() + stop_bounds.len() + sizes.len()
             != signature.params.len()
         {
             return Err("actor argument count differs from its protocol".into());
@@ -1539,10 +1547,16 @@ impl Builder<'_, '_> {
                 &args[..config_count],
             )?);
         }
-        if let Some(count) = pool_count {
-            let count =
-                self.lower_supervisor_pool_count(expression, count, &args[..config_count])?;
-            args.push(count);
+        for (size, default) in sizes {
+            args.push(if let Some(size) = size {
+                self.lower_supervisor_size(expression, size, &args[..config_count])?
+            } else {
+                self.emit_typed(
+                    Provenance::Site(expression.site),
+                    &ResolvedTy::I64,
+                    SemOpKind::ConstInteger(default),
+                )?
+            });
         }
         let result = self.emit_actor_call(operation, signature, args)?;
         self.destroy_actor_temporaries(retained, result)?;
@@ -1550,11 +1564,11 @@ impl Builder<'_, '_> {
     }
 
     /// Materialize defaults/init/start as one ordinary checked initializer.
-    fn actor_construction_function(
+    pub(super) fn bound_actor_spawn(
         &self,
         expression: &HirExpr,
         parameters: &[HirBinding],
-    ) -> HirFn {
+    ) -> HirExpr {
         let mut spawn = expression.clone();
         spawn.ty = self.ty(&expression.ty);
         let HirExprKind::Spawn { args, .. } = &mut spawn.kind else {
@@ -1568,6 +1582,15 @@ impl Builder<'_, '_> {
             };
             argument.intent = hew_hir::IntentKind::Consume;
         }
+        spawn
+    }
+
+    fn actor_construction_function(
+        &self,
+        expression: &HirExpr,
+        parameters: &[HirBinding],
+    ) -> HirFn {
+        let spawn = self.bound_actor_spawn(expression, parameters);
         HirFn {
             failure_domain: hew_types::CallableFailureDomain::HewFault,
             id: self.function.id,
@@ -1659,6 +1682,112 @@ impl Builder<'_, '_> {
         Ok(id)
     }
 
+    /// A template runs once per initial member. Save its bound arguments
+    /// before entering init, so a restart never repeats key side effects.
+    fn capture_member_template(
+        &mut self,
+        expression: &HirExpr,
+        parameters: &[HirBinding],
+        values: &[crate::BoundaryOperand],
+    ) -> Result<(), SirLoweringError> {
+        let CallableInstance::SupervisorChild { supervisor, child } = self.callable.instance else {
+            return Ok(());
+        };
+        let descriptor = &self.service.supervisors[supervisor.0 as usize];
+        let declaration = &descriptor.children[child as usize];
+        if expression.node != self.function.node
+            || !declaration.is_set
+            || declaration.restart == crate::SemRestartPolicy::Temporary
+            || parameters.is_empty()
+        {
+            return Ok(());
+        }
+        let mut source = super::supervisor::declaration(self.service.module, &descriptor.handle_ty)
+            .ok_or(SirLoweringError::from("template lost its supervisor"))?
+            .clone();
+        let owner = HirExpr {
+            node: expression.node,
+            site: expression.site,
+            ty: source.owner.ty.clone(),
+            intent: hew_hir::IntentKind::Read,
+            span: expression.span.clone(),
+            kind: HirExprKind::BindingRef {
+                name: source.owner.name.clone(),
+                resolved: hew_hir::ResolvedRef::Binding(source.owner.id),
+            },
+        };
+        let mut args = vec![lower_initial_value_transfer(
+            self,
+            &owner,
+            "template owner",
+            OwnedBindingUse::Copy,
+        )?];
+        for (param, value) in parameters.iter().zip(values) {
+            args.push(if value.decision == crate::BoundaryDecision::Move {
+                self.emit_typed(
+                    Provenance::Site(expression.site),
+                    &param.ty,
+                    SemOpKind::CopyValue {
+                        source: value.operand.clone(),
+                    },
+                )?
+            } else {
+                value.operand.value
+            });
+        }
+        source.params = parameters.to_vec();
+        for param in &mut source.params {
+            param.is_consume = false;
+        }
+        let spawn = self.bound_actor_spawn(expression, &source.params);
+        let spawn = self.service.register_supervisor_expression(
+            supervisor,
+            &source,
+            spawn,
+            CallableInstance::SupervisorMember {
+                supervisor,
+                child,
+                enclosing: self.callable.id,
+                site: expression.node,
+            },
+            &format!("replay_{child}"),
+            &self.substitution,
+        )?;
+        let keys = parameters.iter().map(|p| p.ty.clone()).collect();
+        let operation = crate::ActorOperation::SupervisorReplay {
+            supervisor,
+            child,
+            spawn,
+            keys,
+        };
+        let signature = self.actor_signature(&operation)?;
+        self.emit_actor_call(operation, signature, args)?;
+        Ok(())
+    }
+
+    /// Copied defaults retain their HIR bindings. Constructor parameters must
+    /// be distinct from every nested binding inside those defaults.
+    pub(super) fn constructor_parameter(
+        &self,
+        index: usize,
+        argument: &HirExpr,
+        is_consume: bool,
+    ) -> Result<HirBinding, SirLoweringError> {
+        let base = self.service.module.first_synthetic_binding.0;
+        let binding = u32::try_from(index)
+            .ok()
+            .and_then(|i| base.checked_add(i))
+            .ok_or(SirLoweringError::from("too many constructor arguments"))?;
+        Ok(HirBinding {
+            id: hew_hir::BindingId(binding),
+            name: format!("argument{index}"),
+            ty: self.ty(&argument.ty),
+            mutable: false,
+            span: argument.span.clone(),
+            is_consume,
+        })
+    }
+
     fn lower_actor_construction(
         &mut self,
         expression: &HirExpr,
@@ -1687,22 +1816,9 @@ impl Builder<'_, '_> {
                     crate::BoundaryDecision::Copy
                 },
             });
-            // Copied defaults retain their HIR bindings. A constructor
-            // parameter must outlive every nested scope inside those defaults.
-            let base = self.service.module.first_synthetic_binding.0;
-            let binding = u32::try_from(index)
-                .ok()
-                .and_then(|i| base.checked_add(i))
-                .ok_or(SirLoweringError::from("too many constructor arguments"))?;
-            parameters.push(HirBinding {
-                id: hew_hir::BindingId(binding),
-                name: format!("argument{index}"),
-                ty,
-                mutable: false,
-                span: argument.span.clone(),
-                is_consume: true,
-            });
+            parameters.push(self.constructor_parameter(index, argument, true)?);
         }
+        self.capture_member_template(expression, &parameters, &values)?;
         let target = self.require_actor_construction(expression, &parameters)?;
         let signature = self
             .service
@@ -1733,7 +1849,7 @@ impl Builder<'_, '_> {
                 |id| {
                     self.service
                         .callable(id)
-                        .map(|callable| callable.signature.clone())
+                        .map(|callable| (&callable.instance, callable.signature.clone()))
                 },
             )
             .map_err(SirLoweringError::from)

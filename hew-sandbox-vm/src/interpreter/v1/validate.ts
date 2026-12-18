@@ -372,7 +372,8 @@ function checkAdmission(
         const supervisor = pkg.supervisors?.find((layout) => layout.id === id);
         const config =
           term.args.length -
-          (supervisor?.children.some((child) => child.is_pool) ? 1 : 0) -
+          2 *
+            (supervisor?.children.filter((child) => child.is_set).length ?? 0) -
           2 *
             (supervisor?.children.filter((child) => child.backoff).length ??
               0) -
@@ -382,6 +383,7 @@ function checkAdmission(
           !supervisor ||
           config < 0 ||
           supervisor.children.some((child) => {
+            if (child.spawn == null) return !child.is_set;
             const params = pkg.functions.find(
               (fn) => fn.id === child.spawn,
             )?.params;
@@ -394,6 +396,33 @@ function checkAdmission(
             capability: null,
             message:
               "supervisor constructor signature does not match its config",
+            span: null,
+          };
+      }
+      if (
+        term.op === "actor.call" &&
+        (term.operation.op === "supervisor_start" ||
+          term.operation.op === "supervisor_replay")
+      ) {
+        const { spawn, supervisor, child } = term.operation;
+        const declaration = pkg.supervisors?.[supervisor]?.children[child];
+        const fn = pkg.functions.find((fn) => fn.id === spawn);
+        if (
+          !fn ||
+          fn.params.length !== term.args.length ||
+          (term.operation.op === "supervisor_replay" &&
+            (declaration?.spawn !== function_.id ||
+              declaration.restart === "temporary" ||
+              term.result != null)) ||
+          !term.args.length ||
+          fn.params.slice(1).some((param) => param.managed_type == null)
+        )
+          return {
+            category: "invalid_package",
+            code: "sandbox.package.member_constructor",
+            capability: null,
+            message:
+              "supervised start requires a typed constructor for its keys",
             span: null,
           };
       }
@@ -555,8 +584,10 @@ function checkAdmission(
         span: null,
       };
     if (
-      supervisor.children.some(
-        (child) => !pkg.functions.some((fn) => fn.id === child.spawn),
+      supervisor.children.some((child) =>
+        child.spawn == null
+          ? !child.is_set
+          : !pkg.functions.some((fn) => fn.id === child.spawn),
       )
     )
       return {

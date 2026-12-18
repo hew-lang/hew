@@ -181,6 +181,7 @@ export type RuntimeContinuation =
   | EnvelopeRelease
   | {
       handler:
+        | "children_len"
         | "actor_caller"
         | "context_actor_id"
         | "context_supervisor"
@@ -196,13 +197,6 @@ export type RuntimeContinuation =
       operation: Extract<
         RuntimeFamilyEntry,
         { family: "ProcessShutdown" }
-      >["detail"];
-    }
-  | {
-      handler: "supervisor_pool";
-      operation: Extract<
-        RuntimeFamilyEntry,
-        { family: "SupervisorPool" }
       >["detail"];
     }
   | ({ handler: "collection" } & (
@@ -377,8 +371,6 @@ export function resolveRuntime(
   actors: readonly ActorShape[] | undefined,
 ): RuntimeRegistration {
   switch (entry.family) {
-    case "SupervisorPool":
-      return resumable({ handler: "supervisor_pool", operation: entry.detail });
     case "ProcessShutdown":
       return resumable({
         handler: "process_shutdown",
@@ -1236,11 +1228,7 @@ const UNIT_FAMILIES = {
   SupervisorChildGet: refused("SupervisorChildGet"),
   LocalPidSupervisorChildGet: refused("LocalPidSupervisorChildGet"),
   SupervisorNestedGet: refused("SupervisorNestedGet"),
-  SupervisorPoolChildGet: refused("SupervisorPoolChildGet"),
-  LocalPidSupervisorPoolChildRefGet: refused(
-    "LocalPidSupervisorPoolChildRefGet",
-  ),
-  SupervisorPoolLen: refused("SupervisorPoolLen"),
+  ChildrenLen: resumable({ handler: "children_len" }),
   SupervisorStop: refused("SupervisorStop"),
   TlsAttachLocal: refused("TlsAttachLocal"),
   WebSocketAttachLocal: refused("WebSocketAttachLocal"),

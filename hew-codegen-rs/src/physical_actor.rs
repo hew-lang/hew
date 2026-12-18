@@ -2001,8 +2001,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::Submit { actor: id, .. }
             | ActorOperation::TimerSchedule { actor: id, .. } => *id,
             ActorOperation::SupervisorSpawn(_)
+            | ActorOperation::SupervisorStart { .. }
+            | ActorOperation::SupervisorReplay { .. }
+            | ActorOperation::RetryStart { .. }
             | ActorOperation::SupervisorChild { .. }
-            | ActorOperation::SupervisorPoolView { .. } => ActorId(u32::MAX),
+            | ActorOperation::SupervisorChildren { .. } => ActorId(u32::MAX),
         };
         let mut sources = Vec::new();
         for transfer in transfers {
@@ -2015,7 +2018,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }
         if let Some(status) = self.emit_supervisor_boundary(&operation, &sources, result)? {
             // Construction clears config owners at adoption, before its first
-            // poll. Child and pool accessors take only copyable role handles.
+            // poll. Child and set accessors take only copyable role handles.
             self.builder
                 .build_store(self.active_status, status)
                 .llvm_ctx("record supervisor boundary status")?;
@@ -2071,8 +2074,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 self.ctx.i32_type().const_zero()
             }
             ActorOperation::SupervisorSpawn(_)
+            | ActorOperation::SupervisorStart { .. }
+            | ActorOperation::SupervisorReplay { .. }
+            | ActorOperation::RetryStart { .. }
             | ActorOperation::SupervisorChild { .. }
-            | ActorOperation::SupervisorPoolView { .. } => unreachable!("emitted above"),
+            | ActorOperation::SupervisorChildren { .. } => unreachable!("emitted above"),
             ActorOperation::StreamStart { message, .. } => {
                 self.emit_actor_stream_start(actor, message, &sources, unwind)?
             }

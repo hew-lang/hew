@@ -1,0 +1,35 @@
+actor Job {
+    let id: i64;
+    receive fn read() -> i64 {
+        id
+    }
+}
+
+supervisor Jobs {
+    child root: Job { id: 0 };
+    children fixed: Job { id: 1 } count: 2 restart: permanent;
+    children job: Job max: 1;
+}
+
+fn main() {
+    let jobs = spawn Jobs;
+    let members = jobs.job;
+    println(jobs.fixed.len());
+    let a = spawn jobs.job { id: 2 }.expect("first");
+    println(members.len());
+    let attempt = spawn jobs.job { id: 3 };
+    match attempt {
+        .Err(.Full(keys)) => {
+            println("full");
+            stop(a);
+            stopped(a);
+            println(members.len());
+            let b = keys.retry().expect("retry");
+            println(b.read().expect("read"));
+        }
+        _ => panic("expected full"),
+    }
+    stop(jobs);
+    stopped(jobs);
+    println(members.len());
+}

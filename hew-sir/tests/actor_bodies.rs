@@ -583,7 +583,9 @@ fn main() { let app = spawn Shop; stop(app); stopped(app); }
     );
     let supervisor = &module.supervisors[0];
     assert_eq!(supervisor.startup_order, vec![1, 0]);
-    let callable = module.callable(supervisor.children[0].spawn).unwrap();
+    let callable = module
+        .callable(supervisor.children[0].spawn.expect("singleton constructor"))
+        .unwrap();
     assert_eq!(callable.signature.params[0].ty, supervisor.handle_ty);
     assert_eq!(
         callable.signature.params[0].passing,

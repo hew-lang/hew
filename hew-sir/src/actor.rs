@@ -878,10 +878,26 @@ pub enum ActorOperation {
         supervisor: crate::SupervisorId,
         child: u32,
     },
-    /// Produce a `pool` child's view: the owning supervisor and the first of
-    /// the pool's consecutive member slots. The member count is a declaration
-    /// fact, so the view carries only what varies at runtime.
-    SupervisorPoolView {
+    /// Capture the evaluated template keys of a restartable initial member.
+    SupervisorReplay {
+        supervisor: crate::SupervisorId,
+        child: u32,
+        spawn: crate::CallableId,
+        keys: Vec<ResolvedTy>,
+    },
+    SupervisorStart {
+        supervisor: crate::SupervisorId,
+        child: u32,
+        spawn: crate::CallableId,
+        keys: Vec<ResolvedTy>,
+        result: ResolvedTy,
+    },
+    RetryStart {
+        keys: ResolvedTy,
+        result: ResolvedTy,
+    },
+    /// Retain the supervisor and the declaration index.
+    SupervisorChildren {
         supervisor: crate::SupervisorId,
         child: u32,
     },
@@ -898,6 +914,8 @@ impl ActorOperation {
             | Self::AwaitRestarted(_)
             | Self::StreamStart { .. }
             | Self::SupervisorSpawn(_)
+            | Self::SupervisorStart { .. }
+            | Self::RetryStart { .. }
             | Self::LocalObservation {
                 kind:
                     LocalObservationKind::Link
@@ -927,7 +945,7 @@ impl ActorOperation {
     ) -> Result<crate::SemSignature, String> {
         let (Self::SupervisorSpawn(id)
         | Self::SupervisorChild { supervisor: id, .. }
-        | Self::SupervisorPoolView { supervisor: id, .. }) = self
+        | Self::SupervisorChildren { supervisor: id, .. }) = self
         else {
             return Err("operation is not a supervisor boundary".into());
         };
@@ -956,22 +974,26 @@ impl ActorOperation {
                 for _ in supervisor.stop_bound_children() {
                     arguments.push(ResolvedTy::Duration);
                 }
-                if supervisor
-                    .children
-                    .iter()
-                    .any(|child| child.pool_count.is_some())
-                {
-                    arguments.push(ResolvedTy::I64);
+                for _ in supervisor.children.iter().filter(|child| child.is_set) {
+                    arguments.extend([ResolvedTy::I64, ResolvedTy::I64]);
                 }
                 consume(arguments, supervisor.handle_ty.clone())
+            }
+            Self::SupervisorChild { child, .. }
+                if supervisor
+                    .children
+                    .get(*child as usize)
+                    .is_some_and(|decl| decl.is_set) =>
+            {
+                return Err("set cannot be projected as a singleton".into())
             }
             Self::SupervisorChild { child, .. } => consume(
                 vec![supervisor.handle_ty.clone()],
                 supervisor.child_handle_ty(*child as usize, actors, supervisors)?,
             ),
-            Self::SupervisorPoolView { child, .. } => consume(
+            Self::SupervisorChildren { child, .. } => consume(
                 vec![supervisor.handle_ty.clone()],
-                supervisor.pool_view_ty(*child as usize, actors, supervisors)?,
+                supervisor.children_ty(*child as usize, actors, supervisors)?,
             ),
             _ => consume(vec![supervisor.handle_ty.clone()], ResolvedTy::Unit),
         })
@@ -1029,13 +1051,115 @@ impl ActorOperation {
         clippy::too_many_lines,
         reason = "the actor boundary match is the single signature authority for all actor operations"
     )]
-    pub fn signature(
+    pub fn signature<'a>(
         &self,
         defs: &hew_types::DefTable,
         actors: &[SemActor],
         supervisors: &[crate::SemSupervisor],
-        callable: impl Fn(crate::CallableId) -> Option<crate::SemSignature>,
+        callable: impl Fn(
+            crate::CallableId,
+        ) -> Option<(&'a crate::CallableInstance, crate::SemSignature)>,
     ) -> Result<crate::SemSignature, String> {
+        if matches!(
+            self,
+            Self::SupervisorStart { .. } | Self::SupervisorReplay { .. } | Self::RetryStart { .. }
+        ) {
+            let (member, return_ty) = match self {
+                Self::SupervisorStart { result, .. } | Self::RetryStart { result, .. } => {
+                    let [member, error] = result_parts(result).ok_or("start requires a Result")?;
+                    if !matches!(error, ResolvedTy::Named {head, args, ..} if *head == hew_types::KnownDecl::StartError.head() && args.as_slice() == std::slice::from_ref(member))
+                    {
+                        return Err("start requires the member's StartError".into());
+                    }
+                    (member.clone(), result.clone())
+                }
+                Self::SupervisorReplay {
+                    supervisor, child, ..
+                } => {
+                    let owner = supervisors
+                        .get(supervisor.0 as usize)
+                        .ok_or("unknown supervisor")?;
+                    let decl = owner.children.get(*child as usize).ok_or("unknown set")?;
+                    if decl.count.is_none() || decl.restart == crate::SemRestartPolicy::Temporary {
+                        return Err("replay requires a restartable initial member".into());
+                    }
+                    (
+                        owner.child_handle_ty(*child as usize, actors, supervisors)?,
+                        ResolvedTy::Unit,
+                    )
+                }
+                _ => unreachable!(),
+            };
+            let types = match self {
+                Self::SupervisorReplay {
+                    supervisor,
+                    child,
+                    spawn,
+                    keys,
+                }
+                | Self::SupervisorStart {
+                    supervisor,
+                    child,
+                    spawn,
+                    keys,
+                    ..
+                } => {
+                    let owner = supervisors
+                        .get(supervisor.0 as usize)
+                        .filter(|s| s.id == *supervisor)
+                        .ok_or("unknown supervisor")?;
+                    let decl = owner.children.get(*child as usize).ok_or("unknown set")?;
+                    let (instance, ctor) = callable(*spawn).ok_or("unknown start constructor")?;
+                    if !matches!(instance, crate::CallableInstance::SupervisorMember {supervisor: id, child:index, ..} if id == supervisor && index == child)
+                    {
+                        return Err("start constructor belongs to another declaration".into());
+                    }
+                    let types: Vec<_> = std::iter::once(owner.handle_ty.clone())
+                        .chain(keys.iter().cloned())
+                        .collect();
+                    if !decl.is_set
+                        || owner.child_handle_ty(*child as usize, actors, supervisors)? != member
+                        || ctor.return_ty != member
+                        || ctor.params.iter().map(|p| &p.ty).ne(types.iter())
+                        || ctor.params[0].passing != crate::SemParamPassing::Consume
+                        || ctor.params.iter().skip(1).any(|p| {
+                            p.passing != crate::SemParamPassing::ReadOnly
+                                && p.passing
+                                    != if decl.restart == crate::SemRestartPolicy::Temporary {
+                                        crate::SemParamPassing::Consume
+                                    } else {
+                                        crate::SemParamPassing::Borrow
+                                    }
+                        })
+                    {
+                        return Err("start constructor differs from the set or its keys".into());
+                    }
+                    types
+                }
+                Self::RetryStart { keys, .. }
+                    if *keys
+                        == ResolvedTy::named_builtin(
+                            hew_types::BuiltinType::StartKeys,
+                            vec![member],
+                        ) =>
+                {
+                    vec![keys.clone()]
+                }
+                _ => return Err("retry requires the member's sealed keys".into()),
+            };
+            return Ok(crate::SemSignature {
+                failure_domain: hew_types::CallableFailureDomain::HewFault,
+                params: types
+                    .into_iter()
+                    .map(|ty| crate::SemAbiParam {
+                        ty,
+                        passing: crate::SemParamPassing::Consume,
+                        caller_visible_projection: false,
+                    })
+                    .collect(),
+                return_ty,
+            });
+        }
         if matches!(self, Self::CallStart(_) | Self::CallTake(_)) {
             return self.completion_signature(defs, actors);
         }
@@ -1103,7 +1227,10 @@ impl ActorOperation {
             return_ty,
         };
         let id = match self {
-            Self::Identity { .. }
+            Self::SupervisorStart { .. }
+            | Self::SupervisorReplay { .. }
+            | Self::RetryStart { .. }
+            | Self::Identity { .. }
             | Self::LocalObservation { .. }
             | Self::CallStart(_)
             | Self::CallTake(_)
@@ -1120,7 +1247,7 @@ impl ActorOperation {
             | Self::TimerSchedule { actor: id, .. } => *id,
             Self::SupervisorSpawn(_)
             | Self::SupervisorChild { .. }
-            | Self::SupervisorPoolView { .. } => {
+            | Self::SupervisorChildren { .. } => {
                 return self.supervisor_signature(actors, supervisors)
             }
         };
@@ -1129,7 +1256,10 @@ impl ActorOperation {
             .filter(|actor| actor.id == id)
             .ok_or("unknown actor identity")?;
         let (mut types, return_ty) = match self {
-            Self::Identity { .. }
+            Self::SupervisorStart { .. }
+            | Self::SupervisorReplay { .. }
+            | Self::RetryStart { .. }
+            | Self::Identity { .. }
             | Self::LocalObservation { .. }
             | Self::CallStart(_)
             | Self::CallTake(_)
@@ -1157,7 +1287,7 @@ impl ActorOperation {
             }
             Self::SupervisorSpawn(_)
             | Self::SupervisorChild { .. }
-            | Self::SupervisorPoolView { .. } => unreachable!("supervisor boundaries return above"),
+            | Self::SupervisorChildren { .. } => unreachable!("supervisor boundaries return above"),
             Self::SelfHandle(_) => (Vec::new(), actor.handle_ty.clone()),
             // Deferred fields (D447) receive their value inside init.
             Self::Spawn(_) => (
@@ -1221,7 +1351,7 @@ impl ActorOperation {
         };
         if matches!(self, Self::Spawn(_)) {
             if let Some(init) = actor.init {
-                let init = callable(init).ok_or("actor init lacks its callable")?;
+                let (_, init) = callable(init).ok_or("actor init lacks its callable")?;
                 types.extend(init.params.iter().skip(1).map(|param| param.ty.clone()));
             }
         }

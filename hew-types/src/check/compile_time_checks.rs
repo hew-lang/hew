@@ -471,7 +471,7 @@ pub(super) fn walk_item_bodies<V: NodeVisitor>(item: &Item, visitor: &mut V) {
                 walk_expr(backoff, span, visitor);
             }
             for child in &sd.children {
-                for (_, (arg, span)) in &child.args {
+                for (arg, span) in child.expressions() {
                     walk_expr(arg, span, visitor);
                 }
             }

@@ -346,11 +346,10 @@ fn role_slot(
     })
 }
 
-/// The extent of the pool the supervisor `owner` names: from its live roster,
-/// or from its book once its tree has ended. None when it names no pool.
-pub(crate) fn last_pool_extent(
+/// Resolve the supervisor incarnation behind a direct or nested handle.
+pub(super) fn supervisor_owner(
     owner: crate::lifetime::local_handles::HewLocalPidId,
-) -> Option<usize> {
+) -> Option<crate::lifetime::local_handles::RoleOwner> {
     let (root, path) = crate::lifetime::local_handles::current_role_path(owner)?;
     let mut hop = root;
     for slot in path {
@@ -370,14 +369,7 @@ pub(crate) fn last_pool_extent(
         })?;
         hop = next;
     }
-    if let Some(extent) = hop.book.pool_extent() {
-        return Some(extent);
-    }
-    let pin = crate::lifetime::local_handles::pin_current_supervisor(hop.token)?;
-    // SAFETY: the pin keeps the allocation and its roster live.
-    let supervisor = unsafe { &*pin.supervisor() };
-    let roster = supervisor.roster.lock_or_recover();
-    super::pool::pool_extent(supervisor, &roster)
+    Some(hop)
 }
 
 /// What an observation of a stable actor role answers for (spec 5.7.1).
@@ -786,12 +778,10 @@ pub(crate) unsafe fn publish_crash_ruling(
             },
         );
         marks.push((Arc::clone(book), slot));
-        if strategy != STRATEGY_ONE_FOR_ONE && strategy != STRATEGY_SIMPLE_ONE_FOR_ONE {
+        if strategy != STRATEGY_ONE_FOR_ONE {
             if let Some(failed) = restart::strategy_role_at(&roster, index, false) {
                 let roles = restart::strategy_roles(&roster);
-                for taken in
-                    super::restart_policy::choose_roles(roles.iter().copied(), strategy, failed)
-                {
+                for taken in super::restart_policy::choose_roles(&roles, strategy, failed) {
                     if let Some(taken) =
                         returning_slot(&roster, taken).filter(|taken| *taken != slot)
                     {
@@ -1413,7 +1403,3 @@ mod tests {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Pool slot substrate
-// ---------------------------------------------------------------------------

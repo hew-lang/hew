@@ -2584,9 +2584,54 @@ impl Checker {
         if let Ty::Named { head, args } = &mut ty {
             if *head == crate::KnownDecl::ActorError.head() {
                 args.resize_with(args.len().max(2), Ty::never_type);
+            } else if *head == crate::TypeHead::Builtin(crate::BuiltinType::Result) {
+                // In `Result<A, StartError>`, the success type determines the
+                // actor in the sealed retry payload.
+                if let [member, Ty::Named { head, args }] = args.as_mut_slice() {
+                    if *head == crate::KnownDecl::StartError.head() && args.is_empty() {
+                        args.push(member.clone());
+                    }
+                }
             }
         }
         self.canonicalize_actor_handles(&mut ty);
+        if let Ty::Named {
+            head:
+                crate::TypeHead::Builtin(
+                    kind @ (crate::BuiltinType::Children | crate::BuiltinType::StartKeys),
+                ),
+            args,
+        } = &ty
+        {
+            let valid = match args.as_slice() {
+                [arg] => match self.normalize_for_use(arg) {
+                    Ty::Error
+                    | Ty::Var(_)
+                    | Ty::AssocType { .. }
+                    | Ty::Named {
+                        head: crate::TypeHead::Param(_),
+                        ..
+                    } => true,
+                    Ty::Named {
+                        head: crate::TypeHead::Actor(actor),
+                        ..
+                    } => self.defs.kind(actor.id.declaration()) == crate::DeclarationKind::Actor,
+                    _ => false,
+                },
+                _ => false,
+            };
+            if !valid {
+                self.report_error(
+                    TypeErrorKind::InvalidOperation,
+                    &te.1,
+                    format!(
+                        "`{}` requires one actor type as its member type",
+                        kind.canonical_name()
+                    ),
+                );
+                return Ty::Error;
+            }
+        }
         if !matches!(ty, Ty::Error) {
             if let TypeExpr::Named { path, .. } = &te.0 {
                 self.resolve_type_path_head(path);

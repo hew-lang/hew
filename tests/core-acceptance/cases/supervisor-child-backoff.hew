@@ -29,9 +29,9 @@ supervisor Gateway(config: Config) {
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 50 within 2s;
-    pool workers: Worker count: 2 backoff: restart.exponential(initial: 300ms, maximum: 600ms);
+    children workers: Worker restart: permanent backoff: restart.exponential(initial: 300ms, maximum: 600ms);
 }
 
 fn crash(role: Worker) -> i64 {
@@ -64,12 +64,14 @@ fn main() {
     stop(gateway);
     stopped(gateway);
 
-    // A pool member inherits its declaration's policy under a supervisor
+    // A set member inherits its declaration's policy under a supervisor
     // that declares none, and each member keeps its own delay.
     let pool = spawn Pool;
-    assert(crash(pool.workers[0]) == 300);
-    assert(crash(pool.workers[0]) == 600);
-    assert(crash(pool.workers[1]) == 300);
+    let first = spawn pool.workers {}.expect("first");
+    let second = spawn pool.workers {}.expect("second");
+    assert(crash(first) == 300);
+    assert(crash(first) == 600);
+    assert(crash(second) == 300);
     stop(pool);
     stopped(pool);
     println("child backoff");

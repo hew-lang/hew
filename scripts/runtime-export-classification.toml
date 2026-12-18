@@ -350,7 +350,6 @@ stable = [
   "hew_io_write_err",
   "hew_listener_is_valid",
   "hew_local_pid_supervisor_child_get",
-  "hew_local_pid_supervisor_pool_child_ref_get",
   "hew_log_emit",
   "hew_log_emit_ex",
   "hew_log_encode_field_value",
@@ -530,8 +529,6 @@ stable = [
   "hew_supervisor_child_get",
   "hew_supervisor_direct_id",
   "hew_supervisor_nested_get",
-  "hew_supervisor_pool_child_get",
-  "hew_supervisor_pool_len",
   "hew_supervisor_stop",
   "hew_task_free",
   "hew_task_scope_cancel_token",
@@ -1385,7 +1382,13 @@ non-declarable = [
   "hew_string_literal_new",
   "hew_string_push_checked",
   "hew_string_to_bytes_owned",
-  "hew_supervisor_native_pool_count",
+  "hew_supervisor_children_len",
+  "hew_supervisor_member_free",
+  "hew_supervisor_member_new",
+  "hew_supervisor_member_poll",
+  "hew_supervisor_member_replay",
+  "hew_supervisor_member_retry",
+  "hew_supervisor_member_take",
   "hew_supervisor_native_restart_wait_free",
   "hew_supervisor_native_restart_wait_poll",
   "hew_supervisor_native_role_owner",
@@ -5847,15 +5850,6 @@ discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_proto_msg_set_varint"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# hew-runtime/src/supervisor/pool.rs: maps a stable pool index to a static child
-# slot. The aggregate result carries only scalar words and owns no resource.
-[[ownership.contracts]]
-symbol = "hew_local_pid_supervisor_pool_child_ref_get"
 result = "none"
 params = ["borrow", "borrow", "borrow"]
 release-symbol = ""

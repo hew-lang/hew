@@ -1088,7 +1088,46 @@ fn nested_supervisor_roles_follow_group_replacements() {
 }
 
 #[test]
-fn pool_count_refusal_precedes_child_bootstrap_and_cleans_the_caller() {
+fn children_publish_only_successful_starts_and_selected_replacements() {
+    for (case, published) in [
+        ("supervisor-children-capacity", 5),
+        ("supervisor-children-fault", 1),
+        ("supervisor-children-group", 8),
+        ("supervisor-children-replay", 6),
+        ("supervisor-children-affine", 2),
+        ("supervisor_children_cancel", 1),
+        ("supervisor_children_retry", 4),
+    ] {
+        let trace = assert_native_manifest(case, hew_compile::SourceSet::in_memory());
+        let installed = trace["events"]
+            .as_array()
+            .expect("supervisor trace")
+            .iter()
+            .filter(|event| event["message"] == "supervisor.child")
+            .count();
+        assert_eq!(installed, published, "{case}");
+    }
+}
+
+#[test]
+fn children_replace_both_retired_pool_spellings() {
+    let rejected = hew_wasm::sandbox::compile_to_sandbox_bytecode(
+        include_str!("../../tests/core-acceptance/cases/supervisor-children-retired.hew"),
+        Some("sandbox-vm-export"),
+    )
+    .expect("the browser compiler returns retirement diagnostics");
+    assert!(rejected.bytecode.is_none());
+    let errors: Vec<_> = rejected
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == "error")
+        .map(|diagnostic| diagnostic.kind.as_str())
+        .collect();
+    assert_eq!(errors, ["E_SUPERVISOR_POOL_RETIRED"; 2]);
+}
+
+#[test]
+fn children_count_refusal_precedes_child_bootstrap_and_cleans_the_caller() {
     for source in [
         include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-zero.hew"),
         include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-negative.hew"),
@@ -1098,13 +1137,13 @@ fn pool_count_refusal_precedes_child_bootstrap_and_cleans_the_caller() {
         assert_eq!(stdout(&trace), "count evaluated\ncaller cleaned\n");
         assert_eq!(
             trace["final_state"]["runtime_failures"][0]["message"],
-            "supervisor pool count must be between 1 and 2147483647",
+            "children count and max must be between 1 and 2147483647, with count <= max",
         );
     }
 }
 
 #[test]
-fn pool_count_expression_fault_cleans_borrowed_construction_config() {
+fn children_count_expression_fault_cleans_borrowed_construction_config() {
     let trace = execute_expected(
         include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-fault.hew"),
         "panic",

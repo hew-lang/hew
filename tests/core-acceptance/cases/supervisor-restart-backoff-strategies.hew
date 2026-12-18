@@ -25,9 +25,9 @@ supervisor Rest {
 }
 
 supervisor Farm(size: i64) {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     backoff: restart.exponential(initial: 100ms, maximum: 1s);
-    pool workers: Worker count: size;
+    children workers: Worker max: size restart: permanent;
 }
 
 supervisor Branch {
@@ -67,8 +67,8 @@ fn main() {
     stop(rest);
     stopped(rest);
     let farm = spawn Farm { size: 2 };
-    let member = farm.workers.get(0).expect("member");
-    let neighbour = farm.workers.get(1).expect("neighbour");
+    let member = spawn farm.workers {}.expect("member");
+    let neighbour = spawn farm.workers {}.expect("neighbour");
     let previous = neighbour.instance().expect("neighbour instance");
     crash(member, 100);
     crash(member, 200);

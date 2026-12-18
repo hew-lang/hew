@@ -1374,8 +1374,14 @@ impl Parser<'_> {
                             Some(SupervisorStrategy::RestForOne)
                         }
                         Some(Token::SimpleOneForOne) => {
+                            self.error_at_with_kind_and_hint(
+                                "the `simple_one_for_one` strategy is retired".into(),
+                                self.peek_span(),
+                                "use `one_for_one` and declare a `children` set",
+                                ParseDiagnosticKind::SupervisorPoolRetired,
+                            );
                             self.advance();
-                            Some(SupervisorStrategy::SimpleOneForOne)
+                            None
                         }
                         _ => None,
                     };
@@ -1493,14 +1499,26 @@ impl Parser<'_> {
                     backoff = Some(value);
                     self.expect_member_terminator("field");
                 }
-                Some(Token::Child | Token::Identifier("pool")) => {
-                    let child_start = self.peek_span().start;
-                    let is_pool = matches!(self.peek(), Some(Token::Identifier("pool")));
-                    if is_pool {
-                        self.advance_contextual_keyword();
+                Some(Token::Child | Token::Identifier("children" | "pool")) => {
+                    let keyword = self.peek_span();
+                    let child_start = keyword.start;
+                    let retired = self.peek() == Some(&Token::Identifier("pool"));
+                    let kind = if self.eat(&Token::Child) {
+                        ChildKind::Static
                     } else {
-                        self.advance();
-                    }
+                        if retired {
+                            self.error_at_with_kind_and_hint(
+                                "the `pool` declaration is retired".into(),
+                                keyword.clone(),
+                                "use `children name: Actor { ... } count: N restart: permanent;`",
+                                ParseDiagnosticKind::SupervisorPoolRetired,
+                            );
+                            self.advance();
+                        } else {
+                            self.advance_contextual_keyword();
+                        }
+                        ChildKind::Set
+                    };
                     let child_name = self.expect_ident()?;
                     self.expect(&Token::Colon)?;
                     // Child type position accepts the module-qualified dotted
@@ -1516,19 +1534,12 @@ impl Parser<'_> {
                         Vec::new()
                     };
 
-                    let (mut args, mut arg_labels) = self.parse_construction_keys(
+                    let has_template = self.peek() == Some(&Token::LeftBrace);
+                    let (args, arg_labels) = self.parse_construction_keys(
                         child_start,
                         ParseDiagnosticKind::LegacyChildArgs,
+                        kind == ChildKind::Set,
                     )?;
-
-                    // Pool arity is a clause, not an init field, so a `count:`
-                    // key in the braces is the actor's own field.
-                    // On a pool child with no arity clause it is instead the
-                    // retired arity spelling; the decision needs the clause
-                    // loop's result, so remember the position for now.
-                    let paren_count_pos = args
-                        .iter()
-                        .position(|(name, _)| name.name.as_str() == "count");
 
                     // A supervisor child accepts restart policy only through the
                     // `restart: <policy>` clause.
@@ -1561,9 +1572,10 @@ impl Parser<'_> {
                     //   stop: <duration>
                     //   backoff: <std.restart.Backoff>
                     //   wired_to: { param: sibling, bare_sibling }
-                    //   count: <expr>            (pool children only)
+                    //   count: <expr> and max: <expr> (sets only)
                     let mut restart: Option<RestartPolicy> = None;
-                    let mut count: Option<Spanned<Expr>> = None;
+                    let mut count = None;
+                    let mut max = None;
                     let mut stop: Option<StopBound> = None;
                     let mut child_backoff: Option<Spanned<Expr>> = None;
                     let mut wired_to: Option<Vec<(String, String)>> = None;
@@ -1576,6 +1588,7 @@ impl Parser<'_> {
                             Some(Token::Identifier("stop")) => Some(ChildClause::Stop),
                             Some(Token::Identifier("wired_to")) => Some(ChildClause::WiredTo),
                             Some(Token::Identifier("count")) => Some(ChildClause::Count),
+                            Some(Token::Identifier("max")) => Some(ChildClause::Max),
                             _ => None,
                         };
                         if let Some(clause) = clause {
@@ -1586,6 +1599,11 @@ impl Parser<'_> {
                         match self.peek() {
                             // `restart: <policy>` clause (the only restart spelling).
                             Some(Token::Restart) => {
+                                if restart.is_some() {
+                                    self.error(
+                                        "duplicate supervisor child `restart:` clause".into(),
+                                    );
+                                }
                                 self.advance();
                                 self.expect(&Token::Colon)?;
                                 restart = match self.peek() {
@@ -1713,63 +1731,39 @@ impl Parser<'_> {
                                 self.expect(&Token::RightBrace)?;
                                 wired_to = if map.is_empty() { None } else { Some(map) };
                             }
-                            // `count: <expr>` clause — pool arity. Contextual,
-                            // like `stop` and `wired_to`, so `count` stays
-                            // an ordinary identifier everywhere else (including
-                            // as an actor field name inside the init-arg list).
-                            Some(Token::Identifier(s)) if *s == "count" => {
+                            Some(Token::Identifier(word @ ("count" | "max"))) => {
+                                let word = *word;
+                                let at = self.peek_span();
                                 self.advance_contextual_keyword();
                                 self.expect(&Token::Colon)?;
-                                let count_expr = self.parse_expr()?;
-                                if is_pool {
-                                    count = Some(count_expr);
+                                let size = self.parse_expr()?;
+                                let clause = if word == "count" {
+                                    &mut count
                                 } else {
-                                    // A static child is one actor, so it has no
-                                    // arity to declare. Refuse rather than
-                                    // accept-and-ignore.
-                                    self.error_with_hint(
-                                        "`count:` is a pool clause; a `child` declaration \
-                                         has no arity"
-                                            .to_string(),
-                                        format!(
-                                            "write `pool {child_name}: {actor_type} \
-                                             count: N;` to declare a pool, or drop `count:`"
-                                        ),
+                                    &mut max
+                                };
+                                if kind == ChildKind::Static {
+                                    self.error_at_with_hint(
+                                        format!("`{word}:` is only valid on a `children` set"),
+                                        at,
+                                        "declare a set with `children` or drop the size clause",
                                     );
+                                } else if clause.replace(size).is_some() {
+                                    self.error_at(format!("duplicate `{word}:` clause"), at);
                                 }
                             }
                             _ => break,
                         }
                     }
 
-                    // A pool child that carries `count:` in its parentheses and
-                    // no arity clause is written in the retired spelling. With
-                    // an arity clause present the parenthesised entry is
-                    // unambiguously the actor's own `count` field, which is
-                    // exactly the collision the clause form removes, so it is
-                    // left alone.
-                    if is_pool && count.is_none() {
-                        if let Some(pos) = paren_count_pos {
-                            let (_, count_expr) = args.remove(pos);
-                            arg_labels.remove(pos);
-                            self.error_at_with_hint(
-                                "pool arity is a child clause, not an init field: \
-                                 a `count:` key is no longer the arity"
-                                    .to_string(),
-                                count_expr.1.clone(),
-                                format!(
-                                    "write `pool {child_name}: {actor_type} {{ .. }} count: N;` \
-                                     — the braces hold the actor's own fields"
-                                ),
-                            );
-                            // Carry the expr into the clause slot regardless:
-                            // the refusal above already fails the compile, and a
-                            // well-formed child keeps the checker from stacking
-                            // a missing-arity cascade on top of it.
-                            count = Some(count_expr);
-                        }
+                    if !retired && kind == ChildKind::Set && has_template != count.is_some() {
+                        self.error_at_with_kind_and_hint(
+                            "a `children` set needs its key template and `count:` together".into(),
+                            keyword,
+                            "use `{} count: N` for members without keys, or omit both for an empty set",
+                            ParseDiagnosticKind::SupervisorSetTemplate,
+                        );
                     }
-
                     self.expect_member_terminator("field");
                     children.push(ChildSpec {
                         name: child_name,
@@ -1780,7 +1774,8 @@ impl Parser<'_> {
                         restart,
                         wired_to,
                         clause_order,
-                        is_pool,
+                        kind,
+                        max,
                         stop,
                         backoff: child_backoff,
                         count,

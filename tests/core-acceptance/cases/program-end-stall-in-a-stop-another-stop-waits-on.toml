@@ -1,6 +1,6 @@
 [[case]]
 id = "program-end-stall-in-a-stop-another-stop-waits-on"
-intent = "When two stops overlap, the nested tree recovers its own stalled hook before the outer stop reaches the pool. Both stalled pool members release their leases."
+intent = "When two stops overlap, the nested tree recovers its own stalled hook before the outer stop reaches the set. Both stalled set members release their leases."
 source = "cases/program-end-stall-in-a-stop-another-stop-waits-on.hew"
 suites = ["acceptance"]
 timeout_seconds = 20

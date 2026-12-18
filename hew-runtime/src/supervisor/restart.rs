@@ -7,30 +7,65 @@ use super::*;
 
 pub(crate) use super::restart_policy::RestartChildRole;
 
-/// Every declared role on `roster` as a strategy chooses among them, each
-/// with whether it is spent.
-pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<(RestartChildRole, bool)> {
+/// Keep the declaration positions intact until the strategy has chosen
+/// its siblings. An empty set is still a position under `rest_for_one`.
+pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<restart_policy::Declaration> {
+    use restart_policy::Declaration;
+    if !roster.declarations.is_empty() {
+        return roster
+            .declarations
+            .iter()
+            .map(|entry| {
+                let roles = entry
+                    .slots
+                    .iter()
+                    .filter_map(|&index| {
+                        if entry.spec.role_kind == ROLE_KIND_SUPERVISOR {
+                            let spec = roster.child_supervisor_specs[index].as_ref()?;
+                            (!spec.spent).then_some(RestartChildRole::Supervisor {
+                                index,
+                                identity: spec.identity,
+                            })
+                        } else {
+                            let spec = &roster.child_specs[index];
+                            (!spec.spent).then_some(RestartChildRole::Actor(spec.identity))
+                        }
+                    })
+                    .collect();
+                Declaration {
+                    set: entry.spec.role_kind == ROLE_KIND_SET,
+                    roles,
+                }
+            })
+            .collect();
+    }
+    // The C registration API declares one role at a time across both kinds.
     let actors = roster
         .child_specs
         .iter()
-        .map(|spec| (RestartChildRole::Actor(spec.identity), spec.spent));
+        .filter(|spec| !spec.spent)
+        .map(|spec| RestartChildRole::Actor(spec.identity));
     let supervisors =
         roster
             .child_supervisor_specs
             .iter()
             .enumerate()
             .filter_map(|(index, spec)| {
-                spec.as_ref().map(|spec| {
-                    (
-                        RestartChildRole::Supervisor {
-                            index,
-                            identity: spec.identity,
-                        },
-                        spec.spent,
-                    )
+                let spec = spec.as_ref()?;
+                (!spec.spent).then_some(RestartChildRole::Supervisor {
+                    index,
+                    identity: spec.identity,
                 })
             });
-    actors.chain(supervisors).collect()
+    let mut roles = actors.chain(supervisors).collect::<Vec<_>>();
+    roles.sort_unstable_by_key(|role| role.identity());
+    roles
+        .into_iter()
+        .map(|role| Declaration {
+            set: false,
+            roles: vec![role],
+        })
+        .collect()
 }
 
 /// The declared role at one roster slot: an actor child, or with `nested` a
@@ -60,7 +95,7 @@ unsafe fn restart_roles_for_strategy(
 ) -> Vec<RestartChildRole> {
     // SAFETY: the caller retains the supervisor through this roster snapshot.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    super::restart_policy::choose_roles(strategy_roles(&roster).into_iter(), strategy, failed)
+    super::restart_policy::choose_roles(&strategy_roles(&roster), strategy, failed)
 }
 
 /// Apply one restart strategy across both child kinds: stop every role the
@@ -236,7 +271,7 @@ unsafe fn stop_group_roles(
     {
         // SAFETY: the caller keeps `sup` live; the guard ends with this block.
         let roster = unsafe { &(*sup).roster }.lock_or_recover();
-        super::restart_policy::stop_order(&mut sequence, &roster.native_startup_order, |role| {
+        super::restart_policy::stop_order(&mut sequence, &roster.native_startup_order(), |role| {
             role.identity()
         });
     }
@@ -251,19 +286,19 @@ unsafe fn stop_group_roles(
     });
     if visited_all && group.advance_stops() {
         // A role the stops spent stays down: the group starts the rest.
-        let spent: Vec<_> = {
-            // SAFETY: the caller keeps `sup` live; the guard ends with this block.
+        let eligible: Vec<_> = {
+            // SAFETY: the caller keeps `sup` live for this roster snapshot.
             let roster = unsafe { &(*sup).roster }.lock_or_recover();
             strategy_roles(&roster)
                 .into_iter()
-                .filter_map(|(role, spent)| spent.then_some(role))
+                .flat_map(|entry| entry.roles)
                 .collect()
         };
-        roles.retain(|role| !spent.contains(role));
+        roles.retain(|role| eligible.contains(role));
         // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
         if !unsafe { &(*sup).roster }
             .lock_or_recover()
-            .native_startup_order
+            .declarations
             .is_empty()
         {
             // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
@@ -798,7 +833,7 @@ pub(crate) unsafe fn restart_with_budget_and_strategy(
     let (strategy, max_restarts, window_secs) =
         unsafe { ((*sup).strategy, (*sup).max_restarts, (*sup).window_secs) };
     let sup_actor_id = supervisor_actor_id(sup);
-    let (strategy, identities, failed_index, recent, max_restarts, sup_actor_id) = {
+    let (failed_index, recent) = {
         // SAFETY: caller keeps `sup` live; budget bookkeeping and roster
         // snapshot are serialized with dynamic roster mutation.
         let mut guard = unsafe { &(*sup).roster }.lock_or_recover();
@@ -816,17 +851,7 @@ pub(crate) unsafe fn restart_with_budget_and_strategy(
         if recent < max_restarts {
             record_restart(&mut s.restart_times, max_restarts);
         }
-        (
-            strategy,
-            s.child_specs
-                .iter()
-                .map(|spec| spec.identity)
-                .collect::<Vec<_>>(),
-            failed_index,
-            recent,
-            max_restarts,
-            sup_actor_id,
-        )
+        (failed_index, recent)
     };
 
     if recent >= max_restarts {
@@ -858,15 +883,13 @@ pub(crate) unsafe fn restart_with_budget_and_strategy(
         strategy,
     );
 
-    // SAFETY: `failed_index` was resolved under the roster lock above and
-    // `identities` is that same snapshot. A restart that produced no child
-    // takes the nested supervisor path's route: stop this supervisor and
-    // escalate, so restart waiters never see a failure as a recovery.
+    // SAFETY: the dispatch retains the supervisor. Carry the identity
+    // across the unlock, since the index may be reused after retirement.
     unsafe {
         restart_children_for_strategy(
             sup,
             strategy,
-            RestartChildRole::Actor(identities[failed_index]),
+            RestartChildRole::Actor(failed_identity),
             record,
         )
     }

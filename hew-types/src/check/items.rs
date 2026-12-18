@@ -15,9 +15,9 @@ pub(super) struct ActorStateHole {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct DeferredPoolCount {
-    expr: Spanned<Expr>,
-    ty: Ty,
+pub(super) struct DeferredSetSize {
+    count: Option<(Spanned<Expr>, Ty)>,
+    max: Option<(Spanned<Expr>, Ty)>,
     supervisor: Ident,
     child: Ident,
     module_idx: u32,
@@ -327,16 +327,13 @@ impl Checker {
     /// - A supervisor cannot supervise itself (`E_SUPERVISOR_SELF_SUPERVISION`),
     ///   and the whole-program supervisor child graph must be acyclic
     ///   (`E_SUPERVISOR_CYCLE`).
-    /// - A `pool` child cannot supervise a supervisor
-    ///   (`E_SUPERVISOR_POOL_OF_SUPERVISORS`).
+    /// - A children set cannot contain a supervisor
+    ///   (`E_SUPERVISOR_SET_OF_SUPERVISORS`).
     /// - Duplicate child names (`E_SUPERVISOR_DUPLICATE_CHILD`).
     /// - `wired_to` keys each reference a declared sibling (`E_SUPERVISOR_WIRED_TO_UNKNOWN_SIBLING`).
     /// - `wired_to` sibling ref type matches the dependent actor's init param type
     ///   (`E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH`).
     /// - No `wired_to` dependency cycles (`E_SUPERVISOR_WIRED_CYCLE`).
-    /// - `simple_one_for_one` strategy requires exactly one `pool` child and no `child` decls
-    ///   (`E_SUPERVISOR_STRATEGY_POOL_MISMATCH`).
-    /// - Any other strategy rejects `pool` decls (`E_SUPERVISOR_STRATEGY_POOL_MISMATCH`).
     /// - `intensity:` restart budget and whole-second window
     ///   (`E_SUPERVISOR_INTENSITY_RESTARTS` / `E_SUPERVISOR_INTENSITY_WINDOW`).
     pub(super) fn check_supervisor(&mut self, sd: &SupervisorDecl, span: &Span) {
@@ -357,9 +354,6 @@ impl Checker {
 
         // ── 2. Duplicate child names ─────────────────────────────────────────
         self.check_supervisor_duplicate_children(sd, span);
-
-        // ── 3. Strategy / pool consistency ──────────────────────────────────
-        self.check_supervisor_strategy_pool(sd, span);
 
         // Resolve sibling identities and a deterministic dependency-first order.
         // The ordinary spawn checker below binds keys and checks complete types.
@@ -418,15 +412,15 @@ impl Checker {
         if is_actor || is_supervisor {
             if is_supervisor {
                 let mut rejected = false;
-                if child.is_pool {
+                if child.kind == ChildKind::Set {
                     self.errors.push(TypeError::new(
                         TypeErrorKind::SupervisorError {
-                            subkind: SupervisorErrorKind::PoolOfSupervisors,
+                            subkind: SupervisorErrorKind::SetOfSupervisors,
                         },
                         child_span.clone(),
                         format!(
-                            "E_SUPERVISOR_POOL_OF_SUPERVISORS: supervisor `{}` pool child `{}` \
-                             cannot supervise supervisor `{}`; a `pool` may only contain actors",
+                            "E_SUPERVISOR_SET_OF_SUPERVISORS: supervisor `{}` children set `{}` \
+                             cannot supervise supervisor `{}`; a set may only contain actors",
                             supervisor.name, child.name, child.actor_type,
                         ),
                     ));
@@ -612,7 +606,7 @@ impl Checker {
             self.record_type(span, &handle);
         }
         // Resolve every child's target declaration first so child legality
-        // (unknown actor, non-supervisable type, pool of supervisors,
+        // (unknown actor, non-supervisable type, set of supervisors,
         // self-supervision, and child-graph edge recording) runs even if a
         // `wired_to` cycle truncated `order`.
         let resolved_children: Vec<Option<String>> = sd
@@ -638,25 +632,17 @@ impl Checker {
                 // where each child's refined handle carrier is published.
                 let identity = self.declaration_identity(sd.name);
                 if let Some(children) = self.supervisor_children.get_mut(&identity) {
-                    let entries = if child.is_pool {
-                        &mut children.pools
-                    } else {
-                        &mut children.statics
-                    };
-                    if let Some((_, ty)) = entries
-                        .iter_mut()
-                        .find(|(name, _)| name == child.name.name.as_str())
-                    {
-                        *ty = child_ty.clone();
+                    if let Some(entry) = children.get_mut(index) {
+                        entry.ty = child_ty.clone();
                     }
+                }
+                if child.kind == ChildKind::Set && !child.is_temporary() {
+                    self.check_set_replay(child, child_ty);
                 }
             }
         }
 
-        // Validate every pool child's `count:` clause (presence, integer type,
-        // positive literal) while config params are still in scope so a
-        // `count: config.workers` expr resolves.
-        self.check_supervisor_pool_count(sd, span);
+        self.check_supervisor_set_sizes(sd);
         if let Some(backoff) = &sd.backoff {
             self.check_supervisor_backoff(backoff);
         }
@@ -673,7 +659,7 @@ impl Checker {
             }
             if let Some(backoff) = &child.backoff {
                 self.check_supervisor_backoff(backoff);
-                if child.restart == Some(hew_parser::ast::RestartPolicy::Temporary) {
+                if child.is_temporary() {
                     self.errors.push(TypeError::new(
                         TypeErrorKind::SupervisorError {
                             subkind: SupervisorErrorKind::TemporaryBackoff,
@@ -771,6 +757,11 @@ impl Checker {
                 .get(&SpanKey::in_module(&target.span, self.current_module_idx))
                 .cloned()
                 .unwrap_or(Ty::Error);
+            let sibling_ty = if target.kind == ChildKind::Set {
+                Ty::children(sibling_ty)
+            } else {
+                sibling_ty
+            };
             if !self
                 .constructor_signature(identity)
                 .is_some_and(|signature| signature.param_names.contains(&key))
@@ -783,6 +774,35 @@ impl Checker {
                 Ident::new(&key),
                 (Expr::Tuple(Vec::new()), child.span.clone()),
             ));
+        }
+        // An initially empty set has no constructor invocation. Validate its
+        // instantiated actor and wiring without requiring the member's keys.
+        if child.kind == ChildKind::Set && child.count.is_none() {
+            let Some(actor) = self.resolve_supervisor_child_type(&child.actor_type) else {
+                return Ty::Error;
+            };
+            let type_args: Vec<_> = child
+                .type_args
+                .iter()
+                .map(|arg| self.resolve_type_expr(arg))
+                .collect();
+            let Some(definition) = self.type_defs.get(&actor) else {
+                return Ty::Error;
+            };
+            if type_args.len() != definition.type_params.len() {
+                self.report_error(TypeErrorKind::ArityMismatch, &child.span,
+                    format!("actor `{identity}` expects {} type argument(s) in its `children` declaration", definition.type_params.len()));
+                return Ty::Error;
+            }
+            let substitution = definition
+                .type_params
+                .iter()
+                .copied()
+                .zip(type_args.iter().cloned())
+                .collect();
+            self.enforce_nominal_instantiation_bounds(actor, &type_args, &child.span);
+            self.check_set_wiring(actor, child, &args, &substitution, &typed_arguments);
+            return Ty::actor_handle(crate::NominalHead::new(actor, identity), type_args);
         }
         let target = (Expr::Ident(Ident::new(identity)), child.span.clone());
         let first_error = self.errors.len();
@@ -809,68 +829,100 @@ impl Checker {
         handle
     }
 
-    /// Validate the `count:` clause on every `pool` child declaration.
-    ///
-    /// A static pool (`pool workers: Worker { .. } count: N`) spawns exactly N
-    /// fungible members at bootstrap. The clause is REQUIRED on a pool
-    /// declaration and must type as an integer. Counts known at compile time
-    /// must be positive. Other counts are evaluated once at construction and
-    /// checked before any pool member is spawned.
-    ///
-    /// Must run with the supervisor's config params bound in scope (it is
-    /// invoked from `check_supervisor_init_args`) so a `config.field` count
-    /// expr resolves through the config struct's record layout.
-    fn check_supervisor_pool_count(&mut self, sd: &SupervisorDecl, span: &Span) {
-        for child in &sd.children {
-            if !child.is_pool {
-                continue;
-            }
-
-            let Some(count_expr) = child.count.as_ref() else {
-                // A pool declares a fixed-size fleet; without `count:` the size
-                // is undefined. Fail closed rather than defaulting to a silent 1.
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::SupervisorError {
-                        subkind: SupervisorErrorKind::PoolCountMissing,
-                    },
-                    span.clone(),
-                    format!(
-                        "E_SUPERVISOR_POOL_COUNT_MISSING: supervisor `{}` pool child `{}` is \
-                         missing the required `count:` clause; a static pool declares a \
-                         fixed-size fleet, e.g. `pool {}: {}(..) count: 5`",
-                        sd.name, child.name, child.name, child.actor_type
-                    ),
-                ));
-                continue;
-            };
-
-            // The count expr must type as an integer. Synthesize (not
-            // check_against a single width) so `config.workers` resolves and an
-            // integer literal stays open; reject a non-integer result.
-            let count_ty = self.synthesize(&count_expr.0, &count_expr.1);
-            let resolved = self.normalize_for_use(&count_ty);
-            if !resolved.is_integer() {
-                if resolved != Ty::Error {
+    /// A restart retains the actual argument values. The declaration must
+    /// support replay even when there is no initial template to check.
+    fn check_set_replay(&mut self, child: &hew_parser::ast::ChildSpec, member: &Ty) {
+        let Some((head, args)) = member.actor_handle_identity() else {
+            return;
+        };
+        let Some(definition) = self.type_defs.get(&head.id) else {
+            return;
+        };
+        let substitution = definition
+            .type_params
+            .iter()
+            .copied()
+            .zip(args.iter().cloned())
+            .collect();
+        let signature = self.constructor_signature(&definition.name).cloned();
+        for key in self
+            .actor_spawn_args
+            .get(&definition.name)
+            .into_iter()
+            .flatten()
+        {
+            let name = key.name.as_str();
+            let key_ty = signature
+                .as_ref()
+                .and_then(|signature| {
+                    let index = signature
+                        .param_names
+                        .iter()
+                        .position(|param| param == name)?;
+                    Some(&signature.params[index].ty)
+                })
+                .or_else(|| definition.fields.get(name));
+            if let Some(ty) = key_ty {
+                let ty = ty.substitute_type_params_parallel(&substitution);
+                if self.element_clone_blocker(&ty).is_some() {
                     self.errors.push(TypeError::new(
-                        TypeErrorKind::SupervisorError {
-                            subkind: SupervisorErrorKind::PoolCountType,
-                        },
-                        count_expr.1.clone(),
-                        format!(
-                            "E_SUPERVISOR_POOL_COUNT_TYPE: supervisor `{}` pool child `{}` `count:` \
-                             must be an integer, found `{}`",
-                            sd.name,
-                            child.name,
-                            resolved.user_facing()
-                        ),
+                        TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::SetAffineKey },
+                        child.span.clone(),
+                        format!("children set `{}` cannot replay key `{name}` of type `{}`; use `restart: temporary`", child.name, ty.user_facing()),
                     ));
                 }
+            }
+        }
+    }
+
+    /// A wired set can be empty. Only the wired operands exist at this point.
+    fn check_set_wiring(
+        &mut self,
+        actor: crate::NominalId,
+        child: &hew_parser::ast::ChildSpec,
+        args: &[(Ident, Spanned<Expr>)],
+        substitution: &HashMap<crate::ParamHead, Ty>,
+        typed: &HashMap<usize, Ty>,
+    ) {
+        let first = self.errors.len();
+        self.check_spawn_constructor_args(
+            actor,
+            args,
+            &child.arg_labels,
+            Some(substitution),
+            typed,
+        );
+        for error in &mut self.errors[first..] {
+            if matches!(error.kind, TypeErrorKind::Mismatch { .. }) {
+                error.kind = TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::WiredToTypeMismatch,
+                };
+            }
+        }
+    }
+
+    fn check_supervisor_set_sizes(&mut self, sd: &SupervisorDecl) {
+        for child in &sd.children {
+            if child.kind != ChildKind::Set {
                 continue;
             }
-
-            self.deferred_pool_counts.push(DeferredPoolCount {
-                expr: count_expr.clone(),
-                ty: count_ty,
+            let mut size = |name: &str, expr: &Spanned<Expr>| {
+                let ty = self.synthesize(&expr.0, &expr.1);
+                let resolved = self.normalize_for_use(&ty);
+                if !resolved.is_integer() && resolved != Ty::Error {
+                    self.report_error(
+                        TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::SetSizeType },
+                        &expr.1,
+                        format!("E_SUPERVISOR_SET_SIZE_TYPE: `{name}:` on children set `{}` must be an integer, found `{}`", child.name, resolved.user_facing()),
+                    );
+                }
+                (expr.clone(), ty)
+            };
+            let count = child.count.as_ref().map(|expr| size("count", expr));
+            let max = child.max.as_ref().map(|expr| size("max", expr));
+            self.deferred_set_sizes.push(DeferredSetSize {
+                count,
+                max,
                 supervisor: sd.name,
                 child: child.name,
                 module_idx: self.current_module_idx,
@@ -879,42 +931,43 @@ impl Checker {
         }
     }
 
-    pub(super) fn finish_supervisor_pool_counts(&mut self) {
-        let saved_idx = self.current_module_idx;
-        // All module constants now have their values. Counts that require
-        // runtime evaluation are checked at bootstrap.
-        for count in std::mem::take(&mut self.deferred_pool_counts) {
-            self.current_module_idx = count.module_idx;
-            let ty = self.finalize_type_for_handoff(&count.ty);
-            let Ok(count_ty) = ResolvedTy::from_ty(&ty) else {
-                continue;
+    /// Static sizes are checked after evaluating constants from every module.
+    /// Dynamic sizes are validated at construction, before starting any child.
+    pub(super) fn finish_supervisor_set_sizes(&mut self) {
+        for set in std::mem::take(&mut self.deferred_set_sizes) {
+            let mut check = |name: &str, expr: &Spanned<Expr>, ty: &Ty, limit: i128| {
+                let ty = ResolvedTy::from_ty(&self.finalize_type_for_handoff(ty)).ok()?;
+                match self.eval_checked_scalar_const_expr_in_module(expr, &ty, set.module_idx) {
+                    Ok(ConstantValue::Integer(n)) if (1..=limit).contains(&n) => return Some(n),
+                    Ok(ConstantValue::Integer(_))
+                    | Err(
+                        ConstEvalError::Overflow
+                        | ConstEvalError::ArithmeticOverflow
+                        | ConstEvalError::DivisionByZero
+                        | ConstEvalError::OutOfRange,
+                    ) => {}
+                    _ => return None,
+                }
+                let mut error = TypeError::new(
+                    TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::SetSizeRange },
+                    expr.1.clone(),
+                    format!("E_SUPERVISOR_SET_SIZE_RANGE: `{name}:` on `{}.{}` must be between 1 and {limit}", set.supervisor, set.child),
+                );
+                error.source_module.clone_from(&set.source_module);
+                self.errors.push(error);
+                None
             };
-            let detail = match self.eval_checked_scalar_const_expr(&count.expr, &count_ty) {
-                Ok(ConstantValue::Integer(0)) => ", found `0`",
-                Ok(ConstantValue::Integer(..=-1))
-                | Err(
-                    ConstEvalError::Overflow
-                    | ConstEvalError::ArithmeticOverflow
-                    | ConstEvalError::DivisionByZero
-                    | ConstEvalError::OutOfRange,
-                ) => " (a negative or out-of-range size is not allowed)",
-                _ => continue,
-            };
-            let mut error = TypeError::new(
-                TypeErrorKind::SupervisorError {
-                    subkind: SupervisorErrorKind::PoolCountNonPositive,
-                },
-                count.expr.1,
-                format!(
-                    "E_SUPERVISOR_POOL_COUNT_NON_POSITIVE: supervisor `{}` pool child \
-                     `{}` `count:` must be a positive integer{detail}",
-                    count.supervisor, count.child
-                ),
-            );
-            error.source_module = count.source_module;
-            self.errors.push(error);
+            let ceiling = i128::from(i32::MAX);
+            let max = set
+                .max
+                .as_ref()
+                .map_or(i128::from(DEFAULT_CHILDREN_MAX), |(expr, ty)| {
+                    check("max", expr, ty, ceiling).unwrap_or(ceiling)
+                });
+            if let Some((expr, ty)) = &set.count {
+                check("count", expr, ty, max);
+            }
         }
-        self.current_module_idx = saved_idx;
     }
 
     /// Parse a supervisor `intensity:` duration literal into positive whole
@@ -1040,99 +1093,24 @@ impl Checker {
         }
     }
 
-    fn check_supervisor_strategy_pool(&mut self, sd: &SupervisorDecl, span: &Span) {
-        let pool_children: Vec<&ChildSpec> = sd.children.iter().filter(|c| c.is_pool).collect();
-        let static_children: Vec<&ChildSpec> = sd.children.iter().filter(|c| !c.is_pool).collect();
-
-        let is_soo = matches!(sd.strategy, Some(SupervisorStrategy::SimpleOneForOne));
-
-        if is_soo {
-            // simple_one_for_one: exactly one pool child, no static children.
-            if pool_children.len() != 1 {
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::SupervisorError {
-                        subkind: SupervisorErrorKind::StrategyPoolMismatch,
-                    },
-                    span.clone(),
-                    format!(
-                        "E_SUPERVISOR_STRATEGY_POOL_MISMATCH: supervisor `{}` uses \
-                         `simple_one_for_one` strategy but has {} `pool` child declaration(s); \
-                         exactly one `pool` child is required",
-                        sd.name,
-                        pool_children.len()
-                    ),
-                ));
-            }
-            if !static_children.is_empty() {
-                let names: Vec<&str> = static_children
-                    .iter()
-                    .map(|c| c.name.name.as_str())
-                    .collect();
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::SupervisorError {
-                        subkind: SupervisorErrorKind::StrategyPoolMismatch,
-                    },
-                    span.clone(),
-                    format!(
-                        "E_SUPERVISOR_STRATEGY_POOL_MISMATCH: supervisor `{}` uses \
-                         `simple_one_for_one` strategy but has `child` declarations ({}); \
-                         `simple_one_for_one` supervisors may only contain a single `pool` child",
-                        sd.name,
-                        names.join(", ")
-                    ),
-                ));
-            }
-        } else if !pool_children.is_empty() {
-            // Any non-simple_one_for_one strategy (or no strategy specified) rejects pool children.
-            let names: Vec<&str> = pool_children.iter().map(|c| c.name.name.as_str()).collect();
-            let strategy_label = sd.strategy.map_or("default (one_for_one)", |s| match s {
-                SupervisorStrategy::OneForOne => "one_for_one",
-                SupervisorStrategy::OneForAll => "one_for_all",
-                SupervisorStrategy::RestForOne => "rest_for_one",
-                SupervisorStrategy::SimpleOneForOne => unreachable!(),
-            });
-            self.errors.push(TypeError::new(
-                TypeErrorKind::SupervisorError {
-                    subkind: SupervisorErrorKind::StrategyPoolMismatch,
-                },
-                span.clone(),
-                format!(
-                    "E_SUPERVISOR_STRATEGY_POOL_MISMATCH: supervisor `{}` uses `{}` strategy \
-                     but has `pool` child declarations ({}); `pool` children require \
-                     `simple_one_for_one` strategy",
-                    sd.name,
-                    strategy_label,
-                    names.join(", ")
-                ),
-            ));
-        }
-    }
-
     /// Resolve the construction graph once, retaining declaration identities.
     fn check_supervisor_wired_to_cycles(&mut self, sd: &SupervisorDecl, span: &Span) {
+        let identity = self.declaration_identity(sd.name);
         let mut dependencies = vec![Vec::new(); sd.children.len()];
         for (index, child) in sd.children.iter().enumerate() {
-            let mut bindings = Vec::new();
-            if let Some(wiring) = &child.wired_to {
-                for (key, sibling) in wiring {
-                    if let Some(target) = sd
-                        .children
-                        .iter()
-                        .position(|child| child.name.name.as_str() == sibling)
-                    {
-                        if sd.children[target].is_pool {
-                            self.report_error(TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::WiredToTypeMismatch }, &child.span,
-                                format!("wiring `{key}` requires a declared child role; `{sibling}` is a pool"));
-                            continue;
-                        }
-                        dependencies[index].push(target);
-                        bindings.push((key.clone(), target));
-                    } else {
-                        self.report_error(TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::WiredToUnknownSibling }, &child.span,
-                            format!("E_SUPERVISOR_WIRED_TO_UNKNOWN_SIBLING: `{sibling}` is not a child of `{}`", sd.name));
-                    }
+            let bindings = self
+                .supervisor_children
+                .get(&identity)
+                .and_then(|children| children.get(index))
+                .map(|entry| entry.wiring.clone())
+                .unwrap_or_default();
+            for (key, sibling) in child.wired_to.iter().flatten() {
+                if !bindings.iter().any(|(bound, _)| bound == key) {
+                    self.report_error(TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::WiredToUnknownSibling }, &child.span,
+                        format!("E_SUPERVISOR_WIRED_TO_UNKNOWN_SIBLING: `{sibling}` is not a child of `{}`", sd.name));
                 }
             }
+            dependencies[index].extend(bindings.iter().map(|(_, sibling)| *sibling));
             self.supervisor_wiring.insert(
                 SpanKey::in_module(&child.span, self.current_module_idx),
                 bindings,

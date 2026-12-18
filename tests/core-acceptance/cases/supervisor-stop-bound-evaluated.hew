@@ -1,7 +1,7 @@
 // A child's `stop:` bound may be any duration expression: a constant, a call,
 // or arithmetic over the supervisor's parameters. It is evaluated once when the
 // supervisor is constructed, in declaration order after the delay policies and
-// before a pool's count, and a bound that has already passed acts as `0s`.
+// before a set's count, and a bound that has already passed acts as `0s`.
 //
 // Negative control: reading the negative bound as no limit also prints
 // "BOUNDS passed flushed".
@@ -43,8 +43,8 @@ supervisor Bounds(label: string, limit: duration) {
 }
 
 supervisor Crew(limit: duration, size: i64) {
-    strategy: simple_one_for_one;
-    pool members: Flusher { name: "member", pause: 10ms } count: members(size) stop: traced("member", limit);
+    strategy: one_for_one;
+    children members: Flusher { name: "member", pause: 10ms } count: members(size) stop: traced("member", limit);
 }
 
 fn main() {

@@ -297,139 +297,51 @@ fn main() {
         assert_eq!(log_slot.index, 1);
     }
 
-    /// A pool child declared with `pool worker: Worker` must resolve to
-    /// slot index 0 in the *pool* space. It must not collide with a static
-    /// child that also has index 0 — the two spaces are disjoint.
     #[test]
-    fn pool_child_resolves_with_pool_space_slot_index() {
-        let source = r"actor Worker {
-    receive fn ping() {}
-}
-
-supervisor Pool {
-    strategy: simple_one_for_one;
-    pool worker: Worker count: 2;
-}
-
-fn main() {
-    let p = spawn Pool;
-    let w = p.worker;
-    stop(p);
-}
-";
-        let output = parse_and_check(source);
-        assert!(
-            output.errors.is_empty(),
-            "expected no errors; got: {:?}",
-            output.errors
-        );
-        let slot = output
-            .supervisor_child_slots
-            .values()
-            .find(|s| s.child_ty == "Worker")
-            .expect("expected ChildSlot for Worker pool child");
-        assert_eq!(
-            slot.kind,
-            ChildKind::Pool,
-            "pool child should be in the pool slot space"
-        );
-        assert_eq!(slot.index, 0, "first pool child gets pool slot index 0");
-    }
-
-    #[test]
-    fn pool_field_view_preserves_accessor_types_after_binding() {
+    fn supervisor_declarations_share_one_index_space() {
         let output = parse_and_check(
-            r"actor Worker {
-    receive fn ping() {}
+            r"actor Worker { receive fn ping() {} }
+supervisor App {
+    children idle: Worker;
+    child leader: Worker;
+    children workers: Worker {} count: 2;
 }
-
-supervisor Pool {
-    strategy: simple_one_for_one;
-    pool workers: Worker count: 2;
-}
-
-fn inspect(sup: Pool) {
-    let workers: SupervisorPool<Pool, Worker> = sup.workers;
+fn inspect(sup: App) {
+    let workers: Children<Worker> = sup.workers;
     let count: i64 = workers.len();
-    let first: Worker = workers[0];
-    let maybe: Option<Worker> = workers.get(1);
-    let _ = count;
-    let _ = first;
-    let _ = maybe;
+    let leader: Worker = sup.leader;
+    let first: Result<Worker, StartError> = spawn sup.idle {};
+    match first {
+        .Err(.Full(keys)) => { let _ = keys.retry(); }
+        _ => {}
+    }
 }
 ",
         );
-        assert!(
-            output.errors.is_empty(),
-            "bound pool field access should type-check end-to-end: {:#?}",
-            output.errors
-        );
-        let mut kinds = output
-            .pool_accessor_sites
-            .values()
-            .map(|accessor| accessor.kind)
-            .collect::<Vec<_>>();
-        kinds.sort_by_key(|kind| match kind {
-            PoolAccessorKind::Index => 0,
-            PoolAccessorKind::Get => 1,
-            PoolAccessorKind::Len => 2,
-        });
-        assert_eq!(
-            kinds,
-            vec![
-                PoolAccessorKind::Index,
-                PoolAccessorKind::Get,
-                PoolAccessorKind::Len
-            ]
-        );
-    }
-
-    /// In a supervisor with both static and pool children, their slot indices
-    /// must be disjoint: the static child has `(Static, 0)` and the pool child
-    /// has `(Pool, 0)`. Neither borrows an index from the other space.
-    #[test]
-    fn static_and_pool_indices_are_disjoint() {
-        let source = r"actor Cache {
-    receive fn query() {}
-}
-
-actor Worker {
-    receive fn ping() {}
-}
-
-supervisor App {
-    child cache: Cache;
-    pool worker: Worker;
-}
-
-fn main() {
-    let app = spawn App;
-    let c = app.cache;
-    stop(app);
-}
-";
-        // NOTE: A supervisor with mixed static+pool children may not pass all
-        // strategy consistency checks (that's S-B). We only check that the
-        // checker computes correct slot indices for the declared children.
-        // Strategy-level errors are acceptable; slot-index population is not gated on them.
-        let result = hew_parser::parse(source);
-        assert!(
-            result.errors.is_empty(),
-            "parse errors: {:?}",
-            result.errors
-        );
-        let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-        let output = checker.check_program(&result.program);
-
-        let cache_slot = output
+        assert!(output.errors.is_empty(), "{:#?}", output.errors);
+        let mut slots: Vec<_> = output
             .supervisor_child_slots
             .values()
-            .find(|s| s.child_ty == "Cache");
-        let cache_slot = cache_slot.expect("expected ChildSlot for Cache static child");
-        assert_eq!(cache_slot.kind, ChildKind::Static);
-        assert_eq!(cache_slot.index, 0, "static child index starts at 0");
-        // Pool child not accessed in this program body; its slot is not in the side-table.
-        // That is correct — the side-table is keyed by access-expression span.
+            .map(|slot| (slot.index, slot.kind))
+            .collect();
+        slots.sort_by_key(|(index, _)| *index);
+        assert_eq!(
+            slots,
+            [
+                (0, ChildKind::Set),
+                (1, ChildKind::Static),
+                (2, ChildKind::Set)
+            ]
+        );
+        assert_eq!(output.children_sites.len(), 2);
+        assert!(output
+            .children_sites
+            .values()
+            .any(|op| *op == ChildrenOp::Len));
+        assert!(output
+            .children_sites
+            .values()
+            .any(|op| *op == ChildrenOp::Retry));
     }
 
     /// Accessing an unknown child name on a supervisor-typed value must produce

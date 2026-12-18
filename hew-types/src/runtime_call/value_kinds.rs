@@ -136,10 +136,6 @@ pub enum RuntimeValueKind {
     FixedArray,
     /// The element of that exact fixed-size array receiver.
     ArrayElement,
-    /// The exact `SupervisorPool<S, T>` receiver.
-    PoolView,
-    /// One member's role, `T`, from that pool receiver.
-    PoolMember,
     /// One type argument from the signature's canonical collection receiver.
     TypeArgument(usize),
     /// The payload of the signature's `Rc<T>`/`Weak<T>` receiver. A shared
@@ -360,12 +356,6 @@ impl RuntimeValueKind {
                 collection_type_arguments(receiver?)?.1.get(index)?.clone()
             }
             Self::SharedPayload => shared_handle_payload(receiver?)?.clone(),
-            Self::PoolView => {
-                let view = receiver?;
-                supervisor_pool_member_type(view)?;
-                view.clone()
-            }
-            Self::PoolMember => supervisor_pool_member_type(receiver?)?.clone(),
             Self::Applied(builtin, arguments) => ResolvedTy::named_builtin(
                 builtin,
                 arguments
@@ -864,9 +854,6 @@ fn runtime_receiver_builtin(ty: &ResolvedTy) -> Option<BuiltinType> {
     if let Some((builtin, _)) = collection_type_arguments(ty) {
         return Some(builtin);
     }
-    if supervisor_pool_member_type(ty).is_some() {
-        return Some(BuiltinType::SupervisorPool);
-    }
     // An actor is the type of its handle, so the handle's arguments are the
     // actor declaration's own and may be empty.
     if ty.is_actor() || ty.is_builtin(BuiltinType::ActorHandle) {
@@ -876,7 +863,8 @@ fn runtime_receiver_builtin(ty: &ResolvedTy) -> Option<BuiltinType> {
         ResolvedTy::Named {
             head:
                 crate::TypeHead::Builtin(
-                    kind @ (BuiltinType::Stream
+                    kind @ (BuiltinType::Children
+                    | BuiltinType::Stream
                     | BuiltinType::Sink
                     | BuiltinType::Rc
                     | BuiltinType::Weak),
@@ -964,19 +952,6 @@ pub fn collection_type_arguments(ty: &ResolvedTy) -> Option<(BuiltinType, &[Reso
         {
             Some((*builtin, args))
         }
-        _ => None,
-    }
-}
-
-/// The member type of a `SupervisorPool<S, T>` receiver.
-#[must_use]
-pub fn supervisor_pool_member_type(ty: &ResolvedTy) -> Option<&ResolvedTy> {
-    match ty {
-        ResolvedTy::Named {
-            head: crate::TypeHead::Builtin(BuiltinType::SupervisorPool),
-            args,
-            ..
-        } if args.len() == 2 => args.get(1),
         _ => None,
     }
 }

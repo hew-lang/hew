@@ -10,6 +10,15 @@ impl LowerCtx<'_> {
         args: &[(Ident, Spanned<Expr>)],
         span: Span,
     ) -> (HirExprKind, ResolvedTy) {
+        if let Expr::FieldAccess { object, .. } = &target.0 {
+            if let Some(slot) = self
+                .supervisor_child_slots_checker
+                .get(&self.mk_key(&target.1))
+                .cloned()
+            {
+                return self.lower_member_start(object, &slot, args, &span);
+            }
+        }
         // Syntactic fallback only. The checker's spawn result type
         // (`bank.Account`'s own actor-handle type) is the identity authority
         // below; the dotted `{module}.{field}` spelling here mirrors the checker's
@@ -95,6 +104,33 @@ impl LowerCtx<'_> {
             HirExprKind::Spawn {
                 actor_name,
                 args: lowered_args,
+                slots,
+            },
+            ty,
+        )
+    }
+
+    fn lower_member_start(
+        &mut self,
+        object: &Spanned<Expr>,
+        slot: &hew_types::ChildSlot,
+        args: &[(Ident, Spanned<Expr>)],
+        span: &Span,
+    ) -> (HirExprKind, ResolvedTy) {
+        let ty = self
+            .checked_ty(span)
+            .map_or(ResolvedTy::Unit, Cow::into_owned);
+        let owner = Box::new(self.lower_expr(object, IntentKind::Read));
+        let mut args = args
+            .iter()
+            .map(|(name, expr)| (name.to_string(), self.lower_expr(expr, IntentKind::Consume)))
+            .collect();
+        let slots = self.checked_spawn_slots(span, &slot.child_ty, &mut args);
+        (
+            HirExprKind::StartMember {
+                owner,
+                child: slot.index,
+                args,
                 slots,
             },
             ty,

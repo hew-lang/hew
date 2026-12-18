@@ -15,8 +15,8 @@ supervisor Tree {
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
-    pool ws: Worker { n: 3 } count: 2;
+    strategy: one_for_one;
+    children ws: Worker restart: permanent;
 }
 
 fn main() {
@@ -41,7 +41,9 @@ fn main() {
             .Err(_) => {}
         }
         let pool = spawn Pool;
-        let views = [pool.ws, pool.ws];
+        let first = spawn pool.ws { n: 3 }.expect("first");
+        let second = spawn pool.ws { n: 3 }.expect("second");
+        let views = [[first, second], [first, second]];
         sum += views[1][1].ping().expect("pool member");
         stop(pool);
         stopped(pool);

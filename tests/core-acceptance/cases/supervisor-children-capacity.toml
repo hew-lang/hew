@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-capacity"
+intent = "A mixed supervisor admits one member, returns sealed keys on Full, and accepts their retry after the first member stops."
+source = "cases/supervisor-children-capacity.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "2\n1\nfull\n0\n3\n0\n"
+exit = 0

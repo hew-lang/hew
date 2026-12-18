@@ -1462,14 +1462,24 @@ impl Parser<'_> {
                     vec![]
                 };
 
-                let (args, arg_labels) =
-                    self.parse_construction_keys(start, ParseDiagnosticKind::LegacySpawnArgs)?;
+                let dotted = matches!(target.0, Expr::FieldAccess { .. });
+                let keys_start = self.pos;
+                let (args, arg_labels) = self.parse_construction_keys(
+                    start,
+                    ParseDiagnosticKind::LegacySpawnArgs,
+                    dotted,
+                )?;
+                let empty_keys = dotted
+                    && args.is_empty()
+                    && self.pos > keys_start
+                    && self.peek_at(keys_start) == Some(&Token::LeftBrace);
 
                 Expr::Spawn {
                     target,
                     type_args,
                     args,
                     arg_labels,
+                    empty_keys,
                 }
             }
             Token::Move => {
@@ -2256,14 +2266,37 @@ impl Parser<'_> {
         &mut self,
         head_start: usize,
         legacy: ParseDiagnosticKind,
+        allow_empty: bool,
     ) -> Option<ConstructionKeys> {
         if self.peek() == Some(&Token::LeftParen) {
             return self.parse_legacy_paren_keys(head_start, legacy);
         }
-        if self.peek() != Some(&Token::LeftBrace)
-            || self.no_struct_literal()
-            || !self.probe_struct_init_brace()
-        {
+        if self.peek() != Some(&Token::LeftBrace) {
+            return Some((Vec::new(), Vec::new()));
+        }
+        // In `match spawn s.jobs { ... } { ... }`, explicit keys cannot
+        // begin an arm. Empty and single shorthand keys also need the
+        // following block (or postfix dot) to disambiguate them.
+        let keys = if allow_empty && self.struct_literal_rule.get() != StructLiteralRule::Allowed {
+            let after = match self.peek_at(self.pos + 1) {
+                Some(Token::RightBrace) => Some(self.pos + 2),
+                Some(token)
+                    if Self::is_ident_token(token)
+                        && self.peek_at(self.pos + 2) == Some(&Token::RightBrace) =>
+                {
+                    Some(self.pos + 3)
+                }
+                _ => None,
+            };
+            if let Some(after) = after {
+                matches!(self.peek_at(after), Some(Token::LeftBrace | Token::Dot))
+            } else {
+                self.probe_struct_init_brace()
+            }
+        } else {
+            !self.no_struct_literal() && self.probe_struct_init_brace()
+        };
+        if !keys {
             return Some((Vec::new(), Vec::new()));
         }
         let open = self.peek_span();
@@ -2277,7 +2310,7 @@ impl Parser<'_> {
                 "remove `..base` and write each key",
                 ParseDiagnosticKind::SpawnBase,
             );
-        } else if fields.is_empty() {
+        } else if fields.is_empty() && !allow_empty {
             let head = self
                 .source_text(head_start..open.start)
                 .trim_end()

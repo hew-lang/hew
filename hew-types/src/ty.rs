@@ -34,7 +34,8 @@ fn builtin_named_type_from_builtin(builtin: Option<BuiltinType>) -> Option<Built
             | BuiltinType::HashMapIter
             | BuiltinType::Task
             | BuiltinType::ActorCall
-            | BuiltinType::SupervisorPool
+            | BuiltinType::Children
+            | BuiltinType::StartKeys
             | BuiltinType::Generator
             | BuiltinType::Range
             | BuiltinType::Rc
@@ -1438,10 +1439,18 @@ impl Ty {
         }
     }
 
-    /// Construct `SupervisorPool<supervisor, child>`.
+    /// The local, retainable set handle `Children<A>`.
     #[must_use]
-    pub fn supervisor_pool(supervisor: Ty, child: Ty) -> Ty {
-        Self::builtin_named(BuiltinType::SupervisorPool, vec![supervisor, child])
+    pub fn children(member: Ty) -> Ty {
+        Self::builtin_named(BuiltinType::Children, vec![member])
+    }
+
+    /// A refusal keeps the exact member type so that retry returns this same result.
+    #[must_use]
+    pub fn start_result(member: Ty) -> Ty {
+        let error =
+            crate::actor_delivery::nominal(crate::KnownDecl::StartError, vec![member.clone()]);
+        Self::result(member, error)
     }
 
     /// Construct `Stream<inner>`.
@@ -1454,19 +1463,6 @@ impl Ty {
     #[must_use]
     pub fn sink(inner: Ty) -> Ty {
         Self::builtin_named(BuiltinType::Sink, vec![inner])
-    }
-
-    /// Extract `(S, T)` from `SupervisorPool<S, T>`.
-    #[must_use]
-    pub fn as_supervisor_pool(&self) -> Option<(&Ty, &Ty)> {
-        match self {
-            Ty::Named {
-                head: crate::TypeHead::Builtin(BuiltinType::SupervisorPool),
-                args,
-                ..
-            } if args.len() == 2 => Some((&args[0], &args[1])),
-            _ => None,
-        }
     }
 
     /// Construct `actor(M) -> R` — the anonymous-actor handle type.
@@ -2447,6 +2443,15 @@ fn source_spelling(ty: &Ty) -> Ty {
     if *head == crate::KnownDecl::ActorError.head() {
         while matches!(args.last(), Some(Ty::Named { head, .. }) if *head == never) {
             args.pop();
+        }
+    }
+    if *head == TypeHead::Builtin(BuiltinType::Result) {
+        if let [member, Ty::Named { head, args }] = args.as_mut_slice() {
+            if *head == crate::KnownDecl::StartError.head()
+                && args.as_slice() == std::slice::from_ref(member)
+            {
+                args.clear();
+            }
         }
     }
     let head = match *head {

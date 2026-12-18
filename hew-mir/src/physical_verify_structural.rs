@@ -962,7 +962,7 @@ pub(crate) fn verify_clone_action(
                 CloneAction::StringRetain
                     | CloneAction::BytesRetain
                     | CloneAction::ActorRetain
-                    | CloneAction::PoolRetain
+                    | CloneAction::ChildrenRetain
                     | CloneAction::RcRetain
                     | CloneAction::WeakRetain
                     | CloneAction::Set(_)
@@ -997,7 +997,7 @@ pub(crate) fn verify_clone_action(
             CloneAction::ActorRetain => {
                 (ty.is_actor() || ty.is_builtin(BuiltinType::ActorFn)) && own == OwnKind::Owned
             }
-            CloneAction::PoolRetain => owned_builtin(BuiltinType::SupervisorPool),
+            CloneAction::ChildrenRetain => owned_builtin(BuiltinType::Children),
             CloneAction::RcRetain => owned_builtin(BuiltinType::Rc),
             CloneAction::WeakRetain => owned_builtin(BuiltinType::Weak),
             CloneAction::Aggregate(id) => {
@@ -1089,8 +1089,11 @@ pub(crate) fn verify_destroy_action(
                 ) || ty.is_builtin(BuiltinType::ActorFn))
                     && own == OwnKind::Owned
             }
-            DestroyAction::PoolRelease => {
-                ty.is_builtin(BuiltinType::SupervisorPool) && own == OwnKind::Owned
+            DestroyAction::StartKeysRelease => {
+                ty.is_builtin(BuiltinType::StartKeys) && own == OwnKind::Owned
+            }
+            DestroyAction::ChildrenRelease => {
+                ty.is_builtin(BuiltinType::Children) && own == OwnKind::Owned
             }
             DestroyAction::RcRelease(id) => {
                 let glue = shared_glue(module, id)?;

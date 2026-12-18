@@ -2,8 +2,9 @@
 
 An empty `{}` was written where nothing needs to be supplied.
 
-When an actor or record has no fields to set, the braces are left out: `spawn
-Worker`, not `spawn Worker {}`.
+When an actor or record has no fields to set, omit the braces as in
+`spawn Worker`. A children set is an exception. Write `{}` for an empty
+key template or for a member start such as `spawn farm.workers {}`.
 
 ## Example
 

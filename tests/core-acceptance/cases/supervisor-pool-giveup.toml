@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-pool-giveup"
-intent = "A pool supervisor that spends its budget gives up on the crashed member, which stays down, and the crash stays unrecovered."
+intent = "A supervisor that spends its budget gives up on the crashed member, which stays down, and the crash stays unrecovered."
 source = "cases/supervisor-pool-giveup.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

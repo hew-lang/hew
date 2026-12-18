@@ -95,18 +95,18 @@ fn parse_supervisor_construction_time_config_params() {
     assert_eq!(sd.children[0].args[0].0, Ident::new("capacity"));
 }
 
-/// Pool arity is the per-child `count:` clause, parsed beside `restart:` and
+/// Initial size is the per-child `count:` clause, parsed beside `restart:` and
 /// `stop:` and kept out of the parenthesised init-arg list.
 #[test]
-fn parse_pool_count_clause_lands_beside_the_init_args() {
-    let source = "supervisor Farm {\n    strategy: simple_one_for_one;\n    intensity: 3 within 60s;\n    pool workers: Worker { value: 7 } count: 2 restart: transient;\n}\n";
+fn parse_children_count_clause_lands_beside_the_init_args() {
+    let source = "supervisor Farm {\n    strategy: one_for_one;\n    intensity: 3 within 60s;\n    children workers: Worker { value: 7 } count: 2 restart: transient;\n}\n";
     let result = parse(source);
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let Item::Supervisor(sd) = &result.program.items[0].0 else {
         panic!("expected supervisor, got {:?}", result.program.items[0].0);
     };
     let child = &sd.children[0];
-    assert!(child.is_pool);
+    assert!(child.kind == crate::ast::ChildKind::Set);
     assert!(child.count.is_some(), "the arity clause parsed");
     assert_eq!(
         child.args.len(),
@@ -203,11 +203,11 @@ fn supervisor_child_accepts_only_the_stop_clause() {
 }
 
 /// The clause namespace and the field namespace are separate, so an actor with
-/// a field named `count` pools with its field set like any other. This is the
+/// a field named `count` can join a set like any other. This is the
 /// collision the clause form removes.
 #[test]
-fn parse_pool_child_sets_an_actor_field_named_count() {
-    let source = "supervisor Farm {\n    strategy: simple_one_for_one;\n    pool tickers: Ticker { count: 9 } count: 2;\n}\n";
+fn parse_children_child_sets_an_actor_field_named_count() {
+    let source = "supervisor Farm {\n    strategy: one_for_one;\n    children tickers: Ticker { count: 9 } count: 2;\n}\n";
     let result = parse(source);
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let Item::Supervisor(sd) = &result.program.items[0].0 else {
@@ -219,17 +219,30 @@ fn parse_pool_child_sets_an_actor_field_named_count() {
     assert!(child.count.is_some(), "arity comes from the clause");
 }
 
-/// `count:` in a pool child's parentheses with no arity clause is the retired
-/// spelling. It is refused with the new one rather than passed on as an init
-/// field that the checker would then blame on the actor.
 #[test]
-fn parse_pool_count_as_init_arg_is_refused_with_the_clause_spelling() {
-    let source = "supervisor Farm {\n\
-                      \x20   strategy: simple_one_for_one;\n\
-                      \x20   pool workers: Worker { count: 2, value: 7 };\n\
-                      }\n";
-    let result = parse(source);
-    assert!(!result.errors.is_empty(), "{:?}", result.errors);
+fn children_templates_sizes_and_retirements() {
+    for member in [
+        "children a: A {} count: 2 max: 3 max: 4;",
+        "children a: A {} count: 2 count: 3;",
+        "children a: A {} restart: transient restart: permanent count: 1;",
+        "children a: A count: 3;",
+        "children a: A { count: 3 };",
+        "children a: A {};",
+        "child a: A max: 3;",
+    ] {
+        let result = parse(&format!("supervisor S {{ {member} }}"));
+        assert!(!result.errors.is_empty(), "{member}");
+    }
+    for member in ["strategy: simple_one_for_one;", "pool a: A count: 3;"] {
+        let result = parse(&format!("supervisor S {{ {member} }}"));
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|error| matches!(error.kind, ParseDiagnosticKind::SupervisorPoolRetired)),
+            "{member}"
+        );
+    }
 }
 
 /// A `child` declaration is one actor, so it has no arity to declare. The
@@ -252,7 +265,7 @@ fn parse_count_clause_on_a_static_child_is_refused() {
 }
 
 /// A static child's `count:` init arg is an ordinary field, untouched by the
-/// pool migration.
+/// set migration.
 #[test]
 fn parse_static_child_count_init_arg_stays_a_field() {
     let source =

@@ -424,8 +424,8 @@ pub enum CloneAction {
     BytesRetain,
     /// Share an actor descriptor without owning its actor or issuer grant.
     ActorRetain,
-    /// Share a supervisor pool view's supervisor handle.
-    PoolRetain,
+    /// Share a supervisor children set's supervisor handle.
+    ChildrenRetain,
     /// Retain one more strong reference to a shared allocation.
     RcRetain,
     /// Retain one more weak reference to a shared allocation.
@@ -453,8 +453,9 @@ pub enum DestroyAction {
     BytesRelease,
     /// Release an actor descriptor, without requesting actor termination.
     ActorRelease,
-    /// Release a supervisor pool view's supervisor handle.
-    PoolRelease,
+    /// Release a supervisor children set's supervisor handle.
+    ChildrenRelease,
+    StartKeysRelease,
     /// Release one strong reference. When it was the last, the runtime runs
     /// the payload's release recipe - which the glue identity names - before
     /// the allocation goes.

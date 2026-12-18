@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-affine"
+intent = "Sealed refusals retain affine keys until retry or destruction. Each lease closes exactly once."
+source = "cases/supervisor-children-affine.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "full\nclosed 1\n2\nclosed 2\nstopping\nclosed 3\n"
+exit = 0

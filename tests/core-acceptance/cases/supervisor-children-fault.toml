@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-fault"
+intent = "A faulting init releases its reservation without faulting the caller."
+source = "cases/supervisor-children-fault.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "faulted\n0\ntrue\n"
+exit = 0

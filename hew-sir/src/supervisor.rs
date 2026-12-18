@@ -20,9 +20,6 @@ pub enum SemRestartStrategy {
     OneForOne,
     OneForAll,
     RestForOne,
-    /// Pool supervision: only the crashed member's own slot is restarted.
-    /// Required of every supervisor that declares a `pool` child.
-    SimpleOneForOne,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,9 +48,7 @@ pub enum SemStopDeadline {
     Evaluated(CallableId),
 }
 
-/// One declared child. Its runtime slots are its position among the children
-/// of the same role kind, in declaration order. A pool is the sole declaration
-/// of a simple-one-for-one supervisor and fills its actor slots at construction.
+/// A singleton or set at one sibling position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemSupervisorChild {
     pub name: String,
@@ -62,15 +57,15 @@ pub struct SemSupervisorChild {
     pub role: SemSupervisedRole,
     pub restart: SemRestartPolicy,
     pub stop_deadline: SemStopDeadline,
-    /// A checked count callable over borrowed config, evaluated once before
-    /// bootstrap. `None` identifies an ordinary single child.
-    pub pool_count: Option<CallableId>,
+    pub is_set: bool,
+    pub count: Option<CallableId>,
+    pub max: Option<CallableId>,
     /// The child's own checked restart policy, replacing the supervisor's.
     pub backoff: Option<CallableId>,
     /// `fn(supervisor, config...) -> handle`: evaluates the declared init arguments against
     /// the supervisor's config and spawns one incarnation. The supervisor calls
     /// it for the initial spawn and for every restart.
-    pub spawn: CallableId,
+    pub spawn: Option<CallableId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,27 +97,6 @@ impl SemModule {
 }
 
 impl SemSupervisor {
-    /// The first runtime slot of one child within its role kind. A pool's
-    /// member `i` occupies `slot(child) + i`.
-    #[must_use]
-    pub fn slot(&self, child: usize) -> Option<u32> {
-        let role = self.children.get(child)?.role;
-        let kind = |candidate: &SemSupervisedRole| {
-            matches!(
-                (candidate, role),
-                (SemSupervisedRole::Actor(_), SemSupervisedRole::Actor(_))
-                    | (
-                        SemSupervisedRole::Supervisor(_),
-                        SemSupervisedRole::Supervisor(_)
-                    )
-            )
-        };
-        self.children[..child]
-            .iter()
-            .filter(|sibling| kind(&sibling.role))
-            .try_fold(0u32, |base, _| base.checked_add(1))
-    }
-
     /// The stable role a lookup produces, for either child kind.
     pub(crate) fn child_handle_ty(
         &self,
@@ -149,28 +123,19 @@ impl SemSupervisor {
         }
     }
 
-    /// The first-class view a `pool` child's accessor produces:
-    /// `SupervisorPool<S, T>` over the owning supervisor and its member type.
-    pub(crate) fn pool_view_ty(
+    pub(crate) fn children_ty(
         &self,
         child: usize,
         actors: &[crate::SemActor],
         supervisors: &[Self],
     ) -> Result<ResolvedTy, String> {
-        if self
-            .children
-            .get(child)
-            .ok_or("supervisor child slot is out of range")?
-            .pool_count
-            .is_none()
-        {
-            return Err("a pool view names no pool declaration".into());
+        if !self.children.get(child).is_some_and(|decl| decl.is_set) {
+            return Err("children handle requires a set declaration".into());
         }
         let member = self.child_handle_ty(child, actors, supervisors)?;
-        let view = vec![self.handle_ty.clone(), member];
         Ok(ResolvedTy::named_builtin(
-            hew_types::BuiltinType::SupervisorPool,
-            view,
+            hew_types::BuiltinType::Children,
+            vec![member],
         ))
     }
 
@@ -349,11 +314,6 @@ impl SemSupervisor {
         }
         self.validate_backoff(module)?;
         self.validate_stop_bounds(module)?;
-        if self.strategy == SemRestartStrategy::SimpleOneForOne
-            && (self.children.len() != 1 || self.children[0].pool_count.is_none())
-        {
-            return Err("simple_one_for_one requires exactly one pool".into());
-        }
         self.validate_startup_order()?;
         self.validate_acyclic_descriptors(module)?;
         let mut names = std::collections::BTreeSet::new();
@@ -361,12 +321,16 @@ impl SemSupervisor {
             if !names.insert(child.name.as_str()) {
                 return Err("supervisor child name is repeated".into());
             }
-            if child.pool_count.is_some()
-                && (self.strategy != SemRestartStrategy::SimpleOneForOne
-                    || self.children.len() != 1
-                    || !matches!(child.role, SemSupervisedRole::Actor(_)))
-            {
-                return Err("a pool requires one actor declaration and simple_one_for_one".into());
+            if child.is_set {
+                if !matches!(child.role, SemSupervisedRole::Actor(_))
+                    || child.count.is_some() != child.spawn.is_some()
+                {
+                    return Err(
+                        "children set requires an actor and paired count and template".into(),
+                    );
+                }
+            } else if child.count.is_some() || child.max.is_some() || child.spawn.is_none() {
+                return Err("singleton requires a constructor and no set size".into());
             }
             self.child_handle_ty(index, &module.actors, &module.supervisors)?;
             let spawned = match child.role {
@@ -376,18 +340,19 @@ impl SemSupervisor {
                     .map(|supervisor| &supervisor.handle_ty),
             }
             .ok_or("supervised role has no descriptor")?;
-            if let Some(count) = child.pool_count {
-                let callable = module.callable(count).ok_or("pool count has no callable")?;
+            for count in child.count.into_iter().chain(child.max) {
+                let callable = module.callable(count).ok_or("set size has no callable")?;
                 if !self.evaluates_config(callable) || !callable.signature.return_ty.is_integer() {
                     return Err(
-                        "pool count callable differs from its config or integer result".into(),
+                        "set size callable differs from its config or integer result".into(),
                     );
                 }
             }
+            let Some(spawn) = child.spawn else { continue };
             let callable = module
                 .callables
                 .iter()
-                .find(|callable| callable.id == child.spawn)
+                .find(|callable| callable.id == spawn)
                 .ok_or("supervised child has no spawn callable")?;
             if callable.kind != crate::SemCallableKind::HewDirect
                 || callable.signature.return_ty != *spawned

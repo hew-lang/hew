@@ -578,6 +578,8 @@ pub mod native_child_spec {
         ("dispatch", FieldKind::Pointer),
         ("backoff_initial_ns", FieldKind::I64),
         ("backoff_maximum_ns", FieldKind::I64),
+        ("initial_count", FieldKind::I64),
+        ("member_max", FieldKind::I64),
     ]);
 
     /// Index of `restart_policy`.
@@ -598,6 +600,10 @@ pub mod native_child_spec {
     pub const BACKOFF_INITIAL_NS: u32 = 7;
     /// Index of `backoff_maximum_ns`.
     pub const BACKOFF_MAXIMUM_NS: u32 = 8;
+    /// Index of `initial_count`.
+    pub const INITIAL_COUNT: u32 = 9;
+    /// Index of `member_max`.
+    pub const MEMBER_MAX: u32 = 10;
 }
 
 /// Runtime `HewNativeCrashContext` record.

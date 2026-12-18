@@ -7,7 +7,7 @@ import {
   vectorStorage,
   type VmValue,
 } from "../values.js";
-import type { ManagedType } from "./package.js";
+import type { ManagedType, VariantShape } from "./package.js";
 import { cloneEncoding } from "./encoding-storage.js";
 import { CLEANUP_RESERVE_BYTES } from "./failure-limits.generated.js";
 
@@ -71,6 +71,7 @@ export class ManagedLayouts {
   private readonly types = new WeakMap<object, number>();
   private readonly retired = new WeakSet<object>();
   private readonly adoption = new Map<number, boolean>();
+  private readonly sealedTypes = new Set<number>();
 
   constructor(
     readonly rows: readonly ManagedType[],
@@ -78,7 +79,20 @@ export class ManagedLayouts {
       value: VmValue,
       type: number,
     ) => ManagedProjection,
-  ) {}
+    variants: readonly VariantShape[] = [],
+  ) {
+    // StartKeys is opaque at its public handle boundary. The StartError
+    // roles identify the handles whose actual keys may need adoption.
+    for (const row of rows) {
+      if (row.kind !== "variant") continue;
+      const tags = variants[row.shape]?.runtime_tags;
+      for (const tag of [tags?.StartErrorFull, tags?.StartErrorStopping]) {
+        if (tag == null) continue;
+        const type = row.cases[tag]?.[0];
+        if (type != null) this.sealedTypes.add(type);
+      }
+    }
+  }
 
   row(type: number): ManagedType {
     const row = this.rows[type];
@@ -151,6 +165,8 @@ export class ManagedLayouts {
       active.add(type);
       const row = this.row(type);
       switch (row.kind) {
+        case "handle":
+          return this.sealedTypes.has(type);
         case "generator":
         case "actor_call":
         case "dynamic":
@@ -383,7 +399,19 @@ export class ManagedLayouts {
       const row = this.row(type);
       switch (row.kind) {
         case "scalar":
+          return;
         case "handle":
+          if (value.kind === "start_keys") {
+            const width = value.types.reduce(
+              (bytes, child) => checked(bytes + this.width(child)),
+              0n,
+            );
+            allocation(value, width, () =>
+              value.types.forEach((child, index) =>
+                visit(value.keys[index]!, child),
+              ),
+            );
+          }
           return;
         case "string": {
           if (value.kind !== "string")

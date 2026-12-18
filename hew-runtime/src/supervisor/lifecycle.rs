@@ -238,6 +238,19 @@ unsafe fn dispatch_delayed_restart(sup: *mut HewSupervisor, event: &DelayedResta
     crate::exit_status::settle_supervised_fault(record, ruling);
 }
 
+// A caller may acquire construction between supervisor dispatches.
+// Serialize the decision with member starts before reading the phase.
+struct SupervisorDispatch<'a>(&'a HewSupervisor);
+impl Drop for SupervisorDispatch<'_> {
+    fn drop(&mut self) {
+        let mut roster = self.0.roster.lock_or_recover();
+        roster.dispatching = false;
+        let starts = Arc::clone(&roster.starts);
+        drop(roster);
+        starts.notify();
+    }
+}
+
 pub(crate) unsafe fn supervisor_sys_dispatch_impl(
     _ctx: *mut crate::execution_context::HewExecutionContext,
     state: *mut c_void,
@@ -271,6 +284,9 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
         return;
     }
 
+    // SAFETY: the self actor retains its parent for this dispatch.
+    let dispatch = SupervisorDispatch(unsafe { &*sup });
+    dispatch.0.roster.lock_or_recover().dispatching = true;
     // SAFETY: this dispatch retains both parent and validated typed envelope.
     if unsafe { defer_construction_event(sup, kind, data, data_size) } {
         return;
@@ -417,6 +433,13 @@ pub unsafe extern "C" fn hew_supervisor_new(
     max_restarts: u32,
     window_secs: u32,
 ) -> *mut HewSupervisor {
+    if !matches!(
+        strategy,
+        STRATEGY_ONE_FOR_ONE | STRATEGY_ONE_FOR_ALL | STRATEGY_REST_FOR_ONE
+    ) {
+        set_last_error("unknown supervisor strategy");
+        return ptr::null_mut();
+    }
     let Some(handles) = crate::lifetime::local_handles::current_handles() else {
         set_last_error(
             "hew_supervisor_new: supervisor construction requires a local handle authority",
@@ -444,7 +467,6 @@ pub unsafe extern "C" fn hew_supervisor_new(
             child_specs: Vec::with_capacity(SUP_INITIAL_CAPACITY),
             child_count: 0,
             next_child_spec_identity: 1,
-            native_startup_order: Vec::new(),
             construction_events: Vec::new(),
             child_supervisors: Vec::new(),
             child_supervisor_tokens: Vec::new(),
@@ -454,8 +476,10 @@ pub unsafe extern "C" fn hew_supervisor_new(
             taken_answers: Vec::new(),
             stop_held: None,
             restart_times: restart_history::RestartHistory::default(),
-            pool_slots: Vec::new(),
-            pool_specs: Vec::new(),
+            declarations: Vec::new(),
+            initial_member: None,
+            dispatching: false,
+            starts: Arc::default(),
             config_buf: ptr::null_mut(),
             config_size: 0,
             config_drop_fn: None,
@@ -582,6 +606,8 @@ pub unsafe extern "C" fn hew_supervisor_add_child_spec(
         message_drop_fn: sp.message_drop_fn,
         sys_dispatch: sp.sys_dispatch,
         native_spawn: None,
+        member: None,
+        replay: None,
         backoff: RestartBackoff::default(),
         circuit_breaker: CircuitBreakerState::default(),
         cycle_capable: sp.cycle_capable,
@@ -1037,8 +1063,6 @@ pub(crate) fn stop_local_supervisor(token: crate::lifetime::local_handles::HewLo
     // Cancel before freezing the roster. A restart that already owns its
     // publish lock finishes first; later publications refuse cancellation.
     request_supervisor_shutdown(sup);
-    // SAFETY: this operation's pin keeps the owner and its roster live.
-    unsafe { record_pool_extent(sup) };
     // Close the direct route while the allocation is
     // still protected by this operation's pin. Dropping the pin then permits
     // the raw destructor path to drain without self-deadlock.

@@ -12235,30 +12235,6 @@
         "native",
         "wasm32-wasip1"
       ],
-      "classification": "stable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "none",
-        "params": [
-          "borrow",
-          "borrow",
-          "borrow"
-        ],
-        "release_symbol": "",
-        "result": "none"
-      },
-      "signature": {
-        "native": "fn hew_local_pid_supervisor_pool_child_ref_get( HewLocalPidId, u32, u64, ) -> ChildLookupResult",
-        "wasm32-wasip1": "fn hew_local_pid_supervisor_pool_child_ref_get( HewLocalPidId, u32, u64, ) -> ChildLookupResult"
-      },
-      "symbol": "hew_local_pid_supervisor_pool_child_ref_get"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
       "classification": "non-declarable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -20156,6 +20132,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_supervisor_children_len( HewLocalPidId, u32) -> i64",
+        "wasm32-wasip1": "fn hew_supervisor_children_len( HewLocalPidId, u32) -> i64"
+      },
+      "symbol": "hew_supervisor_children_len"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -20176,10 +20167,85 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_supervisor_native_pool_count( HewLocalPidId, *mut *mut HewFault, ) -> i64",
-        "wasm32-wasip1": "fn hew_supervisor_native_pool_count( HewLocalPidId, *mut *mut HewFault, ) -> i64"
+        "native": "fn hew_supervisor_member_free( *mut HewMemberStart)",
+        "wasm32-wasip1": "fn hew_supervisor_member_free( *mut HewMemberStart)"
       },
-      "symbol": "hew_supervisor_native_pool_count"
+      "symbol": "hew_supervisor_member_free"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_supervisor_member_new( HewLocalPidId, u32, HewNativeChildSpawnFn, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, ) -> *mut HewMemberStart",
+        "wasm32-wasip1": "fn hew_supervisor_member_new( HewLocalPidId, u32, HewNativeChildSpawnFn, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, ) -> *mut HewMemberStart"
+      },
+      "symbol": "hew_supervisor_member_new"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_supervisor_member_poll( *mut HewMemberStart, i32, ) -> i32",
+        "wasm32-wasip1": "fn hew_supervisor_member_poll( *mut HewMemberStart, i32, ) -> i32"
+      },
+      "symbol": "hew_supervisor_member_poll"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_supervisor_member_replay( HewLocalPidId, u32, HewNativeChildSpawnFn, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const hew_cabi::code::HewCodeLeaseSlot, )",
+        "wasm32-wasip1": "fn hew_supervisor_member_replay( HewLocalPidId, u32, HewNativeChildSpawnFn, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const hew_cabi::code::HewCodeLeaseSlot, )"
+      },
+      "symbol": "hew_supervisor_member_replay"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_supervisor_member_retry( *mut HewMemberStart, *const HewWaker, ) -> *mut HewMemberStart",
+        "wasm32-wasip1": "fn hew_supervisor_member_retry( *mut HewMemberStart, *const HewWaker, ) -> *mut HewMemberStart"
+      },
+      "symbol": "hew_supervisor_member_retry"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_supervisor_member_take( *mut HewMemberStart, *mut HewLocalPidId, *mut *const c_void, ) -> i32",
+        "wasm32-wasip1": "fn hew_supervisor_member_take( *mut HewMemberStart, *mut HewLocalPidId, *mut *const c_void, ) -> i32"
+      },
+      "symbol": "hew_supervisor_member_take"
     },
     {
       "availability": [
@@ -20251,8 +20317,8 @@
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_supervisor_native_spawn_new( c_int, u32, u32, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, i64, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut HewSupervisorConstruction",
-        "wasm32-wasip1": "fn hew_supervisor_native_spawn_new( c_int, u32, u32, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, i64, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut HewSupervisorConstruction"
+        "native": "fn hew_supervisor_native_spawn_new( c_int, u32, u32, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut HewSupervisorConstruction",
+        "wasm32-wasip1": "fn hew_supervisor_native_spawn_new( c_int, u32, u32, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut HewSupervisorConstruction"
       },
       "symbol": "hew_supervisor_native_spawn_new"
     },
@@ -20300,36 +20366,6 @@
         "wasm32-wasip1": "fn hew_supervisor_nested_get( *mut HewSupervisor, u32, ) -> ChildLookupResult"
       },
       "symbol": "hew_supervisor_nested_get"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_supervisor_pool_child_get( *mut HewSupervisor, u32, u64, ) -> ChildLookupResult",
-        "wasm32-wasip1": "fn hew_supervisor_pool_child_get( *mut HewSupervisor, u32, u64, ) -> ChildLookupResult"
-      },
-      "symbol": "hew_supervisor_pool_child_get"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_supervisor_pool_len( *mut HewSupervisor, u32) -> i64",
-        "wasm32-wasip1": "fn hew_supervisor_pool_len( *mut HewSupervisor, u32) -> i64"
-      },
-      "symbol": "hew_supervisor_pool_len"
     },
     {
       "availability": [

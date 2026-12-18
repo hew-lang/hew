@@ -11,11 +11,11 @@ use crate::WasmUnsupportedFeature;
 use hew_parser::ast::condition_exprs;
 use hew_parser::ast::{
     ActorDecl, ActorInit, ArrayElement, Attribute, AttributeArg, BinaryOp, Block, CallArg,
-    ChildSpec, ConditionItem, ConstDecl, Expr, ExternBlock, ExternFnDecl, FieldDecl, FnDecl,
-    ImplDecl, ImportDecl, ImportSpec, Item, LambdaParam, Literal, MachineDecl, MatchArm, Param,
-    Pattern, Program, ReceiveFnDecl, RecordDecl, RecordKind, Span, Spanned, Stmt, StringPart,
-    SupervisorDecl, SupervisorStrategy, TraitBound, TraitDecl, TraitItem, TypeBodyItem, TypeDecl,
-    TypeDeclKind, TypeExpr, TypeParam, UnaryOp, VariantKind, WhereClause,
+    ConditionItem, ConstDecl, Expr, ExternBlock, ExternFnDecl, FieldDecl, FnDecl, ImplDecl,
+    ImportDecl, ImportSpec, Item, LambdaParam, Literal, MachineDecl, MatchArm, Param, Pattern,
+    Program, ReceiveFnDecl, RecordDecl, RecordKind, Span, Spanned, Stmt, StringPart,
+    SupervisorDecl, TraitBound, TraitDecl, TraitItem, TypeBodyItem, TypeDecl, TypeDeclKind,
+    TypeExpr, TypeParam, UnaryOp, VariantKind, WhereClause,
 };
 use hew_parser::ast::{Ident, Symbol};
 use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
@@ -119,7 +119,7 @@ pub use self::types::{
     AssignTargetKind, AssignTargetShape, BinderTraitCall, CallableArgumentFlow, CallableCandidate,
     CallableDispatchActual, CallableFieldFlow, CheckedDefaultArgument, CheckedForLoop,
     CheckedForLoopKind, CheckedForMethod, CheckedIteratorLoop, CheckedSelectSource, Checker,
-    ChildKind, ChildSlot, ClosureCaptureFact, ClosureEscapeFact, ClosureEscapeKind,
+    ChildKind, ChildSlot, ChildrenOp, ClosureCaptureFact, ClosureEscapeFact, ClosureEscapeKind,
     ClosureEscapeRule, Codec, CodecDirection, CodecFormat, DefaultArgumentProvider, DynCoercion,
     DynMethodCall, EntryCallableInstance, EntryDisplayTarget, EntryExitAction, EntryExitPlan,
     EntryIntegerType, ErrorConversion, ExecutionContextReader, ExternMethodCallIdentity,
@@ -128,13 +128,13 @@ pub use self::types::{
     MethodCallRewrite, OpaqueResourceCandidateGraph, OpaqueResourceLifecycleCandidate,
     OpaqueResourceLifecycleConflict, OpaqueResourceLifecycleConflictKind, ParamBounds, PatternKind,
     PatternPlan, PayloadBinding, PayloadLiteralPattern, PayloadVariantPattern, PlanField, PlanSub,
-    PoolAccessor, PoolAccessorKind, RaceOperandKind, RcIntrinsicOp, ReceiverObligation,
-    ReceiverUpdate, RecoveryKind, ResolvedTraitDefault, ResultReturnKind, ScrutineeRead, SpanKey,
-    SpawnSlot, StackHint, StructuralWitness, SupervisorRestartBudget, TestEntryPlan, TraitRef,
-    TryConversionKind, TryWidthCastLowering, TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind,
-    TypeDefView, UserComparisonDispatch, VariantConstructorField, VariantConstructorPlan,
+    RaceOperandKind, RcIntrinsicOp, ReceiverObligation, ReceiverUpdate, RecoveryKind,
+    ResolvedTraitDefault, ResultReturnKind, ScrutineeRead, SpanKey, SpawnSlot, StackHint,
+    StructuralWitness, SupervisorRestartBudget, TestEntryPlan, TraitRef, TryConversionKind,
+    TryWidthCastLowering, TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind, TypeDefView,
+    UserComparisonDispatch, VariantConstructorField, VariantConstructorPlan,
     VariantConstructorValue, VariantDef, VariantMatch, VecHigherOrderOp, WidthCastKind,
-    WidthCastLowering, WritableIndex,
+    WidthCastLowering, WritableIndex, DEFAULT_CHILDREN_MAX,
 };
 use self::util::{
     collect_unresolved_inference_vars, first_infer_span_in_extern_fn,
@@ -3288,7 +3288,7 @@ impl Checker {
             primitive_trait_impls: self.primitive_trait_impls.clone(),
             supervisor_children: self.supervisor_children.clone(),
             supervisor_child_slots: self.supervisor_child_slots.clone(),
-            pool_accessor_sites: self.pool_accessor_sites.clone(),
+            children_sites: self.children_sites.clone(),
             dyn_trait_coercions: self.dyn_trait_coercions.clone(),
             structural_witnesses: self.structural_witnesses.clone(),
             trait_object_layouts: self.trait_object_layouts.clone(),
@@ -3388,7 +3388,7 @@ impl Checker {
             source_constants: self.source_constants.clone(),
             typed_constants: self.typed_constants.clone(),
             deferred_constants: self.deferred_constants.clone(),
-            deferred_pool_counts: self.deferred_pool_counts.clone(),
+            deferred_set_sizes: self.deferred_set_sizes.clone(),
             evaluating_constants: Vec::new(),
             checked_constants: self.checked_constants.clone(),
             failed_constants: self.failed_constants.clone(),
@@ -3754,7 +3754,7 @@ impl Checker {
         self.finish_literal_conversions();
         self.finish_variadic_arguments();
         self.finish_deferred_constants();
-        self.finish_supervisor_pool_counts();
+        self.finish_supervisor_set_sizes();
         self.check_supervisor_child_cycles();
 
         // Apply final substitutions to all recorded types
@@ -4328,7 +4328,7 @@ impl Checker {
             opaque_resource_candidates,
             actor_handler_state_guards: std::mem::take(&mut self.actor_handler_state_guards),
             supervisor_child_slots: std::mem::take(&mut self.supervisor_child_slots),
-            pool_accessor_sites: std::mem::take(&mut self.pool_accessor_sites),
+            children_sites: std::mem::take(&mut self.children_sites),
             lowering_facts: resolved_lowering_facts,
             method_call_rewrites: std::mem::take(&mut self.method_call_rewrites),
             resolved_calls: std::mem::take(&mut self.resolved_calls),

@@ -623,8 +623,8 @@ pub(crate) struct RoleBook {
     pub(super) end: Arc<TreeEnd>,
     /// Role observers, woken once after every write.
     wakers: crate::wake::ReadinessRegistrations,
-    /// A pool supervisor's extent, which its member roles keep answering by.
-    pool: OnceLock<usize>,
+    /// Stable declaration-to-slot projection, retained after the owner stops.
+    pub(super) declarations: OnceLock<Vec<Option<u32>>>,
 }
 
 impl RoleBook {
@@ -638,6 +638,12 @@ impl RoleBook {
         };
         list.push(RoleState { nested, ..state });
         u32::try_from(list.len() - 1).unwrap_or(u32::MAX)
+    }
+
+    /// A temporary member carries its direct incarnation token. After
+    /// retirement no handle can project its former actor slot.
+    pub(super) fn replace_temporary(&self, index: usize, state: RoleState) {
+        self.roles.lock_or_recover().actors[index] = state;
     }
 
     /// Remove actor role `index`, moving the last role into its place, as the
@@ -747,14 +753,6 @@ impl RoleBook {
 
     pub(crate) fn register<T: crate::wake::WakeTarget + 'static>(&self, waker: &Arc<T>) {
         self.wakers.register(waker);
-    }
-
-    pub(crate) fn set_pool_extent(&self, extent: usize) {
-        let _ = self.pool.set(extent);
-    }
-
-    pub(crate) fn pool_extent(&self) -> Option<usize> {
-        self.pool.get().copied()
     }
 }
 

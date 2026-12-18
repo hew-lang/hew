@@ -547,7 +547,7 @@
               "type": "integer"
             },
             "op": {
-              "const": "supervisor_pool_view",
+              "const": "supervisor_children",
               "type": "string"
             },
             "supervisor": {
@@ -558,6 +558,72 @@
             }
           },
           "required": ["op", "supervisor", "child"],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "child": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "supervisor_start",
+              "type": "string"
+            },
+            "spawn": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "supervisor": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": ["op", "supervisor", "child", "spawn"],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "child": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "supervisor_replay",
+              "type": "string"
+            },
+            "spawn": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "supervisor": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": ["op", "supervisor", "child", "spawn"],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "op": {
+              "const": "retry_start",
+              "type": "string"
+            }
+          },
+          "required": ["op"],
           "type": "object"
         }
       ]
@@ -3951,12 +4017,7 @@
       "type": "string"
     },
     "RestartStrategy": {
-      "enum": [
-        "one_for_one",
-        "one_for_all",
-        "rest_for_one",
-        "simple_one_for_one"
-      ],
+      "enum": ["one_for_one", "one_for_all", "rest_for_one"],
       "type": "string"
     },
     "RuntimeFamilyEntry": {
@@ -6347,27 +6408,7 @@
               "type": "null"
             },
             "family": {
-              "const": "SupervisorPoolChildGet"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "LocalPidSupervisorPoolChildRefGet"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "SupervisorPoolLen"
+              "const": "ChildrenLen"
             }
           }
         },
@@ -6389,17 +6430,6 @@
             },
             "family": {
               "const": "Array"
-            }
-          },
-          "required": ["detail"]
-        },
-        {
-          "properties": {
-            "detail": {
-              "$ref": "#/$defs/SupervisorPoolOp"
-            },
-            "family": {
-              "const": "SupervisorPool"
             }
           },
           "required": ["detail"]
@@ -6878,7 +6908,7 @@
           },
           "type": "array"
         },
-        "is_pool": {
+        "is_set": {
           "type": "boolean"
         },
         "name": {
@@ -6892,10 +6922,11 @@
           "description": "The role this child plays, as `{\"actor\": id}` or `{\"supervisor\": id}`."
         },
         "spawn": {
+          "description": "Absent for an empty set without an initial key template.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
-          "type": "integer"
+          "type": ["integer", "null"]
         },
         "stop_bound": {
           "description": "Construction transfers this child's evaluated stop bound as one\nduration argument after the delay pairs, in declaration order. A\nnegative bound has already passed and acts as `0s`.",
@@ -6908,27 +6939,8 @@
           "type": ["integer", "null"]
         }
       },
-      "required": ["name", "role", "restart", "spawn"],
+      "required": ["name", "role", "restart"],
       "type": "object"
-    },
-    "SupervisorPoolOp": {
-      "oneOf": [
-        {
-          "const": "Len",
-          "description": "The evaluated construction-time member count.",
-          "type": "string"
-        },
-        {
-          "const": "Member",
-          "description": "`pool[i]` — the member's role, trapping outside the declared members\nexactly as `Vec[i]` does.",
-          "type": "string"
-        },
-        {
-          "const": "Get",
-          "description": "`pool.get(i)` — the member's role, or `None` outside them.",
-          "type": "string"
-        }
-      ]
     },
     "SuspensionKind": {
       "enum": [
@@ -8905,6 +8917,24 @@
               "type": "integer"
             },
             "SendErrorWriteTimedOut": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "StartErrorFaulted": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "StartErrorFull": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "StartErrorStopping": {
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,

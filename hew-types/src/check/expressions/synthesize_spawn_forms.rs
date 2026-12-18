@@ -409,16 +409,12 @@ impl Checker {
                         .get(sup_head.registry_key())
                         .cloned()
                     {
-                        let selected = children
-                            .statics
+                        if let Some((index, child)) = children
                             .iter()
                             .enumerate()
-                            .map(|(index, child)| (super::types::ChildKind::Static, index, child))
-                            .chain(children.pools.iter().enumerate().map(|(index, child)| {
-                                (super::types::ChildKind::Pool, index, child)
-                            }))
-                            .find(|(_, _, (name, _))| name == field);
-                        if let Some((kind, index, (child_name, template))) = selected {
+                            .find(|(_, child)| child.name == field)
+                        {
+                            let kind = child.kind;
                             let parameters = self
                                 .head_type_def(*sup_head)
                                 .map_or_else(Vec::new, |definition| definition.type_params.clone());
@@ -426,7 +422,7 @@ impl Checker {
                                 .into_iter()
                                 .zip(sup_args.iter().cloned())
                                 .collect();
-                            let child_ty = template.substitute_type_params_parallel(&substitution);
+                            let child_ty = child.ty.substitute_type_params_parallel(&substitution);
                             if let Ty::Named { head, args } = &child_ty {
                                 self.enforce_head_instantiation_bounds(*head, args, span);
                             }
@@ -437,32 +433,16 @@ impl Checker {
                                     index: u32::try_from(index)
                                         .expect("supervisor child count exceeds u32"),
                                     child_ty: child_ty.user_facing().to_string(),
-                                    child_name: child_name.clone(),
+                                    child_name: child.name.clone(),
                                     supervisor: sup_head.registry_key().to_string(),
                                 },
                             );
-                            if kind == super::types::ChildKind::Pool {
-                                return Ty::supervisor_pool(
-                                    Ty::actor_handle(
-                                        match sup_head {
-                                            crate::TypeHead::Nominal(nominal)
-                                            | crate::TypeHead::Actor(nominal) => *nominal,
-                                            _ => unreachable!(
-                                                "a local actor reference names an actor"
-                                            ),
-                                        },
-                                        sup_args.clone(),
-                                    ),
-                                    child_ty,
-                                );
+                            if kind == ChildKind::Set {
+                                return Ty::children(child_ty);
                             }
                             return child_ty;
                         }
-                        let names = children
-                            .statics
-                            .iter()
-                            .chain(children.pools.iter())
-                            .map(|(name, _)| name.as_str());
+                        let names = children.iter().map(|child| child.name.as_str());
                         let similar = crate::error::find_similar(field, names);
                         self.report_error_with_suggestions_at(
                             TypeErrorKind::UndefinedField,
@@ -2034,7 +2014,7 @@ impl Checker {
     /// A bare-actor-name field (`let target: Printer`) is synthesized too: the
     /// value carries `Printer`'s handle type, not the bare `Printer` used for
     /// construction.
-    pub(super) fn check_spawn_constructor_args(
+    pub(in crate::check) fn check_spawn_constructor_args(
         &mut self,
         actor: crate::NominalId,
         args: &[(Ident, Spanned<Expr>)],
@@ -2448,8 +2428,23 @@ impl Checker {
         type_args: &[Spanned<TypeExpr>],
         args: &[(Ident, Spanned<Expr>)],
         labels: &[FieldLabel],
+        empty_keys: bool,
         span: &Span,
     ) -> Ty {
+        if let Expr::FieldAccess { object, .. } = &target.0 {
+            // A local binding shadows a same-named module import.
+            if !matches!(&object.0, Expr::Ident(name) if self.env.lookup_ref(*name).is_none() && self.module_binding_in_current_file(*name))
+            {
+                return self.check_member_start(target, object, type_args, args, labels, span);
+            }
+            if empty_keys {
+                self.report_error(
+                    TypeErrorKind::InvalidOperation,
+                    span,
+                    "omit empty braces when spawning a module's actor or supervisor".into(),
+                );
+            }
+        }
         self.check_spawn_with_typed_arguments(
             target,
             type_args,
@@ -2458,6 +2453,100 @@ impl Checker {
             span,
             &HashMap::new(),
         )
+    }
+
+    fn check_member_start(
+        &mut self,
+        target: &Spanned<Expr>,
+        object: &Spanned<Expr>,
+        type_args: &[Spanned<TypeExpr>],
+        args: &[(Ident, Spanned<Expr>)],
+        labels: &[FieldLabel],
+        span: &Span,
+    ) -> Ty {
+        let set = self.synthesize(&target.0, &target.1);
+        if set == Ty::Error {
+            return Ty::Error;
+        }
+        let site = |span: &Span| SpanKey::in_module(span, self.current_module_idx);
+        let Some(slot) = self
+            .supervisor_child_slots
+            .get(&site(&target.1))
+            .filter(|slot| slot.kind == ChildKind::Set)
+        else {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                &target.1,
+                "a value-qualified spawn requires a supervisor's `children` declaration".into(),
+            );
+            return Ty::Error;
+        };
+        let Ty::Named { args: members, .. } = set else {
+            return Ty::Error;
+        };
+        let [member] = members.as_slice() else {
+            return Ty::Error;
+        };
+        let Some((head, arguments)) = member.actor_handle_identity() else {
+            return Ty::Error;
+        };
+        let Some(declarations) = self.supervisor_children.get(&slot.supervisor) else {
+            return Ty::Error;
+        };
+        let wiring = declarations[slot.index as usize].wiring.clone();
+        let Some(Ty::Named {
+            head: supervisor,
+            args: config,
+        }) = self.expr_types.get(&site(&object.1))
+        else {
+            return Ty::Error;
+        };
+        let Some(owner) = self.head_type_def(*supervisor) else {
+            return Ty::Error;
+        };
+        let parameters = owner
+            .type_params
+            .iter()
+            .copied()
+            .zip(config.iter().cloned())
+            .collect();
+        let mut supplied = args.to_vec();
+        let mut wired = HashMap::new();
+        for (key, index) in &wiring {
+            let sibling = &declarations[*index];
+            let ty = sibling.ty.substitute_type_params_parallel(&parameters);
+            wired.insert(
+                supplied.len(),
+                if sibling.kind == ChildKind::Set {
+                    Ty::children(ty)
+                } else {
+                    ty
+                },
+            );
+            supplied.push((Ident::new(key), (Expr::Tuple(Vec::new()), span.clone())));
+        }
+        self.supervisor_wiring.insert(site(span), wiring);
+        if !type_args.is_empty() {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                &target.1,
+                "a member's type arguments are fixed by the `children` declaration".into(),
+            );
+        }
+        let Some(definition) = self.type_defs.get(&head.id) else {
+            return Ty::Error;
+        };
+        let substitution = definition
+            .type_params
+            .iter()
+            .copied()
+            .zip(arguments.iter().cloned())
+            .collect();
+        self.check_spawn_constructor_args(head.id, &supplied, labels, Some(&substitution), &wired);
+        self.bind_spawn_arguments(head.id, &supplied, arguments, &substitution, span);
+        self.record_struct_init_field_resolutions(args, labels, member);
+        self.mark_body_suspends("supervised member start");
+        Ty::start_result(member.clone())
     }
 
     pub(in crate::check) fn check_spawn_with_typed_arguments(

@@ -7,10 +7,10 @@ pub actor Renderer {
 }
 
 pub supervisor RenderPool {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 5 within 10s;
 
-    pool workers: Renderer count: 2;
+    children workers: Renderer restart: permanent;
 }
 
 // Private: only this file's own functions name it.
@@ -22,7 +22,7 @@ supervisor Backup {
 }
 
 pub fn first(pool: RenderPool) -> i64 {
-    pool.workers[0].render(5).expect("the pool worker is running")
+    spawn pool.workers {}.expect("member").render(5).expect("the pool worker is running")
 }
 
 pub fn backup_render(row: i64) -> i64 {

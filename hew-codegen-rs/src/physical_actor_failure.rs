@@ -358,7 +358,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
     }
 
     /// Build every public field from the same borrowed immutable failure.
-    pub(super) fn emit_failure_info(
+    pub(in crate::physical) fn emit_failure_info(
         &self,
         ty: &ResolvedTy,
         destination: PointerValue<'ctx>,

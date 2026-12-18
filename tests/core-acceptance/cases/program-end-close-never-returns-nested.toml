@@ -1,6 +1,6 @@
 [[case]]
 id = "program-end-close-never-returns-nested"
-intent = "A nested child and two pool members stall in their stop hooks. Each releases its lease after cancellation and the outer supervisor stops its earlier child."
+intent = "A nested child and two set members stall in their stop hooks. Each releases its lease after cancellation and the outer supervisor stops its earlier child."
 source = "cases/program-end-close-never-returns-nested.hew"
 suites = ["acceptance"]
 timeout_seconds = 20

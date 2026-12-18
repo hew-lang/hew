@@ -5,6 +5,7 @@ use crate::{KnownDecl, Ty, TypeHead};
 /// The `std/builtins.hew` declarations the delivery protocol is built from.
 pub const DECLARATIONS: &[KnownDecl] = &[
     KnownDecl::ActorError,
+    KnownDecl::StartError,
     KnownDecl::Never,
     KnownDecl::ActorMailbox,
     KnownDecl::ActorTimerMailbox,

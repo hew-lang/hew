@@ -8,7 +8,6 @@ pub(super) fn lower_supervisor_strategy(strategy: SupervisorStrategy) -> HirSupe
         SupervisorStrategy::OneForOne => HirSupervisorStrategy::OneForOne,
         SupervisorStrategy::OneForAll => HirSupervisorStrategy::OneForAll,
         SupervisorStrategy::RestForOne => HirSupervisorStrategy::RestForOne,
-        SupervisorStrategy::SimpleOneForOne => HirSupervisorStrategy::SimpleOneForOne,
     }
 }
 
@@ -140,24 +139,13 @@ impl LowerCtx<'_> {
             .supervisor_startup_order
             .get(&self.mk_key(&span))?
             .clone();
-        // Assign slot indices by partitioning children into static and pool spaces.
-        // Each partition uses its own 0-based counter so the indices are disjoint,
-        // matching the runtime layout (children[] for static, pool_slots[] for pool).
-        let mut static_slot = 0u32;
-        let mut pool_slot = 0u32;
         let children = decl
             .children
             .iter()
-            .map(|child| {
-                let slot_index = if child.is_pool {
-                    let idx = pool_slot;
-                    pool_slot += 1;
-                    idx
-                } else {
-                    let idx = static_slot;
-                    static_slot += 1;
-                    idx
-                };
+            .enumerate()
+            .map(|(index, child)| {
+                let slot_index = u32::try_from(index).expect("checked child index fits u32");
+                let is_set = child.kind == hew_parser::ast::ChildKind::Set;
                 let child_ty = self.checked_ty(&child.span).map_or_else(
                     || {
                         self.diagnostics.push(
@@ -194,7 +182,7 @@ impl LowerCtx<'_> {
                     self.supervisor_child_slots.insert(
                         site,
                         hew_types::ChildSlot {
-                            kind: hew_types::ChildKind::Static,
+                            kind: sibling.kind,
                             index: u32::try_from(sibling_index).expect("child count fits u32"),
                             child_ty: sibling.actor_type.to_string(),
                             child_name: sibling.name.to_string(),
@@ -206,7 +194,17 @@ impl LowerCtx<'_> {
                         HirExpr {
                             node: self.ids.node(),
                             site,
-                            ty: self.checked_ty(&sibling.span)?.into_owned(),
+                            ty: {
+                                let ty = self.checked_ty(&sibling.span)?.into_owned();
+                                if sibling.kind == hew_parser::ast::ChildKind::Set {
+                                    ResolvedTy::named_builtin(
+                                        hew_types::BuiltinType::Children,
+                                        vec![ty],
+                                    )
+                                } else {
+                                    ty
+                                }
+                            },
                             intent: IntentKind::Read,
                             kind: HirExprKind::FieldAccess {
                                 object: Box::new(HirExpr {
@@ -226,8 +224,11 @@ impl LowerCtx<'_> {
                         },
                     ));
                 }
-                let init_slots =
-                    self.checked_spawn_slots(&child.span, child.name.name.as_str(), &mut init_args);
+                let init_slots = if is_set && child.count.is_none() {
+                    Vec::new()
+                } else {
+                    self.checked_spawn_slots(&child.span, child.name.name.as_str(), &mut init_args)
+                };
                 Some(HirSupervisorChild {
                     name: child.name.to_string(),
                     wiring,
@@ -237,21 +238,18 @@ impl LowerCtx<'_> {
                         RestartPolicy::Transient => HirRestartPolicy::Transient,
                         RestartPolicy::Temporary => HirRestartPolicy::Temporary,
                     }),
-                    is_pool: child.is_pool,
+                    is_set,
                     slot_index,
-                    // Lower the keyed init values from AST `(key, expr)` pairs.
-                    // The key list is the actor's own namespace in full — pool
-                    // arity arrives separately as the `count:` clause, so an
-                    // actor field named `count` lowers here like any other.
                     init_args,
                     init_slots,
-                    // Pool arity comes from the `count:` clause. The parser
-                    // refuses the clause on a static child, so `count` is only
-                    // ever populated on a pool.
-                    pool_count: child
+                    count: child
                         .count
                         .as_ref()
-                        .map(|spanned_expr| self.lower_expr(spanned_expr, IntentKind::Read)),
+                        .map(|expr| self.lower_expr(expr, IntentKind::Read)),
+                    max: child
+                        .max
+                        .as_ref()
+                        .map(|expr| self.lower_expr(expr, IntentKind::Read)),
                     stop: child
                         .stop
                         .as_ref()

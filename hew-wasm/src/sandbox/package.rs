@@ -320,7 +320,6 @@ pub enum RestartStrategy {
     OneForOne,
     OneForAll,
     RestForOne,
-    SimpleOneForOne,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
@@ -412,7 +411,7 @@ pub struct SupervisorChild {
     #[schemars(range(max = i64::MAX))]
     pub stop_ns: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_pool: bool,
+    pub is_set: bool,
     /// Construction transfers this child's effective restart delay as an
     /// `(initial, maximum)` argument pair after the config, in declaration order.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -422,7 +421,9 @@ pub struct SupervisorChild {
     /// negative bound has already passed and acts as `0s`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_bound: bool,
-    pub spawn: u32,
+    /// Absent for an empty set without an initial key template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
@@ -606,6 +607,9 @@ pub enum RuntimeVariantRole {
     OptionNone,
     ResultOk,
     ResultErr,
+    StartErrorFull,
+    StartErrorStopping,
+    StartErrorFaulted,
     ActorErrorRejected,
     ActorErrorFailed,
     ActorErrorTrapped,

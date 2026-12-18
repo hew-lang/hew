@@ -7,7 +7,7 @@
 
 use super::family::RuntimeCallFamily;
 use super::value_kinds::*;
-use super::{ArrayValueOp, AsyncIoOp, FileReadOp, SupervisorPoolOp, TcpOp};
+use super::{ArrayValueOp, AsyncIoOp, FileReadOp, TcpOp};
 use crate::{BuiltinType, ResolvedTy};
 use strum::IntoEnumIterator;
 
@@ -403,9 +403,6 @@ pub fn all_runtime_call_families() -> Vec<RuntimeCallFamily> {
             F::FileRead(_) => out.extend(FileReadOp::iter().map(F::FileRead)),
             F::Tcp(_) => out.extend(TcpOp::iter().map(F::Tcp)),
             F::Array(_) => out.extend(ArrayValueOp::iter().map(F::Array)),
-            F::SupervisorPool(_) => {
-                out.extend(SupervisorPoolOp::iter().map(F::SupervisorPool));
-            }
             F::Vector(_) => out.extend(VecValueOp::iter().map(F::Vector)),
             F::Map(_) => out.extend(MapValueOp::iter().map(F::Map)),
             F::Set(_) => out.extend(SetValueOp::iter().map(F::Set)),

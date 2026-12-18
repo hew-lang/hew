@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-pool-of-supervisors"
-intent = "The checker refuses a pool child whose target type is a supervisor with SupervisorPoolOfSupervisors."
+intent = "The checker refuses a children set whose members would be supervisors."
 source = "cases/supervisor-pool-of-supervisors.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_SUPERVISOR_POOL_OF_SUPERVISORS"
+code = "E_SUPERVISOR_SET_OF_SUPERVISORS"
 line = 13
 column = 5

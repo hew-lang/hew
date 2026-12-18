@@ -431,6 +431,26 @@ impl Display for Never {
 
 impl Error for Never {}
 
+/// A supervised member start failed. A refusal returns the sealed keys for
+/// one retry. A fault in `init` has already transferred them to the actor.
+pub enum StartError<A> {
+    Full(StartKeys<A>);
+    Stopping(StartKeys<A>);
+    Faulted(CrashInfo);
+}
+
+impl<A> Display for StartError<A> {
+    fn fmt(self) -> string {
+        match self {
+            StartError.Full(_) => "the children set is full",
+            StartError.Stopping(_) => "the supervisor is stopping",
+            StartError.Faulted(_) => "the member faulted during init",
+        }
+    }
+}
+
+impl<A> Error for StartError<A> {}
+
 /// Error of a completion call on an actor handle.
 ///
 /// `E` is the handler's declared `fails` type — `Never` when the handler

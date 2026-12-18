@@ -1,6 +1,6 @@
 [[case]]
 id = "crash-report-names-supervised-role"
-intent = "A failure names the supervised role of the actor it ends: the spawner whose spawn faulted in `init`, a pool member by its place, and an actor whose stop hook faulted."
+intent = "A failure names the role of the actor it ends, including a spawner whose construction faulted, a member identified by start order and an actor whose stop hook faulted."
 source = "cases/crash-report-names-supervised-role.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

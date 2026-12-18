@@ -294,6 +294,19 @@ Restart groups restrict this order to their existing members, and supervisor
 shutdown stops children serially in reverse startup order. A supervisor
 record also carries its optional type `name` for role reports.
 
+A child with `is_set` contributes one count and maximum pair after the stop
+bounds, in declaration order. The absence of `spawn` marks a set with no
+initial template. A `supervisor_children` value identifies a supervisor and
+declaration. Its length reads the current membership. A `supervisor_start`
+names a constructor taking that supervisor and the supplied keys. The VM
+reserves capacity before invoking it, publishes the member only on success,
+and keeps the keys of restartable members for that constructor. During
+initial construction, `supervisor_replay` saves each restartable member's
+evaluated template keys and its constructor for later restarts. A refusal
+returns the keys and constructor together for `retry_start`. A member crash
+selects that member alone. A sibling's group restart first selects the
+affected declarations, then expands their current members.
+
 A current child constructor takes the owning supervisor role followed by the
 borrowed configuration parameters. Earlier v1 packages have config-only
 constructors and omit startup/dependency fields. They retain declaration-order

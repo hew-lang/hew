@@ -176,8 +176,11 @@ fn name_of(
         CallableInstance::SupervisorChild { child, .. } => {
             source(format!("{}.child#{}", declared(), child + 1))
         }
-        CallableInstance::SupervisorPoolCount { child, .. } => {
-            source(format!("{}.pool_count#{}", declared(), child + 1))
+        CallableInstance::SupervisorMember { child, .. } => {
+            source(format!("{}.start#{}", declared(), child + 1))
+        }
+        CallableInstance::SupervisorSize { child, .. } => {
+            source(format!("{}.size#{}", declared(), child + 1))
         }
         CallableInstance::SupervisorBackoff { .. } => source(format!("{}.backoff", declared())),
         CallableInstance::SupervisorStopBound { child, .. } => {

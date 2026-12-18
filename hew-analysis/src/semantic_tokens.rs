@@ -883,7 +883,7 @@ supervisor Root {
     backoff: restart.immediate();
     child a: Counter { n: 0 } restart: permanent stop: 1s backoff: restart.immediate();
     child b: Counter { n: 1 } wired_to: { peer: a };
-    pool ws: Counter { n: 2 } count: 4;
+    children ws: Counter { n: 2 } count: 4 max: 8;
 }
 
 machine Light {

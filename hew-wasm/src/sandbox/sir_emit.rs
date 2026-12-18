@@ -67,6 +67,9 @@ fn runtime_role_name(role: SirRuntimeVariantRole) -> super::package::RuntimeVari
         Role::OptionNone => super::package::RuntimeVariantRole::OptionNone,
         Role::ResultOk => super::package::RuntimeVariantRole::ResultOk,
         Role::ResultErr => super::package::RuntimeVariantRole::ResultErr,
+        Role::StartErrorFull => super::package::RuntimeVariantRole::StartErrorFull,
+        Role::StartErrorStopping => super::package::RuntimeVariantRole::StartErrorStopping,
+        Role::StartErrorFaulted => super::package::RuntimeVariantRole::StartErrorFaulted,
         Role::ActorErrorRejected => super::package::RuntimeVariantRole::ActorErrorRejected,
         Role::ActorErrorFailed => super::package::RuntimeVariantRole::ActorErrorFailed,
         Role::ActorErrorTrapped => super::package::RuntimeVariantRole::ActorErrorTrapped,
@@ -1044,7 +1047,9 @@ impl<'m> Walker<'m> {
                                 role,
                                 restart,
                                 stop_deadline,
-                                pool_count,
+                                is_set,
+                                count: _,
+                                max: _,
                                 backoff: _,
                                 spawn,
                             } = child;
@@ -1064,13 +1069,15 @@ impl<'m> Walker<'m> {
                                     hew_sir::SemStopDeadline::Literal(ns) => u64::try_from(ns).ok(),
                                     _ => None,
                                 },
-                                is_pool: pool_count.is_some(),
+                                is_set: *is_set,
                                 backoff: supervisor.child_backoff(index).is_some(),
                                 stop_bound: matches!(
                                     stop_deadline,
                                     hew_sir::SemStopDeadline::Evaluated(_)
                                 ),
-                                spawn: self.function_id(*spawn)?,
+                                spawn: spawn
+                                    .map(|callable| self.function_id(callable))
+                                    .transpose()?,
                             })
                         })
                         .collect::<Result<Vec<_>, EmitError>>()?,
@@ -2205,7 +2212,7 @@ impl<'m> Walker<'m> {
                         }
                         _ => None,
                     }),
-                    operation: actor_operation(operation, resource)?,
+                    operation: actor_operation(self, operation, resource)?,
                     submission_shapes: Some(self.submission_shapes(result)),
                     result_shape: self.result_shape(result),
                     error_shape: self.error_shape(result),
@@ -2518,6 +2525,7 @@ const fn passing_name(passing: hew_sir::SemParamPassing) -> wire::BoundaryDecisi
 /// The VM dispatches on this name and its payload; it never infers an
 /// operation from a symbol or from the shape of the arguments.
 fn actor_operation(
+    walker: &Walker<'_>,
     operation: &hew_sir::ActorOperation,
     resource: Option<u32>,
 ) -> Result<wire::ActorOperation, EmitError> {
@@ -2589,7 +2597,28 @@ fn actor_operation(
             supervisor: supervisor.0,
             child: *child,
         },
-        Op::SupervisorPoolView { supervisor, child } => Wire::SupervisorPoolView {
+        Op::SupervisorStart {
+            supervisor,
+            child,
+            spawn,
+            ..
+        } => Wire::SupervisorStart {
+            supervisor: supervisor.0,
+            child: *child,
+            spawn: walker.function_id(*spawn)?,
+        },
+        Op::SupervisorReplay {
+            supervisor,
+            child,
+            spawn,
+            ..
+        } => Wire::SupervisorReplay {
+            supervisor: supervisor.0,
+            child: *child,
+            spawn: walker.function_id(*spawn)?,
+        },
+        Op::RetryStart { .. } => Wire::RetryStart {},
+        Op::SupervisorChildren { supervisor, child } => Wire::SupervisorChildren {
             supervisor: supervisor.0,
             child: *child,
         },
@@ -2645,7 +2674,6 @@ const fn restart_strategy(strategy: hew_sir::SemRestartStrategy) -> RestartStrat
         hew_sir::SemRestartStrategy::OneForOne => RestartStrategy::OneForOne,
         hew_sir::SemRestartStrategy::OneForAll => RestartStrategy::OneForAll,
         hew_sir::SemRestartStrategy::RestForOne => RestartStrategy::RestForOne,
-        hew_sir::SemRestartStrategy::SimpleOneForOne => RestartStrategy::SimpleOneForOne,
     }
 }
 

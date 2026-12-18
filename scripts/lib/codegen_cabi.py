@@ -46,7 +46,10 @@ RECORDS = {
     "map_header": ("hew-runtime/src/hashmap.rs", "HewLayoutHashMap"),
     "string_header": ("hew-cabi/src/string.rs", "HewStringHeader"),
     "map_key_layout": ("hew-cabi/src/map.rs", "HewMapKeyLayout"),
-    "native_child_spec": ("hew-runtime/src/supervisor/pool.rs", "HewNativeChildSpec"),
+    "native_child_spec": (
+        "hew-runtime/src/supervisor/declaration.rs",
+        "HewNativeChildSpec",
+    ),
     "native_crash_context": (
         "hew-runtime/src/actor_native_cleanup.rs",
         "HewNativeCrashContext",

@@ -467,9 +467,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let safe_block = self
                     .ctx
                     .append_basic_block(self.value, "checked.shift.safe");
-                self.builder
+                let branch = self
+                    .builder
                     .build_conditional_branch(invalid, failure_block, safe_block)
                     .llvm_ctx("branch on checked shift guard")?;
+                mark_unlikely_branch(self.ctx, branch)?;
                 self.builder.position_at_end(failure_block);
                 self.emit_edge(failure)?;
                 self.builder.position_at_end(safe_block);
@@ -523,9 +525,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let normal_block = self
             .ctx
             .append_basic_block(self.value, &format!("checked.{name}.normal"));
-        self.builder
+        let branch = self
+            .builder
             .build_conditional_branch(failed, failure_block, normal_block)
             .llvm_ctx("branch on checked arithmetic result")?;
+        mark_unlikely_branch(self.ctx, branch)?;
         self.builder.position_at_end(failure_block);
         self.emit_edge(failure)?;
         self.builder.position_at_end(normal_block);
@@ -562,9 +566,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let nonzero_block = self
             .ctx
             .append_basic_block(self.value, "checked.div.nonzero");
-        self.builder
+        let branch = self
+            .builder
             .build_conditional_branch(zero, zero_block, nonzero_block)
             .llvm_ctx("branch on division-by-zero guard")?;
+        mark_unlikely_branch(self.ctx, branch)?;
         self.builder.position_at_end(zero_block);
         self.emit_edge(failure_edge(failures, TrapKind::DivideByZero)?)?;
         self.builder.position_at_end(nonzero_block);
@@ -594,9 +600,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 .ctx
                 .append_basic_block(self.value, "checked.div.min.fail");
             let safe_block = self.ctx.append_basic_block(self.value, "checked.div.safe");
-            self.builder
+            let branch = self
+                .builder
                 .build_conditional_branch(invalid, failure_block, safe_block)
                 .llvm_ctx("branch on signed division guard")?;
+            mark_unlikely_branch(self.ctx, branch)?;
             self.builder.position_at_end(failure_block);
             self.emit_edge(failure_edge(failures, TrapKind::SignedMinDivNegOne)?)?;
             self.builder.position_at_end(safe_block);
@@ -837,9 +845,17 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 "call.ok",
             )
             .llvm_ctx("compare physical call status")?;
-        self.builder
+        let branch = self
+            .builder
             .build_conditional_branch(ok, success, failure)
             .llvm_ctx("branch on physical call status")?;
+        if normal.is_some() {
+            mark_likely_branch(self.ctx, branch)?;
+        } else {
+            // A `Never` callee can only return via `failure`; `success` traps
+            // an invalid zero status.
+            mark_unlikely_branch(self.ctx, branch)?;
+        }
         self.builder.position_at_end(success);
         if let Some(normal) = normal {
             self.emit_result_edge(result, normal)?;
@@ -1363,18 +1379,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let slow = self.ctx.append_basic_block(self.value, "stack.slow");
         let failed = self.ctx.append_basic_block(self.value, "stack.overflow");
         let ok = self.ctx.append_basic_block(self.value, "stack.ok");
-        let cold = self.ctx.metadata_node(&[
-            self.ctx.metadata_string("branch_weights").into(),
-            self.ctx.i32_type().const_int(1, false).into(),
-            self.ctx.i32_type().const_int(1 << 20, false).into(),
-        ]);
         let branch = self
             .builder
             .build_conditional_branch(below, slow, ok)
             .llvm_ctx("branch on the stack limit")?;
-        branch
-            .set_metadata(cold, self.ctx.get_kind_id("prof"))
-            .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
+        attach_branch_weights(self.ctx, branch, 1, 1 << 20)?;
         self.builder.position_at_end(slow);
         let check = get_or_declare_external(
             self.llvm,

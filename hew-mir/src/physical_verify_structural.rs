@@ -276,6 +276,7 @@ pub(crate) fn verify_physical_module(module: &PhysicalModule) -> Result<(), Phys
             ));
         }
     }
+    let defer_context = super::defer::ModuleCallContext::new(module);
     let mut function_ids = BTreeSet::new();
     for function in &module.functions {
         if !function_ids.insert(function.callable) {
@@ -284,7 +285,7 @@ pub(crate) fn verify_physical_module(module: &PhysicalModule) -> Result<(), Phys
                 function.callable.0
             )));
         }
-        verify_physical_function(module, function)?;
+        verify_physical_function(module, function, &defer_context)?;
     }
     if module
         .test_entries
@@ -694,6 +695,7 @@ pub(crate) fn verify_variant_glue(
 pub(crate) fn verify_physical_function(
     module: &PhysicalModule,
     function: &PhysicalFunction,
+    defer_context: &super::defer::ModuleCallContext<'_>,
 ) -> Result<(), PhysicalError> {
     suspend::verify_task_scopes(function)?;
     for &slot in &function.frame_roots.slots {
@@ -837,7 +839,7 @@ pub(crate) fn verify_physical_function(
     // Compute the suffix facts once, retaining any error. Initialization keeps
     // its existing diagnostic priority over stale physical cleanup sites.
     let needs_fault = partial::verify_trap_cleanup_refinement(function);
-    verify_initialization(module, function, needs_fault.as_ref().ok())?;
+    verify_initialization(module, function, needs_fault.as_ref().ok(), defer_context)?;
     for block in &function.blocks {
         for (index, operation) in block.ops.iter().enumerate() {
             partial::verify_cleanup_site(function, operation, (block.id, index))?;

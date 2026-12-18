@@ -117,27 +117,18 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let inline = self
             .ctx
             .append_basic_block(self.value, "vector.push.inline");
-        let hot = self.ctx.metadata_node(&[
-            self.ctx.metadata_string("branch_weights").into(),
-            self.ctx.i32_type().const_int(1 << 12, false).into(),
-            self.ctx.i32_type().const_int(1, false).into(),
-        ]);
         let room_branch = self
             .builder
             .build_conditional_branch(room, owned, slow)
             .llvm_ctx("select inline vector append")?;
-        room_branch
-            .set_metadata(hot, self.ctx.get_kind_id("prof"))
-            .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
+        attach_branch_weights(self.ctx, room_branch, 1 << 12, 1)?;
         self.builder.position_at_end(owned);
         let unique = self.vector_buffer_unique(vector)?;
         let unique_branch = self
             .builder
             .build_conditional_branch(unique, inline, slow)
             .llvm_ctx("select unshared vector append")?;
-        unique_branch
-            .set_metadata(hot, self.ctx.get_kind_id("prof"))
-            .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
+        attach_branch_weights(self.ctx, unique_branch, 1 << 12, 1)?;
         self.builder.position_at_end(inline);
         let value = self
             .builder
@@ -440,9 +431,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let failed = self
             .ctx
             .append_basic_block(self.value, "vector.index.failed");
-        self.builder
+        let branch = self
+            .builder
             .build_conditional_branch(in_bounds, safe, failed)
             .llvm_ctx("select vector mutation outcome")?;
+        mark_likely_branch(self.ctx, branch)?;
         self.builder.position_at_end(failed);
         self.initialize_bounds_fault(
             if swap {
@@ -693,18 +686,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     let slow = self.ctx.append_basic_block(self.value, "vector.set.slow");
                     let done = self.ctx.append_basic_block(self.value, "vector.set.done");
                     let unique = self.vector_buffer_unique(vector)?;
-                    let hot = self.ctx.metadata_node(&[
-                        self.ctx.metadata_string("branch_weights").into(),
-                        self.ctx.i32_type().const_int(1 << 12, false).into(),
-                        self.ctx.i32_type().const_int(1, false).into(),
-                    ]);
                     let branch = self
                         .builder
                         .build_conditional_branch(unique, inline, slow)
                         .llvm_ctx("select unshared vector store")?;
-                    branch
-                        .set_metadata(hot, self.ctx.get_kind_id("prof"))
-                        .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
+                    attach_branch_weights(self.ctx, branch, 1 << 12, 1)?;
                     self.builder.position_at_end(inline);
                     let value = self
                         .builder
@@ -856,14 +842,18 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let absent = self
                     .ctx
                     .append_basic_block(self.value, "vector.element.absent");
-                self.builder
-                    .build_conditional_branch(found, present, absent)
-                    .llvm_ctx("select vector read outcome")?;
                 let optional = match operation {
                     PhysicalVectorOp::Get { result: option }
                     | PhysicalVectorOp::GetBorrow { result: option } => Some(option),
                     _ => None,
                 };
+                let branch = self
+                    .builder
+                    .build_conditional_branch(found, present, absent)
+                    .llvm_ctx("select vector read outcome")?;
+                if optional.is_none() {
+                    mark_likely_branch(self.ctx, branch)?;
+                }
                 self.builder.position_at_end(absent);
                 if let Some(option) = optional {
                     self.write_variant_value(self.slots[result.0 as usize], 1, &[], option)?;

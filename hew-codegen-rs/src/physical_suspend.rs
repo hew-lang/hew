@@ -422,24 +422,16 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 "safepoint.exhausted",
             )
             .llvm_ctx("test invocation countdown")?;
-        let cold = self.ctx.metadata_node(&[
-            self.ctx.metadata_string("branch_weights").into(),
-            self.ctx.i32_type().const_int(1, false).into(),
-            self.ctx
-                .i32_type()
-                .const_int(
-                    u64::from(hew_mir::SAFEPOINT_BUDGET.saturating_sub(1)),
-                    false,
-                )
-                .into(),
-        ]);
         let branch = self
             .builder
             .build_conditional_branch(exhausted, slow, continuing)
             .llvm_ctx("select safepoint slow path")?;
-        branch
-            .set_metadata(cold, self.ctx.get_kind_id("prof"))
-            .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
+        attach_branch_weights(
+            self.ctx,
+            branch,
+            1,
+            hew_mir::SAFEPOINT_BUDGET.saturating_sub(1),
+        )?;
         self.builder.position_at_end(slow);
         self.emit_safepoint_poll(continuing, cancel)?;
         self.builder.position_at_end(continuing);
@@ -486,20 +478,16 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 "poll.exhausted",
             )
             .llvm_ctx("test poll countdown")?;
-        let cold = self.ctx.metadata_node(&[
-            self.ctx.metadata_string("branch_weights").into(),
-            i32t.const_int(1, false).into(),
-            i32t.const_int(
-                u64::from(hew_mir::SAFEPOINT_BUDGET.saturating_sub(1)),
-                false,
-            )
-            .into(),
-        ]);
-        self.builder
+        let branch = self
+            .builder
             .build_conditional_branch(exhausted, slow, continuing)
-            .llvm_ctx("select poll slow path")?
-            .set_metadata(cold, self.ctx.get_kind_id("prof"))
-            .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
+            .llvm_ctx("select poll slow path")?;
+        attach_branch_weights(
+            self.ctx,
+            branch,
+            1,
+            hew_mir::SAFEPOINT_BUDGET.saturating_sub(1),
+        )?;
         self.builder.position_at_end(slow);
         let poll = get_or_declare_external(
             self.llvm,

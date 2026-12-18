@@ -34,12 +34,18 @@ const ABI_ATTRIBUTES: &[&str] = &[
     "noundef",
 ];
 
+// LLVM 23 `MemoryEffects::readOnly().toIntValue()`: `ModRefInfo::Ref` (1)
+// across all 6 `IRMemLocation` 2-bit slots (ArgMem..=TargetMem1).
+const MEMORY_READ_ONLY: u64 = 0x555;
+
 #[derive(Clone, Copy)]
 enum Abi {
     // Parameter carriers followed by the return carrier. Lower-case c/s
     // are signed, upper-case C/S unsigned, and w is a target-sized word.
     // The flags string marks an `extern "C-unwind"` export (u), one that
-    // never returns (n), and one the runtime declares `#[cold]` (c).
+    // never returns (n), one the runtime declares `#[cold]` (c), an allocator
+    // returning a fresh non-aliasing pointer or null (a), and a pure read-only
+    // always-terminating query (r).
     Scalar(&'static str, &'static str),
     RecordResult(&'static str, &'static str, &'static CRecord),
 }
@@ -50,23 +56,27 @@ struct Signature<'ctx> {
     nounwind: bool,
     noreturn: bool,
     cold: bool,
+    noalias_return: bool,
+    readonly_willreturn: bool,
     sret: Option<(BasicTypeEnum<'ctx>, u32)>,
 }
 
 fn signature<'ctx>(
     ctx: &'ctx Context,
-    module: &Module<'ctx>,
+    target: &TargetData,
+    triple: &str,
+    record_abi: &mut Option<(TargetScalars, PhysicalTarget)>,
     symbol: &str,
 ) -> CodegenResult<Option<Signature<'ctx>>> {
     let Ok(index) = FUNCTIONS.binary_search_by_key(&symbol, |row| row.0) else {
         return Ok(None);
     };
     let (_, native, wasi) = FUNCTIONS[index];
-    let triple = module.get_triple();
-    let triple = triple.as_str().to_string_lossy();
-    // Freestanding Wasm imports are supplied by its embedding host.
-    // WASI links the shipped archives and requires a WASI export.
-    let abi = if triple == "wasm32-unknown-unknown" {
+    // Freestanding Wasm imports are supplied by its embedding host rather than
+    // the shipped Rust runtime archives, so optimizer contracts audited on the
+    // Rust runtime only apply to native and WASI targets.
+    let freestanding_wasm = triple.starts_with("wasm32-") && !triple.contains("wasi");
+    let abi = if freestanding_wasm {
         wasi.or(native)
     } else if triple.starts_with("wasm32-") {
         wasi
@@ -79,7 +89,6 @@ fn signature<'ctx>(
         )));
     };
     let pointer = ctx.ptr_type(AddressSpace::default());
-    let target = module_target_data(module);
     let scalar = |carrier| -> BasicTypeEnum<'ctx> {
         match carrier {
             b'b' => ctx.bool_type().into(),
@@ -87,7 +96,7 @@ fn signature<'ctx>(
             b's' | b'S' => ctx.i16_type().into(),
             b'i' => ctx.i32_type().into(),
             b'l' => ctx.i64_type().into(),
-            b'w' => ctx.ptr_sized_int_type(&target, None).into(),
+            b'w' => ctx.ptr_sized_int_type(target, None).into(),
             b'f' => ctx.f32_type().into(),
             b'd' => ctx.f64_type().into(),
             b'p' => pointer.into(),
@@ -104,10 +113,14 @@ fn signature<'ctx>(
             (args, flags, (ret != b'v').then(|| scalar(ret)))
         }
         Abi::RecordResult(args, flags, record) => {
-            let scalars = target_scalars_from_data(ctx, &target, &triple)?;
-            let layout = record.layout(&scalars).map_err(physical_error)?.layout;
-            let physical =
-                hew_mir::physical::realize_target_for_triple(&scalars).map_err(physical_error)?;
+            if record_abi.is_none() {
+                let scalars = target_scalars_from_data(ctx, target, triple)?;
+                let physical = hew_mir::physical::realize_target_for_triple(&scalars)
+                    .map_err(physical_error)?;
+                *record_abi = Some((scalars, physical));
+            }
+            let (scalars, physical) = record_abi.as_ref().expect("initialized above");
+            let layout = record.layout(scalars).map_err(physical_error)?.layout;
             let carrier = match physical
                 .c_result_layout_abi(&layout)
                 .map_err(physical_error)?
@@ -139,12 +152,15 @@ fn signature<'ctx>(
         || ctx.void_type().fn_type(&params, false),
         |ret| ret.fn_type(&params, false),
     );
+    let shipped_runtime = !freestanding_wasm;
     Ok(Some(Signature {
         ty,
         widen,
         nounwind: !flags.contains('u'),
         noreturn: flags.contains('n'),
         cold: flags.contains('c'),
+        noalias_return: shipped_runtime && flags.contains('a'),
+        readonly_willreturn: shipped_runtime && flags.contains('r'),
         sret,
     }))
 }
@@ -154,14 +170,6 @@ fn physical_error(error: hew_mir::physical::PhysicalError) -> CodegenError {
 }
 
 impl Signature<'_> {
-    fn flags(&self) -> [(&'static str, bool); 3] {
-        [
-            ("nounwind", self.nounwind),
-            ("noreturn", self.noreturn),
-            ("cold", self.cold),
-        ]
-    }
-
     fn check(&self, function: FunctionValue<'_>) -> CodegenResult<()> {
         if function.get_type() != self.ty || function.get_call_conventions() != 0 {
             let name = function.get_name().to_string_lossy();
@@ -183,11 +191,16 @@ pub(super) fn declare<'ctx>(
     module: &Module<'ctx>,
     symbol: &str,
 ) -> CodegenResult<FunctionValue<'ctx>> {
-    let signature = signature(ctx, module, symbol)?.ok_or_else(|| {
-        CodegenError::FailClosed(format!(
-            "compiler runtime call `{symbol}` has no C ABI declaration"
-        ))
-    })?;
+    let target = module_target_data(module);
+    let triple = module.get_triple();
+    let triple = triple.as_str().to_string_lossy();
+    let mut record_abi = None;
+    let signature =
+        signature(ctx, &target, &triple, &mut record_abi, symbol)?.ok_or_else(|| {
+            CodegenError::FailClosed(format!(
+                "compiler runtime call `{symbol}` has no C ABI declaration"
+            ))
+        })?;
     let widen: Vec<_> = (0_u32..)
         .zip(signature.widen)
         .filter_map(|(index, kind)| kind.map(|kind| (index, kind)))
@@ -202,32 +215,89 @@ pub(super) fn declare<'ctx>(
 }
 
 /// Check the emitted LLVM imports even if a declaration bypassed the builder.
+#[cfg(test)]
 pub(super) fn verify_imports<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> CodegenResult<()> {
+    let target = module_target_data(module);
+    let triple = module.get_triple();
+    let triple = triple.as_str().to_string_lossy();
+    verify_imports_with_target(ctx, module, &target, &triple)
+}
+
+/// Check the emitted LLVM imports using the module emitter's existing target
+/// data and triple, avoiding repeated `TargetData` parsing per symbol.
+pub(super) fn verify_imports_with_target<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+    target: &TargetData,
+    triple: &str,
+) -> CodegenResult<()> {
     let abi_attributes: Vec<_> = ABI_ATTRIBUTES
         .iter()
         .map(|&name| (name, Attribute::get_named_enum_kind_id(name)))
         .collect();
+    let nounwind_kind = Attribute::get_named_enum_kind_id("nounwind");
+    let noreturn_kind = Attribute::get_named_enum_kind_id("noreturn");
+    let cold_kind = Attribute::get_named_enum_kind_id("cold");
+    let willreturn_kind = Attribute::get_named_enum_kind_id("willreturn");
+    let memory_kind = Attribute::get_named_enum_kind_id("memory");
+    let noalias_kind = Attribute::get_named_enum_kind_id("noalias");
+    let mut record_abi = None;
     for function in module.get_functions() {
         let name = function.get_name().to_string_lossy();
-        let Some(signature) = signature(ctx, module, &name)? else {
+        let Some(signature) = signature(ctx, target, triple, &mut record_abi, &name)? else {
             continue;
         };
         signature.check(function)?;
-        for (attribute, expected) in signature.flags() {
-            let kind = Attribute::get_named_enum_kind_id(attribute);
+        for (attribute, kind, expected) in [
+            ("nounwind", nounwind_kind, signature.nounwind.then_some(0)),
+            ("noreturn", noreturn_kind, signature.noreturn.then_some(0)),
+            ("cold", cold_kind, signature.cold.then_some(0)),
+            (
+                "willreturn",
+                willreturn_kind,
+                signature.readonly_willreturn.then_some(0),
+            ),
+            (
+                "memory",
+                memory_kind,
+                signature.readonly_willreturn.then_some(MEMORY_READ_ONLY),
+            ),
+        ] {
             match (
                 expected,
                 function.get_enum_attribute(AttributeLoc::Function, kind),
             ) {
-                (true, None) => function
-                    .add_attribute(AttributeLoc::Function, ctx.create_enum_attribute(kind, 0)),
-                (false, Some(_)) => {
+                (Some(value), None) => function.add_attribute(
+                    AttributeLoc::Function,
+                    ctx.create_enum_attribute(kind, value),
+                ),
+                (Some(value), Some(existing)) if existing.get_enum_value() != value => {
                     return Err(CodegenError::FailClosed(format!(
                         "runtime import `{name}` disagrees with target C ABI attribute {attribute}"
-                    )))
+                    )));
+                }
+                (None, Some(_)) => {
+                    return Err(CodegenError::FailClosed(format!(
+                        "runtime import `{name}` disagrees with target C ABI attribute {attribute}"
+                    )));
                 }
                 _ => {}
             }
+        }
+        match (
+            signature.noalias_return,
+            function.get_enum_attribute(AttributeLoc::Return, noalias_kind),
+        ) {
+            (true, None) => function.add_attribute(
+                AttributeLoc::Return,
+                ctx.create_enum_attribute(noalias_kind, 0),
+            ),
+            (false, Some(_)) => {
+                return Err(CodegenError::FailClosed(format!(
+                    "runtime import `{name}` disagrees with target C ABI attribute noalias"
+                )));
+            }
+            _ => {}
         }
         let boolean = signature
             .ty
@@ -506,18 +576,26 @@ mod tests {
             ("wasm32-wasip1", ctx.i32_type()),
         ] {
             let module = target_module(&ctx, triple);
-            let sig = signature(&ctx, &module, "hew_actor_send_wait_new")
-                .unwrap()
-                .unwrap();
+            let target = module_target_data(&module);
+            let mut record_abi = None;
+            let sig = signature(
+                &ctx,
+                &target,
+                triple,
+                &mut record_abi,
+                "hew_actor_send_wait_new",
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(sig.ty.get_param_types()[0], word.into());
             assert_eq!(sig.ty.get_param_types()[3], word.into());
             assert_eq!(sig.ty.get_return_type(), Some(ptr.into()));
             assert!(sig.nounwind);
-            let timestamp = signature(&ctx, &module, "hew_timestamp_now")
+            let timestamp = signature(&ctx, &target, triple, &mut record_abi, "hew_timestamp_now")
                 .unwrap()
                 .unwrap();
             assert_eq!(timestamp.sret.is_some(), triple == "wasm32-wasip1");
-            let vector_get = signature(&ctx, &module, "hew_vec_get_i64")
+            let vector_get = signature(&ctx, &target, triple, &mut record_abi, "hew_vec_get_i64")
                 .unwrap()
                 .unwrap();
             assert_eq!(
@@ -535,11 +613,14 @@ mod tests {
         }
 
         let wasi = target_module(&ctx, "wasm32-wasip1");
-        assert!(signature(&ctx, &wasi, "hew_pid")
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("does not export"));
+        let wasi_target = module_target_data(&wasi);
+        assert!(
+            signature(&ctx, &wasi_target, "wasm32-wasip1", &mut None, "hew_pid")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("does not export")
+        );
     }
 
     #[test]
@@ -690,5 +771,194 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("`inreg`"));
+    }
+
+    #[test]
+    fn allocator_and_readonly_runtime_exports_carry_verified_optimizer_attributes() {
+        use inkwell::values::AnyValue;
+
+        const ALL_NOALIAS_RETURNS: &[&str] = &[
+            "hew_actor_payload_alloc",
+            "hew_actor_payload_try_alloc",
+            "hew_alloc",
+            "hew_fault_from_cancellation",
+            "hew_fault_new",
+            "hew_fault_new_assertion",
+            "hew_fault_new_bounds",
+            "hew_fault_new_linked_exit",
+            "hew_fault_new_panic",
+            "hew_fault_new_unhandled_failure",
+            "hew_hashmap_new_with_layout",
+            "hew_hashmap_new_with_layout_checked",
+            "hew_string_builder_new",
+            "hew_vec_new",
+            "hew_vec_new_f64",
+            "hew_vec_new_i64",
+            "hew_vec_new_str",
+            "hew_vec_new_with_elem_layout",
+            "hew_vec_new_with_elem_layout_capacity",
+            "hew_vec_new_with_elem_size",
+            "hew_vec_new_with_layout",
+            "hew_vec_try_new_with_elem_layout_capacity",
+        ];
+        const ALL_READONLY_WILLRETURN: &[&str] = &[
+            "hew_bytes_len",
+            "hew_string_byte_length",
+            "hew_string_compare",
+            "hew_string_contains",
+            "hew_string_ends_with",
+            "hew_string_equals",
+            "hew_string_find_from",
+            "hew_string_hash_fnv1a",
+            "hew_string_is_empty",
+            "hew_string_length",
+            "hew_string_starts_with",
+        ];
+
+        let ctx = Context::create();
+        let noalias = Attribute::get_named_enum_kind_id("noalias");
+        let memory = Attribute::get_named_enum_kind_id("memory");
+        let willreturn = Attribute::get_named_enum_kind_id("willreturn");
+
+        // Native and WASI link the shipped Rust runtime archives and receive
+        // every audited optimizer attribute.
+        for triple in ["x86_64-unknown-linux-gnu", "wasm32-wasip1"] {
+            let module = target_module(&ctx, triple);
+            let allocators: Vec<_> = ALL_NOALIAS_RETURNS
+                .iter()
+                .map(|&symbol| (symbol, declare(&ctx, &module, symbol).unwrap()))
+                .collect();
+            let queries: Vec<_> = ALL_READONLY_WILLRETURN
+                .iter()
+                .map(|&symbol| (symbol, declare(&ctx, &module, symbol).unwrap()))
+                .collect();
+            let shared_concat = declare(&ctx, &module, "hew_string_concat").unwrap();
+            let actor_identical = declare(&ctx, &module, "hew_actor_handle_identical").unwrap();
+            let vec_len = declare(&ctx, &module, "hew_vec_len").unwrap();
+
+            verify_imports(&ctx, &module).unwrap();
+            module.verify().unwrap();
+
+            for (symbol, function) in allocators {
+                assert!(
+                    function
+                        .get_enum_attribute(AttributeLoc::Return, noalias)
+                        .is_some(),
+                    "{triple}: {symbol} must carry noalias return"
+                );
+                let ir = function.print_to_string().to_string();
+                assert!(ir.contains("noalias ptr"), "{triple}: {symbol} IR: {ir}");
+            }
+            assert!(
+                shared_concat
+                    .get_enum_attribute(AttributeLoc::Return, noalias)
+                    .is_none(),
+                "{triple}: hew_string_concat must not carry noalias"
+            );
+
+            let full_ir = module.print_to_string().to_string();
+            for (symbol, function) in queries {
+                let mem = function
+                    .get_enum_attribute(AttributeLoc::Function, memory)
+                    .unwrap_or_else(|| panic!("{triple}: {symbol} must carry memory(read)"));
+                assert_eq!(mem.get_enum_value(), MEMORY_READ_ONLY, "{triple}: {symbol}");
+                assert!(
+                    function
+                        .get_enum_attribute(AttributeLoc::Function, willreturn)
+                        .is_some(),
+                    "{triple}: {symbol} must carry willreturn"
+                );
+            }
+            assert!(
+                full_ir.contains("memory(read)") && full_ir.contains("willreturn"),
+                "{triple}: LLVM IR must print memory(read) and willreturn:\n{full_ir}"
+            );
+            for (symbol, function) in [
+                ("hew_actor_handle_identical", actor_identical),
+                ("hew_vec_len", vec_len),
+            ] {
+                assert!(
+                    function
+                        .get_enum_attribute(AttributeLoc::Function, memory)
+                        .is_none(),
+                    "{triple}: {symbol} must not carry memory(read)"
+                );
+                assert!(
+                    function
+                        .get_enum_attribute(AttributeLoc::Function, willreturn)
+                        .is_none(),
+                    "{triple}: {symbol} must not carry willreturn"
+                );
+            }
+
+            // Counterfactual: unauthorized noalias or memory(read) fails closed.
+            shared_concat
+                .add_attribute(AttributeLoc::Return, ctx.create_enum_attribute(noalias, 0));
+            let err = verify_imports(&ctx, &module).unwrap_err().to_string();
+            assert!(
+                err.contains("hew_string_concat") && err.contains("noalias"),
+                "{triple}: {err}"
+            );
+            shared_concat.remove_enum_attribute(AttributeLoc::Return, noalias);
+
+            vec_len.add_attribute(
+                AttributeLoc::Function,
+                ctx.create_enum_attribute(memory, MEMORY_READ_ONLY),
+            );
+            let err = verify_imports(&ctx, &module).unwrap_err().to_string();
+            assert!(
+                err.contains("hew_vec_len") && err.contains("memory"),
+                "{triple}: {err}"
+            );
+        }
+
+        // Freestanding Wasm resolves imports from an embedding host rather than
+        // the shipped Rust runtime, so none of these optimizer contracts apply.
+        let freestanding = target_module(&ctx, "wasm32-unknown-unknown");
+        let alloc = declare(&ctx, &freestanding, "hew_alloc").unwrap();
+        let strlen = declare(&ctx, &freestanding, "hew_string_length").unwrap();
+        for &symbol in ALL_NOALIAS_RETURNS
+            .iter()
+            .chain(ALL_READONLY_WILLRETURN.iter())
+        {
+            declare(&ctx, &freestanding, symbol).unwrap();
+        }
+        verify_imports(&ctx, &freestanding).unwrap();
+        freestanding.verify().unwrap();
+        for function in freestanding.get_functions() {
+            let name = function.get_name().to_string_lossy();
+            assert!(
+                function
+                    .get_enum_attribute(AttributeLoc::Return, noalias)
+                    .is_none(),
+                "freestanding wasm32 must not mark {name} noalias"
+            );
+            assert!(
+                function
+                    .get_enum_attribute(AttributeLoc::Function, memory)
+                    .is_none(),
+                "freestanding wasm32 must not mark {name} memory(read)"
+            );
+            assert!(
+                function
+                    .get_enum_attribute(AttributeLoc::Function, willreturn)
+                    .is_none(),
+                "freestanding wasm32 must not mark {name} willreturn"
+            );
+        }
+        alloc.add_attribute(AttributeLoc::Return, ctx.create_enum_attribute(noalias, 0));
+        assert!(verify_imports(&ctx, &freestanding)
+            .unwrap_err()
+            .to_string()
+            .contains("noalias"));
+        alloc.remove_enum_attribute(AttributeLoc::Return, noalias);
+        strlen.add_attribute(
+            AttributeLoc::Function,
+            ctx.create_enum_attribute(memory, MEMORY_READ_ONLY),
+        );
+        assert!(verify_imports(&ctx, &freestanding)
+            .unwrap_err()
+            .to_string()
+            .contains("memory"));
     }
 }

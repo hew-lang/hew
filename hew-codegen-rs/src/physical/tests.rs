@@ -1455,7 +1455,7 @@ fn functions_that_always_fail_stay_inside_the_symbol_table_range() {
     let ir = std::fs::read_to_string(artefacts.ll_path.expect("retained LLVM IR"))
         .expect("read LLVM IR");
     assert!(
-        ir.contains("declare ptr @hew_fault_new_panic"),
+        ir.contains("declare noalias ptr @hew_fault_new_panic"),
         "the fixture must panic through the runtime:\n{ir}"
     );
     for line in ir.lines().filter(|line| line.starts_with("define ")) {
@@ -2597,4 +2597,548 @@ fn static_non_ascii_string_uses_generated_string_header_and_shared_stride() {
         ir.contains("@physical.string = private unnamed_addr constant"),
         "expected immortal static string global in IR"
     );
+}
+
+fn prof_weights_map(ir: &str) -> BTreeMap<String, (u32, u32)> {
+    let mut map = BTreeMap::new();
+    for line in ir.lines() {
+        let Some((lhs, rhs)) = line.split_once(" = !{!\"branch_weights\", i32 ") else {
+            continue;
+        };
+        let rest = rhs.trim_end_matches('}');
+        let Some((t, f)) = rest.split_once(", i32 ") else {
+            continue;
+        };
+        if let (Ok(tw), Ok(fw)) = (t.trim().parse::<u32>(), f.trim().parse::<u32>()) {
+            map.insert(lhs.trim().to_owned(), (tw, fw));
+        }
+    }
+    map
+}
+
+fn assert_branch_weight(
+    ir: &str,
+    weights: &BTreeMap<String, (u32, u32)>,
+    true_label_prefix: &str,
+    false_label_prefix: &str,
+    expected: (u32, u32),
+) {
+    let mut matched = 0usize;
+    for line in ir.lines() {
+        let Some(after_br) = line.trim().strip_prefix("br i1 ") else {
+            continue;
+        };
+        let Some((_, labels_and_meta)) = after_br.split_once(", label %") else {
+            continue;
+        };
+        let Some((true_label, rest)) = labels_and_meta.split_once(", label %") else {
+            continue;
+        };
+        let (false_label, meta) = match rest.split_once(", !prof ") {
+            Some((f, m)) => (f.trim(), Some(m)),
+            None => (rest.split(',').next().unwrap().trim(), None),
+        };
+        if !(true_label.starts_with(true_label_prefix)
+            && false_label.starts_with(false_label_prefix))
+        {
+            continue;
+        }
+        matched += 1;
+        let prof = meta.unwrap_or_else(|| panic!("branch lacks !prof metadata: {line}"));
+        let id = prof.split(',').next().unwrap().trim();
+        let actual = weights
+            .get(id)
+            .copied()
+            .unwrap_or_else(|| panic!("missing branch_weights node {id} for: {line}"));
+        assert_eq!(
+            actual, expected,
+            "wrong branch_weights polarity on `{line}` (true={true_label}, false={false_label})"
+        );
+    }
+    assert!(
+        matched > 0,
+        "expected conditional branch `label %{true_label_prefix}*, label %{false_label_prefix}*` in IR"
+    );
+}
+
+#[test]
+fn checked_arithmetic_calls_and_vector_guards_emit_prof_branch_weights() {
+    let program = r#"
+fn helper(a: i64, b: i64) -> i64 {
+    let sum = a + b;
+    let diff = sum - 1;
+    let prod = diff * 3;
+    let shifted = (prod << 1) >> 1;
+    let quot = shifted / b;
+    let rem = shifted % b;
+    quot + rem
+}
+
+fn exercise(a: i64, b: i64) -> i64 {
+    var xs: Vec<i64> = Vec.new();
+    xs.push(a);
+    xs.push(b);
+    xs.set(0, helper(a, b));
+    xs.swap(0, 1);
+    xs[0] + xs[1]
+}
+
+fn main() -> i64 {
+    exercise(10, 3)
+}
+"#;
+    let semantic = lower_source(program);
+    let triple = native_emission_triple();
+    let target = physical_target_for_inventory(
+        &triple,
+        &hew_mir::physical::physical_type_inventory(&semantic),
+    )
+    .unwrap();
+    let verified = hew_mir::lower_physical_module(&semantic, target).unwrap();
+    for opt in [OptLevel::O0, OptLevel::O2] {
+        let ctx = Context::create();
+        let machine = crate::llvm::target_machine_for_triple_with_opt_level(&triple, opt).unwrap();
+        let llvm = build_module(&ctx, verified.module(), "branch_weights_exec", &machine).unwrap();
+        if opt == OptLevel::O0 {
+            let ir = llvm.print_to_string().to_string();
+            let weights = prof_weights_map(&ir);
+            // Exact successor order + weight polarity verification:
+            // 1. Checked +, -, * overflow: true = fail (1), false = normal (2000).
+            assert_branch_weight(
+                &ir,
+                &weights,
+                "checked.overflow.fail",
+                "checked.overflow.normal",
+                (1, 2000),
+            );
+            // 2. Checked << / >> shift guard: true = fail (1), false = safe (2000).
+            assert_branch_weight(
+                &ir,
+                &weights,
+                "checked.shift.fail",
+                "checked.shift.safe",
+                (1, 2000),
+            );
+            // 3. Checked / and % guards: true = fail (1), false = nonzero/safe (2000).
+            assert_branch_weight(
+                &ir,
+                &weights,
+                "checked.div.zero.fail",
+                "checked.div.nonzero",
+                (1, 2000),
+            );
+            assert_branch_weight(
+                &ir,
+                &weights,
+                "checked.div.min.fail",
+                "checked.div.safe",
+                (1, 2000),
+            );
+            // 4. Normal call outcome: true = call.success (2000), false = call.failure (1).
+            assert_branch_weight(&ir, &weights, "call.success", "call.failure", (2000, 1));
+            // 5. Vector index guard (set / swap) & indexing: true = safe/present (2000), false = failed/absent (1).
+            assert_branch_weight(
+                &ir,
+                &weights,
+                "vector.index.safe",
+                "vector.index.failed",
+                (2000, 1),
+            );
+            assert_branch_weight(
+                &ir,
+                &weights,
+                "vector.element.present",
+                "vector.element.absent",
+                (2000, 1),
+            );
+        }
+        crate::llvm::run_module_pipeline(&llvm, &machine, opt).unwrap();
+        crate::physical::test_runtime::disable_stack_check_for_jit(&llvm);
+        let engine = llvm
+            .create_jit_execution_engine(inkwell::OptimizationLevel::None)
+            .unwrap();
+        super::test_runtime::bind_runtime(&llvm, &engine);
+        type Entry =
+            unsafe extern "C" fn(i64, i64, *mut i64, *mut *mut hew_runtime::fault::HewFault) -> i32;
+        // SAFETY: `exercise` takes `(i64, i64)` and writes `i64` via the private ABI.
+        let func = unsafe { engine.get_function::<Entry>("__hew_fn_exercise").unwrap() };
+        let mut out = 0i64;
+        let mut fault = std::ptr::null_mut();
+        // SAFETY: valid aligned out-slots.
+        let status = unsafe { func.call(10, 3, &raw mut out, &raw mut fault) };
+        assert_eq!(status, 0, "unexpected fault at {opt:?}");
+        assert!(fault.is_null());
+        // helper(10, 3): sum=13, diff=12, prod=36, shifted=36, quot=12, rem=0 -> 12.
+        // xs=[10,3] -> set(0,12) -> swap(0,1) -> xs=[3,12] -> 3 + 12 = 15.
+        assert_eq!(out, 15, "wrong execution result at {opt:?}");
+    }
+}
+
+#[test]
+fn never_returning_call_marks_abort_success_branch_unlikely() {
+    let program = r#"
+fn main() -> i64 {
+    let diverge = || panic("always fails");
+    diverge()
+}
+"#;
+    let semantic = lower_source(program);
+    let triple = native_emission_triple();
+    let target = physical_target_for_inventory(
+        &triple,
+        &hew_mir::physical::physical_type_inventory(&semantic),
+    )
+    .unwrap();
+    let verified = hew_mir::lower_physical_module(&semantic, target).unwrap();
+    let ctx = Context::create();
+    let machine =
+        crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
+    let llvm = build_module(&ctx, verified.module(), "never_call_weights", &machine).unwrap();
+    let ir = llvm.print_to_string().to_string();
+    let weights = prof_weights_map(&ir);
+    // `call.success` calls `abort()` on a `Never` callee and must be weighted
+    // unlikely (1), while `call.failure` is the expected fault edge (2000).
+    assert_branch_weight(&ir, &weights, "call.success", "call.failure", (1, 2000));
+}
+
+#[test]
+fn whole_program_internal_param_attributes_execute_across_normal_indirect_zst_and_fault_paths() {
+    use inkwell::attributes::{Attribute, AttributeLoc};
+
+    let program_ok = r#"
+type Empty {}
+
+type Pair {
+    a: i64;
+    b: i64;
+}
+
+type Boxed {
+    label: string;
+    count: i64;
+}
+
+impl Boxed {
+    fn bump(var self, delta: i64) -> i64 {
+        self.count = self.count + delta;
+        if delta < 0 {
+            panic("negative delta");
+        }
+        self.count
+    }
+}
+
+fn accept_empty(e: Empty, x: i64) -> i64 {
+    let _ = e;
+    x + 1
+}
+
+fn sum_pair(p: Pair) -> i64 {
+    p.a + p.b
+}
+
+fn invoke_indirect(f: fn(Pair) -> i64, p: Pair) -> i64 {
+    f(p)
+}
+
+fn main() -> i64 {
+    let e = Empty {};
+    let p = Pair { a: 3, b: 4 };
+    var b = Boxed { label: "ok", count: 10 };
+    let bumped = b.bump(5);
+    let via_fn = invoke_indirect(sum_pair, p);
+    accept_empty(e, bumped) + via_fn + b.label.len()
+}
+"#;
+    let program_fault = r#"
+type Boxed {
+    label: string;
+    count: i64;
+}
+
+impl Boxed {
+    fn bump(var self, delta: i64) -> i64 {
+        self.count = self.count + delta;
+        if delta < 0 {
+            panic("negative delta");
+        }
+        self.count
+    }
+}
+
+fn run_fault() -> i64 {
+    var b = Boxed { label: "handback", count: 10 };
+    defer {
+        let _ = b.count + b.label.len();
+    }
+    b.bump(-1)
+}
+
+fn main() -> i64 {
+    run_fault()
+}
+"#;
+    let triple = native_emission_triple();
+    let nonnull = Attribute::get_named_enum_kind_id("nonnull");
+    let deref = Attribute::get_named_enum_kind_id("dereferenceable");
+    let readonly = Attribute::get_named_enum_kind_id("readonly");
+    let captures = Attribute::get_named_enum_kind_id("captures");
+
+    // 1. Normal execution: indirect ReadOnly, var self, indirect dispatch, ZST.
+    let semantic_ok = lower_source(program_ok);
+    let target_ok = physical_target_for_inventory(
+        &triple,
+        &hew_mir::physical::physical_type_inventory(&semantic_ok),
+    )
+    .unwrap();
+    let verified_ok = hew_mir::lower_physical_module(&semantic_ok, target_ok).unwrap();
+    for opt in [OptLevel::O0, OptLevel::O2] {
+        let ctx = Context::create();
+        let machine = crate::llvm::target_machine_for_triple_with_opt_level(&triple, opt).unwrap();
+        let llvm = build_module_with_host(
+            &ctx,
+            verified_ok.module(),
+            "whole_program_ok",
+            &machine,
+            None,
+            None,
+        )
+        .unwrap();
+        if opt == OptLevel::O0 {
+            // Zero-sized indirect parameter omits nonnull/dereferenceable while
+            // keeping readonly and captures(none).
+            let zst = llvm
+                .get_function("__hew_fn_accept_empty")
+                .expect("internal accept_empty");
+            assert_eq!(zst.get_linkage(), Linkage::Internal);
+            assert!(zst
+                .get_enum_attribute(AttributeLoc::Param(0), nonnull)
+                .is_none());
+            assert!(zst
+                .get_enum_attribute(AttributeLoc::Param(0), deref)
+                .is_none());
+            assert!(zst
+                .get_enum_attribute(AttributeLoc::Param(0), readonly)
+                .is_some());
+            assert_eq!(
+                zst.get_enum_attribute(AttributeLoc::Param(0), captures)
+                    .map(Attribute::get_enum_value),
+                Some(0)
+            );
+        }
+        crate::llvm::run_module_pipeline(&llvm, &machine, opt).unwrap();
+        llvm.verify().unwrap();
+        crate::physical::test_runtime::disable_stack_check_for_jit(&llvm);
+        let engine = llvm
+            .create_jit_execution_engine(inkwell::OptimizationLevel::None)
+            .unwrap();
+        super::test_runtime::bind_runtime(&llvm, &engine);
+        type MainBody =
+            unsafe extern "C" fn(*mut i64, *mut *mut hew_runtime::fault::HewFault) -> i32;
+        // SAFETY: `__hew_main_body` stays external in whole-program images while
+        // all internal callees keep their internal parameter/out attributes.
+        let main_fn = unsafe { engine.get_function::<MainBody>("__hew_main_body").unwrap() };
+        let mut out = 0i64;
+        let mut fault = std::ptr::null_mut();
+        let status = unsafe { main_fn.call(&raw mut out, &raw mut fault) };
+        assert_eq!(status, 0, "unexpected fault at {opt:?}");
+        assert!(fault.is_null());
+        // bumped=15, accept_empty(e,15)=16, via_fn=7, "ok".len()=2 -> 25.
+        assert_eq!(out, 25, "wrong whole-program result at {opt:?}");
+    }
+
+    // 2. Fault handback & failure propagation under whole-program internal attrs.
+    let semantic_fault = lower_source(program_fault);
+    let target_fault = physical_target_for_inventory(
+        &triple,
+        &hew_mir::physical::physical_type_inventory(&semantic_fault),
+    )
+    .unwrap();
+    let verified_fault = hew_mir::lower_physical_module(&semantic_fault, target_fault).unwrap();
+    for opt in [OptLevel::O0, OptLevel::O2] {
+        let ctx = Context::create();
+        let machine = crate::llvm::target_machine_for_triple_with_opt_level(&triple, opt).unwrap();
+        let llvm = build_module_with_host(
+            &ctx,
+            verified_fault.module(),
+            "whole_program_fault",
+            &machine,
+            None,
+            None,
+        )
+        .unwrap();
+        crate::llvm::run_module_pipeline(&llvm, &machine, opt).unwrap();
+        llvm.verify().unwrap();
+        crate::physical::test_runtime::disable_stack_check_for_jit(&llvm);
+        let engine = llvm
+            .create_jit_execution_engine(inkwell::OptimizationLevel::None)
+            .unwrap();
+        super::test_runtime::bind_runtime(&llvm, &engine);
+        type MainBody =
+            unsafe extern "C" fn(*mut i64, *mut *mut hew_runtime::fault::HewFault) -> i32;
+        let main_fn = unsafe { engine.get_function::<MainBody>("__hew_main_body").unwrap() };
+        let mut out = -1i64;
+        let mut fault = std::ptr::null_mut();
+        let status = unsafe { main_fn.call(&raw mut out, &raw mut fault) };
+        assert_ne!(status, 0, "expected panic fault at {opt:?}");
+        assert!(!fault.is_null(), "expected owned fault at {opt:?}");
+        assert_eq!(
+            out, -1,
+            "faulted main must leave result slot untouched at {opt:?}"
+        );
+        // SAFETY: `fault` is one owned runtime fault transferred via `fault_out`.
+        unsafe { hew_runtime::fault::hew_fault_drop(fault) };
+    }
+}
+
+#[test]
+fn internal_non_resumable_bodies_carry_sound_param_and_out_attributes() {
+    use inkwell::attributes::{Attribute, AttributeLoc};
+
+    let program = r#"
+type Pair {
+    a: i64;
+    b: i64;
+}
+
+type Named {
+    label: string;
+    count: i64;
+}
+
+fn sum_pair(p: Pair) -> i64 {
+    p.a + p.b
+}
+
+fn named_score(n: Named) -> i64 {
+    n.label.len() + n.count
+}
+
+actor Counter {
+    var total: i64;
+
+    fn add_sync(delta: i64) -> i64 {
+        total = total + delta;
+        total
+    }
+
+    receive fn inc(delta: i64) -> i64 {
+        add_sync(delta)
+    }
+}
+
+fn main() -> i64 {
+    let p = Pair { a: 3, b: 4 };
+    let n = Named { label: "hi", count: 5 };
+    let c = spawn Counter { total: 10 };
+    let _ = c.inc(1);
+    sum_pair(p) + named_score(n)
+}
+"#;
+    let triple = native_emission_triple();
+    let semantic = lower_source(program);
+    let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+    let target = physical_target_for_inventory(&triple, &inventory).expect("target layout");
+    let verified = hew_mir::lower_physical_module(&semantic, target).expect("physical lowering");
+    let ctx = Context::create();
+    let machine =
+        crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O2).unwrap();
+    let llvm = build_module_with_host(
+        &ctx,
+        verified.module(),
+        "internal_attrs",
+        &machine,
+        None,
+        None,
+    )
+    .unwrap();
+    llvm.verify().unwrap();
+
+    let noalias = Attribute::get_named_enum_kind_id("noalias");
+    let nonnull = Attribute::get_named_enum_kind_id("nonnull");
+    let noundef = Attribute::get_named_enum_kind_id("noundef");
+    let writeonly = Attribute::get_named_enum_kind_id("writeonly");
+    let readonly = Attribute::get_named_enum_kind_id("readonly");
+    let captures = Attribute::get_named_enum_kind_id("captures");
+    let align = Attribute::get_named_enum_kind_id("align");
+    let deref = Attribute::get_named_enum_kind_id("dereferenceable");
+
+    for name in ["__hew_fn_sum_pair", "__hew_fn_named_score"] {
+        let func = llvm
+            .get_function(name)
+            .unwrap_or_else(|| panic!("missing internal function {name}"));
+        assert_eq!(func.get_linkage(), Linkage::Internal);
+        // Param 0: indirect non-BorrowMut struct -> nonnull, noundef, align, deref, readonly, captures(none), NO noalias.
+        for kind in [nonnull, noundef, align, deref, readonly] {
+            assert!(
+                func.get_enum_attribute(AttributeLoc::Param(0), kind)
+                    .is_some(),
+                "{name} param 0 missing expected attribute"
+            );
+        }
+        assert_eq!(
+            func.get_enum_attribute(AttributeLoc::Param(0), captures)
+                .map(Attribute::get_enum_value),
+            Some(0),
+            "{name} param 0 must carry captures(none)"
+        );
+        assert!(
+            func.get_enum_attribute(AttributeLoc::Param(0), noalias)
+                .is_none(),
+            "{name} param 0 must not carry noalias"
+        );
+        // Params 1 (result_out) and 2 (fault_out): noalias, nonnull, noundef, writeonly, captures(none), align, deref.
+        for out_index in [1u32, 2u32] {
+            for kind in [noalias, nonnull, noundef, writeonly, align, deref] {
+                assert!(
+                    func.get_enum_attribute(AttributeLoc::Param(out_index), kind)
+                        .is_some(),
+                    "{name} out param {out_index} missing expected attribute"
+                );
+            }
+            assert_eq!(
+                func.get_enum_attribute(AttributeLoc::Param(out_index), captures)
+                    .map(Attribute::get_enum_value),
+                Some(0),
+                "{name} out param {out_index} must carry captures(none)"
+            );
+        }
+    }
+
+    // Actor method `add_sync`: param 0 is BorrowMut actor state (non-zero size).
+    let add_sync = llvm
+        .get_functions()
+        .find(|f| f.get_name().to_string_lossy().contains("add_sync"))
+        .expect("missing actor method add_sync");
+    assert_eq!(add_sync.get_linkage(), Linkage::Internal);
+    for kind in [nonnull, noundef, align, deref] {
+        assert!(
+            add_sync
+                .get_enum_attribute(AttributeLoc::Param(0), kind)
+                .is_some(),
+            "BorrowMut param 0 must carry pointer-validity attributes"
+        );
+    }
+    assert!(
+        add_sync
+            .get_enum_attribute(AttributeLoc::Param(0), readonly)
+            .is_none(),
+        "BorrowMut param 0 must not carry readonly"
+    );
+    assert!(
+        add_sync
+            .get_enum_attribute(AttributeLoc::Param(0), noalias)
+            .is_none(),
+        "BorrowMut param 0 must not carry noalias"
+    );
+    assert!(
+        add_sync
+            .get_enum_attribute(AttributeLoc::Param(0), captures)
+            .is_none(),
+        "BorrowMut param 0 must not carry captures(none)"
+    );
+
+    // Run full O2 optimization pipeline to verify LLVM accepts and optimizes all attributes cleanly.
+    crate::llvm::run_module_pipeline(&llvm, &machine, OptLevel::O2).unwrap();
+    llvm.verify().unwrap();
 }

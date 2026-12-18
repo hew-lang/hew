@@ -121,7 +121,7 @@ fn assemble_module<'ctx>(
         debug.finalize();
     }
     c_abi::seal_c_scalar_widening(&emitter.llvm)?;
-    runtime_abi::verify_imports(ctx, &emitter.llvm)?;
+    runtime_abi::verify_imports_with_target(ctx, &emitter.llvm, &target_data, &triple_text)?;
     keep_frames_walkable(&emitter.llvm);
     verify_bounded(&emitter.llvm)?;
     Ok(emitter.llvm)
@@ -839,7 +839,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 internal.then_some(Linkage::Internal),
             );
             if internal && !callable.is_resumable {
-                self.mark_out_params(callable, function, params.len())?;
+                self.mark_internal_params(callable, function, params.len())?;
             }
             self.functions.insert(callable.id, function);
             if callable.is_resumable {
@@ -855,20 +855,61 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         Ok(())
     }
 
-    /// Tells LLVM what the private ABI guarantees about a body's out-params.
+    /// Tells LLVM what the private ABI guarantees about an internal body's
+    /// pointer parameters and out-params.
     ///
-    /// `result_out` and `fault_out` always name distinct, live, aligned
-    /// storage that nothing else the body can reach refers to: callers pass
-    /// their own locals, their own out-params, or adapter-staged slots, and
-    /// the physical MIR verifier rejects a call whose result storage overlaps
-    /// an argument. Only internal bodies of a whole-program image get these
+    /// - `result_out` and `fault_out` always name distinct, live, aligned
+    ///   storage that nothing else the body can reach refers to, and the body
+    ///   only stores to them without reading or escaping their addresses.
+    /// - Indirect input parameters with non-zero layout size always point to
+    ///   live, aligned, dereferenceable caller storage (zero-sized actor
+    ///   states may be null, so size-0 parameters omit pointer-validity attrs).
+    /// - Non-`BorrowMut` indirect parameters (`ReadOnly`, `Borrow`, `Consume`)
+    ///   are loaded once in the entry prologue into local slots and never
+    ///   written through or escaped, so `readonly` and `captures(none)` hold.
+    /// - `noalias` is omitted on input parameters because a `Borrow` argument
+    ///   may alias another `Borrow` argument or a field of a `BorrowMut`
+    ///   receiver (e.g. an actor method borrowing its own state field), and
+    ///   `captures(none)` is omitted on `BorrowMut` because its slot pointer
+    ///   is passed directly to runtime helpers.
+    ///
+    /// Only internal non-resumable bodies of a whole-program image get these
     /// facts, because there every caller is generated in this module.
-    fn mark_out_params(
+    fn mark_internal_params(
         &self,
         callable: &PhysicalCallable,
         function: FunctionValue<'ctx>,
         param_count: usize,
     ) -> CodegenResult<()> {
+        let add_attr = |index: u32, name: &str, value: u64| {
+            function.add_attribute(
+                AttributeLoc::Param(index),
+                self.ctx
+                    .create_enum_attribute(Attribute::get_named_enum_kind_id(name), value),
+            );
+        };
+        for (index, param) in callable.params.iter().enumerate() {
+            if param.carrier != ParamCarrier::Indirect {
+                continue;
+            }
+            let index = u32::try_from(index)
+                .map_err(|_| CodegenError::FailClosed("body has too many parameters".into()))?;
+            let layout = self.layout(&param.ty)?;
+            if layout.size > 0 {
+                for (name, value) in [
+                    ("nonnull", 0),
+                    ("noundef", 0),
+                    ("align", u64::from(layout.align)),
+                    ("dereferenceable", layout.size),
+                ] {
+                    add_attr(index, name, value);
+                }
+            }
+            if param.passing != hew_mir::physical::SemParamPassing::BorrowMut {
+                add_attr(index, "readonly", 0);
+                add_attr(index, "captures", 0);
+            }
+        }
         let pointer_bytes = u64::from(self.target_data.get_pointer_byte_size(None));
         let fault = (param_count - 1, pointer_bytes, pointer_bytes);
         let result = callable
@@ -885,14 +926,12 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ("noalias", 0),
                 ("nonnull", 0),
                 ("noundef", 0),
+                ("writeonly", 0),
+                ("captures", 0),
                 ("align", align),
                 ("dereferenceable", size),
             ] {
-                function.add_attribute(
-                    AttributeLoc::Param(index),
-                    self.ctx
-                        .create_enum_attribute(Attribute::get_named_enum_kind_id(name), value),
-                );
+                add_attr(index, name, value);
             }
         }
         Ok(())

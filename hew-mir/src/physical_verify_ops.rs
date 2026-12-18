@@ -582,9 +582,10 @@ pub(crate) fn verify_initialization(
     module: &PhysicalModule,
     function: &PhysicalFunction,
     cleanup_needs_fault: Option<&BTreeSet<BlockId>>,
+    defer_context: &defer::ModuleCallContext<'_>,
 ) -> Result<(), PhysicalError> {
     let defer_plan = defer::verify_regions(module, function)?;
-    defer::verify_calls(module, function, &defer_plan)?;
+    defer::verify_calls_with_context(module, function, &defer_plan, defer_context)?;
     let blocks = function
         .blocks
         .iter()

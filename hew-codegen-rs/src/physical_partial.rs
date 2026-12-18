@@ -391,23 +391,31 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         {
             return Ok(false);
         }
-        let descriptor = super::managed::value_layout_symbol(self.module, &storage.ty)?;
-        let drop = self
-            .llvm
-            .get_function(&format!("{descriptor}_drop"))
-            .ok_or_else(|| {
-                CodegenError::FailClosed("complete record lacks its descriptor drop entry".into())
+        let layout =
+            self.module.target.layout(&storage.ty).ok_or_else(|| {
+                CodegenError::FailClosed("complete record lacks its layout".into())
             })?;
+        let drop = super::ensure_value_drop_callback(
+            self.ctx,
+            self.target_data,
+            self.llvm,
+            self.module,
+            layout,
+            action,
+        )?;
         for leaf in &place.leaves {
             self.set_place_initialized(leaf.storage, false)?;
         }
-        drop.add_attribute(
-            inkwell::attributes::AttributeLoc::Function,
-            self.ctx.create_enum_attribute(
-                inkwell::attributes::Attribute::get_named_enum_kind_id("noinline"),
-                0,
-            ),
-        );
+        let noinline = inkwell::attributes::Attribute::get_named_enum_kind_id("noinline");
+        if drop
+            .get_enum_attribute(inkwell::attributes::AttributeLoc::Function, noinline)
+            .is_none()
+        {
+            drop.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.ctx.create_enum_attribute(noinline, 0),
+            );
+        }
         self.builder
             .build_call(drop, &[self.slots[source.0 as usize].into()], "")
             .llvm_ctx("release a fully initialized aggregate")?;

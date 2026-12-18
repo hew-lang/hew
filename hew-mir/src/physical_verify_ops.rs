@@ -620,7 +620,13 @@ pub(crate) fn verify_initialization(
     }
     partial::initialize_session_contents(function, &mut entry)?;
     let borrows = &BorrowDependents::of(function);
-    let mut incoming = BTreeMap::from([(function.entry, vec![entry])]);
+    let mut incoming = BTreeMap::from([(
+        function.entry,
+        vec![IncomingState {
+            state: entry,
+            dirty: true,
+        }],
+    )]);
     // Visit blocks in loop-aware reverse postorder, lowest rank first, each at
     // most once per round. A loop settles before the code after it runs, so a
     // body with hundreds of loops and suspension joins costs a few visits per
@@ -631,7 +637,7 @@ pub(crate) fn verify_initialization(
         let block = blocks.get(&block_id).ok_or_else(|| {
             PhysicalError::new(format!("physical CFG has no block {}", block_id.0))
         })?;
-        for mut state in incoming[&block_id].clone() {
+        for mut state in take_dirty_incoming(&mut incoming, block_id) {
             defer::verify_entry_phase(&defer_plan, block_id, &state)?;
             for operation in &block.ops {
                 if cleanup_needs_fault.is_some_and(|blocks| blocks.contains(&block_id))
@@ -653,32 +659,69 @@ pub(crate) fn verify_initialization(
                 state,
                 block_id,
             )? {
-                let alternatives = incoming.entry(target).or_default();
-                if alternatives
-                    .iter()
-                    .any(|old| !old.defers.same_phase(&successor.defers))
-                {
-                    return Err(PhysicalError::new(
-                        "physical CFG joins incompatible defer phases",
-                    ));
-                }
-                let changed = if let Some(existing) = alternatives.iter_mut().find(|old| {
-                    old.fault == successor.fault
-                        && old.exit == successor.exit
-                        && old.defers.same_faults(&successor.defers)
-                }) {
-                    merge_flow(existing, &successor)
-                } else {
-                    alternatives.push(successor);
-                    true
-                };
-                if changed {
+                if merge_incoming(incoming.entry(target).or_default(), successor)? {
                     pending.insert((order.get(&target).copied().unwrap_or(usize::MAX), target));
                 }
             }
         }
     }
     Ok(())
+}
+
+struct IncomingState {
+    state: FlowState,
+    dirty: bool,
+}
+
+fn take_dirty_incoming(
+    incoming: &mut BTreeMap<BlockId, Vec<IncomingState>>,
+    block_id: BlockId,
+) -> Vec<FlowState> {
+    incoming
+        .get_mut(&block_id)
+        .into_iter()
+        .flat_map(|alternatives| alternatives.iter_mut())
+        .filter_map(|alternative| {
+            if alternative.dirty {
+                alternative.dirty = false;
+                Some(alternative.state.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn merge_incoming(
+    alternatives: &mut Vec<IncomingState>,
+    successor: FlowState,
+) -> Result<bool, PhysicalError> {
+    if alternatives
+        .iter()
+        .any(|old| !old.state.defers.same_phase(&successor.defers))
+    {
+        return Err(PhysicalError::new(
+            "physical CFG joins incompatible defer phases",
+        ));
+    }
+    if let Some(existing) = alternatives.iter_mut().find(|old| {
+        old.state.fault == successor.fault
+            && old.state.exit == successor.exit
+            && old.state.defers.same_faults(&successor.defers)
+    }) {
+        if merge_flow(&mut existing.state, &successor) {
+            existing.dirty = true;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    } else {
+        alternatives.push(IncomingState {
+            state: successor,
+            dirty: true,
+        });
+        Ok(true)
+    }
 }
 
 /// Reverse-postorder rank of every block reachable from the entry. Any rank
@@ -868,7 +911,7 @@ pub(crate) fn define(
 /// asking whether a live loan depends on one root visits that root's
 /// dependants instead of every slot in the function.
 pub(crate) struct BorrowDependents {
-    children: BTreeMap<StorageId, Vec<StorageId>>,
+    children: Vec<Vec<StorageId>>,
     /// Capture slots grouped by the environment they belong to, and every
     /// capture slot in declaration order. A closure boundary asks both
     /// questions per operation, which is a scan of the whole function each
@@ -879,7 +922,7 @@ pub(crate) struct BorrowDependents {
 
 impl BorrowDependents {
     pub(crate) fn of(function: &PhysicalFunction) -> Self {
-        let mut children = BTreeMap::<StorageId, Vec<StorageId>>::new();
+        let mut children = Vec::new();
         let mut captures = BTreeMap::<StorageId, Vec<StorageId>>::new();
         let mut capture_slots = Vec::new();
         for slot in &function.storage {
@@ -899,7 +942,13 @@ impl BorrowDependents {
                     .filter(|root| *root != slot.id)
             };
             if let Some(parent) = parent {
-                children.entry(parent).or_default().push(slot.id);
+                let index = parent.0 as usize;
+                if index < function.storage.len() {
+                    if children.is_empty() {
+                        children.resize_with(function.storage.len(), Vec::new);
+                    }
+                    children[index].push(slot.id);
+                }
             }
         }
         Self {
@@ -907,6 +956,26 @@ impl BorrowDependents {
             captures,
             capture_slots,
         }
+    }
+
+    fn children_of(&self, id: StorageId) -> &[StorageId] {
+        self.children.get(id.0 as usize).map_or(&[], Vec::as_slice)
+    }
+
+    fn is_disjoint_sibling(
+        function: &PhysicalFunction,
+        projection: Option<&super::PhysicalPlaceStorage>,
+        child: StorageId,
+    ) -> bool {
+        let Some(source) = projection else {
+            return false;
+        };
+        let Some(child) = function.place_storage.get(&child) else {
+            return false;
+        };
+        source.root == child.root
+            && !source.path.starts_with(&child.path)
+            && !child.path.starts_with(&source.path)
     }
 
     /// The capture slots of one environment, in declaration order.
@@ -928,6 +997,26 @@ impl BorrowDependents {
     ) -> bool {
         let projection = function.place_storage.get(&source);
         let root = projection.map_or(source, |entry| entry.root);
+        let root_children = self.children_of(root);
+        if root_children.is_empty() {
+            return false;
+        }
+        if let &[child] = root_children {
+            if Self::is_disjoint_sibling(function, projection, child) {
+                return false;
+            }
+            if function.storage[child.0 as usize].borrow_parent.is_some()
+                && state.slots[child.0 as usize] != InitState::Uninitialized
+            {
+                return true;
+            }
+            if child == root {
+                return true;
+            }
+            if self.children_of(child).is_empty() {
+                return false;
+            }
+        }
         let mut pending = vec![root];
         let mut seen = BTreeSet::new();
         while let Some(id) = pending.pop() {
@@ -937,18 +1026,11 @@ impl BorrowDependents {
                 // root, so it counts as a live loan.
                 return true;
             }
-            for &child in self.children.get(&id).into_iter().flatten() {
+            for &child in self.children_of(id) {
                 // Canonical projection paths preserve the SIR partition:
                 // sibling storage cannot hold a loan of the selected field.
-                if let (Some(source), Some(child)) =
-                    (projection, function.place_storage.get(&child))
-                {
-                    if source.root == child.root
-                        && !source.path.starts_with(&child.path)
-                        && !child.path.starts_with(&source.path)
-                    {
-                        continue;
-                    }
+                if Self::is_disjoint_sibling(function, projection, child) {
+                    continue;
                 }
                 if function.storage[child.0 as usize].borrow_parent.is_some()
                     && state.slots[child.0 as usize] != InitState::Uninitialized
@@ -1045,12 +1127,10 @@ pub(crate) fn apply_operation(
         PhysicalOp::TaskInvoke {
             callee, args, dest, ..
         } => {
-            let transfers: Vec<_> = callee
-                .receiver()
-                .into_iter()
-                .chain(args.iter().copied())
-                .collect();
-            apply_argument_transfers(function, borrows, &transfers, state, block)?;
+            if let Some(receiver) = callee.receiver() {
+                apply_argument_transfer(function, borrows, &receiver, state, block)?;
+            }
+            apply_argument_transfers(function, borrows, args, state, block)?;
             define(function, borrows, state, *dest, block, "prepared call task")?;
         }
         PhysicalOp::GeneratorMake { callable, dest, .. }
@@ -1345,7 +1425,7 @@ pub(crate) fn apply_edge(
     mut state: FlowState,
     block: BlockId,
 ) -> Result<(BlockId, FlowState), PhysicalError> {
-    let before = state.slots.clone();
+    let before = (!edge.leaf_transfers.is_empty()).then(|| state.slots.clone());
     for (source, _) in &edge.transfers {
         partial::require_root(function, &state, *source, block, "edge transfer")?;
         require_no_live_borrows(function, borrows, &state, *source)?;
@@ -1375,8 +1455,10 @@ pub(crate) fn apply_edge(
             "edge transfer",
         )?;
     }
-    for (source, destination) in &edge.leaf_transfers {
-        state.slots[destination.0 as usize] = before[source.0 as usize];
+    if let Some(before) = before {
+        for (source, destination) in &edge.leaf_transfers {
+            state.slots[destination.0 as usize] = before[source.0 as usize];
+        }
     }
     Ok((edge.target, state))
 }
@@ -1400,6 +1482,39 @@ pub(crate) fn call_successors(
     )
 }
 
+fn apply_argument_transfer(
+    function: &PhysicalFunction,
+    borrows: &BorrowDependents,
+    argument: &ArgumentTransfer,
+    state: &mut FlowState,
+    block: BlockId,
+) -> Result<(), PhysicalError> {
+    let (source, moves) = match argument {
+        ArgumentTransfer::Borrow(source)
+        | ArgumentTransfer::BorrowMut(source)
+        | ArgumentTransfer::Clone { source, .. } => (*source, false),
+        ArgumentTransfer::Move(source) => (*source, true),
+    };
+    if matches!(argument, ArgumentTransfer::BorrowMut(_)) {
+        require_no_live_borrows(function, borrows, state, source)?;
+    }
+    initialized(function, state, source, block, "call argument")?;
+    if storage(function, source)?.own == OwnKind::Guaranteed
+        && !matches!(
+            argument,
+            ArgumentTransfer::Borrow(_) | ArgumentTransfer::BorrowMut(_)
+        )
+    {
+        return Err(PhysicalError::new(
+            "physical guaranteed call argument must use its borrow contract",
+        ));
+    }
+    if moves {
+        consume_if_owned(function, borrows, state, source)?;
+    }
+    Ok(())
+}
+
 fn apply_argument_transfers(
     function: &PhysicalFunction,
     borrows: &BorrowDependents,
@@ -1408,29 +1523,7 @@ fn apply_argument_transfers(
     block: BlockId,
 ) -> Result<(), PhysicalError> {
     for argument in args {
-        let (source, moves) = match argument {
-            ArgumentTransfer::Borrow(source)
-            | ArgumentTransfer::BorrowMut(source)
-            | ArgumentTransfer::Clone { source, .. } => (*source, false),
-            ArgumentTransfer::Move(source) => (*source, true),
-        };
-        if matches!(argument, ArgumentTransfer::BorrowMut(_)) {
-            require_no_live_borrows(function, borrows, state, source)?;
-        }
-        initialized(function, state, source, block, "call argument")?;
-        if storage(function, source)?.own == OwnKind::Guaranteed
-            && !matches!(
-                argument,
-                ArgumentTransfer::Borrow(_) | ArgumentTransfer::BorrowMut(_)
-            )
-        {
-            return Err(PhysicalError::new(
-                "physical guaranteed call argument must use its borrow contract",
-            ));
-        }
-        if moves {
-            consume_if_owned(function, borrows, state, source)?;
-        }
+        apply_argument_transfer(function, borrows, argument, state, block)?;
     }
     Ok(())
 }
@@ -1459,22 +1552,25 @@ pub(crate) fn call_successors_with_handback(
         )));
     }
     apply_argument_transfers(function, borrows, args, &mut state, block)?;
-    let mut normal_state = state.clone();
-    if let Some(result) = result {
-        define(
-            function,
-            borrows,
-            &mut normal_state,
-            result,
-            block,
-            "call result",
-        )?;
-    }
-    let mut successors = Vec::new();
-    if let Some(normal) = normal {
-        successors.push(apply_edge(function, borrows, normal, normal_state, block)?);
-    }
+    let mut successors =
+        Vec::with_capacity(usize::from(normal.is_some()) + usize::from(unwind.is_some()));
     if let Some(unwind) = unwind {
+        if normal.is_some() || result.is_some() {
+            let mut normal_state = state.clone();
+            if let Some(result) = result {
+                define(
+                    function,
+                    borrows,
+                    &mut normal_state,
+                    result,
+                    block,
+                    "call result",
+                )?;
+            }
+            if let Some(normal) = normal {
+                successors.push(apply_edge(function, borrows, normal, normal_state, block)?);
+            }
+        }
         let mut failure_state = state;
         if let Some(result) = result {
             failure_state.slots[result.0 as usize] = InitState::Uninitialized;
@@ -1492,6 +1588,13 @@ pub(crate) fn call_successors_with_handback(
             )?;
         }
         successors.push(apply_edge(function, borrows, unwind, failure_state, block)?);
+    } else {
+        if let Some(result) = result {
+            define(function, borrows, &mut state, result, block, "call result")?;
+        }
+        if let Some(normal) = normal {
+            successors.push(apply_edge(function, borrows, normal, state, block)?);
+        }
     }
     Ok(successors)
 }

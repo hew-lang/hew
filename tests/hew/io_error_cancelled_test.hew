@@ -48,13 +48,13 @@ fn test_io_error_from_errno_windows_cancelled_and_timeout() {
 }
 
 #[test]
-fn test_io_error_from_errno_out_of_range_is_other() {
+fn test_io_error_from_errno_out_of_range_is_message() {
     match fs.io_error_from_errno(-2) {
-        IoError.Other(code) => assert(code == -2),
-        _ => panic("expected IoError::Other for a negative errno"),
+        IoError.Message(detail) => assert(detail == "OS error(-2)"),
+        _ => panic("expected IoError.Message for a negative errno"),
     }
     match fs.io_error_from_errno(4294967298) {
-        IoError.Other(code) => assert(code == 4294967298),
-        _ => panic("expected IoError::Other for an errno wider than a C int"),
+        IoError.Message(detail) => assert(detail == "OS error(4294967298)"),
+        _ => panic("expected IoError.Message for an errno wider than a C int"),
     }
 }

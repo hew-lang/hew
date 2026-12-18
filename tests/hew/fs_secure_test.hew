@@ -100,22 +100,18 @@ fn read_nofollow_refuses_a_directory_and_an_oversized_file() {
     }
     // A refusal the runtime makes itself carries the OS code it stands for
     // on Unix (EISDIR, EINVAL) and 0 on Windows, never a borrowed EIO.
-    let invalid = if unix() {
-        22
-    } else {
-        0
-    };
+    let invalid = if unix() { 22 } else { 0 };
     match fs.read_nofollow(file, -1) {
-        .Err(fs.IoError.Other(code)) => assert(code == invalid),
+        .Err(fs.IoError.Message(detail)) => assert(detail.contains(f"OS error({invalid})")),
         _ => panic("a negative limit is refused"),
     }
     if unix() {
         match fs.read_nofollow(root, 16) {
-            .Err(fs.IoError.Other(code)) => assert(code == 21),
+            .Err(fs.IoError.Message(detail)) => assert(detail.contains("OS error(21): ")),
             _ => panic("a directory is EISDIR"),
         }
         match fs.read_nofollow("/dev/null", 16) {
-            .Err(fs.IoError.Other(code)) => assert(code == 22),
+            .Err(fs.IoError.Message(detail)) => assert(detail.contains("OS error(22): ")),
             _ => panic("a device is EINVAL"),
         }
     }

@@ -107,6 +107,7 @@ pub type NodeConfig {
 }
 
 /// Failure reported by a node lifecycle or peer-acquisition operation.
+#[open]
 pub enum NodeError {
     /// Invalid node configuration, endpoint URI syntax, or route mapping.
     Config(string);
@@ -292,6 +293,7 @@ pub type DropNewestSend {
 }
 
 /// Error returned when a send cannot be completed.
+#[open]
 pub enum SendError {
     /// The destination mailbox is full.
     Full;
@@ -359,6 +361,7 @@ impl Error for SendError {}
 /// under `name` on the current node (or any peer with a gossiped name).
 /// The variants below cover missing names, unavailable routes, stale
 /// references, and caller cancellation.
+#[open]
 pub enum LookupError {
     /// No actor is registered under the requested name.
     NotFound;
@@ -393,6 +396,7 @@ impl Display for LookupError {
 impl Error for LookupError {}
 
 /// Error returned when `Node.register(name, actor)` cannot bind a name.
+#[open]
 pub enum RegisterError {
     /// The name is empty or contains a NUL character.
     InvalidName;
@@ -439,6 +443,7 @@ impl Error for Never {}
 /// to receive `Rejected` with `SendError.Restarting` and retry the sealed
 /// request). `outcome()` says, for every variant, whether delivery code ran:
 /// repeating a call whose outcome is `Ran` or `Unknown` may duplicate work.
+#[open]
 pub enum ActorError<E, Req> {
     /// Nothing was accepted. `failure.reason` explains why;
     /// `failure.message.retry()` or `.to(target)` consumes the sealed request.
@@ -540,6 +545,7 @@ impl<E, Req> ActorError<E, Req> {
 /// Both operations require a current actor to receive the notification; a
 /// target that is already dead or unreachable is not an error, it answers
 /// with an immediate exit or `DOWN`.
+#[open]
 pub enum LinkError {
     NoContext;
 }
@@ -613,6 +619,7 @@ pub type MachineObservedStep<R, S, T> {
 
 /// A bounded machine step did not commit its staged configuration or outputs.
 #[wire]
+#[open]
 pub enum MachineStepError {
     InvalidLimit;
     LimitExceeded;
@@ -1221,6 +1228,7 @@ pub type timestamp {
 }
 
 /// An invalid normalized timestamp or an overflowing Unix-unit conversion.
+#[open]
 pub enum TimestampError {
     InvalidNanoseconds;
     OutOfRange;

@@ -1624,6 +1624,10 @@ pub enum ResourceMarker {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "openness, indirection, opacity and C representation are independent declaration attributes"
+)]
 pub struct TypeDecl {
     #[serde(skip)]
     pub origin: DeclarationOrigin,
@@ -1638,6 +1642,9 @@ pub struct TypeDecl {
     /// Wire protocol metadata — present when the type has `#[wire]` attribute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wire: Option<WireMetadata>,
+    /// An enum that can gain variants across package versions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_open: bool,
     /// When true, this enum is heap-allocated behind a pointer, enabling recursive types.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_indirect: bool,

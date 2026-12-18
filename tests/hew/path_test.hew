@@ -374,6 +374,7 @@ fn test_glob_unreadable_dir_named_unsupported_classifies_as_io() {
         }
         .Err(PathError.Unsupported(detail)) => f"misclassified-unsupported: {detail}",
         .Err(PathError.InvalidPattern(detail)) => f"misclassified-invalid-pattern: {detail}",
+        .Err(_) => "unknown",
     };
     chmod_dir("755", locked);
     let _ = fs.delete(f"{locked}/present.txt");

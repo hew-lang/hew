@@ -75,6 +75,7 @@ impl Conn {
 
 // ── Module-level functions ────────────────────────────────────────────
 /// An SMTP exchange that failed, with its structured kind and diagnostic detail.
+#[open]
 pub enum SmtpError {
     /// Input parameters were rejected before talking to the server (e.g.
     /// invalid port, empty host, malformed address or empty subject and body).

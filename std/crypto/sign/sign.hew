@@ -27,6 +27,7 @@
 import std.crypto.hash;
 
 /// Why key material was refused.
+#[open]
 pub enum KeyError {
     /// The material has this many bytes, not the 32 or 64 required.
     InvalidLength(i64);

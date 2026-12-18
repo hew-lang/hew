@@ -22,6 +22,7 @@ fn rotate(path: string) -> Result<sign.SigningKey, string> {
         .Ok(()) => sign.from_seed(seed).map_err(|e: sign.KeyError| f"{e}"),
         .Err(fs.CommitError.NotCommitted(e)) => .Err(f"kept the previous identity: {e}"),
         .Err(fs.CommitError.Uncertain(e)) => .Err(f"new identity visible, durability unknown: {e}"),
+        .Err(_) => .Err("unexpected commit failure"),
     }
 }
 

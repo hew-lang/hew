@@ -501,6 +501,17 @@ fn code(c: Colour) -> i64 {
 
 Omit `_` when matching a closed enum so the compiler forces every variant. A missing variant is a hard error naming it. The same rule covers tuple and record scrutinees (D464): a match that does not cover every combination of a slot's constructors, literals, wildcards and bindings is a compile error naming the missing case, never a runtime fallthrough.
 
+Declare an enum `#[open]` when its package may add variants. Inside the
+package, a match may list every known variant. Outside the package, end
+the match with an unguarded `_` arm. A binding or a guarded wildcard alone
+still gives `E_NON_EXHAUSTIVE_MATCH`. For nested matches, cover future
+variants too, for example with `.Err(_)` after specific error patterns.
+
+Standard library errors are open, as are `TrapKind` and `CrashKind`.
+`DownReason`, `CrashAction`, `LinkPartition`, `CallOutcome` and
+`ScopeFailure` are closed. For an unclassified OS error, `IoError` and
+`NetError` carry a `Message` with the number and available OS description.
+
 ### Full-field record pattern
 
 ```hew

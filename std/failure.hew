@@ -37,6 +37,7 @@ pub fn backtrace(info: CrashInfo) -> Option<Vec<StackFrame>> {
 
 // BEGIN GENERATED TRAP KINDS
 /// A known runtime failure.
+#[open]
 pub enum TrapKind {
     /// An actor exceeded its `#[max_heap]` owned-value budget.
     HeapExceeded;
@@ -125,6 +126,7 @@ pub type CrashNotification {
 ///
 /// These variants are the crash classes exposed at the link boundary; more
 /// detailed runtime reasons remain private to the crashed actor and supervisor.
+#[open]
 pub enum CrashKind {
     /// Generic crash from `panic(...)`, `hew_panic()`, or an
     /// unclassified trap (SEGV / BUS / FPE / ILL / TRAP).

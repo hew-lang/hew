@@ -93,6 +93,7 @@ pub type Request {
 }
 
 /// A malformed or oversized buffered HTTP request.
+#[open]
 pub enum RequestError {
     Malformed(string);
     TooLarge;

@@ -58,6 +58,8 @@ impl MatchWitness {
 #[derive(Clone, PartialEq, Eq)]
 enum Ctor {
     Bool(bool),
+    /// A future variant has no source spelling.
+    Unknown(String),
     /// A named variant of an enum, `Option`, `Result` or machine state.
     Variant(String),
     /// The single constructor of a tuple or record type.
@@ -137,6 +139,13 @@ impl CtorInfo {
                 format!("{head} {{ {body} }}")
             };
             match &self.ctor {
+                Ctor::Unknown(name) => {
+                    if source {
+                        "_".into()
+                    } else {
+                        format!("_ (open enum `{name}`)")
+                    }
+                }
                 Ctor::Bool(value) => value.to_string(),
                 Ctor::Interval { low, high, char } => {
                     let spell = |value: i128| {
@@ -343,6 +352,23 @@ impl Checker {
         missing
     }
 
+    pub(super) fn external_open_enum(&self, ty: &Ty) -> Option<String> {
+        let Ty::Named { head, .. } = ty else {
+            return None;
+        };
+        let id = head.declaration(&self.defs)?;
+        if !self.open_enums.contains(&id) {
+            return None;
+        }
+        let declaration = id.declaration();
+        if let (Some(owner), Some(site)) = (self.defs.module(declaration), self.scope_site()) {
+            if self.defs.same_package(owner, site.file) {
+                return None;
+            }
+        }
+        Some(self.defs.name(declaration).to_string())
+    }
+
     /// The constructor space of `ty`, or `None` when the space is unbounded
     /// (integers, floats, strings, chars, opaque and handle types) and only a
     /// wildcard or binding covers it. `Some(empty)` means uninhabited.
@@ -385,11 +411,13 @@ impl Checker {
             }
             _ => {}
         }
-        if let Some(variants) = self.enum_variant_payloads(&ty) {
+        let open = self.external_open_enum(&ty);
+        let variants = self.enum_variant_payloads(&ty);
+        if variants.is_some() || open.is_some() {
             // `Option` and `Result` are listed in their declaration order;
             // every other enum comes out of a hash map, so name order keeps
             // the diagnostic stable.
-            let mut variants = variants;
+            let mut variants = variants.unwrap_or_default();
             if ty.as_option().is_none() && ty.as_result().is_none() {
                 variants.sort_by(|(left, _), (right, _)| left.cmp(right));
             }
@@ -403,6 +431,13 @@ impl Checker {
                             .is_some_and(|td| Self::variant_is_source_unit(td, &name));
                         CtorInfo::variant(name, &shape, source_unit)
                     })
+                    .chain(open.map(|name| CtorInfo {
+                        ctor: Ctor::Unknown(name),
+                        slots: Vec::new(),
+                        fields: None,
+                        head: None,
+                        source_unit: true,
+                    }))
                     .collect(),
             );
         }

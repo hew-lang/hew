@@ -55,6 +55,7 @@
 ///
 /// The registry counts every rejection in its `hew_metrics_*_dropped_total`
 /// self-metrics, visible in the scrape.
+#[open]
 pub enum MetricsError {
     /// The metric name was empty, too long, or contained invalid characters.
     InvalidName(string);

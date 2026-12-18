@@ -16,5 +16,6 @@ fn try_parse_returns_parser_error() {
             assert(false);
         }
         .Err(.Malformed(message)) => assert(message.starts_with("xml:")),
+        .Err(_) => panic("unexpected XmlError variant"),
     }
 }

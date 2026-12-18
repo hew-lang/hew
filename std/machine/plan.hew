@@ -31,6 +31,7 @@ impl<M: Machine> Proposal<M> {
     }
 }
 
+#[open]
 pub enum CommitError {
     Stale;
     Exhausted;

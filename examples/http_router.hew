@@ -24,6 +24,7 @@ fn dispatch(routes: router.Router<Endpoint>, method: string, target: string) -> 
             .MethodNotAllowed(methods) => Reply { status: 405, body: "method not allowed", allow: methods },
             .InvalidPath(_) => reply(400, "invalid path"),
             .InvalidEncoding(_) => reply(400, "invalid path encoding"),
+            _ => reply(500, "routing failed"),
         };
     };
     match matched.value {

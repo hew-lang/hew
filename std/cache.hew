@@ -54,6 +54,7 @@
 //! ```
 
 /// Invalid cache limits.
+#[open]
 pub enum CacheError {
     InvalidCapacity(i64);
     InvalidTtl(duration);

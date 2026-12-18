@@ -9,8 +9,10 @@ use super::*;
 /// A syntactic position an attribute can appear in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttrPosition {
-    /// `type Name { .. }`, `enum Name { .. }`, `indirect enum Name { .. }`.
+    /// `type Name { .. }`.
     TypeDecl,
+    /// An enum, including indirect and wire declarations.
+    EnumDecl,
     /// A field inside a `type { .. }` body.
     Field,
     /// A free function (top-level `fn`, including `pub`/`package`).
@@ -61,7 +63,7 @@ pub fn is_substrate_attribute(name: &str) -> bool {
 /// recognized attribute at all.
 fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
     use AttrPosition::{
-        ActorDecl, ActorMemberFn, ActorReceiveFn, ExternFn, Field, FreeFn, ImplMethod,
+        ActorDecl, ActorMemberFn, ActorReceiveFn, EnumDecl, ExternFn, Field, FreeFn, ImplMethod,
         InterfaceDecl, MachineDecl, SupervisorMemberFn, TraitDecl, TraitMethod, TypeDecl,
     };
 
@@ -73,6 +75,7 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
     // ever silently dropped before the checker's `std/` gate runs.
     const LANG_ITEM_POSITIONS: &[AttrPosition] = &[
         TypeDecl,
+        EnumDecl,
         TraitDecl,
         TraitMethod,
         FreeFn,
@@ -81,8 +84,18 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
     ];
 
     Some(match name {
-        "repr" | "resource" | "linear" | "opaque" | "json" | "yaml" | "deprecated" => &[TypeDecl],
-        "wire" => &[TypeDecl, MachineDecl, Field, ActorReceiveFn, InterfaceDecl],
+        "open" => &[EnumDecl],
+        "repr" | "resource" | "linear" | "opaque" | "json" | "yaml" | "deprecated" => {
+            &[TypeDecl, EnumDecl]
+        }
+        "wire" => &[
+            TypeDecl,
+            EnumDecl,
+            MachineDecl,
+            Field,
+            ActorReceiveFn,
+            InterfaceDecl,
+        ],
         // `#[ignore]`/`#[should_panic]`/`#[serial]`/`#[real_time]` sit at
         // `FreeFn` like `#[test]` and `#[export]`; the co-occurrence half of
         // their `#[test]`-only rule is enforced by
@@ -92,7 +105,7 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
         }
         // On a test fn `#[serial]` runs it alone; on a type or field it sets
         // text keys (`case`, `key`, `skip`).
-        "serial" => &[FreeFn, TypeDecl, Field],
+        "serial" => &[FreeFn, TypeDecl, EnumDecl, Field],
         // Lifecycle hooks sit on actor member functions; `#[on(abandon)]`
         // names a `#[linear]` type's abandonment action on an impl method.
         // The checker matches the hook kind to the position.
@@ -136,7 +149,9 @@ impl Parser<'_> {
     ) {
         let (valid, hint) = match attr.name.as_str() {
             "test" | "bench" | "real_time" | "offload" | "confined" | "background" | "resource"
-            | "linear" | "opaque" | "intercept" => (argument_count == 0, "remove the arguments"),
+            | "linear" | "opaque" | "open" | "intercept" => {
+                (argument_count == 0, "remove the arguments")
+            }
             "ignore" | "should_panic" | "deprecated" => (
                 argument_count <= 1 && quoted_arguments,
                 "use no argument or one quoted string, such as (\"reason\")",
@@ -284,6 +299,25 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use crate::{parse, ParseDiagnosticKind};
+
+    #[test]
+    fn open_is_an_argument_free_enum_attribute() {
+        for decl in [
+            "enum E { A; }",
+            "pub indirect enum E { A; }",
+            "#[wire] enum E { A @0; }",
+        ] {
+            let parsed = parse(&format!("#[open] {decl}"));
+            assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        }
+        for decl in [
+            "#[open] type R { x: i64; }",
+            "#[open] fn f() {}",
+            "#[open(1)] enum E { A; }",
+        ] {
+            assert!(!parse(decl).errors.is_empty(), "{decl}");
+        }
+    }
 
     #[test]
     fn test_attributes_preserve_valid_literal_arguments() {

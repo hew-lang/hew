@@ -1496,6 +1496,7 @@ actor Probe {
             CrashKind.TimerOverdue => 5,
             CrashKind.StackOverflow => 6,
             CrashKind.WaitCycle => 7,
+            _ => 0,
         };
         unsafe {
             hew_test_record(1, target_tag + kind_tag);

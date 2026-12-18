@@ -11,6 +11,7 @@ import std.net.url;
 import std.string;
 
 /// A route that cannot be registered. Failed additions leave the table intact.
+#[open]
 pub enum RouteConfigError {
     InvalidMethod(string);
     InvalidPattern(string);
@@ -31,6 +32,7 @@ impl Error for RouteConfigError {}
 
 /// Request routing failure. A wrong method carries the available methods in
 /// registration order, suitable for an HTTP `Allow` header.
+#[open]
 pub enum RouteError {
     InvalidPath(string);
     InvalidEncoding(url.DecodeError);
@@ -52,6 +54,7 @@ impl Display for RouteError {
 impl Error for RouteError {}
 
 /// An absent named parameter or a value that cannot be read as the asked type.
+#[open]
 pub enum ExtractError {
     Missing(string);
     Number(string, string.NumberError);

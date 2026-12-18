@@ -19,6 +19,7 @@ fn send_error_id(err: SendError) -> i64 {
         SendError.InvalidMessage => 14,
         SendError.TimedOut => 15,
         SendError.MessageTooLarge => 16,
+        _ => 0,
     }
 }
 
@@ -31,6 +32,7 @@ fn lookup_error_id(err: LookupError) -> i64 {
         LookupError.LocalShutdown => 6,
         LookupError.VersionMismatch => 7,
         LookupError.TypeMismatch => 8,
+        _ => 0,
     }
 }
 
@@ -52,6 +54,7 @@ fn ask_error_id(err: ActorError) -> i64 {
         ActorError.ConnectionDropped => 9,
         ActorError.Partition => 10,
         ActorError.Refused => 11,
+        _ => 0,
     }
 }
 

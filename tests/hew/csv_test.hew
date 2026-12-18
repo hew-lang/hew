@@ -83,7 +83,7 @@ fn test_parse_file_missing_path_returns_err() {
         .Ok(_) => panic("expected missing CSV path to return Err"),
         .Err(error) => match error {
             .Io { path: failed_path, cause } => assert(failed_path == path && f"{cause}".contains("NotFound")),
-            other => panic(f"expected an I/O failure, got {other}"),
+            _ => panic(f"expected an I/O failure, got {error}"),
         }
     }
 }

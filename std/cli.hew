@@ -208,6 +208,7 @@ impl CommandMatch {
 }
 
 /// A malformed schema or invalid supplied argument.
+#[open]
 pub enum ParseError {
     InvalidDefinition(string);
     UnknownOption(string);

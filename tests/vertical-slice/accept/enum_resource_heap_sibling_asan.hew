@@ -15,6 +15,7 @@ fn classify(s: string) -> ParseOutcome {
     match xml.parse(s) {
         .Ok(node) => ParseOutcome.Parsed(node),
         .Err(.Malformed(message)) => ParseOutcome.Failed(ParseError { message: message, offset: 0 }),
+        .Err(_) => panic("unexpected XmlError variant"),
     }
 }
 

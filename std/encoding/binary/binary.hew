@@ -38,6 +38,7 @@ pub enum ByteOrder {
 }
 
 /// Why a checked read or write was refused.
+#[open]
 pub enum BinaryError {
     /// `OutOfRange(offset, width, available)`: the field at `offset` spanning
     /// `width` bytes does not lie within the `available` bytes.

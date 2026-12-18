@@ -39,6 +39,7 @@ mod cross_module_same_name {
             doc_comment: None,
             wire: None,
             is_indirect: false,
+            is_open: false,
             resource_marker: hew_parser::ast::ResourceMarker::None,
             serial_case: None,
             is_opaque: false,

@@ -585,6 +585,7 @@ fn module_graph_body_private_local_type_is_available() {
         is_indirect: false,
         doc_comment: None,
         wire: None,
+        is_open: false,
         resource_marker: hew_parser::ast::ResourceMarker::None,
         serial_case: None,
         is_opaque: false,

@@ -215,6 +215,7 @@ fn compare_decimal_strings(a: string, b: string) -> i64 {
 // ── Module-level functions ────────────────────────────────────────────
 /// Text that is not a semantic version, by the part that is wrong. Each
 /// carries the whole text.
+#[open]
 pub enum VersionError {
     /// A valid version component cannot be represented as an i64.
     ComponentOutOfRange(string);

@@ -26,6 +26,7 @@
 import std.encoding.wire;
 
 /// Why a JSON↔MessagePack conversion failed.
+#[open]
 pub enum MsgpackError {
     /// The input string was not valid JSON.
     InvalidJson(string);

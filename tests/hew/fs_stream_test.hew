@@ -75,8 +75,8 @@ fn test_try_read_directory_returns_eisdir() {
     match fs.read("/") {
         .Ok(_) => panic("expected directory read error"),
         .Err(err) => match err {
-            IoError.Other(errno) => assert(errno == 21),
-            _ => panic("expected IoError::Other(EISDIR)"),
+            IoError.Message(detail) => assert(detail.contains("OS error(21): ")),
+            _ => panic("expected IoError.Message(EISDIR)"),
         }
     }
 }
@@ -305,8 +305,8 @@ fn test_try_list_dir_regular_file_returns_enotdir() {
     match fs.list_dir(file_path) {
         .Ok(_) => panic("expected regular-file listing error"),
         .Err(err) => match err {
-            IoError.Other(errno) => assert(errno == 20),
-            _ => panic("expected IoError::Other(ENOTDIR)"),
+            IoError.Message(detail) => assert(detail.contains("OS error(20): ")),
+            _ => panic("expected IoError.Message(ENOTDIR)"),
         }
     }
     cleanup_file(file_path);
@@ -321,8 +321,8 @@ fn test_try_write_reports_enotdir_errno() {
     match fs.write(file_path + "/child", "content") {
         .Ok(_) => panic("expected write through regular file to fail"),
         .Err(err) => match err {
-            IoError.Other(errno) => assert(errno == 20),
-            _ => panic("expected IoError::Other(ENOTDIR)"),
+            IoError.Message(detail) => assert(detail.contains("OS error(20): ")),
+            _ => panic("expected IoError.Message(ENOTDIR)"),
         }
     }
     cleanup_file(file_path);
@@ -364,7 +364,7 @@ fn test_io_error_from_kind_is_tag_driven_not_errno_driven() {
     // through: the canonical kind tag — not the raw errno — selects the variant,
     // while the raw errno is preserved as the payload. This is exactly the
     // Windows access-denied case the reviewer cited: raw code 5 with a
-    // PermissionDenied tag must become PermissionDenied(5), not Other(5) (POSIX
+    // PermissionDenied tag must become PermissionDenied(5), not OS error(5) (POSIX
     // errno 5 is EIO). The same raw 5 under different tags proves classification
     // is tag-driven and host-independent.
     // Let-bind each call: multiple enum-returning calls matched inline in one
@@ -379,11 +379,11 @@ fn test_io_error_from_kind_is_tag_driven_not_errno_driven() {
         IoError.NotFound(code) => assert(code == 5),
         _ => panic("expected NotFound(5) for kind=NotFound, raw 5"),
     }
-    // Tag 0 (unclassified) falls back to raw-errno mapping: POSIX 5 = EIO -> Other.
+    // Tag 0 (unclassified) falls back to raw-errno mapping: POSIX 5 = EIO -> Message.
     let unclassified = fs.io_error_from_kind(0, 5);
     match unclassified {
-        IoError.Other(code) => assert(code == 5),
-        _ => panic("expected Other(5) for an unclassified kind"),
+        IoError.Message(detail) => assert(detail.contains("OS error(5): ")),
+        _ => panic("expected OS error(5) for an unclassified kind"),
     }
 }
 
@@ -439,8 +439,8 @@ fn test_io_error_display_formats_fs_variants() {
     assert(m3.starts_with("AlreadyExists(17): "));
     let m4 = to_string(IoError.TimedOut(110));
     assert(m4.starts_with("TimedOut(110): "));
-    let m5 = to_string(IoError.Other(0));
-    assert(m5 == "Other(0)");
+    let m5 = to_string(fs.io_error_from_errno(0));
+    assert(m5 == "OS error(0)");
     let m6 = to_string(IoError.Message("custom runtime failure"));
     assert(m6 == "custom runtime failure");
     let detail_err = fs.io_error_from_detail(0, 0, "generator denied read");
@@ -457,7 +457,7 @@ fn test_io_error_from_errno_maps_windows_already_exists() {
     // POSIX errno, so io_error_from_errno must classify it as AlreadyExists on
     // every host — including this macOS/Linux CI runner, which never sees 183
     // from a real syscall. Before the fix the errno mapping was POSIX-only and
-    // 183 fell through to IoError::Other(183). The raw code is preserved as the
+    // 183 fell through to IoError.Message(183). The raw code is preserved as the
     // payload.
     let mapped = fs.io_error_from_errno(183);
     match mapped {
@@ -504,6 +504,6 @@ fn test_net_error_display_formats_net_variants() {
     assert(m3.starts_with("TimedOut(110): "));
     let m4 = to_string(NetError.AddressNotAvailable(99));
     assert(m4.starts_with("AddressNotAvailable(99): "));
-    let m5 = to_string(NetError.Other(0));
-    assert(m5 == "Other(0)");
+    let m5 = to_string(net.net_error_from_errno(0));
+    assert(m5 == "Message(OS error(0))");
 }

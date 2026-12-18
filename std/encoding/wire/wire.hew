@@ -31,6 +31,7 @@
 
 /// Why a document did not decode as the requested type. Paths start at the
 /// document root: `.field`, `[index]`, `["key"]`.
+#[open]
 pub enum DecodeError {
     /// The input is not well-formed in its format. Text formats fill line and
     /// column; binary formats leave them `None`.

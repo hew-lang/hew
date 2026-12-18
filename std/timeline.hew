@@ -13,6 +13,7 @@ pub type Timeline<T> {
     private latest: i64;
 }
 
+#[open]
 pub enum TimelineError {
     InvalidCapacity;
     Exhausted;

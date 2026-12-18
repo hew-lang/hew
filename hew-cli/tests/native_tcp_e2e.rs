@@ -260,7 +260,6 @@ fn main() {
     }
     match dns.resolve("this-host-does-not-exist.invalid.test") {
         .Err(net.NetError.AddressNotAvailable(_)) => println("not-found"),
-        .Err(net.NetError.Other(_)) => println("not-found"),
         .Err(net.NetError.Message(_)) => println("not-found"),
         _ => panic("expected DNS error for unresolvable host"),
     }

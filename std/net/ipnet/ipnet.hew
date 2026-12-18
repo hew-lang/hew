@@ -20,6 +20,7 @@
 //! ```
 
 /// Invalid address syntax or a host count outside the language's integer range.
+#[open]
 pub enum IpNetError {
     InvalidCidr(string);
     InvalidAddress(string);

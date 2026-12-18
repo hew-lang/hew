@@ -34,6 +34,7 @@ pub type Url {
     handle: UrlHandle;
 }
 
+#[open]
 pub enum UrlError {
     Invalid { input: string; reason: string; }
     Resolve { path: string; base: string; reason: string; }
@@ -63,6 +64,7 @@ impl Display for UrlError {
 impl Error for UrlError {}
 
 /// Invalid percent-encoded text. Offsets count bytes, not Unicode scalars.
+#[open]
 pub enum DecodeError {
     /// Offset of `%` in the encoded input, without two hexadecimal digits.
     MalformedEscape(i64);

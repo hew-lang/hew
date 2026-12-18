@@ -447,6 +447,7 @@ impl Parser<'_> {
             doc_comment: None,
             wire: Some(wire),
             is_indirect: false,
+            is_open: false,
             resource_marker: ResourceMarker::None,
             is_opaque: false,
             repr_c: false,

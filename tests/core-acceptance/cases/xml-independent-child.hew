@@ -4,6 +4,7 @@ fn main() {
     match xml.parse("<one/><two/>") {
         .Ok(_) => panic("accepted two roots"),
         .Err(.Malformed(message)) => println(message),
+        .Err(_) => panic("unexpected XmlError variant"),
     }
     let root = xml.parse("<book><title lang='fr'>Hew &amp; café</title></book>").expect("parse book");
     assert(root.get_tag() == "book");

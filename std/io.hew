@@ -115,6 +115,7 @@ fn next_line() -> bytes fails fs.IoError {
 }
 
 /// Why a descriptor readiness watch could not be opened.
+#[open]
 pub enum WatchError {
     /// The number is not an open descriptor.
     NotOpen;

@@ -42,6 +42,7 @@ pub type Response {
 }
 
 /// A failed HTTP operation and its transport, protocol or decoding detail.
+#[open]
 pub enum HttpError {
     /// The request parameters were rejected before sending (e.g. invalid URL,
     /// unsupported method, NUL byte or invalid header).

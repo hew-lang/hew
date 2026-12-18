@@ -28,6 +28,7 @@ pub fn series() -> string {
 
 /// Wait for actor-turn observe attribution visible to `series`/`scrape`.
 ///
+#[open]
 pub enum ObserveError {
     ActorTurn;
     TimedOut;

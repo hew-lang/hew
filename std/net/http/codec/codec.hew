@@ -81,6 +81,7 @@ pub type Response {
 }
 
 /// A request or response that cannot be serialized safely.
+#[open]
 pub enum BuildError {
     InvalidField(string);
     InvalidStatus(i64);
@@ -89,6 +90,7 @@ pub enum BuildError {
 impl Error for BuildError {}
 
 /// A malformed or oversized buffered HTTP response.
+#[open]
 pub enum ResponseError {
     Malformed(string);
     TooLarge;

@@ -139,6 +139,7 @@ fn terminal_error(data: bytes, no_progress: bool, detail: Option<string>) {
             stream.CodecError.UnexpectedEof => assert(detail.is_none()),
             stream.CodecError.InvalidConfig(_) => panic("unexpected configuration error"),
             stream.CodecError.FrameTooLarge { declared, max } => panic(f"unexpected frame size {declared} over {max}"),
+            _ => panic("unexpected CodecError variant"),
         }
         _ => panic("malformed input must be a typed error"),
     }

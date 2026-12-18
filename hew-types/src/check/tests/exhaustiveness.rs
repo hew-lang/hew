@@ -1670,6 +1670,20 @@ fn regex_object_diagnostics_show_the_fields() {
                 "{error:?}"
             );
         }
+fn open_enum_requires_a_literal_final_unguarded_wildcard() {
+    for arms in ["other => 0", "_ if true => 0", "_ => 0, .Closed => 1"] {
+        let (errors, _) = parse_and_check_with_stdlib(&format!(
+            "fn code(error: SendError) -> i64 {{ match error {{ {arms} }} }}"
+        ));
+        let [error] = errors.as_slice() else {
+            panic!("{errors:?}")
+        };
+        assert!(
+            matches!(error.kind, TypeErrorKind::NonExhaustiveMatch),
+            "{error:?}"
+        );
+        assert!(error.message.contains("open enum `SendError`"));
+        assert!(error.fixes[0].edits[0].new_text.contains("_ =>"));
     }
 }
 
@@ -1692,4 +1706,25 @@ fn incompatible_regex_object_alternatives_report_only_the_shape_mismatch() {
             "{error:?}"
         );
     }
+fn nested_open_enum_needs_coverage_for_future_variants() {
+    let source = "fn code(value: Option<LookupError>) -> i64 {
+        match value {
+            .None => 0,
+            .Some(.NotFound) => 1, .Some(.Partition) => 2, .Some(.StaleRef) => 3,
+            .Some(.Cancelled) => 4, .Some(.LocalShutdown) => 5,
+            .Some(.VersionMismatch) => 6, .Some(.TypeMismatch) => 7,
+        }
+    }";
+    let (errors, _) = parse_and_check_with_stdlib(source);
+    let [error] = errors.as_slice() else {
+        panic!("{errors:?}")
+    };
+    assert!(
+        error.message.contains("open enum `LookupError`"),
+        "{error:?}"
+    );
+    assert!(error.fixes[0].edits[0].new_text.contains(".Some(_) =>"));
+    let (errors, _) =
+        parse_and_check_with_stdlib(&source.replace(".None =>", ".Some(_) => 8, .None =>"));
+    assert!(errors.is_empty(), "{errors:?}");
 }

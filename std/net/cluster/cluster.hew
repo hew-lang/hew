@@ -5,6 +5,7 @@
 
 import std.stream;
 
+#[open]
 pub enum ObserveError {
     NotRunning;
     Limit;

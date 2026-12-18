@@ -66,6 +66,7 @@ pub type Sink<T> {
 
 // ── Constructors ──────────────────────────────────────────────────────
 /// Why `stream.pipe` could not be constructed.
+#[open]
 pub enum PipeError {
     /// The requested capacity was negative.
     InvalidCapacity(i64);
@@ -173,6 +174,7 @@ pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {
 
 // ── Codecs ────────────────────────────────────────────────────────────
 /// Why a frame could not be decoded.
+#[open]
 pub enum CodecError {
     /// The codec configuration is invalid (for example, a non-positive fixed
     /// width or an unsupported length-prefix width).

@@ -28,6 +28,12 @@ fn main() {
 Add an arm for each missing case, or a final `_` arm for everything not
 already handled.
 
+For an `#[open]` enum from another package, always end the match with
+an unguarded `_` arm, even if you listed every known variant. A binding
+or a guarded wildcard does not meet this requirement. For an open enum
+inside another pattern, cover future cases with a pattern such as
+`.Err(_)`.
+
 ```hew
 enum Light { Red; Amber; Green; }
 

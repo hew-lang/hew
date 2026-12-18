@@ -20,6 +20,7 @@
 //! ```
 
 /// Text that is not the number `to_int` or `to_float` was asked to read.
+#[open]
 pub enum NumberError {
     /// The text, which is not a number literal.
     Invalid(string);

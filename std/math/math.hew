@@ -43,6 +43,7 @@ pub fn max<T: Num>(a: T, b: T) -> T {}
 
 // ── Integer operations ────────────────────────────────────────────────
 /// An invalid mathematical input range.
+#[open]
 pub enum MathError {
     ReversedBounds { lower: i64; upper: i64; }
 }

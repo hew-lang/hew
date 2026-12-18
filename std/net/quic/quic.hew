@@ -167,6 +167,7 @@ pub type QUICStreamObservation {
 }
 
 /// A receive failure or malformed UTF-8 in a received buffer.
+#[open]
 pub enum ReadError {
     Network(net.NetError);
     Decode(utf8.Utf8Error);

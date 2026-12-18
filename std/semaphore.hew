@@ -142,6 +142,7 @@ impl Semaphore {
 }
 
 /// A semaphore configuration that cannot be represented by the runtime.
+#[open]
 pub enum SemaphoreError {
     InvalidPermitCount(i64);
 }

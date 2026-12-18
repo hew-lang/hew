@@ -17,6 +17,7 @@ actor DocHolder {
             .Err(.Malformed(message)) => {
                 doc = DocState.Broken(message);
             }
+            .Err(_) => panic("unexpected XmlError variant"),
         }
         1
     }

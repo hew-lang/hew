@@ -191,6 +191,7 @@ pub type CommandOutput {
 }
 
 /// Structured process failures.
+#[open]
 pub enum ProcessError {
     /// Invalid arguments were passed to a command or spawn call.
     InvalidArguments(string);

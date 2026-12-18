@@ -32,6 +32,7 @@
 //! ```
 
 /// Why a compression or decompression call failed.
+#[open]
 pub enum CompressError {
     /// The caller passed a negative or out-of-range `max_output_len`.
     InvalidLimit(i64);

@@ -911,6 +911,7 @@ actor ParityDivProbe {
             CrashKind.TimerOverdue => 4,
             CrashKind.StackOverflow => 5,
             CrashKind.WaitCycle => 6,
+            _ => -1,
         };
         let trap = match info.trap {
             .Some(TrapKind.DivideByZero) => 1,
@@ -948,6 +949,7 @@ actor ParityHeapProbe {
             CrashKind.TimerOverdue => 4,
             CrashKind.StackOverflow => 5,
             CrashKind.WaitCycle => 6,
+            _ => -1,
         };
         let trap = match info.trap {
             .Some(TrapKind.DivideByZero) => 1,

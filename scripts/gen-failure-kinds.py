@@ -367,7 +367,7 @@ def render_failure_source(source: str) -> str:
     rendered = (
         before
         + TRAP_BEGIN
-        + "/// A known runtime failure.\npub enum TrapKind {\n"
+        + "/// A known runtime failure.\n#[open]\npub enum TrapKind {\n"
         + variants
         + "}\n"
         + TRAP_END
@@ -380,7 +380,7 @@ def render_failure_source(source: str) -> str:
         "///\n",
         "/// These variants are the crash classes exposed at the link boundary; more\n",
         "/// detailed runtime reasons remain private to the crashed actor and supervisor.\n",
-        "pub enum CrashKind {\n",
+        "#[open]\npub enum CrashKind {\n",
     ]
     for hew_name, _rust_name, _ts_role, hew_doc_lines, _rust_doc in CRASH_KINDS:
         for line in hew_doc_lines:

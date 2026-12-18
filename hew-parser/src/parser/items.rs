@@ -412,7 +412,7 @@ impl Parser<'_> {
 
         match self.peek_at(target_pos) {
             Some(Token::Fn | Token::Gen) => Some(AttrPosition::FreeFn),
-            Some(Token::Enum | Token::Indirect) => Some(AttrPosition::TypeDecl),
+            Some(Token::Enum | Token::Indirect) => Some(AttrPosition::EnumDecl),
             Some(Token::Type)
                 if !self.is_type_alias_lookahead_at(target_pos)
                     && !self.is_tuple_type_lookahead_at(target_pos) =>
@@ -975,6 +975,7 @@ impl Parser<'_> {
             doc_comment: None,
             wire,
             is_indirect: false,
+            is_open: attrs.iter().any(|attr| attr.name == "open"),
             resource_marker,
             is_opaque,
             repr_c,

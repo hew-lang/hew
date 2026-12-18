@@ -42,6 +42,7 @@ import std.encoding.utf8;
 ///
 /// For network errors (`ConnectionRefused`, `AddressInUse`, etc.) see
 /// `net.NetError` in `std.net`.
+#[open]
 pub enum IoError {
     /// The target path does not exist.
     NotFound(i64);
@@ -61,16 +62,14 @@ pub enum IoError {
     Unsupported(i64);
     /// The file contents are not valid UTF-8.
     InvalidUtf8(utf8.Utf8Error);
-    /// A failure with no OS error code and an explicit runtime diagnostic.
+    /// An unclassified OS error or a runtime diagnostic.
     Message(string);
-    /// Any other I/O failure. The raw code is 0 when there is no OS error.
-    Other(i64);
 }
 
 /// Map an OS errno integer to a structured `IoError` variant.
 ///
-/// The i64 payload carried in each variant is the raw OS errno so callers
-/// can inspect the platform value. errno=0 (no OS error) maps to `Other(0)`.
+/// Recognized failures carry the raw OS code. Other codes become a message
+/// with the number and, when available, the OS description.
 ///
 /// This is a raw-integer helper. The runtime classifies the integer against
 /// the errno space of the target the program runs on (`hew_errno_kind`): a
@@ -116,7 +115,7 @@ const IO_ERROR_KIND_UNSUPPORTED: i64 = 6;
 const IO_ERROR_KIND_CANCELLED: i64 = 7;
 
 /// Map a canonical tag to its `IoError` variant, keeping the raw errno as the
-/// payload. A tag without an `IoError` variant yields `Other(errno)`. Keep the
+/// payload. A tag without an `IoError` variant yields a message. Keep the
 /// tag values in sync with the `IO_ERROR_KIND_*` constants in
 /// `hew-runtime/src/stream_error.rs`.
 fn io_error_from_tag(tag: i64, errno: i64) -> IoError {
@@ -133,7 +132,7 @@ fn io_error_from_tag(tag: i64, errno: i64) -> IoError {
     } else if tag == IO_ERROR_KIND_CANCELLED {
         IoError.Cancelled(errno)
     } else {
-        IoError.Other(errno)
+        IoError.Message(format_io_error("OS error", errno))
     }
 }
 
@@ -147,7 +146,7 @@ fn io_error_from_tag(tag: i64, errno: i64) -> IoError {
 /// connection-closed tag and the network-only tags) falls back to
 /// `io_error_from_errno`, which classifies the raw code against the running
 /// target's errno space and keeps platform detail for kinds without a tag
-/// (e.g. `EISDIR`/`ENOTDIR` -> `Other(raw)`). Keep the tag values in sync with
+/// (e.g. `EISDIR`/`ENOTDIR`). Keep the tag values in sync with
 /// the `IO_ERROR_KIND_*` constants in `hew-runtime/src/stream_error.rs`.
 ///
 /// Public so sibling operations that read the same runtime error channel
@@ -165,18 +164,11 @@ pub fn io_error_from_kind(kind: i64, errno: i64) -> IoError {
 /// message detail to an `IoError`.
 ///
 /// Preserves the runtime message as `IoError.Message(detail)` when no
-/// canonical kind and no OS errno were recorded, instead of collapsing the
-/// failure into an opaque `Other(0)`.
+/// canonical kind and no OS errno were recorded.
 pub fn io_error_from_detail(kind: i64, errno: i64, detail: string) -> IoError {
     let classified = io_error_from_kind(kind, errno);
     match classified {
-        IoError.Other(code) => {
-            if code == 0 && !detail.is_empty() {
-                IoError.Message(detail)
-            } else {
-                IoError.Other(code)
-            }
-        }
+        IoError.Message(_) if errno == 0 && !detail.is_empty() => IoError.Message(detail),
         other => other,
     }
 }
@@ -221,7 +213,6 @@ impl Display for IoError {
             IoError.Unsupported(code) => format_io_error("Unsupported", code),
             IoError.InvalidUtf8(err) => f"InvalidUtf8: {err}",
             IoError.Message(detail) => detail,
-            IoError.Other(code) => format_io_error("Other", code),
         }
     }
 }
@@ -530,6 +521,7 @@ pub fn write_bytes(file_path: string, data: bytes) -> Result<(), IoError> {
 }
 
 /// Why `write_atomic` did not prove a durable replacement.
+#[open]
 pub enum CommitError {
     /// The target is untouched and the staging file is removed.
     NotCommitted(IoError);

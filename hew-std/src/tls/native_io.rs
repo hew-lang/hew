@@ -129,7 +129,7 @@ pub unsafe extern "C" fn hew_async_tls_read(
     unsafe {
         submit_socket_job(waker, move |cancellation| {
             let result = if let Some(stream) = &stream {
-                read_tls_shared(stream, size, Some(Arc::clone(cancellation)))
+                read_tls_shared(stream, size, Some(cancellation))
             } else {
                 set_tls_last_error("hew_tls_read: invalid stream");
                 HewTlsReadResult {
@@ -163,7 +163,7 @@ pub unsafe extern "C" fn hew_async_tls_write(
     unsafe {
         submit_socket_job(waker, move |cancellation| {
             let result = if let Some(stream) = &stream {
-                write_tls_shared(stream, &data, Some(Arc::clone(cancellation)))
+                write_tls_shared(stream, &data, Some(cancellation))
             } else {
                 set_tls_last_error("hew_tls_write: invalid stream");
                 HewTlsWriteResult {

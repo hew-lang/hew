@@ -47,19 +47,82 @@ impl CancellableTcp {
         self.cancellation = cancellation;
     }
 
-    // A plain WebSocket has separate reader and writer handles for the
-    // same socket. Restore only the option this operation actually used.
-    #[cfg(not(windows))]
-    fn socket_io(
+    pub(super) fn read_timeout_config(&self) -> Option<Duration> {
+        self.read_timeout
+    }
+
+    pub(super) fn write_timeout_config(&self) -> Option<Duration> {
+        self.write_timeout
+    }
+
+    pub(super) fn read_with_deadline(
         &mut self,
-        timeout: Option<Duration>,
+        buffer: &mut [u8],
+        deadline: Option<Instant>,
+    ) -> io::Result<usize> {
+        #[cfg(windows)]
+        {
+            self.socket_io_deadline(deadline, POLLRDNORM, |socket| socket.read(buffer))
+        }
+        #[cfg(not(windows))]
+        self.socket_io_deadline(
+            deadline,
+            self.read_timeout,
+            TcpStream::set_read_timeout,
+            |socket| socket.read(buffer),
+        )
+    }
+
+    pub(super) fn write_with_deadline(
+        &mut self,
+        buffer: &[u8],
+        deadline: Option<Instant>,
+    ) -> io::Result<usize> {
+        #[cfg(windows)]
+        {
+            // A nonblocking Winsock send can accept a large frame in one
+            // call even with a small SO_SNDBUF. Keep a cancellation point
+            // between chunks. The framer retains the unsent suffix.
+            const WRITE_CHUNK: usize = 64 * 1024;
+            let bytes = if self.cancellation.is_some() {
+                &buffer[..buffer.len().min(WRITE_CHUNK)]
+            } else {
+                buffer
+            };
+            self.socket_io_deadline(deadline, POLLWRNORM, |socket| socket.write(bytes))
+        }
+        #[cfg(not(windows))]
+        self.socket_io_deadline(
+            deadline,
+            self.write_timeout,
+            TcpStream::set_write_timeout,
+            |socket| socket.write(buffer),
+        )
+    }
+
+    // A plain WebSocket or split TLS stream has separate reader and writer
+    // handles for the same socket. Restore only the option this operation used.
+    #[cfg(not(windows))]
+    fn socket_io_deadline(
+        &mut self,
+        deadline: Option<Instant>,
+        configured_timeout: Option<Duration>,
         set_timeout: fn(&TcpStream, Option<Duration>) -> io::Result<()>,
         mut operation: impl FnMut(&mut TcpStream) -> io::Result<usize>,
     ) -> io::Result<usize> {
         if self.cancellation.is_none() {
-            return operation(&mut self.socket);
+            let Some(deadline) = deadline else {
+                return operation(&mut self.socket);
+            };
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            set_timeout(&self.socket, Some(left))?;
+            let result = operation(&mut self.socket);
+            let _ = set_timeout(&self.socket, configured_timeout);
+            return result;
         }
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
         let result = loop {
             let interval = self
                 .wait(deadline)
@@ -78,7 +141,7 @@ impl CancellableTcp {
         };
         // Never replace a successful partial transfer with an error. That
         // would make the caller retry bytes already sent or received.
-        let _ = set_timeout(&self.socket, timeout);
+        let _ = set_timeout(&self.socket, configured_timeout);
         result
     }
 
@@ -125,16 +188,15 @@ impl CancellableTcp {
     }
 
     #[cfg(windows)]
-    fn socket_io(
+    fn socket_io_deadline(
         &mut self,
-        timeout: Option<Duration>,
+        deadline: Option<Instant>,
         interest: WSAPOLL_EVENT_FLAGS,
         mut operation: impl FnMut(&mut TcpStream) -> io::Result<usize>,
     ) -> io::Result<usize> {
         if self.passthrough {
             return operation(&mut self.socket);
         }
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
         loop {
             let _ = self.wait(deadline)?;
             match operation(&mut self.socket) {
@@ -172,36 +234,15 @@ impl std::ops::Deref for CancellableTcp {
 
 impl Read for CancellableTcp {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        #[cfg(windows)]
-        {
-            self.socket_io(self.read_timeout, POLLRDNORM, |socket| socket.read(buffer))
-        }
-        #[cfg(not(windows))]
-        self.socket_io(self.read_timeout, TcpStream::set_read_timeout, |socket| {
-            socket.read(buffer)
-        })
+        let deadline = self.read_timeout.map(|timeout| Instant::now() + timeout);
+        self.read_with_deadline(buffer, deadline)
     }
 }
 
 impl Write for CancellableTcp {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        #[cfg(windows)]
-        {
-            // A nonblocking Winsock send can accept a large frame in one
-            // call even with a small SO_SNDBUF. Keep a cancellation point
-            // between chunks. The framer retains the unsent suffix.
-            const WRITE_CHUNK: usize = 64 * 1024;
-            let bytes = if self.cancellation.is_some() {
-                &buffer[..buffer.len().min(WRITE_CHUNK)]
-            } else {
-                buffer
-            };
-            self.socket_io(self.write_timeout, POLLWRNORM, |socket| socket.write(bytes))
-        }
-        #[cfg(not(windows))]
-        self.socket_io(self.write_timeout, TcpStream::set_write_timeout, |socket| {
-            socket.write(buffer)
-        })
+        let deadline = self.write_timeout.map(|timeout| Instant::now() + timeout);
+        self.write_with_deadline(buffer, deadline)
     }
 
     fn flush(&mut self) -> io::Result<()> {

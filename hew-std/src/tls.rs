@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::os::raw::c_int;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -22,8 +22,12 @@ use hew_runtime::transport::{AttachCallback, NativeActorToken, NativeAttachment}
 use rustls::pki_types::ServerName;
 use rustls::RootCertStore;
 
-/// Maximum bytes read in a single [`hew_tls_read`] call.
-const READ_BUFFER_SIZE: usize = 65_536;
+/// Maximum bytes read in a single [`hew_tls_read`] call (one full TLS record).
+const READ_BUFFER_SIZE: usize = 16_384;
+/// Maximum encrypted TLS record size on the wire (RFC 8446 / rustls deframer).
+const WIRE_READ_BUFFER_SIZE: usize = 18_432;
+/// Upper bound on retained ciphertext write-buffer capacity between calls.
+const MAX_RETAINED_WRITE_CAPACITY: usize = 65_536;
 const TLS_STATUS_SUCCESS: c_int = 0;
 const TLS_STATUS_RETRYABLE: c_int = 1;
 const TLS_STATUS_TLS_ERROR: c_int = 2;
@@ -31,38 +35,118 @@ const TLS_STATUS_IO_ERROR: c_int = 3;
 
 // ── Opaque handle ─────────────────────────────────────────────────────────────
 
-/// TLS stream inner state, shared between the caller and any attached reader
-/// thread via an [`Arc<Mutex<...>>`].
+/// Socket read half with its own wire buffer so ciphertext already pulled from
+/// the OS socket is never lost if rustls's deframer or plaintext buffer fills.
+struct ReadHalf {
+    sock: CancellableTcp,
+    buf: Vec<u8>,
+    pos: usize,
+    len: usize,
+}
+
+impl ReadHalf {
+    fn new(sock: CancellableTcp) -> Self {
+        Self {
+            sock,
+            buf: Vec::new(),
+            pos: 0,
+            len: 0,
+        }
+    }
+
+    fn ensure_buf(&mut self) {
+        if self.buf.is_empty() {
+            self.buf.resize(WIRE_READ_BUFFER_SIZE, 0);
+        }
+    }
+}
+
+/// Socket write half with a pending ciphertext queue so partial or retryable
+/// socket writes never drop or reorder encrypted TLS records.
+struct WriteHalf {
+    sock: CancellableTcp,
+    pending: Vec<u8>,
+    pending_offset: usize,
+}
+
+impl WriteHalf {
+    fn new(sock: CancellableTcp) -> Self {
+        Self {
+            sock,
+            pending: Vec::new(),
+            pending_offset: 0,
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        self.pending_offset < self.pending.len()
+    }
+
+    fn sync_pending_flag(&self, inner: &TlsShared) {
+        inner
+            .has_pending_write
+            .store(self.has_pending(), Ordering::Release);
+    }
+
+    fn flush_pending(&mut self, inner: &TlsShared, deadline: Option<Instant>) -> io::Result<()> {
+        let result = (|| {
+            while self.pending_offset < self.pending.len() {
+                match self
+                    .sock
+                    .write_with_deadline(&self.pending[self.pending_offset..], deadline)
+                {
+                    Ok(0) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "failed to write whole TLS record",
+                        ));
+                    }
+                    Ok(n) => self.pending_offset += n,
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            self.pending.clear();
+            self.pending_offset = 0;
+            if self.pending.capacity() > MAX_RETAINED_WRITE_CAPACITY {
+                self.pending.shrink_to(MAX_RETAINED_WRITE_CAPACITY);
+            }
+            Ok(())
+        })();
+        self.sync_pending_flag(inner);
+        result
+    }
+}
+
+/// TLS stream inner state shared between the caller, async I/O jobs, and any
+/// attached background reader thread.
 ///
-/// WHY the inner/outer split: `hew_tls_attach_native` spawns a reader thread that
-/// owns read access. The caller retains write access through the outer pointer.
-/// `rustls::StreamOwned` requires `&mut self` for both directions so we hold
-/// it behind a single `Mutex` and take the lock for every I/O call. Both sides
-/// observe the same `closed` flag; the reader exits when it sees it set.
+/// Socket I/O is split into independent `read_io` and `write_io` halves while
+/// `conn` holds only the in-memory `rustls::ClientConnection` state machine.
+/// `conn` is never held across a blocking socket syscall, so an active-mode
+/// reader parked in `read_io` never stalls concurrent `hew_tls_write` calls.
 ///
-/// WHEN obsolete: if/when rustls supports a split-half (read-half/write-half)
-/// API we can drop the mutex and hold the halves separately.
+/// Strict lock hierarchy (never acquire an earlier lock while holding a later one):
+/// `reader` < `read_io` < `write_io` < `conn`.
 ///
-/// WHAT the real solution looks like: `rustls` v0.23+ exposes
-/// `ConnectionCommon::split_io` for exactly this use-case.
-///
-/// The attached reader holds this single mutex across its blocking `read`
-/// (up to `TLS_READER_TIMEOUT`), so a concurrent `hew_tls_write` can stall
-/// behind it for up to that bound (#1324). This is a latency bound, not a
-/// correctness gap; the `split_io` split above removes it.
+/// `conn` is always a leaf lock and `write_io` never acquires `read_io`, so
+/// deadlock between readers, writers, and close is impossible.
 type TlsInner = Arc<TlsShared>;
 
 pub struct TlsShared {
-    stream: Mutex<Option<rustls::StreamOwned<rustls::ClientConnection, CancellableTcp>>>,
-    /// Independent handle used to interrupt a blocking rustls read before join.
+    conn: Mutex<Option<rustls::ClientConnection>>,
+    read_io: Mutex<Option<ReadHalf>>,
+    write_io: Mutex<Option<WriteHalf>>,
+    /// Independent handle used to interrupt blocking socket I/O before join.
     shutdown: Option<TcpStream>,
     closed: AtomicBool,
+    /// `true` while `write_io`'s `pending` buffer holds unsent ciphertext.
+    ///
+    /// Checked by `read_from_tls` so ciphertext stranded after a partial write
+    /// is flushed before blocking for the peer's response.
+    has_pending_write: AtomicBool,
     /// Join handle for the background reader spawned by [`hew_tls_attach_native`].
     ///
-    /// WHY: a detached reader can keep calling into the runtime
-    /// through its native attachment for up to
-    /// `TLS_READER_TIMEOUT` after `hew_tls_close`, and as a detached thread can
-    /// outlive the actor/runtime at teardown (#1963 reader-lifetime class).
     /// `hew_tls_close` joins this handle before returning so the reader is
     /// deterministically reaped — mirroring `websocket.rs::join_reader`.
     ///
@@ -72,11 +156,20 @@ pub struct TlsShared {
     reader: Mutex<Option<JoinHandle<()>>>,
     /// Set to `true` (Release) by the reader thread just before it exits.
     ///
-    /// WHY: `hew_tls_close` joins the reader, so this flag is guaranteed to be
-    /// `true` the instant `hew_tls_close` returns — but only if `join.join()` is
-    /// called (not `drop(join)`). Tests assert this flag immediately after
-    /// `hew_tls_close` to prove the join happened rather than a silent detach.
+    /// `hew_tls_close` joins the reader, so this flag is guaranteed to be
+    /// `true` the instant `hew_tls_close` returns.
     reader_exited: AtomicBool,
+}
+
+impl TlsShared {
+    /// Drop both socket halves and the TLS state without nesting locks.
+    fn clear_io(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.has_pending_write.store(false, Ordering::Release);
+        *self.read_io.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.write_io.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.conn.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 impl std::fmt::Debug for TlsShared {
@@ -109,15 +202,21 @@ impl HewTlsStream {
     fn from_stream(
         stream: rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
     ) -> *mut HewTlsStream {
-        let shutdown = stream.sock.try_clone().expect("clone test TLS socket");
+        let (conn, sock) = stream.into_parts();
+        let write_sock = sock.try_clone().expect("clone test TLS write socket");
+        let shutdown = sock.try_clone().expect("clone test TLS shutdown socket");
         Box::into_raw(Box::new(HewTlsStream {
             inner: Arc::new(TlsShared {
-                stream: Mutex::new(Some(rustls::StreamOwned::new(
-                    stream.conn,
-                    CancellableTcp::new(stream.sock).expect("test TLS socket timeouts"),
+                conn: Mutex::new(Some(conn)),
+                read_io: Mutex::new(Some(ReadHalf::new(
+                    CancellableTcp::new(sock).expect("test TLS read socket timeouts"),
+                ))),
+                write_io: Mutex::new(Some(WriteHalf::new(
+                    CancellableTcp::new(write_sock).expect("test TLS write socket timeouts"),
                 ))),
                 shutdown: Some(shutdown),
                 closed: AtomicBool::new(false),
+                has_pending_write: AtomicBool::new(false),
                 reader: Mutex::new(None),
                 reader_exited: AtomicBool::new(false),
             }),
@@ -163,7 +262,8 @@ const _: () = {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 pub(crate) fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    Arc::clone(PROVIDER.get_or_init(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider())))
 }
 
 /// Which certificate authorities a client trusts.
@@ -259,14 +359,40 @@ fn set_connect_failure(kind: i32, errno: i64) {
     }
 }
 
+fn build_client_config(roots: RootCertStore) -> Result<Arc<rustls::ClientConfig>, ConnectFailure> {
+    let config = rustls::ClientConfig::builder_with_provider(tls_provider())
+        .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+        .map_err(|err| ConnectFailure::invalid(format!("tls configuration: {err}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
 /// Build the verified client configuration for raw TLS and secure WebSocket.
 /// Verification is always on.
+///
+/// `Trust::Bundled` is cached process-wide so connections share the parsed
+/// Mozilla root store and rustls's default in-memory session resumption cache
+/// (256-slot FIFO cache covering up to 32 server names and 8 TLS 1.3 tickets
+/// per server). `Trust::Pem` always builds an isolated `ClientConfig`.
 pub(crate) fn client_config(trust: Trust<'_>) -> Result<Arc<rustls::ClientConfig>, ConnectFailure> {
-    let mut roots = RootCertStore::empty();
     match trust {
-        Trust::Bundled => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
+        Trust::Bundled => {
+            static BUNDLED_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> =
+                OnceLock::new();
+            BUNDLED_CONFIG
+                .get_or_init(|| {
+                    let mut roots = RootCertStore::empty();
+                    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+                    build_client_config(roots).map_err(|failure| failure.message)
+                })
+                .as_ref()
+                .map(Arc::clone)
+                .map_err(|message| ConnectFailure::invalid(message.clone()))
+        }
         Trust::Pem(pem) => {
             use rustls::pki_types::pem::PemObject;
+            let mut roots = RootCertStore::empty();
             let certificates = rustls::pki_types::CertificateDer::pem_slice_iter(pem)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|err| ConnectFailure::invalid(format!("trust PEM: {err}")))?;
@@ -278,14 +404,9 @@ pub(crate) fn client_config(trust: Trust<'_>) -> Result<Arc<rustls::ClientConfig
                     .add(certificate)
                     .map_err(|err| ConnectFailure::invalid(format!("trust PEM: {err}")))?;
             }
+            build_client_config(roots)
         }
     }
-    let config = rustls::ClientConfig::builder_with_provider(tls_provider())
-        .with_protocol_versions(rustls::DEFAULT_VERSIONS)
-        .map_err(|err| ConnectFailure::invalid(format!("tls configuration: {err}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(config))
 }
 
 /// The time left before `deadline`, or `TimedOut` once it has passed.
@@ -377,18 +498,27 @@ fn connect_tls(
     tcp.set_read_timeout(timeout)
         .and_then(|()| tcp.set_write_timeout(timeout))
         .map_err(|err| ConnectFailure::from_io("socket timeout", &err))?;
+    let write_tcp = tcp
+        .try_clone()
+        .map_err(|err| ConnectFailure::from_io("clone socket for write", &err))?;
     let shutdown = tcp
         .try_clone()
         .map_err(|err| ConnectFailure::from_io("clone socket for shutdown", &err))?;
+    let read_io = ReadHalf::new(
+        CancellableTcp::new(tcp).map_err(|err| ConnectFailure::from_io("socket timeout", &err))?,
+    );
+    let write_io = WriteHalf::new(
+        CancellableTcp::new(write_tcp)
+            .map_err(|err| ConnectFailure::from_io("socket timeout", &err))?,
+    );
     Ok(HewTlsStream {
         inner: Arc::new(TlsShared {
-            stream: Mutex::new(Some(rustls::StreamOwned::new(
-                connection,
-                CancellableTcp::new(tcp)
-                    .map_err(|err| ConnectFailure::from_io("socket timeout", &err))?,
-            ))),
+            conn: Mutex::new(Some(connection)),
+            read_io: Mutex::new(Some(read_io)),
+            write_io: Mutex::new(Some(write_io)),
             shutdown: Some(shutdown),
             closed: AtomicBool::new(false),
+            has_pending_write: AtomicBool::new(false),
             reader: Mutex::new(None),
             reader_exited: AtomicBool::new(false),
         }),
@@ -512,8 +642,8 @@ fn read_tls_vec<R: Read>(reader: &mut R, size: c_int) -> HewTlsReadResult {
         };
     }
 
-    let mut buf = vec![0u8; buf_size];
-    match reader.read(&mut buf) {
+    let mut buf = [0u8; READ_BUFFER_SIZE];
+    match reader.read(&mut buf[..buf_size]) {
         Ok(0) => {
             clear_tls_last_error();
             HewTlsReadResult {
@@ -546,36 +676,6 @@ fn read_tls_vec<R: Read>(reader: &mut R, size: c_int) -> HewTlsReadResult {
             set_tls_last_error_from_io(&err, message);
             HewTlsReadResult {
                 data: empty,
-                status,
-            }
-        }
-    }
-}
-
-fn write_tls_bytes<W: Write>(writer: &mut W, buf: &[u8]) -> HewTlsWriteResult {
-    match writer.write_all(buf) {
-        Ok(()) => match writer.flush() {
-            Ok(()) => {
-                clear_tls_last_error();
-                HewTlsWriteResult {
-                    written: c_int::try_from(buf.len()).unwrap_or(c_int::MAX),
-                    status: TLS_STATUS_SUCCESS,
-                }
-            }
-            Err(err) => {
-                let (status, message) = classify_tls_error("hew_tls_write", &err);
-                set_tls_last_error_from_io(&err, message);
-                HewTlsWriteResult {
-                    written: -1,
-                    status,
-                }
-            }
-        },
-        Err(err) => {
-            let (status, message) = classify_tls_error("hew_tls_write", &err);
-            set_tls_last_error_from_io(&err, message);
-            HewTlsWriteResult {
-                written: -1,
                 status,
             }
         }
@@ -721,8 +821,8 @@ pub extern "C" fn hew_tls_last_error_kind() -> i32 {
 /// Write `data` to the TLS stream.
 ///
 /// Returns the number of bytes written, or −1 on error.
-/// After `hew_tls_attach_native`, this function still holds the write side; it
-/// acquires the stream mutex before every write call.
+/// After `hew_tls_attach_native`, this function retains write access via the
+/// independent `write_io` half and does not block behind the active-mode reader.
 ///
 /// The handshake completed in `hew_tls_connect`, so a write only encrypts
 /// application data; the connect's `io_ms` bounds it.
@@ -773,8 +873,7 @@ pub unsafe extern "C" fn hew_tls_write(
 /// conditions, `2` for TLS alert/protocol failures, and `3` for I/O failures.
 ///
 /// After `hew_tls_attach_native` this function should not be called — the reader
-/// thread owns read access; calling `hew_tls_read` concurrently with an
-/// attached reader produces a deadlock on the stream mutex.
+/// thread owns read access on `read_io`.
 ///
 /// # Safety
 ///
@@ -800,13 +899,598 @@ pub unsafe extern "C" fn hew_tls_read(
     result.data
 }
 
+fn closed_io_error() -> io::Error {
+    io::Error::new(io::ErrorKind::NotConnected, "stream is closed")
+}
+
+fn check_cancelled(
+    cancellation: Option<&Arc<hew_runtime::async_io::library::SocketCancellation>>,
+) -> io::Result<()> {
+    if cancellation.is_some_and(|c| c.is_cancelled()) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
+
+fn check_deadline(deadline: Option<Instant>) -> io::Result<()> {
+    if deadline.is_some_and(|dl| dl.saturating_duration_since(Instant::now()).is_zero()) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(())
+}
+
+fn min_deadline(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Drain every queued TLS record from `conn` into `out` (in-memory only).
+fn drain_conn_writes(conn: &mut rustls::ClientConnection, out: &mut Vec<u8>) -> io::Result<()> {
+    while conn.wants_write() {
+        if conn.write_tls(out)? == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Opportunistically flush queued TLS output (handshake flights, post-handshake
+/// responses, or stranded partial-write ciphertext) through the write half
+/// without blocking behind an active writer or holding `conn` across socket I/O.
+///
+/// Returns `Ok(true)` if `write_io` was acquired and flushed, or `Ok(false)` if
+/// another writer already holds `write_io` (and is therefore already draining
+/// outbound ciphertext).
+///
+/// Lock order: `write_io` (`try_lock`) -> `conn`.
+fn try_flush_tls_writes(
+    inner: &TlsShared,
+    cancellation: Option<&Arc<hew_runtime::async_io::library::SocketCancellation>>,
+    caller_deadline: Option<Instant>,
+) -> io::Result<bool> {
+    let mut write_guard = match inner.write_io.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
+    let Some(write_half) = write_guard.as_mut() else {
+        return Err(closed_io_error());
+    };
+    let deadline = min_deadline(
+        caller_deadline,
+        write_half
+            .sock
+            .write_timeout_config()
+            .map(|timeout| Instant::now() + timeout),
+    );
+    write_half.sock.set_cancellation(cancellation.cloned());
+    let result = flush_tls_writes_locked(inner, write_half, deadline);
+    write_half.sock.set_cancellation(None);
+    result.map(|()| true)
+}
+
+fn flush_tls_writes_locked(
+    inner: &TlsShared,
+    write_half: &mut WriteHalf,
+    deadline: Option<Instant>,
+) -> io::Result<()> {
+    write_half.flush_pending(inner, deadline)?;
+    {
+        let mut conn_guard = inner.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(conn) = conn_guard.as_mut() else {
+            return Err(closed_io_error());
+        };
+        let drain_res = drain_conn_writes(conn, &mut write_half.pending);
+        write_half.sync_pending_flag(inner);
+        drain_res?;
+    }
+    write_half.flush_pending(inner, deadline)?;
+    write_half.sock.flush()
+}
+
+/// Best-effort bounded flush of a fatal TLS alert without blocking behind an
+/// in-flight writer or stalling on a full kernel send buffer.
+///
+/// Lock order: `write_io` (`try_lock`) -> `conn`.
+fn try_flush_tls_alert(inner: &TlsShared) {
+    const ALERT_FLUSH_TIMEOUT: Duration = Duration::from_millis(50);
+
+    let Ok(mut write_guard) = inner.write_io.try_lock() else {
+        return;
+    };
+    let Some(write_half) = write_guard.as_mut() else {
+        return;
+    };
+    {
+        let mut conn_guard = inner.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(conn) = conn_guard.as_mut() else {
+            return;
+        };
+        let _ = drain_conn_writes(conn, &mut write_half.pending);
+        write_half.sync_pending_flag(inner);
+    }
+    if write_half.has_pending() {
+        let deadline = Some(Instant::now() + ALERT_FLUSH_TIMEOUT);
+        let _ = write_half.flush_pending(inner, deadline);
+    }
+}
+
+/// Read decrypted plaintext into `buf` without holding `conn` across blocking
+/// socket syscalls.
+///
+/// Lock order: fast-path `conn` alone; slow path `read_io` -> `write_io` -> `conn`.
+fn read_from_tls(
+    inner: &TlsShared,
+    buf: &mut [u8],
+    cancellation: Option<&Arc<hew_runtime::async_io::library::SocketCancellation>>,
+) -> io::Result<usize> {
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    check_cancelled(cancellation)?;
+
+    // Fast path: return already-decrypted plaintext (or clean close_notify EOF)
+    // without waiting on `read_io` or touching the socket.
+    {
+        let mut conn_guard = inner.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(conn) = conn_guard.as_mut() else {
+            return Err(closed_io_error());
+        };
+        match conn.reader().read(buf) {
+            Ok(n) => return Ok(n),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+            Err(err) => return Err(err),
+        }
+    }
+
+    let mut read_guard = inner.read_io.lock().unwrap_or_else(PoisonError::into_inner);
+    check_cancelled(cancellation)?;
+    let Some(read_half) = read_guard.as_mut() else {
+        return Err(closed_io_error());
+    };
+    let deadline = read_half
+        .sock
+        .read_timeout_config()
+        .map(|timeout| Instant::now() + timeout);
+    read_half.sock.set_cancellation(cancellation.cloned());
+    let result = read_from_tls_locked(inner, read_half, buf, cancellation, deadline);
+    read_half.sock.set_cancellation(None);
+    result
+}
+
+enum ReadStep {
+    Ready(io::Result<usize>),
+    FlushThenReturn(usize),
+    FlushAlertAndFail(io::Error),
+    FlushThenContinue { wants_read: bool },
+    NeedMoreWireBytes,
+}
+
+/// Feed buffered wire ciphertext from `read_half` into `conn` without doing
+/// socket I/O, returning the next action to perform outside the `conn` lock.
+fn advance_tls_read(
+    inner: &TlsShared,
+    conn: &mut rustls::ClientConnection,
+    read_half: &mut ReadHalf,
+    buf: &mut [u8],
+) -> ReadStep {
+    match conn.reader().read(buf) {
+        Ok(n) => return ReadStep::Ready(Ok(n)),
+        Err(err) if err.kind() != io::ErrorKind::WouldBlock => return ReadStep::Ready(Err(err)),
+        Err(_) => {}
+    }
+
+    let mut tls_err: Option<io::Error> = None;
+    while read_half.pos < read_half.len && conn.wants_read() {
+        let mut slice = &read_half.buf[read_half.pos..read_half.len];
+        match conn.read_tls(&mut slice) {
+            Ok(0) => break,
+            Ok(consumed) => {
+                read_half.pos += consumed;
+                match conn.process_new_packets() {
+                    Ok(io_state) => {
+                        // Stop feeding once plaintext or close_notify is ready so
+                        // coalesced records do not overflow `received_plaintext`.
+                        if io_state.plaintext_bytes_to_read() > 0 || io_state.peer_has_closed() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        tls_err = Some(io::Error::new(io::ErrorKind::InvalidData, err));
+                        break;
+                    }
+                }
+            }
+            Err(err) => {
+                tls_err = Some(err);
+                break;
+            }
+        }
+    }
+    if read_half.pos == read_half.len {
+        read_half.pos = 0;
+        read_half.len = 0;
+    }
+
+    if let Some(err) = tls_err {
+        return if conn.wants_write() {
+            ReadStep::FlushAlertAndFail(err)
+        } else {
+            ReadStep::Ready(Err(err))
+        };
+    }
+
+    match conn.reader().read(buf) {
+        Ok(n) if conn.wants_write() => ReadStep::FlushThenReturn(n),
+        Ok(n) => ReadStep::Ready(Ok(n)),
+        Err(err) if err.kind() != io::ErrorKind::WouldBlock => ReadStep::Ready(Err(err)),
+        Err(_) if conn.wants_write() || inner.has_pending_write.load(Ordering::Acquire) => {
+            ReadStep::FlushThenContinue {
+                wants_read: conn.wants_read(),
+            }
+        }
+        Err(_) if conn.wants_read() => ReadStep::NeedMoreWireBytes,
+        Err(_) => ReadStep::Ready(conn.writer().flush().map(|()| 0)),
+    }
+}
+
+fn read_from_tls_locked(
+    inner: &TlsShared,
+    read_half: &mut ReadHalf,
+    buf: &mut [u8],
+    cancellation: Option<&Arc<hew_runtime::async_io::library::SocketCancellation>>,
+    deadline: Option<Instant>,
+) -> io::Result<usize> {
+    loop {
+        let step = {
+            let mut conn_guard = inner.conn.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(conn) = conn_guard.as_mut() else {
+                return Err(closed_io_error());
+            };
+            advance_tls_read(inner, conn, read_half, buf)
+        };
+
+        match step {
+            ReadStep::Ready(result) => return result,
+            ReadStep::FlushThenReturn(n) => {
+                // Best-effort flush of post-handshake responses (e.g. KeyUpdate)
+                // without discarding plaintext already decrypted into `buf`.
+                let _ = try_flush_tls_writes(inner, cancellation, deadline);
+                return Ok(n);
+            }
+            ReadStep::FlushAlertAndFail(err) => {
+                // Send any queued fatal alert best-effort without masking `err`.
+                try_flush_tls_alert(inner);
+                return Err(err);
+            }
+            ReadStep::FlushThenContinue { wants_read } => {
+                if try_flush_tls_writes(inner, cancellation, deadline)? {
+                    continue;
+                }
+                if !wants_read {
+                    check_cancelled(cancellation)?;
+                    check_deadline(deadline)?;
+                    std::thread::yield_now();
+                    continue;
+                }
+                // An active writer already holds `write_io` and is flushing
+                // outbound ciphertext; proceed directly to read inbound bytes.
+                read_wire_bytes(inner, read_half, cancellation, deadline)?;
+            }
+            ReadStep::NeedMoreWireBytes => {
+                read_wire_bytes(inner, read_half, cancellation, deadline)?;
+            }
+        }
+    }
+}
+
+fn read_wire_bytes(
+    inner: &TlsShared,
+    read_half: &mut ReadHalf,
+    cancellation: Option<&Arc<hew_runtime::async_io::library::SocketCancellation>>,
+    deadline: Option<Instant>,
+) -> io::Result<()> {
+    if inner.closed.load(Ordering::Acquire) {
+        return Err(closed_io_error());
+    }
+    check_cancelled(cancellation)?;
+    check_deadline(deadline)?;
+    read_half.ensure_buf();
+    match read_half
+        .sock
+        .read_with_deadline(&mut read_half.buf, deadline)
+    {
+        Ok(0) => {
+            let mut conn_guard = inner.conn.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(conn) = conn_guard.as_mut() else {
+                return Err(closed_io_error());
+            };
+            let _ = conn.read_tls(&mut &[][..]);
+            if let Err(err) = conn.process_new_packets() {
+                let wants_write = conn.wants_write();
+                drop(conn_guard);
+                if wants_write {
+                    try_flush_tls_alert(inner);
+                }
+                return Err(io::Error::new(io::ErrorKind::InvalidData, err));
+            }
+            Ok(())
+        }
+        Ok(n) => {
+            read_half.pos = 0;
+            read_half.len = n;
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+struct SharedTlsReader<'a> {
+    inner: &'a TlsShared,
+    cancellation: Option<&'a Arc<hew_runtime::async_io::library::SocketCancellation>>,
+}
+
+impl Read for SharedTlsReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        read_from_tls(self.inner, buf, self.cancellation)
+    }
+}
+
+enum WriteError {
+    Closed,
+    Io(io::Error),
+}
+
+/// Convert a socket/cancellation error after `offset` plaintext bytes were
+/// already encrypted into the TLS stream: retryable errors report partial
+/// progress (`Ok(offset)`) so retries never duplicate encrypted application data.
+fn finish_write_result(offset: usize, err: io::Error) -> Result<usize, WriteError> {
+    if offset > 0
+        && matches!(
+            err.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        )
+    {
+        return Ok(offset);
+    }
+    Err(WriteError::Io(err))
+}
+
+/// Encrypt and send `data` through the write half without holding `conn` across
+/// blocking socket syscalls.
+///
+/// Lock order: `write_io` -> `conn`. Holding `write_io` across encrypt+drain
+/// and socket send preserves strict TLS record sequence-number ordering across
+/// concurrent writers.
+fn write_to_tls(
+    inner: &TlsShared,
+    data: &[u8],
+    cancellation: Option<&Arc<hew_runtime::async_io::library::SocketCancellation>>,
+) -> Result<usize, WriteError> {
+    check_cancelled(cancellation).map_err(WriteError::Io)?;
+    let mut write_guard = inner
+        .write_io
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if inner.closed.load(Ordering::Acquire) {
+        return Err(WriteError::Closed);
+    }
+    // Re-check cancellation after acquiring `write_io` so a writer cancelled
+    // while queued never encrypts abandoned plaintext into `conn`.
+    check_cancelled(cancellation).map_err(WriteError::Io)?;
+    let Some(write_half) = write_guard.as_mut() else {
+        return Err(WriteError::Closed);
+    };
+    let deadline = write_half
+        .sock
+        .write_timeout_config()
+        .map(|timeout| Instant::now() + timeout);
+    write_half.sock.set_cancellation(cancellation.cloned());
+    let result = write_to_tls_locked(inner, write_half, data, cancellation, deadline);
+    write_half.sock.set_cancellation(None);
+    result
+}
+
+/// Encrypt the next chunk of `data[offset..]` into `write_half.pending` under
+/// `conn`, keeping `has_pending_write` updated.
+fn encrypt_next_write_chunk(
+    inner: &TlsShared,
+    write_half: &mut WriteHalf,
+    data: &[u8],
+    offset: &mut usize,
+    cancellation: Option<&Arc<hew_runtime::async_io::library::SocketCancellation>>,
+    deadline: Option<Instant>,
+) -> Result<bool, WriteError> {
+    let mut conn_guard = inner.conn.lock().unwrap_or_else(PoisonError::into_inner);
+    if inner.closed.load(Ordering::Acquire) {
+        return Err(WriteError::Closed);
+    }
+    let Some(conn) = conn_guard.as_mut() else {
+        return Err(WriteError::Closed);
+    };
+    // Drain any queued protocol records (e.g. KeyUpdate) before encrypting new
+    // application data so records stay in strict order and rustls's internal
+    // buffer has full headroom.
+    if let Err(err) = drain_conn_writes(conn, &mut write_half.pending) {
+        write_half.sync_pending_flag(inner);
+        return Err(WriteError::Io(err));
+    }
+    if *offset < data.len() {
+        // Re-check cancellation and deadline after acquiring `conn` so a
+        // cancellation arriving while waiting for `conn` never encrypts
+        // abandoned plaintext.
+        if let Err(err) = check_cancelled(cancellation).and_then(|()| check_deadline(deadline)) {
+            write_half.sync_pending_flag(inner);
+            return Err(WriteError::Io(err));
+        }
+        let written = conn.writer().write(&data[*offset..]);
+        match written {
+            Ok(0) => {
+                write_half.sync_pending_flag(inner);
+                return Err(WriteError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "TLS writer accepted zero bytes",
+                )));
+            }
+            Ok(n) => {
+                *offset += n;
+                let drain_res = drain_conn_writes(conn, &mut write_half.pending);
+                write_half.sync_pending_flag(inner);
+                drain_res.map_err(WriteError::Io)?;
+            }
+            Err(err) => {
+                write_half.sync_pending_flag(inner);
+                return Err(WriteError::Io(err));
+            }
+        }
+    } else {
+        write_half.sync_pending_flag(inner);
+        // Report any fatal TLS error encountered on the receive path.
+        conn.writer().flush().map_err(WriteError::Io)?;
+    }
+    Ok(*offset >= data.len() && !conn.wants_write())
+}
+
+fn write_to_tls_locked(
+    inner: &TlsShared,
+    write_half: &mut WriteHalf,
+    data: &[u8],
+    cancellation: Option<&Arc<hew_runtime::async_io::library::SocketCancellation>>,
+    deadline: Option<Instant>,
+) -> Result<usize, WriteError> {
+    let target_len = data.len().min(c_int::MAX as usize);
+    let data = &data[..target_len];
+    let mut offset = 0;
+
+    loop {
+        if let Err(err) = check_cancelled(cancellation) {
+            return finish_write_result(offset, err);
+        }
+        if let Err(err) = write_half.flush_pending(inner, deadline) {
+            return finish_write_result(offset, err);
+        }
+
+        if offset < data.len() {
+            if let Err(err) = check_cancelled(cancellation) {
+                return finish_write_result(offset, err);
+            }
+            if let Err(err) = check_deadline(deadline) {
+                return finish_write_result(offset, err);
+            }
+        }
+
+        let done = match encrypt_next_write_chunk(
+            inner,
+            write_half,
+            data,
+            &mut offset,
+            cancellation,
+            deadline,
+        ) {
+            Ok(done) => done,
+            Err(WriteError::Closed) => {
+                return if offset > 0 {
+                    Ok(offset)
+                } else {
+                    Err(WriteError::Closed)
+                };
+            }
+            Err(WriteError::Io(err)) => return finish_write_result(offset, err),
+        };
+
+        if let Err(err) = write_half.flush_pending(inner, deadline) {
+            return finish_write_result(offset, err);
+        }
+
+        if done {
+            if let Err(err) = write_half.sock.flush() {
+                return finish_write_result(offset, err);
+            }
+            return Ok(offset);
+        }
+    }
+}
+
+/// Best-effort flush of pending ciphertext and TLS `close_notify` before
+/// tearing down the socket.
+///
+/// Uses `try_lock` so close never stalls behind an in-flight writer, and caps
+/// the send deadline so a full kernel send buffer cannot hang teardown.
+fn try_send_close_notify(inner: &TlsShared) {
+    const CLOSE_NOTIFY_TIMEOUT: Duration = Duration::from_millis(250);
+
+    let Ok(mut write_guard) = inner.write_io.try_lock() else {
+        return;
+    };
+    let Some(write_half) = write_guard.as_mut() else {
+        return;
+    };
+    {
+        let mut conn_guard = inner.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(conn) = conn_guard.as_mut() else {
+            return;
+        };
+        if conn.is_handshaking() {
+            return;
+        }
+        conn.send_close_notify();
+        let _ = drain_conn_writes(conn, &mut write_half.pending);
+        write_half.sync_pending_flag(inner);
+    }
+    if write_half.has_pending() {
+        let deadline = Some(Instant::now() + CLOSE_NOTIFY_TIMEOUT);
+        let _ = write_half.flush_pending(inner, deadline);
+    }
+}
+
+/// Drain already-queued inbound bytes (such as TLS 1.3 `NewSessionTicket`
+/// records) before dropping the socket so Linux does not emit a TCP RST that
+/// truncates recently sent outbound data.
+///
+/// Returns `true` if `read_io` was idle (draining completed or skipped because
+/// already cleared), or `false` if another caller currently holds `read_io`.
+fn drain_inbound_on_close(inner: &TlsShared) -> bool {
+    const CLOSE_DRAIN_POLL: Duration = Duration::from_millis(10);
+    const CLOSE_DRAIN_DEADLINE: Duration = Duration::from_millis(50);
+    const CLOSE_DRAIN_MAX_BYTES: usize = 64 * 1024;
+
+    let Ok(mut read_guard) = inner.read_io.try_lock() else {
+        return false;
+    };
+    let Some(read_half) = read_guard.as_mut() else {
+        return true;
+    };
+    let deadline = Instant::now() + CLOSE_DRAIN_DEADLINE;
+    let mut drained = 0usize;
+    let mut scratch = [0u8; 4096];
+    while drained < CLOSE_DRAIN_MAX_BYTES {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let step_deadline = Instant::now() + left.min(CLOSE_DRAIN_POLL);
+        match read_half
+            .sock
+            .read_with_deadline(&mut scratch, Some(step_deadline))
+        {
+            Ok(0) => break,
+            Ok(n) => drained += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    true
+}
+
 fn read_tls_shared(
     inner: &TlsShared,
     size: c_int,
-    cancellation: Option<Arc<hew_runtime::async_io::library::SocketCancellation>>,
+    cancellation: Option<&Arc<hew_runtime::async_io::library::SocketCancellation>>,
 ) -> HewTlsReadResult {
-    let mut guard = inner.stream.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(stream) = guard.as_mut() else {
+    if inner.closed.load(Ordering::Acquire) {
         set_tls_last_error_full(
             0,
             hew_runtime::stream_error::IO_ERROR_KIND_CONNECTION_CLOSED,
@@ -816,23 +1500,20 @@ fn read_tls_shared(
             data: empty_bytes_triple(),
             status: TLS_STATUS_IO_ERROR,
         };
+    }
+    let mut reader = SharedTlsReader {
+        inner,
+        cancellation,
     };
-    stream.sock.set_cancellation(cancellation);
-    let result = read_tls_vec(stream, size);
-    stream.sock.set_cancellation(None);
-    result
+    read_tls_vec(&mut reader, size)
 }
 
 fn write_tls_shared(
     inner: &TlsShared,
     data: &[u8],
-    cancellation: Option<Arc<hew_runtime::async_io::library::SocketCancellation>>,
+    cancellation: Option<&Arc<hew_runtime::async_io::library::SocketCancellation>>,
 ) -> HewTlsWriteResult {
-    let mut guard = inner.stream.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(stream) = guard
-        .as_mut()
-        .filter(|_| !inner.closed.load(Ordering::Acquire))
-    else {
+    if inner.closed.load(Ordering::Acquire) {
         set_tls_last_error_full(
             0,
             hew_runtime::stream_error::IO_ERROR_KIND_CONNECTION_CLOSED,
@@ -842,11 +1523,35 @@ fn write_tls_shared(
             written: -1,
             status: TLS_STATUS_IO_ERROR,
         };
-    };
-    stream.sock.set_cancellation(cancellation);
-    let result = write_tls_bytes(stream, data);
-    stream.sock.set_cancellation(None);
-    result
+    }
+    match write_to_tls(inner, data, cancellation) {
+        Ok(written) => {
+            clear_tls_last_error();
+            HewTlsWriteResult {
+                written: c_int::try_from(written).unwrap_or(c_int::MAX),
+                status: TLS_STATUS_SUCCESS,
+            }
+        }
+        Err(WriteError::Closed) => {
+            set_tls_last_error_full(
+                0,
+                hew_runtime::stream_error::IO_ERROR_KIND_CONNECTION_CLOSED,
+                "hew_tls_write: stream is closed",
+            );
+            HewTlsWriteResult {
+                written: -1,
+                status: TLS_STATUS_IO_ERROR,
+            }
+        }
+        Err(WriteError::Io(err)) => {
+            let (status, message) = classify_tls_error("hew_tls_write", &err);
+            set_tls_last_error_from_io(&err, message);
+            HewTlsWriteResult {
+                written: -1,
+                status,
+            }
+        }
+    }
 }
 
 /// Hew-facing bridge that packages `hew_tls_write` status into a repr(C) struct
@@ -907,28 +1612,13 @@ fn take_tls_reader(inner: &TlsShared) -> Option<JoinHandle<()>> {
         .take()
 }
 
-/// Reap the background reader thread, blocking until it exits.
-///
-/// The close path shuts down the independent socket handle before joining, so
-/// a read inside rustls is interrupted even when a peer keeps an incomplete TLS
-/// record active across repeated socket reads. Joining here guarantees the
-/// reader has stopped calling into the runtime before `hew_tls_close` returns.
-///
-/// Returns `true` if a reader was attached (and joined), `false` if none was.
-fn join_tls_reader(inner: &TlsShared) -> bool {
-    if let Some(join) = take_tls_reader(inner) {
-        let _ = join.join();
-        true
-    } else {
-        false
-    }
-}
-
 /// Close the TLS connection and free the stream handle.
 ///
-/// Sets the `closed` flag, shuts down the socket to interrupt a blocked read,
-/// then joins the reader before returning so it is deterministically reaped.
-/// Drops the inner stream, which closes the underlying TCP socket.
+/// Sets the `closed` flag, sends a best-effort TLS `close_notify`, half-closes
+/// the outbound direction (or shuts down both halves when an attached reader
+/// must be woken), drains already-queued inbound bytes (such as TLS 1.3
+/// `NewSessionTicket` records) to avoid a TCP RST on drop, and joins any
+/// attached reader before returning.
 ///
 /// # Safety
 ///
@@ -942,33 +1632,34 @@ pub unsafe extern "C" fn hew_tls_close(stream: *mut HewTlsStream) {
     // SAFETY: `stream` was allocated by Box::into_raw in hew_tls_connect.
     let s = unsafe { Box::from_raw(stream) };
     s.inner.closed.store(true, Ordering::Release);
-    // Clone the Arc first so the reader handle and stream guard outlive `s`.
+    // Clone the Arc first so the reader handle and stream guards outlive `s`.
     let inner = Arc::clone(&s.inner);
     drop(s);
-    // Interrupt any in-flight rustls read without taking its shared stream
-    // mutex. A peer can otherwise keep `complete_io` inside one read forever by
-    // trickling partial or empty TLS records before each socket timeout.
+    let reader = take_tls_reader(&inner);
+    // Flush any remaining ciphertext and send a best-effort TLS close_notify.
+    try_send_close_notify(&inner);
     if let Some(socket) = &inner.shutdown {
-        let _ = socket.shutdown(std::net::Shutdown::Both);
+        let how = if reader.is_some() {
+            // Wake an attached reader blocked on `read_io` before joining it.
+            std::net::Shutdown::Both
+        } else {
+            // Half-close outbound FIN first so queued inbound bytes can be
+            // drained without triggering a TCP RST that truncates peer reads.
+            std::net::Shutdown::Write
+        };
+        let _ = socket.shutdown(how);
     }
-    // Reap the reader before freeing the connection, ensuring it is no longer
-    // touching the runtime when this returns.
-    //
-    // The reader drops the inner stream on exit (`reader_exited` is set first,
-    // then the stream is dropped — see `spawn_tls_attach_reader`). If no reader
-    // was attached, close is the sole closer and must drop the stream here.
-    let had_reader = join_tls_reader(&inner);
-    if !had_reader {
-        // No reader; we are the sole closer — drop the stream to shut the socket.
-        let _ = inner.stream.lock().map(|mut g| {
-            *g = None;
-        });
+    if let Some(join) = reader {
+        // The reader drops all inner halves before storing `reader_exited`.
+        let _ = join.join();
+    } else {
+        if !drain_inbound_on_close(&inner) {
+            if let Some(socket) = &inner.shutdown {
+                let _ = socket.shutdown(std::net::Shutdown::Both);
+            }
+        }
+        inner.clear_io();
     }
-    // If a reader was attached: it dropped the stream on exit (joined above).
-    // close does NOT re-acquire the stream lock, so there is no race between
-    // close's stream-drop and the reader's reader_exited store. This guarantees
-    // that reader_exited is observable (via the join's happens-before) the
-    // instant hew_tls_close returns.
 }
 
 // ── TLS Attach (Erlang-style active mode) ────────────────────────────────────
@@ -1009,11 +1700,11 @@ fn prepare_tls_attach_reader(inner: &TlsShared) -> Result<(), String> {
         return Err("tls.attach: failed to set read timeout: injected failure".to_owned());
     }
 
-    let mut guard = inner.stream.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(stream) = guard.as_mut() else {
+    let mut guard = inner.read_io.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(read_half) = guard.as_mut() else {
         return Err("tls.attach: connection already closed".to_owned());
     };
-    stream
+    read_half
         .sock
         .set_read_timeout(Some(TLS_READER_TIMEOUT))
         .map_err(|err| format!("tls.attach: failed to set read timeout: {err}"))
@@ -1031,16 +1722,7 @@ fn run_tls_attach_reader(inner: &TlsInner, delivery: &NativeAttachment) {
             break;
         }
 
-        let read_result: io::Result<usize> = {
-            let mut guard = inner
-                .stream
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(s) = guard.as_mut() else {
-                break; // stream dropped by hew_tls_close
-            };
-            s.read(&mut buf)
-        };
+        let read_result = read_from_tls(inner, &mut buf, None);
 
         match read_result {
             Ok(0) => {
@@ -1079,12 +1761,10 @@ fn run_tls_attach_reader(inner: &TlsInner, delivery: &NativeAttachment) {
         let _ = delivery.closed();
     }
 
-    // Drop the inner stream to close the underlying socket on reader exit.
-    // `hew_tls_close` does NOT re-acquire the stream lock when a reader was
-    // attached (it relies on this drop), so there is no competing lock here.
-    if let Ok(mut guard) = inner.stream.lock() {
-        *guard = None;
-    }
+    // Drop both socket halves and TLS state on reader exit.
+    // `hew_tls_close` does not re-acquire these locks when a reader was
+    // attached (it relies on this teardown before `reader_exited` is stored).
+    inner.clear_io();
 
     // Signal that the reader has fully exited. This is the last write the
     // reader performs; `hew_tls_close` calls `join.join()` before returning,
@@ -1165,7 +1845,6 @@ pub(crate) mod tests {
     use std::os::raw::c_void;
     use std::sync::atomic::AtomicU64;
     use std::sync::mpsc::{self, Receiver, Sender};
-    use std::sync::OnceLock;
     use std::thread;
 
     #[derive(Debug)]
@@ -1208,68 +1887,6 @@ pub(crate) mod tests {
             Self {
                 action: MockReadAction::Panic,
                 called: Cell::new(false),
-            }
-        }
-    }
-
-    #[derive(Debug)]
-    enum MockWriteAction {
-        Success,
-        WriteError(io::Error),
-        FlushError(io::Error),
-    }
-
-    #[derive(Debug)]
-    struct MockWriter {
-        action: MockWriteAction,
-        wrote: Cell<bool>,
-        flushed: Cell<bool>,
-    }
-
-    impl MockWriter {
-        fn success() -> Self {
-            Self {
-                action: MockWriteAction::Success,
-                wrote: Cell::new(false),
-                flushed: Cell::new(false),
-            }
-        }
-
-        fn write_error(kind: ErrorKind, message: &'static str) -> Self {
-            Self {
-                action: MockWriteAction::WriteError(io::Error::new(kind, message)),
-                wrote: Cell::new(false),
-                flushed: Cell::new(false),
-            }
-        }
-
-        fn flush_error(kind: ErrorKind, message: &'static str) -> Self {
-            Self {
-                action: MockWriteAction::FlushError(io::Error::new(kind, message)),
-                wrote: Cell::new(false),
-                flushed: Cell::new(false),
-            }
-        }
-    }
-
-    impl Write for MockWriter {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.wrote.set(true);
-            match &self.action {
-                MockWriteAction::Success | MockWriteAction::FlushError(_) => Ok(buf.len()),
-                MockWriteAction::WriteError(err) => {
-                    Err(io::Error::new(err.kind(), err.to_string()))
-                }
-            }
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            self.flushed.set(true);
-            match &self.action {
-                MockWriteAction::Success | MockWriteAction::WriteError(_) => Ok(()),
-                MockWriteAction::FlushError(err) => {
-                    Err(io::Error::new(err.kind(), err.to_string()))
-                }
             }
         }
     }
@@ -1348,13 +1965,14 @@ pub(crate) mod tests {
         (tcp, release_tx, server)
     }
 
-    /// Call the FFI connect with `trust` and the given deadlines.
-    fn connect_with(
+    /// Call the FFI connect with `trust`, handshake deadline and I/O timeout.
+    fn connect_with_io(
         host: &str,
         port: c_int,
         trust: c_int,
         pem: &[u8],
         handshake_ms: i64,
+        io_ms: i64,
     ) -> *mut HewTlsStream {
         let host = ManagedString::new(host);
         let triple = BytesTriple {
@@ -1370,9 +1988,20 @@ pub(crate) mod tests {
                 trust,
                 &raw const triple,
                 handshake_ms,
-                0,
+                io_ms,
             )
         }
+    }
+
+    /// Call the FFI connect with `trust` and the given handshake deadline.
+    fn connect_with(
+        host: &str,
+        port: c_int,
+        trust: c_int,
+        pem: &[u8],
+        handshake_ms: i64,
+    ) -> *mut HewTlsStream {
+        connect_with_io(host, port, trust, pem, handshake_ms, 0)
     }
 
     #[test]
@@ -1586,43 +2215,21 @@ pub(crate) mod tests {
 
     #[test]
     fn successful_write_clears_stale_error() {
+        let (ca_pem, config) = ca_and_server();
+        let (port, server) = serve_once(config);
+        let stream = connect_with("localhost", port, TLS_TRUST_PEM, ca_pem.as_bytes(), 3_000);
+        assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+
         set_tls_last_error("old error");
-        let mut writer = MockWriter::success();
-
-        let result = write_tls_bytes(&mut writer, b"hello");
-
-        assert!(writer.wrote.get());
-        assert!(writer.flushed.get());
-        assert_eq!(result.written, 5);
-        assert_eq!(result.status, TLS_STATUS_SUCCESS);
+        let mut status = -1;
+        // SAFETY: `stream` is live and `b"hello"` is readable.
+        let written = unsafe { hew_tls_write(stream, b"hello".as_ptr(), 5, &raw mut status) };
+        assert_eq!((written, status), (5, TLS_STATUS_SUCCESS));
         assert!(last_error_string().is_empty());
-    }
 
-    #[test]
-    fn write_would_block_sets_retryable_status_and_last_error() {
-        clear_tls_last_error();
-        let mut writer = MockWriter::write_error(ErrorKind::WouldBlock, "try again");
-
-        let result = write_tls_bytes(&mut writer, b"hello");
-
-        assert_eq!(result.written, -1);
-        assert_eq!(result.status, TLS_STATUS_RETRYABLE);
-        assert_eq!(last_error_string(), "hew_tls_write: would block");
-    }
-
-    #[test]
-    fn write_tls_protocol_error_sets_tls_status_and_last_error() {
-        clear_tls_last_error();
-        let mut writer = MockWriter::flush_error(ErrorKind::InvalidData, "bad close notify");
-
-        let result = write_tls_bytes(&mut writer, b"hello");
-
-        assert_eq!(result.written, -1);
-        assert_eq!(result.status, TLS_STATUS_TLS_ERROR);
-        assert_eq!(
-            last_error_string(),
-            "hew_tls_write: tls alert/protocol error: bad close notify"
-        );
+        // SAFETY: releases the single owner.
+        unsafe { hew_tls_close(stream) };
+        server.join().expect("echo server");
     }
 
     #[test]
@@ -1767,8 +2374,8 @@ pub(crate) mod tests {
         // SAFETY: the successful connect lends a live stream until it closes below.
         let shared = unsafe { &*stream };
         {
-            let inner = shared.inner.stream.lock().unwrap();
-            let connection = &inner.as_ref().expect("TLS stream is open").conn;
+            let inner = shared.inner.conn.lock().unwrap();
+            let connection = inner.as_ref().expect("TLS stream is open");
             assert_eq!(
                 connection
                     .negotiated_key_exchange_group()
@@ -1790,8 +2397,8 @@ pub(crate) mod tests {
         // SAFETY: `stream` is live until the close below.
         let shared = unsafe { &*stream };
         {
-            let stream = shared.inner.stream.lock().unwrap();
-            let connection = &stream.as_ref().expect("TLS stream is open").conn;
+            let conn = shared.inner.conn.lock().unwrap();
+            let connection = conn.as_ref().expect("TLS stream is open");
             assert!(
                 !connection.is_handshaking(),
                 "connect returns after the handshake"
@@ -1971,9 +2578,12 @@ pub(crate) mod tests {
     fn attach_null_actor_is_noop() {
         // Construct a minimal live stream so the null-stream guard does not fire.
         let shared = Arc::new(TlsShared {
-            stream: Mutex::new(None),
+            conn: Mutex::new(None),
+            read_io: Mutex::new(None),
+            write_io: Mutex::new(None),
             shutdown: None,
             closed: AtomicBool::new(false),
+            has_pending_write: AtomicBool::new(false),
             reader: Mutex::new(None),
             reader_exited: AtomicBool::new(false),
         });
@@ -1991,17 +2601,20 @@ pub(crate) mod tests {
 
     #[test]
     fn attach_on_closed_stream_read_returns_none() {
-        // Verify that after close, the stream mutex yields None.
+        // Verify that after close, all connection halves yield None.
         let shared = Arc::new(TlsShared {
-            stream: Mutex::new(None),
+            conn: Mutex::new(None),
+            read_io: Mutex::new(None),
+            write_io: Mutex::new(None),
             shutdown: None,
             closed: AtomicBool::new(true),
+            has_pending_write: AtomicBool::new(false),
             reader: Mutex::new(None),
             reader_exited: AtomicBool::new(false),
         });
-        // The stream is None and closed — a reader would exit immediately.
-        let guard = shared.stream.lock().unwrap();
-        assert!(guard.is_none());
+        assert!(shared.conn.lock().unwrap().is_none());
+        assert!(shared.read_io.lock().unwrap().is_none());
+        assert!(shared.write_io.lock().unwrap().is_none());
         assert!(shared.closed.load(Ordering::Acquire));
     }
 
@@ -2707,9 +3320,10 @@ pub(crate) mod tests {
         assert_eq!(hew_tls_last_error_kind(), IO_ERROR_KIND_CONNECTION_CLOSED);
         assert_eq!(last_error_string(), "hew_tls_read: io error: peer reset");
 
-        let mut pipe_writer = MockWriter::write_error(ErrorKind::BrokenPipe, "broken pipe");
-        let pipe = write_tls_bytes(&mut pipe_writer, b"hi");
-        assert_eq!(pipe.status, TLS_STATUS_IO_ERROR);
+        let pipe_err = io::Error::new(ErrorKind::BrokenPipe, "broken pipe");
+        let (pipe_status, pipe_msg) = classify_tls_error("hew_tls_write", &pipe_err);
+        set_tls_last_error_from_io(&pipe_err, pipe_msg);
+        assert_eq!(pipe_status, TLS_STATUS_IO_ERROR);
         assert_eq!(hew_tls_last_error_kind(), IO_ERROR_KIND_CONNECTION_CLOSED);
 
         #[cfg(windows)]
@@ -2741,5 +3355,758 @@ pub(crate) mod tests {
         assert_eq!(hew_tls_last_error_kind(), IO_ERROR_KIND_UNCLASSIFIED);
         assert!(last_error_string().is_empty());
         free_vec(&ok.data);
+    }
+
+    #[test]
+    fn bundled_config_and_provider_are_cached_without_leaking_pem_trust() {
+        let provider_a = tls_provider();
+        let provider_b = tls_provider();
+        assert!(
+            Arc::ptr_eq(&provider_a, &provider_b),
+            "aws-lc crypto provider must be cached in OnceLock"
+        );
+
+        let bundled_a = client_config(Trust::Bundled).expect("bundled config 1");
+        let bundled_b = client_config(Trust::Bundled).expect("bundled config 2");
+        assert!(
+            Arc::ptr_eq(&bundled_a, &bundled_b),
+            "Trust::Bundled ClientConfig must be reused across connections"
+        );
+
+        let (ca_pem, _) = ca_and_server();
+        let pem_cfg = client_config(Trust::Pem(ca_pem.as_bytes())).expect("PEM config");
+        assert!(
+            !Arc::ptr_eq(&bundled_a, &pem_cfg),
+            "custom PEM trust must never alias the shared bundled config"
+        );
+
+        let bundled_c = client_config(Trust::Bundled).expect("bundled config 3");
+        assert!(Arc::ptr_eq(&bundled_a, &bundled_c));
+    }
+
+    fn wait_for_active_reader_parked(shared_inner: &TlsShared, round: usize) {
+        let park_deadline = Instant::now() + Duration::from_secs(2);
+        while shared_inner.read_io.try_lock().is_ok() {
+            assert!(
+                Instant::now() < park_deadline,
+                "round {round}: active reader never re-entered read_io"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn write_completes_without_waiting_for_blocked_active_reader() {
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "tls::tests::write_completes_without_waiting_for_blocked_active_reader",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+
+                let (ca_pem, server_config) = ca_and_server();
+                let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+                let port = c_int::from(listener.local_addr().expect("local addr").port());
+
+                let (server_seen_tx, server_seen_rx) = mpsc::channel::<Instant>();
+                let rounds = 3usize;
+                let payload = b"concurrent-write";
+                let ack = b"ack";
+
+                let server = thread::spawn(move || {
+                    let (tcp, _) = listener.accept().expect("server accept");
+                    tcp.set_read_timeout(Some(Duration::from_secs(5)))
+                        .expect("server read timeout");
+                    tcp.set_write_timeout(Some(Duration::from_secs(5)))
+                        .expect("server write timeout");
+                    let conn =
+                        rustls::ServerConnection::new(server_config).expect("server connection");
+                    let mut tls = rustls::StreamOwned::new(conn, tcp);
+
+                    // Signal that the handshake is complete and the active reader is live.
+                    tls.write_all(b"ready").expect("server greeting");
+                    tls.flush().expect("flush greeting");
+
+                    for _ in 0..rounds {
+                        let mut received = vec![0u8; payload.len()];
+                        tls.read_exact(&mut received)
+                            .expect("server receive concurrent write");
+                        assert_eq!(received, payload);
+                        server_seen_tx
+                            .send(Instant::now())
+                            .expect("send server receive timestamp");
+                        tls.write_all(ack).expect("server ack");
+                        tls.flush().expect("flush ack");
+                    }
+                });
+
+                let stream =
+                    connect_with("localhost", port, TLS_TRUST_PEM, ca_pem.as_bytes(), 3_000);
+                assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+
+                let (test_id, rx) = register_tls_actor_events();
+                let state = TlsTestActorState { test_id };
+                // SAFETY: `state` is a valid POD snapshot for the spawn copy.
+                let actor = unsafe {
+                    actor::hew_actor_spawn(
+                        (&raw const state).cast_mut().cast(),
+                        std::mem::size_of::<TlsTestActorState>(),
+                        Some(tls_test_dispatch),
+                    )
+                };
+                assert!(!actor.is_null(), "test actor should spawn");
+                // SAFETY: `stream` and `actor` are live for the attach.
+                assert_eq!(unsafe { attach_tls_for_test(stream, actor.cast()) }, 0);
+                assert_eq!(
+                    recv_tls_event(&rx, Duration::from_secs(3)),
+                    TlsActorEvent::Data(b"ready".to_vec())
+                );
+
+                // SAFETY: `stream` is live; borrow its shared state to observe `read_io`.
+                let shared_inner = Arc::clone(unsafe { &(*stream).inner });
+
+                for round in 0..rounds {
+                    wait_for_active_reader_parked(&shared_inner, round);
+
+                    let started = Instant::now();
+                    let mut status = -1;
+                    // SAFETY: `stream` is live and `payload` is valid.
+                    let written = unsafe {
+                        hew_tls_write(stream, payload.as_ptr(), payload.len(), &raw mut status)
+                    };
+                    let write_elapsed = started.elapsed();
+                    assert_eq!(
+                        (written, status),
+                        (
+                            c_int::try_from(payload.len()).expect("payload fits c_int"),
+                            TLS_STATUS_SUCCESS
+                        )
+                    );
+                    assert!(
+                        write_elapsed < Duration::from_millis(100),
+                        "round {round}: concurrent write stalled behind active reader for \
+                         {write_elapsed:?} (TLS_READER_TIMEOUT is {TLS_READER_TIMEOUT:?})"
+                    );
+
+                    let seen_at = server_seen_rx
+                        .recv_timeout(Duration::from_secs(3))
+                        .expect("server received payload");
+                    let delivery_elapsed = seen_at.saturating_duration_since(started);
+                    assert!(
+                        delivery_elapsed < Duration::from_millis(100),
+                        "round {round}: server received payload after {delivery_elapsed:?}"
+                    );
+
+                    assert_eq!(
+                        recv_tls_event(&rx, Duration::from_secs(3)),
+                        TlsActorEvent::Data(ack.to_vec())
+                    );
+                }
+
+                // SAFETY: releases the single stream owner and joins the reader.
+                unsafe { hew_tls_close(stream) };
+                assert!(shared_inner.reader_exited.load(Ordering::Acquire));
+
+                server.join().expect("server thread");
+                // SAFETY: stop and free the spawned test actor once.
+                unsafe { actor::hew_actor_stop(actor) };
+                // SAFETY: actor stopped above.
+                assert_eq!(unsafe { actor::hew_actor_free(actor) }, 0);
+                unregister_tls_actor_events(test_id);
+            },
+        );
+    }
+
+    #[test]
+    fn large_write_and_buffered_small_reads_preserve_every_byte() {
+        let (ca_pem, server_config) = ca_and_server();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = c_int::from(listener.local_addr().expect("local addr").port());
+
+        // Exceed rustls's 64 KiB internal send buffer to verify multi-chunk
+        // writes drain cleanly without hitting WriteZero.
+        let payload: Vec<u8> = (0..(128 * 1024))
+            .map(|i| u8::try_from(i % 251).expect("mod 251 fits u8"))
+            .collect();
+        let expected_len = payload.len();
+        let reply_payload = b"buffered-fast-path-check";
+
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().expect("server accept");
+            tcp.set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("server read timeout");
+            let conn = rustls::ServerConnection::new(server_config).expect("server connection");
+            let mut tls = rustls::StreamOwned::new(conn, tcp);
+            let mut received = vec![0u8; expected_len];
+            tls.read_exact(&mut received).expect("server read large");
+            tls.write_all(reply_payload).expect("server reply");
+            tls.flush().expect("server flush");
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+            received
+        });
+
+        let stream = connect_with("localhost", port, TLS_TRUST_PEM, ca_pem.as_bytes(), 3_000);
+        assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+
+        let mut status = -1;
+        // SAFETY: `stream` is live and `payload` is valid.
+        let written =
+            unsafe { hew_tls_write(stream, payload.as_ptr(), payload.len(), &raw mut status) };
+        assert_eq!(
+            (written, status),
+            (
+                c_int::try_from(payload.len()).expect("payload fits c_int"),
+                TLS_STATUS_SUCCESS
+            )
+        );
+
+        // Read the server reply in tiny 4-byte slices to exercise the buffered
+        // plaintext fast path across multiple reads.
+        let mut reply = Vec::new();
+        while reply.len() < reply_payload.len() {
+            // SAFETY: `stream` is live.
+            let chunk = unsafe { hew_tls_read(stream, 4, &raw mut status) };
+            assert_eq!(status, TLS_STATUS_SUCCESS);
+            assert!(chunk.len > 0, "unexpected EOF before full reply");
+            reply.extend_from_slice(&vec_bytes(&chunk));
+            free_vec(&chunk);
+        }
+        assert_eq!(reply, reply_payload);
+
+        // Clean close_notify EOF follows the buffered reply.
+        // SAFETY: `stream` is live.
+        let eof = unsafe { hew_tls_read(stream, 16, &raw mut status) };
+        assert_eq!(status, TLS_STATUS_SUCCESS);
+        assert_eq!(eof.len, 0);
+
+        // SAFETY: releases the single stream owner.
+        unsafe { hew_tls_close(stream) };
+        let server_received = server.join().expect("server thread");
+        assert_eq!(server_received, payload);
+    }
+
+    #[test]
+    fn read_tls_vec_clamps_oversized_requests_to_read_buffer_size() {
+        let oversized = vec![0x5au8; READ_BUFFER_SIZE + 1024];
+        let mut reader = MockReader::bytes(&oversized);
+        let result = read_tls_vec(&mut reader, 65_536);
+        assert_eq!(result.status, TLS_STATUS_SUCCESS);
+        assert_eq!(result.data.len as usize, READ_BUFFER_SIZE);
+        assert_eq!(vec_bytes(&result.data), &oversized[..READ_BUFFER_SIZE]);
+        free_vec(&result.data);
+    }
+
+    #[test]
+    fn cancelled_write_before_lock_transmits_zero_bytes_after_close() {
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "tls::tests::cancelled_write_before_lock_transmits_zero_bytes_after_close",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                let (ca_pem, server_config) = ca_and_server();
+                let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+                let port = c_int::from(listener.local_addr().expect("local addr").port());
+
+                let server = thread::spawn(move || {
+                    let (tcp, _) = listener.accept().expect("server accept");
+                    tcp.set_read_timeout(Some(Duration::from_secs(5)))
+                        .expect("server read timeout");
+                    let conn =
+                        rustls::ServerConnection::new(server_config).expect("server connection");
+                    let mut tls = rustls::StreamOwned::new(conn, tcp);
+                    let mut received = Vec::new();
+                    tls.read_to_end(&mut received)
+                        .expect("server clean EOF after close_notify");
+                    received
+                });
+
+                let stream =
+                    connect_with("localhost", port, TLS_TRUST_PEM, ca_pem.as_bytes(), 3_000);
+                assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+
+                // SAFETY: `stream` is live until closed below.
+                let inner = Arc::clone(unsafe { &(*stream).inner });
+                let secret = b"abandoned-secret";
+                let triple = BytesTriple {
+                    ptr: secret.as_ptr().cast_mut(),
+                    offset: 0,
+                    len: u32::try_from(secret.len()).expect("secret fits u32"),
+                };
+
+                // Hold `write_io` while an async write queues on it, cancel that write
+                // before releasing `write_io`, and confirm zero plaintext is encrypted.
+                let write_guard = inner.write_io.lock().expect("lock write_io");
+                let pending = crate::test_operation::Pending::start(|waker| {
+                    // SAFETY: `stream` and `triple` stay live through submission.
+                    unsafe { native_io::hew_async_tls_write(stream, &raw const triple, waker) }
+                });
+                thread::sleep(Duration::from_millis(30));
+                pending.cancel();
+                drop(write_guard);
+                pending.drain();
+
+                assert!(
+                    !inner.has_pending_write.load(Ordering::Acquire),
+                    "cancelled write must not queue ciphertext"
+                );
+
+                // SAFETY: releases the single stream owner and sends close_notify.
+                unsafe { hew_tls_close(stream) };
+                let server_received = server.join().expect("server thread");
+                assert!(
+                    server_received.is_empty(),
+                    "cancelled write leaked {} bytes after close",
+                    server_received.len()
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn retry_after_partial_write_delivers_exact_bytes_without_duplication() {
+        let (ca_pem, server_config) = ca_and_server();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = c_int::from(listener.local_addr().expect("local addr").port());
+
+        let total_len = 4 * 1024 * 1024;
+        let payload: Vec<u8> = (0..total_len)
+            .map(|i| u8::try_from((i * 31 + 7) % 251).expect("mod 251 fits u8"))
+            .collect();
+        let (release_server_tx, release_server_rx) = mpsc::channel::<()>();
+
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().expect("server accept");
+            tcp.set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("server read timeout");
+            let mut conn = rustls::ServerConnection::new(server_config).expect("server connection");
+            let mut tcp_hs = tcp.try_clone().expect("clone server tcp");
+            while conn.is_handshaking() {
+                conn.complete_io(&mut tcp_hs)
+                    .expect("complete server handshake");
+            }
+            // Hold off draining briefly so the client's send buffer fills and
+            // triggers partial / retryable writes before we start reading.
+            let _ = release_server_rx.recv_timeout(Duration::from_secs(2));
+            let mut tls = rustls::StreamOwned::new(conn, tcp);
+            let mut received = Vec::with_capacity(total_len);
+            tls.read_to_end(&mut received)
+                .expect("server read all bytes");
+            received
+        });
+
+        let stream = connect_with_io(
+            "localhost",
+            port,
+            TLS_TRUST_PEM,
+            ca_pem.as_bytes(),
+            3_000,
+            15,
+        );
+        assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+
+        let mut offset = 0usize;
+        let mut saw_partial_or_retry = false;
+        let mut released_server = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while offset < payload.len() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out writing payload at offset {offset}/{}",
+                payload.len()
+            );
+            let mut status = -1;
+            let remaining = &payload[offset..];
+            // SAFETY: `stream` is live and `remaining` is valid.
+            let written = unsafe {
+                hew_tls_write(stream, remaining.as_ptr(), remaining.len(), &raw mut status)
+            };
+            match status {
+                TLS_STATUS_SUCCESS => {
+                    let count = usize::try_from(written).expect("non-negative write count");
+                    if count < remaining.len() {
+                        saw_partial_or_retry = true;
+                        if !released_server {
+                            let _ = release_server_tx.send(());
+                            released_server = true;
+                        }
+                    }
+                    offset += count;
+                }
+                TLS_STATUS_RETRYABLE => {
+                    assert_eq!(written, -1);
+                    saw_partial_or_retry = true;
+                    if !released_server {
+                        let _ = release_server_tx.send(());
+                        released_server = true;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+                other => panic!(
+                    "unexpected write status {other} at offset {offset}: {}",
+                    last_error_string()
+                ),
+            }
+        }
+        if !released_server {
+            let _ = release_server_tx.send(());
+        }
+        assert!(
+            saw_partial_or_retry,
+            "test must exercise at least one partial write or retryable timeout"
+        );
+
+        // SAFETY: releases the single owner and flushes remaining ciphertext + close_notify.
+        unsafe { hew_tls_close(stream) };
+        let received = server.join().expect("server thread");
+        assert_eq!(received.len(), payload.len(), "no duplicated or lost bytes");
+        assert_eq!(received, payload);
+    }
+
+    #[test]
+    fn read_flushes_stranded_pending_write_ciphertext_before_blocking() {
+        let (ca_pem, server_config) = ca_and_server();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = c_int::from(listener.local_addr().expect("local addr").port());
+
+        let request = vec![0x42u8; 64 * 1024];
+        let expected_len = request.len();
+        let reply = b"reply-after-pending-flush";
+
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().expect("server accept");
+            tcp.set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("server read timeout");
+            let conn = rustls::ServerConnection::new(server_config).expect("server connection");
+            let mut tls = rustls::StreamOwned::new(conn, tcp);
+            let mut received = vec![0u8; expected_len];
+            tls.read_exact(&mut received)
+                .expect("server receive full 64 KiB request");
+            tls.write_all(reply).expect("server send reply");
+            tls.flush().expect("server flush reply");
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+            received
+        });
+
+        let stream = connect_with_io(
+            "localhost",
+            port,
+            TLS_TRUST_PEM,
+            ca_pem.as_bytes(),
+            3_000,
+            2_000,
+        );
+        assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+
+        // Simulate ciphertext already drained from `conn` into `WriteHalf.pending`
+        // (left stranded after a partial write when `conn.wants_write()` is false).
+        {
+            // SAFETY: `stream` is live.
+            let inner = unsafe { &(*stream).inner };
+            let mut write_guard = inner.write_io.lock().expect("lock write_io");
+            let write_half = write_guard.as_mut().expect("write half open");
+            let mut conn_guard = inner.conn.lock().expect("lock conn");
+            let conn = conn_guard.as_mut().expect("conn open");
+            let mut sent = 0usize;
+            while sent < request.len() {
+                let n = conn.writer().write(&request[sent..]).expect("encrypt");
+                sent += n;
+                drain_conn_writes(conn, &mut write_half.pending).expect("drain ciphertext");
+            }
+            assert!(!conn.wants_write());
+            write_half.sync_pending_flag(inner);
+            assert!(inner.has_pending_write.load(Ordering::Acquire));
+        }
+
+        // Next operation is a read, not another write: it must flush the
+        // stranded pending ciphertext before blocking for the server's reply.
+        let mut status = -1;
+        // SAFETY: `stream` is live.
+        let received_reply = unsafe { hew_tls_read(stream, 64, &raw mut status) };
+        assert_eq!(status, TLS_STATUS_SUCCESS, "{}", last_error_string());
+        assert_eq!(vec_bytes(&received_reply), reply);
+        free_vec(&received_reply);
+
+        // SAFETY: releases the single owner.
+        unsafe { hew_tls_close(stream) };
+        let server_received = server.join().expect("server thread");
+        assert_eq!(server_received, request);
+    }
+
+    #[test]
+    fn close_after_large_write_with_tls13_tickets_delivers_all_bytes_without_rst() {
+        let (ca_pem, server_config) = ca_and_server();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = c_int::from(listener.local_addr().expect("local addr").port());
+
+        let payload: Vec<u8> = (0..(1024 * 1024))
+            .map(|i| u8::try_from((i * 17 + 3) % 251).expect("mod 251 fits u8"))
+            .collect();
+        let expected_len = payload.len();
+
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().expect("server accept");
+            tcp.set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("server read timeout");
+            let mut conn = rustls::ServerConnection::new(server_config).expect("server connection");
+            let mut tcp_hs = tcp.try_clone().expect("clone server tcp");
+            // Complete TLS 1.3 handshake (which automatically emits NewSessionTicket
+            // messages to the client that a write-only client never reads).
+            while conn.is_handshaking() || conn.wants_write() {
+                conn.complete_io(&mut tcp_hs)
+                    .expect("complete server handshake + session tickets");
+            }
+            let mut tls = rustls::StreamOwned::new(conn, tcp);
+            let mut received = Vec::with_capacity(expected_len);
+            tls.read_to_end(&mut received)
+                .expect("server must receive all 1 MiB + clean EOF without TCP RST");
+            received
+        });
+
+        let stream = connect_with("localhost", port, TLS_TRUST_PEM, ca_pem.as_bytes(), 3_000);
+        assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+
+        // Write 1 MiB without ever reading the server's NewSessionTicket records,
+        // then immediately close.
+        let mut offset = 0usize;
+        while offset < payload.len() {
+            let mut status = -1;
+            let remaining = &payload[offset..];
+            // SAFETY: `stream` is live and `remaining` is valid.
+            let written = unsafe {
+                hew_tls_write(stream, remaining.as_ptr(), remaining.len(), &raw mut status)
+            };
+            assert_eq!(status, TLS_STATUS_SUCCESS, "{}", last_error_string());
+            offset += usize::try_from(written).expect("non-negative write count");
+        }
+        // SAFETY: releases the single owner.
+        unsafe { hew_tls_close(stream) };
+
+        let received = server.join().expect("server thread");
+        assert_eq!(received.len(), payload.len());
+        assert_eq!(received, payload);
+    }
+
+    #[test]
+    fn fragmented_tls_record_respects_single_io_deadline() {
+        let (ca_pem, server_config) = ca_and_server();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = c_int::from(listener.local_addr().expect("local addr").port());
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+
+        let server = thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("server accept");
+            let mut conn = rustls::ServerConnection::new(server_config).expect("server connection");
+            while conn.is_handshaking() {
+                conn.complete_io(&mut tcp).expect("server handshake");
+            }
+            // Drip-feed an incomplete TLS application-data record header/body
+            // faster than the 120 ms timeout; the client must still time out at
+            // the single logical deadline instead of resetting the clock per byte.
+            let partial_record = [0x17u8, 0x03, 0x03, 0x00, 0x40, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
+            for byte in partial_record {
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+                if tcp.write_all(&[byte]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(35));
+            }
+            let _ = stop_rx.recv_timeout(Duration::from_secs(2));
+        });
+
+        let stream = connect_with_io(
+            "localhost",
+            port,
+            TLS_TRUST_PEM,
+            ca_pem.as_bytes(),
+            3_000,
+            120,
+        );
+        assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+
+        let started = Instant::now();
+        let mut status = -1;
+        // SAFETY: `stream` is live.
+        let result = unsafe { hew_tls_read(stream, 64, &raw mut status) };
+        let elapsed = started.elapsed();
+
+        assert_eq!(status, TLS_STATUS_RETRYABLE);
+        assert_eq!(result.len, 0);
+        assert!(
+            elapsed >= Duration::from_millis(100) && elapsed < Duration::from_millis(350),
+            "fragmented record must respect the single 120 ms deadline (elapsed {elapsed:?})"
+        );
+
+        let _ = stop_tx.send(());
+        // SAFETY: releases the single owner.
+        unsafe { hew_tls_close(stream) };
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn fatal_tls_alert_flush_does_not_block_behind_busy_writer() {
+        let (ca_pem, server_config) = ca_and_server();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = c_int::from(listener.local_addr().expect("local addr").port());
+
+        let server = thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("server accept");
+            let mut conn = rustls::ServerConnection::new(server_config).expect("server connection");
+            while conn.is_handshaking() {
+                conn.complete_io(&mut tcp).expect("server handshake");
+            }
+            // Send a malformed TLS application-data record to trigger a fatal
+            // rustls decode/decrypt alert on the client.
+            let _ = tcp.write_all(&[0x17, 0x03, 0x03, 0x00, 0x05, 0xff, 0xff, 0xff, 0xff, 0xff]);
+            let _ = tcp.flush();
+        });
+
+        let stream = connect_with("localhost", port, TLS_TRUST_PEM, ca_pem.as_bytes(), 3_000);
+        assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+
+        // Hold `write_io` to simulate an in-flight/stalled writer while the
+        // reader encounters a fatal TLS protocol error.
+        // SAFETY: `stream` is live.
+        let write_guard = unsafe { &(*stream).inner }
+            .write_io
+            .lock()
+            .expect("lock write_io");
+        let started = Instant::now();
+        let mut status = -1;
+        // SAFETY: `stream` is live.
+        let read_data = unsafe { hew_tls_read(stream, 64, &raw mut status) };
+        let elapsed = started.elapsed();
+        drop(write_guard);
+
+        assert_eq!(read_data.len, 0);
+        assert_eq!(status, TLS_STATUS_TLS_ERROR);
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "fatal alert flush must not block behind busy write_io (elapsed {elapsed:?})"
+        );
+
+        // Subsequent write on the fatally errored connection also surfaces TLS error.
+        let mut write_status = -1;
+        // SAFETY: `stream` is live and `b"after-alert"` is readable.
+        let written = unsafe {
+            hew_tls_write(
+                stream,
+                b"after-alert".as_ptr(),
+                b"after-alert".len(),
+                &raw mut write_status,
+            )
+        };
+        assert_eq!(written, -1);
+        assert_eq!(write_status, TLS_STATUS_TLS_ERROR);
+
+        // SAFETY: releases the single owner.
+        unsafe { hew_tls_close(stream) };
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn shared_client_config_enables_tls13_session_resumption() {
+        let (ca_pem, server_config) = ca_and_server();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (tcp, _) = listener.accept().expect("server accept");
+                let conn = rustls::ServerConnection::new(Arc::clone(&server_config))
+                    .expect("server connection");
+                let mut tls = rustls::StreamOwned::new(conn, tcp);
+                tls.write_all(b"hi").expect("server greeting");
+                tls.flush().expect("server flush");
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        });
+
+        // Build one shared ClientConfig via the same helper used for Trust::Bundled.
+        let config = client_config(Trust::Pem(ca_pem.as_bytes())).expect("shared client config");
+        let mut kinds = Vec::new();
+        for _ in 0..2 {
+            let mut tcp = TcpStream::connect(addr).expect("tcp connect");
+            let server_name = ServerName::try_from("localhost").expect("server name");
+            let mut conn = rustls::ClientConnection::new(Arc::clone(&config), server_name)
+                .expect("client connection");
+            complete_handshake(
+                &mut conn,
+                &mut tcp,
+                Some(Instant::now() + Duration::from_secs(3)),
+            )
+            .expect("handshake");
+            let mut tls = rustls::StreamOwned::new(conn, tcp);
+            let mut buf = [0u8; 16];
+            // Read greeting so TLS 1.3 NewSessionTicket is processed and stored
+            // in the shared ClientConfig's session cache.
+            let n = tls.read(&mut buf).expect("read greeting");
+            assert_eq!(&buf[..n], b"hi");
+            kinds.push(tls.conn.handshake_kind());
+        }
+
+        server.join().expect("server thread");
+        assert_eq!(kinds[0], Some(rustls::HandshakeKind::Full));
+        assert_eq!(kinds[1], Some(rustls::HandshakeKind::Resumed));
+    }
+
+    #[test]
+    fn read_does_not_block_on_busy_writer_when_pending_write_is_set() {
+        let (ca_pem, server_config) = ca_and_server();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = c_int::from(listener.local_addr().expect("local addr").port());
+
+        let server_msg = b"inbound-while-writer-busy";
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().expect("server accept");
+            let conn = rustls::ServerConnection::new(server_config).expect("server connection");
+            let mut tls = rustls::StreamOwned::new(conn, tcp);
+            tls.write_all(server_msg).expect("server write");
+            tls.flush().expect("server flush");
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        });
+
+        let stream = connect_with_io(
+            "localhost",
+            port,
+            TLS_TRUST_PEM,
+            ca_pem.as_bytes(),
+            3_000,
+            1_000,
+        );
+        assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+
+        // Hold `write_io` AND mark `has_pending_write = true` (simulating an
+        // active writer flushing outbound ciphertext). `hew_tls_read` must not
+        // block on `write_io` and must read the server's inbound record promptly.
+        // SAFETY: `stream` is live.
+        let inner = unsafe { &(*stream).inner };
+        let write_guard = inner.write_io.lock().expect("lock write_io");
+        inner.has_pending_write.store(true, Ordering::Release);
+
+        let started = Instant::now();
+        let mut status = -1;
+        // SAFETY: `stream` is live.
+        let reply = unsafe { hew_tls_read(stream, 64, &raw mut status) };
+        let elapsed = started.elapsed();
+
+        inner.has_pending_write.store(false, Ordering::Release);
+        drop(write_guard);
+
+        assert_eq!(status, TLS_STATUS_SUCCESS, "{}", last_error_string());
+        assert_eq!(vec_bytes(&reply), server_msg);
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "read must not block on busy write_io (elapsed {elapsed:?})"
+        );
+        free_vec(&reply);
+
+        // SAFETY: releases the single owner.
+        unsafe { hew_tls_close(stream) };
+        server.join().expect("server thread");
     }
 }

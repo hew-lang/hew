@@ -1,0 +1,44 @@
+actor Sink {
+    receive fn put(values: HashMap<string, i64>) -> i64 {
+        values.len()
+    }
+    receive fn done(values: HashSet<i64>) {}
+    receive fn stash(values: Vec<string>) {}
+}
+
+#[max_heap(100000)]
+actor Relay {
+    var table: HashMap<string, i64> = HashMap.new();
+    var members: HashSet<i64> = HashSet.new();
+    receive fn relay(values: HashMap<string, i64>, keys: HashSet<i64>, dead: Sink) -> i64 {
+        table = values;
+        members = keys;
+        assert(dead.put(table).is_err());
+        assert(dead.done(members).is_err());
+        table.insert("second", 2);
+        members.insert(2);
+        table.len() + members.len()
+    }
+    receive fn discard(dead: Sink) -> i64 {
+        let local = ["local".to_upper()];
+        let _ = mailbox(dead, on_full: .Reject).stash(local);
+        assert(dead.stash(local).is_err());
+        local.len()
+    }
+}
+
+fn main() {
+    var values: HashMap<string, i64> = HashMap.new();
+    values.insert("one", 1);
+    var keys: HashSet<i64> = HashSet.new();
+    keys.insert(1);
+    let dead = spawn Sink;
+    stop(dead);
+    stopped(dead);
+    let relay = spawn Relay;
+    println(relay.relay(values, keys, dead).expect("relay"));
+    println(relay.discard(dead).expect("discard"));
+    println(values.len() + keys.len());
+    stop(relay);
+    stopped(relay);
+}

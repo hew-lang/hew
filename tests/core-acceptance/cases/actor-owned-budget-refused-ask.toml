@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-owned-budget-refused-ask"
+intent = "Refused asks and mailbox submissions to a stopped actor preserve the sender’s managed collection interests through mutation and drop."
+source = "cases/actor-owned-budget-refused-ask.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "4\n1\n2\n"
+exit = 0

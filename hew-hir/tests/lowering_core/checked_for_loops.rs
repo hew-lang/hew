@@ -44,15 +44,18 @@ fn checker_publishes_a_plan_at_each_loop_node() {
             Kind::Range,
             Kind::Sequence {
                 length: RuntimeCallFamily::StringByteLen,
-                borrowed: false
+                borrowed: false,
+                iter_receiver: false
             },
             Kind::Sequence {
                 length: RuntimeCallFamily::BytesLen,
-                borrowed: false
+                borrowed: false,
+                iter_receiver: false
             },
             Kind::Sequence {
                 length: RuntimeCallFamily::Array(ArrayValueOp::Len),
-                borrowed: false
+                borrowed: false,
+                iter_receiver: false
             },
             Kind::Generator,
             Kind::Stream,

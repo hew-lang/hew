@@ -65,6 +65,8 @@ enum ResolvedValue {
     /// A supplied declaration parameter during definition checking. Concrete
     /// callers resolve its existing checker demand before entering the body.
     Parameter(TypeBindingId),
+    /// No call executes along this path, unlike an unresolved operand.
+    EmptyIteration,
     Unknown,
 }
 
@@ -146,6 +148,7 @@ fn selected_call_declaration(output: &TypeCheckOutput, span: &SpanKey) -> Option
 enum Projection {
     Field(NominalId, u32),
     Element(usize),
+    SequenceItem,
 }
 type CandidateVisit = (CallableCandidate, Vec<Projection>, ResolvedContext);
 
@@ -501,8 +504,32 @@ fn resolve_candidate_at(
             }
             values
         }
+        CallableCandidate::SequenceItem(receiver) => {
+            let mut path = projections.to_vec();
+            path.push(Projection::SequenceItem);
+            resolve_candidate_at(output, receiver, env, &path, nominal_only, depth + 1, seen)
+        }
         CallableCandidate::Sequence(values) => {
-            if let Some((Projection::Element(index), rest)) = projections.split_last() {
+            if let Some((Projection::SequenceItem, rest)) = projections.split_last() {
+                if values.is_empty() {
+                    vec![ResolvedValue::EmptyIteration]
+                } else {
+                    values
+                        .iter()
+                        .flat_map(|value| {
+                            resolve_candidates_at(
+                                output,
+                                value,
+                                env,
+                                rest,
+                                nominal_only,
+                                depth + 1,
+                                seen,
+                            )
+                        })
+                        .collect()
+                }
+            } else if let Some((Projection::Element(index), rest)) = projections.split_last() {
                 values.get(*index).map_or_else(
                     || vec![ResolvedValue::Unknown],
                     |value| {
@@ -1626,6 +1653,25 @@ fn confinement_diagnostic(
     )
 }
 
+/// A fresh callback may invoke an enclosing higher-order function with
+/// different arguments. Widen only within the current callback, retaining
+/// the complete path so re-entering a callback cannot evade the cycle guard.
+#[derive(Clone, Default)]
+struct AdmissionPath {
+    bodies: Vec<(CallableNode, Vec<Ty>)>,
+    callback_start: usize,
+}
+
+impl AdmissionPath {
+    fn entering_callback(&self, target: &CallableNode) -> Self {
+        let mut path = self.clone();
+        if !self.bodies.iter().any(|(body, _)| body == target) {
+            path.callback_start = self.bodies.len();
+        }
+        path
+    }
+}
+
 /// Check each selected root independently using checker-owned call edges.
 #[allow(
     clippy::too_many_lines,
@@ -1728,7 +1774,7 @@ fn check_profile(
             } else {
                 CandidateEnv::new()
             },
-            Vec::<(CallableNode, Vec<Ty>)>::new(),
+            AdmissionPath::default(),
             None::<DefId>,
         )]);
         let mut visited = HashSet::new();
@@ -1785,6 +1831,7 @@ fn check_profile(
             if confined
                 && checking
                 && ancestors
+                    .bodies
                     .iter()
                     .any(|(ancestor, args)| ancestor == &caller && args != &type_args)
             {
@@ -1810,7 +1857,8 @@ fn check_profile(
                 continue;
             }
 
-            if ancestors.contains(&(caller.clone(), type_args.clone()))
+            if ancestors.bodies[ancestors.callback_start..]
+                .contains(&(caller.clone(), type_args.clone()))
                 && !visited.contains(&(
                     caller.clone(),
                     type_args.clone(),
@@ -1832,7 +1880,7 @@ fn check_profile(
             )) {
                 continue;
             }
-            ancestors.push((caller.clone(), type_args.clone()));
+            ancestors.bodies.push((caller.clone(), type_args.clone()));
             let caller_source = match &caller {
                 CallableNode::Declaration(id) | CallableNode::Generator(id) => output
                     .defs
@@ -2172,8 +2220,9 @@ fn check_profile(
                                             ));
                                         }
                                     }
-                                    ResolvedValue::Declaration(_) | ResolvedValue::Parameter(_) => {
-                                    }
+                                    ResolvedValue::EmptyIteration
+                                    | ResolvedValue::Declaration(_)
+                                    | ResolvedValue::Parameter(_) => {}
                                     ResolvedValue::Closure { span, captures } => {
                                         if released_callables
                                             .insert((span.clone(), captures.clone()))
@@ -2486,7 +2535,8 @@ fn check_profile(
                                         selected_site.clone(),
                                         Vec::new(),
                                         next_env,
-                                        ancestors.clone(),
+                                        ancestors
+                                            .entering_callback(&CallableNode::Declaration(*id)),
                                         boundary,
                                     ));
                                 }
@@ -2510,7 +2560,9 @@ fn check_profile(
                                             captures,
                                             &caller_env,
                                         ),
-                                        ancestors.clone(),
+                                        ancestors.entering_callback(&CallableNode::Closure(
+                                            span.clone(),
+                                        )),
                                         boundary,
                                     ));
                                 }
@@ -2519,6 +2571,7 @@ fn check_profile(
                                 | ResolvedValue::Generator { .. }
                                 | ResolvedValue::Source { .. }
                                 | ResolvedValue::Unknown
+                                | ResolvedValue::EmptyIteration
                                 | ResolvedValue::Parameter(_) => {}
                             }
                         }
@@ -3150,6 +3203,59 @@ fn main() {
     fn selected_branch_closure_reaches_host_operation() {
         let source = "import std.io;\nfn main() { let reader: fn[suspends]() -> string = if true { || \"safe\" } else { || io.read_line().expect(\"standard I/O\") ?? \"\" }; println(reader()); }";
         let failure = check_source(source, HostAdmission::ProcessEntry).unwrap_err();
+        assert!(
+            failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn vector_iteration_resolves_every_callable_at_the_call_site() {
+        let source = r#"import std.io;
+fn apply(calls: Vec<fn[suspends]() -> string>) {
+    for call in calls.iter() { println(call()); }
+}
+fn local() -> string { "local" }
+fn main() {
+    let calls: Vec<fn[suspends]() -> string> = [local, || "safe"];
+    apply(calls);
+}"#;
+        check_source(source, HostAdmission::ProcessEntry).expect("both elements are known");
+        let host = source.replace(r#"|| "safe""#, r#"|| io.read_line().expect("input") ?? """#);
+        let failure = check_source(&host, HostAdmission::ProcessEntry).unwrap_err();
+        assert!(
+            failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
+            "{failure}"
+        );
+        assert!(
+            !failure.contains("E_DETERMINISTIC_INDIRECT_CALL"),
+            "{failure}"
+        );
+
+        let selection = selected_test(source, "apply");
+        let failure = check_source(source, HostAdmission::Tests(vec![selection])).unwrap_err();
+        assert!(
+            failure.contains("E_DETERMINISTIC_INDIRECT_CALL"),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn first_ok_preserves_producer_effects_through_loop_writes() {
+        let source = r#"import std.io;
+import std.concurrency;
+fn main() {
+    var calls: Vec<fn[send, suspends]() -> Result<string, string>> = Vec.new();
+    var i = 0;
+    while i < 2 {
+        calls.push(|| Result.Ok("safe"));
+        i = i + 1;
+    }
+    let _ = concurrency.first_ok(calls);
+}"#;
+        check_source(source, HostAdmission::ProcessEntry).expect("known producers");
+        let host = source.replace(r#""safe""#, r#"io.read_line().expect("input") ?? """#);
+        let failure = check_source(&host, HostAdmission::ProcessEntry).unwrap_err();
         assert!(
             failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
             "{failure}"

@@ -67,6 +67,7 @@ enum Projection {
     ErasureBoundary,
     Field(crate::NominalId, u32),
     Element(usize),
+    SequenceItem,
     /// Recursive projection growth requires a conservative value summary.
     Descendants,
 }
@@ -1512,6 +1513,13 @@ impl Checker {
                 ));
                 origins
             }
+            CallableCandidate::SequenceItem(receiver) => {
+                let mut path = projections.to_vec();
+                if !descendants {
+                    path.push(Projection::SequenceItem);
+                }
+                Self::read_origins(receiver, &path, actuals, environments)
+            }
             CallableCandidate::Element { receiver, index } => {
                 let mut path = projections.to_vec();
                 if !descendants {
@@ -1532,10 +1540,13 @@ impl Checker {
                         Self::task_value_origins(value, actuals, rest, environments)
                     })
                 } else {
+                    let path = projections
+                        .strip_suffix(&[Projection::SequenceItem])
+                        .unwrap_or(projections);
                     values
                         .iter()
                         .flat_map(|value| {
-                            Self::task_value_origins(value, actuals, projections, environments)
+                            Self::task_value_origins(value, actuals, path, environments)
                         })
                         .collect()
                 }

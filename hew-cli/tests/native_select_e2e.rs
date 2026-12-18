@@ -169,3 +169,34 @@ fn main() {
         "winner cleanup\ntrue\nrecovered\n",
     );
 }
+
+// Core acceptance ordinarily selects the driver after compilation. Run the
+// same programs through the CLI so deterministic admission sees every call.
+#[test]
+fn deterministic_run_admits_first_ok_manifests() {
+    require_codegen();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/core-acceptance");
+    for name in [
+        "first-ok",
+        "first-ok-owned",
+        "first-ok-fault",
+        "first-ok-divide",
+        "first-ok-loser-fault",
+    ] {
+        let manifest = std::fs::read_to_string(root.join(format!("cases/{name}.toml"))).unwrap();
+        let manifest: toml::Value = toml::from_str(&manifest).unwrap();
+        let case = &manifest["case"][0];
+        let mut command = Command::new(hew_binary());
+        command
+            .arg("run")
+            .arg(root.join(case["source"].as_str().unwrap()))
+            .env("HEW_DETERMINISTIC", case["deterministic"].as_str().unwrap());
+        let output = run_bounded_command(command, format!("deterministic run of {name}"));
+        assert!(output.status.success(), "{}", describe_output(&output));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            case["expected"]["stdout"].as_str().unwrap(),
+            "{name}"
+        );
+    }
+}

@@ -568,7 +568,7 @@ impl Checker {
         let crate::Ty::Named { head, .. } = self.subst.resolve(ty) else {
             return;
         };
-        let Some(nominal) = head.nominal() else {
+        let Some(nominal) = head.declaration(&self.defs) else {
             return;
         };
         let Some(definition) = self.type_defs.get(&nominal) else {

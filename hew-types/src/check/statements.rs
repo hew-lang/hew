@@ -550,11 +550,28 @@ impl Checker {
         })
     }
 
+    /// A direct loop needs no independent cursor. Use the same slot loans
+    /// as iteration over the vector itself when a snapshot cannot be copied.
+    fn borrows_vector_cursor(&mut self, iterable: &Spanned<Expr>, item: &Ty) -> bool {
+        let Some((_, signature)) = self.builtin_vec_method_sigs.get("iter") else {
+            return false;
+        };
+        let Some(origin) = &signature.impl_method else {
+            return false;
+        };
+        matches!(iterable.0, Expr::MethodCall { .. })
+            && self.selected_callable_declaration_at(&SpanKey::in_module(
+                &iterable.1,
+                self.current_module_idx,
+            )) == Some(origin.declaration)
+            && self.vec_iteration_element_mode(item, &iterable.1)
+                == Some(super::types::VecIterationMode::Borrow)
+    }
+
     fn check_for_iterable(&mut self, iterable: &Spanned<Expr>, span: &Span) -> Option<Ty> {
         use crate::runtime_call::{ArrayValueOp, RuntimeCallFamily, VecValueOp};
         use crate::CheckedForLoopKind as Kind;
 
-        let sequence = |item, length, borrowed| (item, Kind::Sequence { length, borrowed });
         let ty = self.synthesize(&iterable.0, &iterable.1);
         let receiver = self.normalize_for_use(&ty);
         let (item_type, kind) = if let Some((yields, _)) = receiver.as_generator() {
@@ -563,7 +580,7 @@ impl Checker {
             (yields.clone(), Kind::Generator)
         } else {
             match &receiver {
-                Ty::Array(inner, _) => sequence(
+                Ty::Array(inner, _) => Kind::sequence(
                     (**inner).clone(),
                     RuntimeCallFamily::Array(ArrayValueOp::Len),
                     self.vec_iteration_element_mode(inner, &iterable.1)
@@ -577,8 +594,8 @@ impl Checker {
                     head: crate::TypeHead::Builtin(BuiltinType::Stream),
                     args,
                 } => (self.check_for_stream_item(iterable, args), Kind::Stream),
-                Ty::String => sequence(Ty::Char, RuntimeCallFamily::StringByteLen, false),
-                Ty::Bytes => sequence(Ty::U8, RuntimeCallFamily::BytesLen, false),
+                Ty::String => Kind::sequence(Ty::Char, RuntimeCallFamily::StringByteLen, false),
+                Ty::Bytes => Kind::sequence(Ty::U8, RuntimeCallFamily::BytesLen, false),
                 Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::Vec),
                     args,
@@ -597,12 +614,23 @@ impl Checker {
                     && self.vec_iteration_element_mode(&args[0], &iterable.1)
                         == Some(super::types::VecIterationMode::Borrow) =>
                 {
-                    sequence(
+                    Kind::sequence(
                         args[0].clone(),
                         RuntimeCallFamily::Vector(VecValueOp::Len),
                         true,
                     )
                 }
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::VecIter),
+                    args,
+                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => (
+                    args[0].clone(),
+                    Kind::Sequence {
+                        length: RuntimeCallFamily::Vector(VecValueOp::Len),
+                        borrowed: true,
+                        iter_receiver: true,
+                    },
+                ),
                 Ty::Error => return Some(Ty::Error),
                 Ty::Never => (Ty::Never, Kind::Diverges),
                 _ => return self.check_iterator_loop(iterable, &receiver, span),
@@ -2265,18 +2293,8 @@ impl Checker {
                     )
                 });
                 self.bind_scrutinee_pattern(pattern, &elem_ty, true, None, loan);
-                if elem_ty.contains_generator()
-                    && self
-                        .expr_types
-                        .get(&SpanKey::in_module(&iterable.1, self.current_module_idx))
-                        .is_some_and(|ty| {
-                            matches!(
-                                ty.named_builtin(),
-                                Some(BuiltinType::Vec | BuiltinType::VecIter)
-                            )
-                        })
-                {
-                    self.record_pattern_value_sources(pattern, &elem_ty, iterable);
+                if let Some(source) = self.iteration_sources(iterable) {
+                    self.record_pattern_candidate_sources(pattern, &elem_ty, &source);
                 }
                 self.require_irrefutable_binding(pattern, &elem_ty, "for");
                 self.in_for_binding = false;

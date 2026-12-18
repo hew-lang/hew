@@ -296,11 +296,30 @@ pub enum CheckedForLoopKind {
     Sequence {
         length: crate::RuntimeCallFamily,
         borrowed: bool,
+        /// The loop borrows the receiver of a direct `Vec.iter()` call.
+        iter_receiver: bool,
     },
     Stream,
     Generator,
     Iterator(Box<CheckedIteratorLoop>),
     Diverges,
+}
+
+impl CheckedForLoopKind {
+    pub(super) fn sequence(
+        item: Ty,
+        length: crate::RuntimeCallFamily,
+        borrowed: bool,
+    ) -> (Ty, Self) {
+        (
+            item,
+            Self::Sequence {
+                length,
+                borrowed,
+                iter_receiver: false,
+            },
+        )
+    }
 }
 
 /// The ordinary trait calls a checked iterable requires.
@@ -1125,6 +1144,9 @@ pub enum CallableCandidate {
     TaskProducer(SpanKey),
     TaskResult(Box<CallableCandidate>),
     Sequence(Vec<IndirectCallCandidates>),
+    /// Any one element yielded by iteration, with the remaining projections
+    /// applied separately to each possible element.
+    SequenceItem(Box<Self>),
     Element {
         receiver: Box<CallableCandidate>,
         index: usize,
@@ -1227,6 +1249,7 @@ impl CallableCandidate {
             Self::AnyMember(_) => MAX_PROJECTION_DEPTH.min(limit),
             Self::Field { receiver, .. }
             | Self::Element { receiver, .. }
+            | Self::SequenceItem(receiver)
             | Self::TaskResult(receiver) => 1 + receiver.nesting_depth_capped(limit - 1),
             Self::Erasure { value, .. } => 1 + value.max_nesting_depth_capped(limit - 1),
             Self::Sequence(items) => {
@@ -1262,6 +1285,7 @@ impl CallableCandidate {
             Self::AnyMember(_) => out.push_unique(self.clone()),
             Self::Field { receiver, .. }
             | Self::Element { receiver, .. }
+            | Self::SequenceItem(receiver)
             | Self::TaskResult(receiver) => receiver.widen_to_any_member(out),
             Self::Erasure { value, .. } => value.widen_into(out),
             Self::Sequence(items) => {
@@ -1357,6 +1381,10 @@ impl IndirectCallCandidates {
         } else {
             Self::single(CallableCandidate::Sequence(values))
         }
+    }
+
+    pub(super) fn sequence_item(&self) -> Self {
+        self.project(|receiver| CallableCandidate::SequenceItem(Box::new(receiver)))
     }
 
     pub(super) fn task_results(self) -> Self {

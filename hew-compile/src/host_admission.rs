@@ -1992,9 +1992,11 @@ fn check_profile(
                         value_calls.push((call.span.clone(), family));
                     }
                 }
-                for (span, (read, write)) in &output.indexed_place_operations {
+                for (span, storage) in &output.indexed_place_operations {
                     if output.suspension_effects.call_owners.get(span) == Some(&caller) {
-                        value_calls.extend([(span.clone(), *read), (span.clone(), *write)]);
+                        if let Some((open, refill)) = storage.slot() {
+                            value_calls.extend([(span.clone(), open), (span.clone(), refill)]);
+                        }
                     }
                 }
                 let mut value_demands: Vec<_> = output

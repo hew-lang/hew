@@ -1892,6 +1892,12 @@ let _ = index.update("even", |consume list| {
 });
 ```
 
+`update` requires `V: Clone` and returns `Option<V>`. If the key is absent,
+it returns `.None` without calling `f`. On success it keeps the replacement
+in the map and returns `.Some` of the replacement. A failure before ownership
+passes to `f` leaves the map unchanged. If `f` faults after taking the value,
+the key is absent when the caller recovers (D661).
+
 A vector can own elements that have no copy operation, including generators.
 `push` and `set` copy copyable elements and consume non-copyable elements.
 `pop` transfers an element out. Indexing and `get` copy a cloneable element

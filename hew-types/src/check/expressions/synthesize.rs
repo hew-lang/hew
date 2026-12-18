@@ -1950,10 +1950,7 @@ impl Checker {
                 }
                 self.indexed_place_operations.insert(
                     SpanKey::in_module(span, self.current_module_idx),
-                    (
-                        crate::RuntimeCallFamily::Vector(crate::VecValueOp::Index),
-                        crate::RuntimeCallFamily::Vector(crate::VecValueOp::Set),
-                    ),
+                    crate::WritableIndex::Vector,
                 );
                 if writes {
                     self.record_resolved_vec_call("set", &args[0], span);
@@ -2006,10 +2003,7 @@ impl Checker {
                 }
                 self.indexed_place_operations.insert(
                     SpanKey::in_module(span, self.current_module_idx),
-                    (
-                        crate::RuntimeCallFamily::Map(crate::runtime_call::MapValueOp::Index),
-                        crate::RuntimeCallFamily::Map(crate::runtime_call::MapValueOp::Insert),
-                    ),
+                    crate::WritableIndex::Map,
                 );
                 if writes {
                     self.record_resolved_hashmap_call("insert", &key_ty, &val_ty, span);
@@ -2029,10 +2023,7 @@ impl Checker {
             Ty::Bytes => {
                 self.indexed_place_operations.insert(
                     SpanKey::in_module(span, self.current_module_idx),
-                    (
-                        crate::RuntimeCallFamily::BytesIndex,
-                        crate::RuntimeCallFamily::BytesSet,
-                    ),
+                    crate::WritableIndex::Bytes,
                 );
                 self.check_numeric_index(&index.0, &index.1);
                 Ty::U8
@@ -2097,10 +2088,7 @@ impl Checker {
                 // pass alongside negative-index validation for other built-ins.
                 self.indexed_place_operations.insert(
                     SpanKey::in_module(span, self.current_module_idx),
-                    (
-                        crate::RuntimeCallFamily::Array(crate::runtime_call::ArrayValueOp::Index),
-                        crate::RuntimeCallFamily::Array(crate::runtime_call::ArrayValueOp::Set),
-                    ),
+                    crate::WritableIndex::Array,
                 );
                 self.check_numeric_index(&index.0, &index.1);
                 if reads {

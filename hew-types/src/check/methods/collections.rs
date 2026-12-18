@@ -1233,6 +1233,31 @@ impl Checker {
             self.record_resolved_hashmap_call("remove", &key_ty, &val_ty, span);
             return Ty::option(val_ty);
         }
+        // Only the built-in update body may hold a vacant map slot. It
+        // carries the original key through the callback for exact refill.
+        if self.current_module.as_deref() == Some("std.builtins") {
+            let parameters: &[&Ty] = match method {
+                "try_open_slot" => &[&key_ty],
+                "refill_slot" => &[&Ty::I64, &key_ty, &val_ty],
+                _ => &[],
+            };
+            if !parameters.is_empty() {
+                self.check_arity(args, parameters.len(), method, span);
+                for (arg, ty) in args.iter().zip(parameters) {
+                    let (expr, sp) = arg.expr();
+                    self.check_against(expr, sp, ty);
+                }
+                if !self.validate_hashmap_owned_element_types(&key_ty, &val_ty, span) {
+                    return Ty::Error;
+                }
+                self.record_resolved_hashmap_call(method, &key_ty, &val_ty, span);
+                return if method == "try_open_slot" {
+                    Ty::option(Ty::Tuple(vec![Ty::I64, key_ty, val_ty]))
+                } else {
+                    Ty::Unit
+                };
+            }
+        }
         // `replace` fills the slot it has just emptied with this insert, which
         // displaces nothing. Only `std.builtins` can name it; anywhere else a
         // present key would release its value, so the name is unknown there.

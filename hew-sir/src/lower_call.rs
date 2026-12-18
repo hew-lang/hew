@@ -1921,7 +1921,7 @@ impl Builder<'_, '_> {
             }
             match handback.seat {
                 Some(seat) => {
-                    self.publish_fault_handback(seat, receiver.value, handback.provenance)?;
+                    self.publish_receiver(seat, receiver.value, handback.provenance)?;
                 }
                 None if receiver.own == OwnKind::Owned => self.emit_destroy(receiver.value)?,
                 None => {}
@@ -2655,7 +2655,6 @@ impl Builder<'_, '_> {
             .collect();
         let mut transformed_target = None;
         // Where a failing call that keeps its receiver returns it.
-        let mut failure_target = None;
         let mut failure_return = None;
         let mut indexed_writeback = None;
         if let Some(place) = &transformed_place {
@@ -2680,69 +2679,20 @@ impl Builder<'_, '_> {
                 )
                 .into());
             }
-            // Beneath a whole owner, a single transform opens the owner and
-            // mutates its field in place. An indexed path runs several steps
-            // that can fail, so it mutates a copy of the field that is
-            // assigned back after them.
-            let (current, target) = match whole_owner {
-                Some(root) if indexed_path.is_some() => (
-                    Some(self.copy_through_whole_owner(
-                        root,
-                        place,
-                        &provenance,
-                        "an indexed update",
-                    )?),
-                    WritableRoot::WholeOwner {
-                        root,
-                        base: place.clone(),
-                    },
-                ),
-                Some(root) => {
-                    let (field, owner) = self.open_owner(root, place, &provenance)?;
-                    (Some(field), WritableRoot::Opened(owner))
-                }
-                None => (
-                    None,
-                    WritableRoot::Place {
-                        leaf: projected,
-                        taken: false,
-                    },
-                ),
-            };
             let source = if let Some(path) = indexed_path.take() {
-                let (container, target) = match current {
-                    Some(copy) => (copy, target),
-                    None => (
-                        self.take_indexed_container(projected, &place.leaf_ty, &provenance)?,
-                        WritableRoot::Place {
-                            leaf: projected,
-                            taken: true,
-                        },
-                    ),
-                };
-                let (source, writeback) =
-                    self.acquire_indexed_path(path, container, target, true, &provenance)?;
+                let (source, writeback) = self.acquire_indexed_path(path, &provenance)?;
                 indexed_writeback = Some(writeback);
                 source
-            } else if let Some(field) = current {
-                if let WritableRoot::Opened(owner) = &target {
-                    failure_target = Some(WritableRoot::Opened(owner.clone()));
-                }
-                transformed_target = Some(target);
+            } else if let Some(root) = whole_owner {
+                let (field, owner) = self.open_owner(root, place, &provenance)?;
+                transformed_target = Some(WritableRoot::Opened(owner));
                 field
             } else {
                 // The receiver leaves its place by take, and the call
                 // re-initializes the place on every edge the call owns: with
                 // the updated receiver, or the input its failure edge keeps.
                 // The place never needs a copy of its own value.
-                transformed_target = Some(WritableRoot::Place {
-                    leaf: projected,
-                    taken: true,
-                });
-                failure_target = Some(WritableRoot::Place {
-                    leaf: projected,
-                    taken: true,
-                });
+                transformed_target = Some(WritableRoot::Place(projected));
                 self.emit_typed(
                     provenance.clone(),
                     &receiver_ty,
@@ -2758,7 +2708,7 @@ impl Builder<'_, '_> {
                 },
             )?;
             self.owned_live.remove(&moved);
-            failure_return = failure_target.take().map(|target| (target, moved));
+            failure_return = Some(moved);
             lowered_args.insert(
                 0,
                 crate::BoundaryOperand {
@@ -2924,8 +2874,12 @@ impl Builder<'_, '_> {
             // failing mutation leaves its target whole: an actor's teardown
             // releases the field once, a closure called again reads its
             // capture, and a `var self` method hands its receiver back.
-            if let Some((target, value)) = failure_return {
-                self.publish_writable(target, value, &Provenance::Site(expr.site))?;
+            if let Some(value) = failure_return {
+                if let Some(writeback) = indexed_writeback.clone() {
+                    self.publish_indexed_path(writeback, value, &Provenance::Site(expr.site))?;
+                } else if let Some(target) = transformed_target.clone() {
+                    self.publish_writable(target, value, &Provenance::Site(expr.site))?;
+                }
             }
             self.end_call_loans(&loans)?;
             if contract.propagates_fault() {
@@ -2974,10 +2928,12 @@ impl Builder<'_, '_> {
         }
         let mut result = continuation;
         if let Some(continuation) = continuation {
-            if matches!(
-                contract.result,
-                RuntimeResultEffect::UpdatedReceiverAndValue(_)
-            ) {
+            if (indexed_writeback.is_some() || transformed_target.is_some())
+                && matches!(
+                    contract.result,
+                    RuntimeResultEffect::UpdatedReceiverAndValue(_)
+                )
+            {
                 let ty = self.value_ty(continuation).ok_or_else(|| {
                     SirLoweringError::from("runtime transform result disappeared".to_string())
                 })?;

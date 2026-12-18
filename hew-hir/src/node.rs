@@ -39,9 +39,8 @@ pub struct HirModule {
     pub source_origins: Arc<hew_types::check::SourceSpanOrigins>,
     /// Original checker identities for lowered source expressions.
     pub checked_sites: HashMap<SiteId, hew_types::SpanKey>,
-    /// Checker-selected read/replacement contracts for indexed writable paths.
-    pub indexed_place_operations:
-        HashMap<SiteId, (hew_types::RuntimeCallFamily, hew_types::RuntimeCallFamily)>,
+    /// Checker-selected storage protocols for indexed writable paths.
+    pub indexed_place_operations: HashMap<SiteId, hew_types::WritableIndex>,
     pub items: Vec<HirItem>,
     /// Source-module attribution for non-root top-level HIR items, keyed by
     /// item id. Diagnostics emitted while verifying one of these items inherit
@@ -755,6 +754,14 @@ pub enum HirDestructureSelector {
     Record(String),
 }
 
+/// The operator selected for a compound write through an indexed place.
+/// The old value comes from the open slot, not a second target expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HirCompoundOp {
+    pub op: BinaryOp,
+    pub dispatch: Option<hew_types::ArithmeticDispatch>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum HirStmtKind {
     Let(HirBinding, Option<HirExpr>),
@@ -766,6 +773,9 @@ pub enum HirStmtKind {
         fields: Vec<HirDestructureField>,
     },
     Assign {
+        /// For an indexed compound write the target is evaluated once.
+        /// The value is the right operand, with no second read of the path.
+        compound: Option<HirCompoundOp>,
         target: HirExpr,
         value: Box<HirExpr>,
         /// The target is a deferred actor state field receiving its first

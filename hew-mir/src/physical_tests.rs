@@ -3017,6 +3017,20 @@ fn verifier_rejects_foreign_vector_and_extraction_descriptors() {
 }
 
 #[test]
+fn verifier_rejects_refill_of_an_occupied_vector_slot() {
+    let mut physical = vector_fixture();
+    let block = vector_block(&mut physical.functions[0], VecValueOp::Set);
+    let PhysicalTerminator::RuntimeCall { action, .. } = &mut block.terminator else {
+        unreachable!()
+    };
+    let PhysicalRuntimeCarrier::Vector { operation, .. } = &mut action.carrier else {
+        unreachable!()
+    };
+    *operation = PhysicalVectorOp::RefillSlot;
+    verify_physical_module(&physical).expect_err("refill requires an open slot");
+}
+
+#[test]
 fn verifier_checks_vector_element_types_and_result_ownership() {
     let original = vector_fixture();
     let mut physical = original.clone();

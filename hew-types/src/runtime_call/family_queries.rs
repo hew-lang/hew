@@ -12,6 +12,19 @@ use super::value_kinds::*;
 use super::{declared, ArrayValueOp};
 
 impl RuntimeCallFamily {
+    /// Refill only transfers already-owned values into a resolved vacant
+    /// slot. It can run with a fault in flight because it cannot allocate,
+    /// call user code, release the old element or raise another fault.
+    #[must_use]
+    pub const fn is_slot_refill(self) -> bool {
+        matches!(
+            self,
+            Self::Vector(VecValueOp::RefillSlot)
+                | Self::Array(ArrayValueOp::RefillSlot)
+                | Self::Map(MapValueOp::RefillSlot)
+        )
+    }
+
     /// The C-ABI symbol this operation lowers to, from its row.
     ///
     /// A `Declared` row's symbol is the linker symbol. A `PreStaged` row's is

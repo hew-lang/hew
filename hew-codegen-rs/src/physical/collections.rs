@@ -636,6 +636,53 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 )?;
                 self.publish_collection(receiver, result)?;
             }
+            PhysicalVectorOp::OpenSlot { result: pair } => {
+                let index = self.load(source(1)?, "vector.open.index")?.into_int_value();
+                self.emit_vector_index_guard(vector, index, failure()?, false)?;
+                self.make_vector_unique(slot, failure()?)?;
+                let element_ty = llvm_type(self.ctx, &element_layout.repr)?;
+                let output = values.entry_scratch(element_ty, "vector.open.element")?;
+                let open = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_open_slot")?;
+                self.runtime_call_void(
+                    open,
+                    &[
+                        self.load(receiver, "vector.private")?.into(),
+                        index.into(),
+                        output.into(),
+                    ],
+                    "vector.open",
+                )?;
+                let element = values.load_value(output, element_layout, "vector.open.value")?;
+                let payload = &values.aggregate_glue(pair)?.fields[1].ty;
+                let tuple = llvm_type(self.ctx, &self.layout(payload)?.repr)?.into_struct_type();
+                let record = self
+                    .builder
+                    .build_insert_value(tuple.const_zero(), index, 0, "vector.open.position")
+                    .llvm_ctx("save vector slot index")?
+                    .into_struct_value();
+                let record = self
+                    .builder
+                    .build_insert_value(record, element, 1, "vector.open.record")
+                    .llvm_ctx("save vector element owner")?
+                    .into_struct_value();
+                self.store_receiver_pair(result, receiver, record.into())?;
+            }
+            PhysicalVectorOp::RefillSlot => {
+                let refill = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_refill_slot")?;
+                self.runtime_call_void(
+                    refill,
+                    &[
+                        vector.into(),
+                        self.load(source(1)?, "vector.position")?.into(),
+                        self.slots[source(2)?.0 as usize].into(),
+                    ],
+                    "vector.refill",
+                )?;
+                if matches!(transfers.get(2), Some(ArgumentTransfer::Move(_))) {
+                    self.clear_owned(source(2)?)?;
+                }
+                self.publish_collection(receiver, result)?;
+            }
             PhysicalVectorOp::Set => {
                 let index = self.load(source(1)?, "vector.set.index")?.into_int_value();
                 self.emit_vector_index_guard(vector, index, failure()?, false)?;
@@ -1225,6 +1272,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             PhysicalMapOp::Get { .. }
             | PhysicalMapOp::GetBorrow { .. }
             | PhysicalMapOp::Index
+            | PhysicalMapOp::OpenSlot { .. }
+            | PhysicalMapOp::TryOpenSlot { .. }
             | PhysicalMapOp::Remove { .. } => {
                 return self.emit_map_lookup(
                     action,
@@ -1233,6 +1282,26 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     normal,
                     failure,
                 );
+            }
+            PhysicalMapOp::RefillSlot => {
+                let refill =
+                    runtime_abi::declare(self.ctx, self.llvm, "hew_hashmap_refill_slot_layout")?;
+                self.runtime_call_void(
+                    refill,
+                    &[
+                        map.into(),
+                        self.load(source(1)?, "map.position")?.into(),
+                        self.slots[source(2)?.0 as usize].into(),
+                        self.slots[source(3)?.0 as usize].into(),
+                    ],
+                    "map.refill",
+                )?;
+                for index in [2, 3] {
+                    if matches!(transfers.get(index), Some(ArgumentTransfer::Move(_))) {
+                        self.clear_owned(source(index)?)?;
+                    }
+                }
+                self.publish_collection(receiver, result)?;
             }
             PhysicalMapOp::CursorNext { result: option } => {
                 self.emit_cursor_next(map, source(1)?, result, option, failure)?;
@@ -1276,9 +1345,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                             input: self.slots[source(1)?.0 as usize],
                             inserting: true,
                             commit: if moved {
-                                "hew_hashmap_probe_insert_take"
+                                "hew_hashmap_probe_insert_take_checked"
                             } else {
-                                "hew_hashmap_probe_insert_clone"
+                                "hew_hashmap_probe_insert_clone_checked"
                             },
                             commit_args: &[
                                 self.slots[receiver.0 as usize].into(),
@@ -1358,13 +1427,17 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .get(id.0 as usize)
             .filter(|glue| glue.id == id)
             .ok_or_else(|| CodegenError::FailClosed("unknown map descriptor".into()))?;
-        let layout = self
-            .module
-            .target
-            .layout(&glue.value.ty)
-            .ok_or_else(|| CodegenError::FailClosed("map value has no target layout".into()))?;
-        let value_ty = llvm_type(self.ctx, &layout.repr)?;
         let values = self.value_emitter();
+        // Opening transfers the position and original key alongside the value.
+        // A later refill needs neither a probe nor an interior pointer.
+        let payload = match operation {
+            PhysicalMapOp::OpenSlot { result: pair } => &values.aggregate_glue(pair)?.fields[1].ty,
+            PhysicalMapOp::TryOpenSlot { value, .. } => {
+                &values.variant_glue(value)?.variants[0].fields[0].ty
+            }
+            _ => &glue.value.ty,
+        };
+        let value_ty = llvm_type(self.ctx, &self.layout(payload)?.repr)?;
         let output = if operation == PhysicalMapOp::Index {
             self.slots[result.0 as usize]
         } else {
@@ -1373,8 +1446,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let option = match operation {
             PhysicalMapOp::Get { result: option }
             | PhysicalMapOp::GetBorrow { result: option }
-            | PhysicalMapOp::Remove { value: option, .. } => Some(option),
-            PhysicalMapOp::Index => None,
+            | PhysicalMapOp::Remove { value: option, .. }
+            | PhysicalMapOp::TryOpenSlot { value: option, .. } => Some(option),
+            PhysicalMapOp::Index | PhysicalMapOp::OpenSlot { .. } => None,
             _ => return Err(CodegenError::FailClosed("non-lookup map action".into())),
         };
         let option_slot = if let Some(option) = option {
@@ -1388,12 +1462,33 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // A borrowed read aliases the value the map still owns; the owning
         // read hands back a fresh owner and the removal moves one out.
         let symbol = match operation {
-            PhysicalMapOp::Remove { .. } => "hew_hashmap_probe_remove_take",
+            PhysicalMapOp::OpenSlot { .. } | PhysicalMapOp::TryOpenSlot { .. } => {
+                "hew_hashmap_probe_open_slot_checked_layout"
+            }
+            PhysicalMapOp::Remove { .. } => "hew_hashmap_probe_remove_take_checked",
             PhysicalMapOp::GetBorrow { .. } => "hew_hashmap_probe_get_borrow",
-            _ => "hew_hashmap_probe_get_clone",
+            _ => "hew_hashmap_probe_get_clone_checked",
         };
-        let outputs = [self.slots[receiver.0 as usize].into(), output.into()];
         let removing = matches!(operation, PhysicalMapOp::Remove { .. });
+        let opening = matches!(
+            operation,
+            PhysicalMapOp::OpenSlot { .. } | PhysicalMapOp::TryOpenSlot { .. }
+        );
+        let mut outputs = Vec::new();
+        if removing || opening {
+            outputs.push(self.slots[receiver.0 as usize].into());
+        }
+        if opening {
+            for index in 0..3 {
+                let field = self
+                    .builder
+                    .build_struct_gep(value_ty.into_struct_type(), output, index, "map.open.field")
+                    .llvm_ctx("address opened map slot output")?;
+                outputs.push(field.into());
+            }
+        } else {
+            outputs.push(output.into());
+        }
         let (found, cursor) = self.emit_collection_probe(
             CollectionProbe {
                 key: &glue.key.ty,
@@ -1402,9 +1497,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 input: self.slots[key.0 as usize],
                 inserting: false,
                 commit: symbol,
-                commit_args: if removing { &outputs } else { &outputs[1..] },
+                commit_args: &outputs,
                 releases: removing,
-                budget_checked: removing
+                budget_checked: opening
+                    || removing
                     || matches!(operation, PhysicalMapOp::Get { .. } | PhysicalMapOp::Index),
             },
             failure,
@@ -1465,11 +1561,17 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     "map.optional.owner",
                 )
                 .llvm_ctx("load initialized optional map value")?;
-            if matches!(operation, PhysicalMapOp::Remove { .. }) {
+            if removing || opening {
                 self.store_receiver_pair(result, receiver, value)?;
             } else {
                 self.store(result, value)?;
             }
+        } else if opening {
+            let record = self
+                .builder
+                .build_load(value_ty, output, "map.open.record")
+                .llvm_ctx("take open map slot and original key")?;
+            self.store_receiver_pair(result, receiver, record)?;
         }
         if let Some(cursor) = cursor {
             release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
@@ -1529,9 +1631,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let moved = matches!(transfers.get(1), Some(ArgumentTransfer::Move(_)));
                 let symbol = match operation {
                     PhysicalSetOp::Contains => "hew_hashmap_probe_contains",
-                    PhysicalSetOp::Insert { .. } if moved => "hew_hashset_probe_insert_take",
-                    PhysicalSetOp::Insert { .. } => "hew_hashset_probe_insert_clone",
-                    PhysicalSetOp::Remove { .. } => "hew_hashset_probe_remove",
+                    PhysicalSetOp::Insert { .. } if moved => {
+                        "hew_hashset_probe_insert_take_checked"
+                    }
+                    PhysicalSetOp::Insert { .. } => "hew_hashset_probe_insert_clone_checked",
+                    PhysicalSetOp::Remove { .. } => "hew_hashset_probe_remove_checked",
                     _ => unreachable!("matched membership operation"),
                 };
                 let slot = [self.slots[receiver.0 as usize].into()];

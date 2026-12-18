@@ -171,7 +171,11 @@ fn fixed_array_update_preserves_length_and_element_ownership() {
     // Fixed-array element access shares the physical vector operation, whose
     // failure edge already carries the bounds fault: SIR must propagate it
     // rather than raise a second one over it.
-    for op in [ArrayValueOp::Index, ArrayValueOp::Set] {
+    for op in [
+        ArrayValueOp::Index,
+        ArrayValueOp::Set,
+        ArrayValueOp::OpenSlot,
+    ] {
         let array_contract = RuntimeCallFamily::Array(op).semantic_contract().unwrap();
         assert!(array_contract.propagates_fault(), "{op:?}");
     }

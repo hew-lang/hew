@@ -92,6 +92,20 @@ extern "C-unwind" {
 }
 
 extern "C" {
+    fn hew_hashmap_probe_open_slot_checked_layout(
+        probe: *mut c_void,
+        m: *mut *mut c_void,
+        position: *mut i64,
+        key: *mut c_void,
+        value: *mut c_void,
+        status: *mut i32,
+    ) -> bool;
+    fn hew_hashmap_refill_slot_layout(
+        m: *mut c_void,
+        position: i64,
+        key: *const c_void,
+        value: *const c_void,
+    );
     fn hew_hashmap_cursor_next_layout(
         m: *const c_void,
         position: i64,
@@ -139,6 +153,14 @@ extern "C" {
 /// necessary — half the wiring is not a green test.
 fn known_linked_kernel_symbols() -> HashMap<&'static str, *const ()> {
     let mut m: HashMap<&'static str, *const ()> = HashMap::new();
+    m.insert(
+        "hew_hashmap_probe_open_slot_checked_layout",
+        hew_hashmap_probe_open_slot_checked_layout as *const (),
+    );
+    m.insert(
+        "hew_hashmap_refill_slot_layout",
+        hew_hashmap_refill_slot_layout as *const (),
+    );
     m.insert(
         "hew_hashmap_cursor_next_layout",
         hew_hashmap_cursor_next_layout as *const (),

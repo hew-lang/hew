@@ -49,7 +49,7 @@ impl Checker {
                     .checker
                     .indexed_place_operations
                     .get(&key)
-                    .is_some_and(|(read, _)| matches!(read, crate::RuntimeCallFamily::Map(_)))
+                    .is_some_and(|index| *index == crate::WritableIndex::Map)
                 {
                     Some("a map lookup invoking Hash and Eq methods")
                 } else if matches!(expr, Expr::Index { .. })

@@ -962,6 +962,8 @@ fn is_cleanup(op: &crate::SemOp) -> bool {
             | SemOpKind::Abandon { .. }
             | SemOpKind::EndLifetime { .. }
             | SemOpKind::LoadTake { .. }
+            | SemOpKind::StoreInit { .. }
+            | SemOpKind::AggregateMake { .. }
             | SemOpKind::Destructure { .. }
     ) || is_plain_copy(op)
 }
@@ -1011,6 +1013,9 @@ pub(crate) fn cleanup_suffixes(function: &SemFunction) -> BTreeMap<BlockId, usiz
                 | SemTerminator::FinishDefer { .. }
                 | SemTerminator::CheckedRaiseFault { .. } => boundaries.is_some(),
                 SemTerminator::Goto(edge) => suffixes.get(&edge.target) == Some(&0),
+                SemTerminator::RtCall { family, normal, .. } if family.is_slot_refill() => {
+                    suffixes.get(&normal.target) == Some(&0)
+                }
                 SemTerminator::Branch {
                     then_target,
                     else_target,
@@ -2070,7 +2075,12 @@ impl<'a> Flow<'a> {
             | SemTerminator::RtCall { normal, unwind, .. }
             | SemTerminator::ExternCall { normal, unwind, .. }
             | SemTerminator::ValueCall { normal, unwind, .. } => {
-                Self::require_fault(id, DEAD, &state, emit);
+                // Reconstructing a writable path is part of fault cleanup.
+                // Refill preserves the pending fault on its sole successor.
+                if !matches!(block.terminator, SemTerminator::RtCall { family, .. } if family.is_slot_refill())
+                {
+                    Self::require_fault(id, DEAD, &state, emit);
+                }
                 let mut returned = state.clone();
                 block
                     .terminator

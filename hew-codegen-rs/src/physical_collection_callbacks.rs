@@ -10,9 +10,11 @@ pub(super) struct CollectionProbe<'a, 'ctx> {
     pub receiver: BasicValueEnum<'ctx>,
     pub input: PointerValue<'ctx>,
     pub inserting: bool,
+    /// Exact C ABI endpoint, including any checked or layout suffix.
     pub commit: &'static str,
     pub commit_args: &'a [BasicMetadataValueEnum<'ctx>],
     pub releases: bool,
+    /// Append a status output and preserve the probe on quota refusal.
     pub budget_checked: bool,
 }
 
@@ -64,6 +66,24 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
         c_abi::emit_call(self.values.builder, function, args, "")?;
         Ok(())
     }
+
+    /// Keep a borrowed key in the caller's frame while a child can suspend.
+    /// The probe pins the original owners. The scratch bytes confer no new
+    /// ownership and contain no address into the table.
+    fn frame_key(
+        &self,
+        key: &ResolvedTy,
+        source: PointerValue<'ctx>,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let layout = self.values.module.target.layout(key).ok_or_else(|| {
+            CodegenError::FailClosed("collection key lacks its target layout".into())
+        })?;
+        let slot = self.scratch(llvm_type(self.values.ctx, &layout.repr)?, "probe.key")?;
+        let value = self.values.load_value(source, layout, "probe.key.bits")?;
+        self.values.store_value(slot, layout, value)?;
+        Ok(slot)
+    }
+
     /// Probe borrows the caller's owners until every callback has succeeded.
     /// Cancellation frees only the cursor before the ordinary move cleanup.
     pub(super) fn probe(
@@ -77,11 +97,23 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
             operation.begin,
             pointer.fn_type(&[pointer.into(), pointer.into(), i32_ty.into()], false),
         )?;
+        let resumable = |capability| {
+            self.values
+                .module
+                .value_capabilities
+                .get(&(operation.key.clone(), capability))
+                .is_some_and(|selection| selection.is_resumable)
+        };
+        let query = if resumable(ValueCapability::Hash) || resumable(ValueCapability::Eq) {
+            self.frame_key(operation.key, operation.input)?
+        } else {
+            operation.input
+        };
         let probe = self.call_value(
             begin,
             &[
                 operation.receiver.into(),
-                operation.input.into(),
+                query.into(),
                 i32_ty
                     .const_int(u64::from(operation.inserting), false)
                     .into(),
@@ -156,7 +188,14 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
             self.values.builder.position_at_end(block);
             let left_fn =
                 external_unary_ptr(self.values.ctx, self.values.llvm, "hew_hashmap_probe_left")?;
-            let left = self.call_value(left_fn, &[probe.into()], "collection.probe.left")?;
+            let left = self
+                .call_value(left_fn, &[probe.into()], "collection.probe.left")?
+                .into_pointer_value();
+            let left = if resumable(capability) {
+                self.frame_key(operation.key, left)?
+            } else {
+                left
+            };
             let mut arguments = vec![left.into()];
             if capability == ValueCapability::Eq {
                 let right_fn = external_unary_ptr(
@@ -262,14 +301,7 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
         } else {
             None
         };
-        let checked_symbol;
-        let symbol = if operation.budget_checked {
-            checked_symbol = format!("{}_checked", operation.commit);
-            &checked_symbol
-        } else {
-            operation.commit
-        };
-        let commit = runtime_abi::declare(self.values.ctx, self.values.llvm, symbol)?;
+        let commit = runtime_abi::declare(self.values.ctx, self.values.llvm, operation.commit)?;
         let result = self
             .call_value(commit, &arguments, "collection.probe.commit")?
             .into_int_value();

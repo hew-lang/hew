@@ -619,6 +619,12 @@ pub(super) fn verify_trap_cleanup_refinement(
                         false
                     }
                     PhysicalTerminator::Goto(edge) => complete[&(edge.target, 0)],
+                    PhysicalTerminator::RuntimeCall {
+                        action,
+                        normal,
+                        failure: None,
+                        ..
+                    } if action.family.is_slot_refill() => complete[&(normal.target, 0)],
                     PhysicalTerminator::Branch {
                         then_target,
                         else_target,
@@ -636,8 +642,8 @@ pub(super) fn verify_trap_cleanup_refinement(
                 return Err(invalid());
             }
             let block = blocks.get(&site.0).ok_or_else(invalid)?;
-            // Besides releases, only the moves and plain copies that hand a
-            // failing `var self` method's receiver back run here.
+            // Rebuild projected fields and hand the receiver back without
+            // probing another key or introducing a fallible acquisition.
             if let Some(operation) = block.ops[site.1..].iter().find(|operation| {
                 !certified(operation)
                     && !matches!(
@@ -646,6 +652,7 @@ pub(super) fn verify_trap_cleanup_refinement(
                             | PhysicalOp::TaskScopeClose { .. }
                             | PhysicalOp::Transfer { .. }
                             | PhysicalOp::AggregateDestructure { .. }
+                            | PhysicalOp::AggregateMake { .. }
                             | PhysicalOp::Clone {
                                 action: super::CloneAction::Bitwise,
                                 ..
@@ -688,6 +695,8 @@ pub(super) fn verify_trap_cleanup_refinement(
                     pending.push(((unwind.target, 0), false));
                 }
                 PhysicalTerminator::Goto(edge) => pending.push(((edge.target, 0), false)),
+                PhysicalTerminator::RuntimeCall { action, normal, failure: None, .. }
+                    if action.family.is_slot_refill() => pending.push(((normal.target, 0), false)),
                 PhysicalTerminator::Branch {
                     then_target,
                     else_target,

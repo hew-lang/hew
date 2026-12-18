@@ -73,6 +73,19 @@ fn vector_results_are_exact_for_every_operation() {
             optional.clone(),
         ),
         (
+            VecValueOp::OpenSlot,
+            vec![values.clone(), ResolvedTy::I64],
+            ResolvedTy::Tuple(vec![
+                values.clone(),
+                ResolvedTy::Tuple(vec![ResolvedTy::I64, element.clone()]),
+            ]),
+        ),
+        (
+            VecValueOp::RefillSlot,
+            vec![values.clone(), ResolvedTy::I64, element.clone()],
+            values.clone(),
+        ),
+        (
             VecValueOp::Set,
             vec![values.clone(), ResolvedTy::I64, element],
             values.clone(),

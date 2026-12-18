@@ -293,8 +293,17 @@ fn dump_block(defs: &hew_types::DefTable, out: &mut String, block: &HirBlock, in
             HirStmtKind::Destructure { value, fields } => {
                 dump_destructure(defs, out, value, fields, indent);
             }
-            HirStmtKind::Assign { target, value, .. } => {
-                writeln!(out, "{pad}assign").expect("write to string");
+            HirStmtKind::Assign {
+                target,
+                value,
+                compound,
+                ..
+            } => {
+                if let Some(op) = compound {
+                    writeln!(out, "{pad}assign {}=", op.op).expect("write to string");
+                } else {
+                    writeln!(out, "{pad}assign").expect("write to string");
+                }
                 dump_expr(defs, out, target, indent + 2);
                 dump_expr(defs, out, value, indent + 2);
             }

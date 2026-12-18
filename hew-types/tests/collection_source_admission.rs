@@ -31,22 +31,24 @@ fn unbounded_element_cannot_escape_through_the_private_cursor_read() {
 }
 
 #[test]
-fn only_std_cursors_can_read_physical_collection_slots() {
+fn only_std_builtins_can_access_physical_collection_slots() {
     for (ty, constructor, method) in [
         ("Vec<i64>", "[]", "cursor_is_unique()"),
         ("Vec<i64>", "[]", "cursor_read(0)"),
         ("HashSet<i64>", "HashSet.new()", "cursor_next(0)"),
         ("HashMap<i64, i64>", "HashMap.new()", "cursor_next(0)"),
+        ("HashMap<i64, i64>", "HashMap.new()", "try_open_slot(0)"),
+        ("HashMap<i64, i64>", "HashMap.new()", "refill_slot(0, 1, 2)"),
     ] {
         let result = check(&format!(
-            "fn main() {{ let items: {ty} = {constructor}; items.{method}; }}"
+            "fn main() {{ var items: {ty} = {constructor}; items.{method}; }}"
         ));
         assert!(
             result
                 .errors
                 .iter()
                 .any(|error| error.kind == TypeErrorKind::UndefinedMethod),
-            "private cursor operation {ty}.{method} must be hidden: {:?}",
+            "private slot operation {ty}.{method} must be hidden: {:?}",
             result.errors
         );
     }

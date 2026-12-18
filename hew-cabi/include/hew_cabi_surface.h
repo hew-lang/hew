@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1355u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1357u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1355] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1357] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -1360,6 +1360,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1355] = {
      "hew_cabi::string::HewString, *const hew_cabi::string::HewString, )\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_call_set_stage",
+     "{\"native\": \"fn hew_call_set_stage( u32)\", \"wasm32-wasip1\": \"fn "
+     "hew_call_set_stage( u32)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_callable_clone",
      "{\"native\": \"fn hew_callable_clone( *const HewCallableValue, *mut "
      "HewCallableValue, ) -> i32\", \"wasm32-wasip1\": \"fn "
@@ -2633,6 +2638,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1355] = {
      "{\"native\": \"fn hew_failure_snapshot_site_line( *const c_void) -> "
      "i64\", \"wasm32-wasip1\": \"fn hew_failure_snapshot_site_line( *const "
      "c_void) -> i64\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_failure_snapshot_stage",
+     "{\"native\": \"fn hew_failure_snapshot_stage( *const c_void) -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_failure_snapshot_stage( *const c_void) -> "
+     "i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_failure_snapshot_trap",

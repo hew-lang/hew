@@ -68,6 +68,26 @@ pub struct SirInstanceKey {
     pub type_args: Vec<ResolvedTy>,
 }
 
+/// Public tags of the fieldless variants in `std.failure.DeliveryStage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum DeliveryStage {
+    BeforeHandler = 0,
+    InHandler = 1,
+    AfterHandler = 2,
+}
+
+impl CallableInstance {
+    /// Only receive dispatch establishes a delivery, never lifecycle hooks.
+    #[must_use]
+    pub fn initial_delivery_stage(&self) -> DeliveryStage {
+        match self {
+            Self::ActorInterceptEntry { .. } => DeliveryStage::BeforeHandler,
+            _ => DeliveryStage::InHandler,
+        }
+    }
+}
+
 /// Semantic instance kind of a resolved SIR callable.
 ///
 /// `CallableId` is the identity of an emitted SIR body.  The source `ItemId`

@@ -183,11 +183,7 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
                 None => report
                     .errors
                     .push(format!("missing service operation `{operation}`")),
-                Some(found)
-                    if found.identity != signature.identity
-                        && !matches!((&found.concrete, &signature.concrete),
-                        (Some(new), Some(old)) if new.extends_open_enums(old)) =>
-                {
+                Some(found) if found.identity != signature.identity => {
                     report.errors.push(format!(
                         "service operation `{operation}` {}",
                         found.explain(signature)

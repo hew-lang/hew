@@ -2,6 +2,17 @@ import std.os;
 import std.fs;
 import std.net;
 import std.net.cluster;
+import std.net.service;
+
+#[open]
+#[wire]
+enum Event {
+    A @0;
+}
+
+interface Worker {
+    receive fn next() -> Event;
+}
 
 #[wire]
 type Value {
@@ -64,7 +75,13 @@ fn main() {
     let server = cluster.wait_registered("server").expect("discover server");
     let peer: net.PeerSession = Node.peer(server.node_id()).expect("server session");
     // A contract refusal is distinct from a missing route or authority.
-    if scenario == "request" {
+    if scenario == "open_reply" {
+        let worker = service.acquire<Worker>("worker").expect("acquire newer worker");
+        match worker.next().expect("new reply") {
+            .A => panic("expected a fresh tag"),
+            _ => {}
+        }
+    } else if scenario == "request" {
         match peer.receive_service<RequestProbe>() {
             .Err(ActorError.Refused) => {}
             .Ok(_) => panic("admitted incompatible request"),

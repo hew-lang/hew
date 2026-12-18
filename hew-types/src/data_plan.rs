@@ -129,6 +129,17 @@ impl crate::TypeFactService {
     /// # Errors
     /// Refuses non-data types and incomplete declaration metadata.
     pub fn data_plans(&self, root: &ResolvedTy, property: bool) -> Result<DataPlans, String> {
+        self.data_plans_while(root, property, |_| true)
+    }
+
+    /// The complete root must be data even if the consumer treats some
+    /// plans as leaves (for instance, open enums in service identities).
+    pub(crate) fn data_plans_while(
+        &self,
+        root: &ResolvedTy,
+        property: bool,
+        descend: impl Fn(&DataKind<(), ()>) -> bool,
+    ) -> Result<DataPlans, String> {
         let error = if property {
             self.property_error(root)
         } else {
@@ -152,7 +163,9 @@ impl crate::TypeFactService {
                 kind: self.data_plan_kind(&ty)?,
                 ty: ty.clone(),
             };
-            work.extend(plan.children().into_iter().cloned());
+            if descend(&plan.kind) {
+                work.extend(plan.children().into_iter().cloned());
+            }
             plans.insert(ty, plan);
         }
         Ok(DataPlans {

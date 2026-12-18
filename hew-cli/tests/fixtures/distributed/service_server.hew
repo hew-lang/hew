@@ -2,9 +2,27 @@ import std.os;
 import std.fs;
 import std.net;
 import std.net.cluster;
+import std.net.service;
 
 extern "C" {
     fn hew_dist_bound_port() -> i64;
+}
+
+#[open]
+#[wire]
+enum Event {
+    A @0;
+    B(string) @1;
+}
+
+interface Worker {
+    receive fn next() -> Event;
+}
+
+actor Engine: Worker {
+    receive fn next() -> Event {
+        Event.B("new")
+    }
 }
 
 #[wire]
@@ -102,7 +120,13 @@ fn main() {
     let peer: net.PeerSession = Node.peer(client.node_id()).expect("client session");
     let requests = spawn RequestProbe;
     let replies = spawn ReplyProbe;
-    if scenario == "request" {
+    if scenario == "open_reply" {
+        let worker = spawn Engine;
+        Node.register("worker", worker).expect("register worker");
+        let grant = service.offer(client.node_id(), worker).expect("offer worker");
+        wait_done(kx);
+        grant.close();
+    } else if scenario == "request" {
         let probe = peer.export(requests).expect("offer request probe");
         wait_done(kx);
         probe.close();

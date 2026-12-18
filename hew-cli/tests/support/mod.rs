@@ -28,6 +28,27 @@ pub fn hew_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_hew"))
 }
 
+pub fn run_wire_check(current: &str, baseline: &str) -> Output {
+    let dir = tempdir();
+    let current_path = dir.path().join("current.hew");
+    let baseline_path = dir.path().join("baseline.hew");
+    std::fs::write(&current_path, current).unwrap();
+    std::fs::write(&baseline_path, baseline).unwrap();
+
+    check_paths(&current_path, &baseline_path)
+}
+
+pub fn check_paths(current: &Path, baseline: &Path) -> Output {
+    Command::new(hew_binary())
+        .args(["wire", "check"])
+        .arg(current)
+        .arg("--against")
+        .arg(baseline)
+        .current_dir(repo_root())
+        .output()
+        .unwrap()
+}
+
 pub fn require_codegen() {
     if let Err(error) = CODEGEN_STATUS.get_or_init(bootstrap_codegen) {
         panic!("{error}");

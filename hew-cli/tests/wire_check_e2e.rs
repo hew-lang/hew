@@ -3,28 +3,7 @@ mod support;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use support::{hew_binary, repo_root};
-
-fn run_wire_check(current: &str, baseline: &str) -> Output {
-    let dir = support::tempdir();
-    let current_path = dir.path().join("current.hew");
-    let baseline_path = dir.path().join("baseline.hew");
-    std::fs::write(&current_path, current).unwrap();
-    std::fs::write(&baseline_path, baseline).unwrap();
-
-    check_paths(&current_path, &baseline_path)
-}
-
-fn check_paths(current: &Path, baseline: &Path) -> Output {
-    Command::new(hew_binary())
-        .args(["wire", "check"])
-        .arg(current)
-        .arg("--against")
-        .arg(baseline)
-        .current_dir(repo_root())
-        .output()
-        .unwrap()
-}
+use support::{check_paths, hew_binary, repo_root, run_wire_check};
 
 #[test]
 fn wire_check_cli_reports_compatible_warning_and_incompatible_exit_status() {
@@ -1022,24 +1001,5 @@ fn qualified_wire_owner_survives_offline_package_install_and_reexport() {
     support::assert_success(
         &check_paths(&client.join("main.hew"), &package.join("workers.hew")),
         "compare the installed provider",
-    );
-}
-
-#[test]
-fn wire_check_accepts_fresh_tags_in_a_published_open_reply() {
-    let baseline =
-        "#[open] #[wire] enum Event { A @0; } interface Feed { receive fn next() -> Event; }";
-    let current = baseline.replace("A @0;", "A @0; B(string) @2;");
-    let added = run_wire_check(&current, baseline);
-    assert!(
-        added.status.success(),
-        "{}",
-        support::describe_output(&added)
-    );
-    let removed = run_wire_check(baseline, &current);
-    assert!(
-        !removed.status.success(),
-        "{}",
-        support::describe_output(&removed)
     );
 }

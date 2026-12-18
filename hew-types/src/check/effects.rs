@@ -55,6 +55,10 @@ impl EffectMemo {
     ) -> bool {
         graph.obligations.len() == self.obligations
             && self.root_flows_avoid(flows, &self.read_formals)
+            && !graph
+                .value_uses
+                .values()
+                .any(|id| self.obligation_contexts.contains(id))
             && graph.calls.keys().all(|site| {
                 self.calls.contains_key(site)
                     || !matches!(
@@ -291,7 +295,7 @@ struct WaitSite {
 enum ObligationSlot {
     /// A callable type that never suspends, as the user wrote it.
     Callable(String),
-    NowaitArgument(String),
+    NowaitArgument,
     Callback(WaitSite),
     /// A method called by implicit language operations.
     Method(MethodContract),
@@ -306,6 +310,9 @@ enum ObligationSlot {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct EffectGraph {
+    /// Generic value construction is an instantiation, but does not
+    /// execute the body or contribute its effect to the enclosing code.
+    pub(super) value_uses: HashMap<SpanKey, crate::DefId>,
     pub(super) argument_sites: HashMap<(SpanKey, usize), SpanKey>,
     constrained: HashMap<TypeBindingId, WaitSite>,
     intrinsic_sites: HashMap<EffectBody, WaitSite>,
@@ -958,14 +965,16 @@ impl Checker {
             .callable_signature()
             .is_some_and(|(capabilities, _, _)| capabilities.wait == crate::CallableWait::Nowait)
         {
-            ObligationSlot::NowaitArgument(written)
+            ObligationSlot::NowaitArgument
         } else {
             ObligationSlot::Callable(written)
         };
         if self.effect_graph.obligations.iter().any(|owed| {
             owed.body == body
                 && owed.slot == slot
-                && owed.key == SpanKey::in_module(span, self.current_module_idx)
+                && owed.key.module_idx == self.current_module_idx
+                && span.start <= owed.key.start
+                && owed.key.end <= span.end
         }) {
             return;
         }
@@ -1370,7 +1379,11 @@ impl Checker {
         });
         let arguments = site
             .authored_span()
-            .and_then(|key| self.call_type_args.get(key))
+            .and_then(|key| {
+                self.call_type_args
+                    .get(key)
+                    .or_else(|| self.callable_value_specializations.get(key))
+            })
             .or_else(|| {
                 self.effect_for_method(site)
                     .filter(|method| method.target == CallTarget::ImplMethod(declaration))
@@ -1793,10 +1806,31 @@ impl Checker {
                 self.actor_callbacks.suspensions.insert(key.clone());
             }
         }
+        // A broken declaration contract already diagnoses the body or
+        // specialization. Recommending a wider storage slot cannot fix it.
+        let failed_contracts: HashSet<_> = graph
+            .obligations
+            .iter()
+            .zip(&failures)
+            .filter(|(owed, errors)| {
+                !errors.is_empty()
+                    && matches!(owed.slot, ObligationSlot::Method(MethodContract::Nowait))
+            })
+            .map(|(owed, _)| &owed.body)
+            .collect();
         let mut reported_obligations = HashSet::new();
         for (obligation, failures) in graph.obligations.iter().zip(failures) {
             if matches!(obligation.body, EffectBody::Declaration(_))
                 && !graph.bodies.contains_key(&obligation.body)
+            {
+                continue;
+            }
+            if matches!(
+                obligation.slot,
+                ObligationSlot::Callable(_)
+                    | ObligationSlot::NowaitArgument
+                    | ObligationSlot::Callback(_)
+            ) && failed_contracts.contains(&obligation.body)
             {
                 continue;
             }
@@ -1816,6 +1850,8 @@ impl Checker {
                 .expect("suspending instance");
             let subject = match &obligation.body {
                 EffectBody::Declaration(id) => format!("function `{}`", self.defs.path(*id)),
+                EffectBody::Generator(id) => format!("generator `{}`", self.defs.path(*id)),
+                EffectBody::GeneratorBlock(_) => "generator block".to_string(),
                 _ => "closure".to_string(),
             };
             let message = match &obligation.slot {
@@ -1828,8 +1864,8 @@ impl Checker {
                 ObligationSlot::Callback(_) => format!(
                     "{subject} suspends via `{witness}`. This use requires a non-waiting callback"
                 ),
-                ObligationSlot::NowaitArgument(slot) => format!(
-                    "{subject} suspends via `{witness}`. A callback for `{slot}` cannot wait"
+                ObligationSlot::NowaitArgument => format!(
+                    "{subject} suspends via `{witness}`. This callback argument cannot wait"
                 ),
                 ObligationSlot::Method(MethodContract::RuntimeHook) => {
                     format!("{subject} suspends via `{witness}`. A runtime hook cannot wait")

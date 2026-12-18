@@ -23,6 +23,7 @@ mod basic;
 mod branch_join;
 mod builtins;
 mod callables;
+mod callback_contracts;
 mod collections;
 mod compile_time_checks;
 mod constants;

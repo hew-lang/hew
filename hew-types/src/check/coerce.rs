@@ -525,6 +525,24 @@ impl Checker {
     /// Two closure literals never share a type; a binding that holds either
     /// needs the written callable type.
     fn report_type_mismatch(&mut self, expected: &Ty, actual: &Ty, span: &Span) {
+        if let (Some((_, required, _)), Some((_, supplied, _))) =
+            (expected.callable_signature(), actual.callable_signature())
+        {
+            if let Some(slot) = required.iter().zip(supplied).position(|(expected, actual)| {
+                matches!((expected.ty.callable_signature(), actual.ty.callable_signature()),
+                    (Some((a, _, _)), Some((b, _, _))) if a.wait == crate::CallableWait::Parameter && b.wait == crate::CallableWait::Nowait)
+            }) {
+                self.report_error(
+                    TypeErrorKind::Mismatch {
+                        expected: "transparent callback".into(),
+                        actual: "non-waiting callback".into(),
+                    },
+                    span,
+                    format!("parameter {} must accept a waiting callback (`fn` or `fn[suspends]`), but the supplied function requires a non-waiting callback", slot + 1),
+                );
+                return;
+            }
+        }
         let (expected_label, actual_label) = disambiguate_mismatch_labels(expected, actual);
         let kind = TypeErrorKind::Mismatch {
             expected: expected_label.clone(),

@@ -275,6 +275,9 @@ impl Checker {
         self.expect_type(expected, &instantiated, span);
         self.enforce_signature_bounds(&sig, &arguments, span);
         if let Some(owner) = self.generic_callable_owner(actual) {
+            self.effect_graph
+                .value_uses
+                .insert(SpanKey::in_module(span, self.current_module_idx), owner);
             let substitution = sig
                 .type_params
                 .iter()

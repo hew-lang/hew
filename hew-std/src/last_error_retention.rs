@@ -13,10 +13,9 @@
 //! slot survives the caller's release) together say the returned string is the
 //! caller's to release and nothing here retains a pointer into it.
 //!
-//! Each symbol names its own inducer. The slots backed by
-//! [`hew_runtime::parse_error_slot`] are driven directly through that public
-//! storage; the two with a module-private thread-local (`xml`,
-//! `msgpack`) are driven through a public entry point instead. All of them are
+//! Each symbol names its own inducer. The slots are backed by
+//! [`hew_runtime::parse_error_slot`]; some tests drive that public storage
+//! directly and others invoke a public entry point. All of them are
 //! deterministic and free of I/O.
 //!
 //! The three handle-scoped QUIC variants (`hew_quic_endpoint_last_error`,
@@ -28,7 +27,7 @@ use crate::test_string::ManagedString;
 use hew_cabi::string::{string_as_str, string_release, HewString};
 use hew_runtime::parse_error_slot::{set_error, ErrorSlotKind};
 
-/// The diagnostics the two module-private slots hold once their inducer runs.
+/// The diagnostic `xml` records once its inducer runs.
 const XML_PARSE_ERROR: &str = "xml: parse error";
 
 /// Run R1/R2/R3 against one `-> string` export and assert the returned buffer
@@ -206,7 +205,7 @@ fn quic_last_error_result_is_transferred() {
     );
 }
 
-/// `xml` keeps its message in a module-private thread-local; same shape.
+/// `xml` records parse errors via `parse_error_slot`; verify through the entry point.
 #[test]
 fn xml_last_error_result_is_transferred() {
     let document = ManagedString::new("<unclosed>");
@@ -222,7 +221,7 @@ fn xml_last_error_result_is_transferred() {
     );
 }
 
-/// `msgpack` keeps its message in a module-private thread-local; same shape.
+/// `msgpack` records codec errors via `parse_error_slot`; verify through the entry point.
 #[test]
 fn msgpack_last_error_result_is_transferred() {
     let induce = || {
@@ -308,5 +307,203 @@ fn dns_last_error_result_is_transferred() {
         &induce,
         "dns: hostname is empty",
         crate::dns::hew_dns_last_error,
+    );
+}
+
+fn take_managed_error(ptr: *mut HewString) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: `ptr` is a live managed string returned by a `*_last_error` export.
+    let text = unsafe { string_as_str(ptr) }.to_owned();
+    // SAFETY: caller owns `ptr` and releases it once.
+    unsafe { string_release(ptr) };
+    text
+}
+
+fn assert_migrated_slots_survive_worker_migration() {
+    crate::net_error_slot_test_support::across_workers(
+        || {
+            let bad_xml = ManagedString::new("<unclosed>");
+            let bad_url = ManagedString::new("not a url");
+            let pw = ManagedString::new("password");
+            let plain = ManagedString::new("hello");
+            let mut short_key = [0x11_u8; 4];
+            let key_triple = hew_runtime::bytes::BytesTriple {
+                ptr: short_key.as_mut_ptr(),
+                offset: 0,
+                len: 4,
+            };
+            // SAFETY: all managed strings and triples remain live for their calls.
+            unsafe {
+                assert!(crate::xml::hew_xml_parse(bad_xml.as_ptr()).is_null());
+                let _ = crate::compress::hew_gzip_decompress_hew(std::ptr::null(), -5);
+                assert!(crate::url::hew_url_parse(bad_url.as_ptr()).is_null());
+                assert!(crate::password::hew_password_hash_custom(pw.as_ptr(), -1).is_null());
+                let _ = crate::crypto::hew_random_bytes_hew(-1);
+                assert!(crate::encrypt::hew_encrypt_try_open_hew(
+                    &raw const key_triple,
+                    &raw const key_triple,
+                )
+                .is_null());
+                assert!(crate::encrypt::hew_encrypt_try_seal_base64_hew(
+                    &raw const key_triple,
+                    plain.as_ptr(),
+                )
+                .is_null());
+            }
+        },
+        || {
+            assert_eq!(
+                take_managed_error(crate::xml::hew_xml_last_error()),
+                XML_PARSE_ERROR
+            );
+            assert_eq!(crate::compress::hew_compress_last_error_kind(), 1);
+            assert_eq!(crate::compress::hew_compress_last_error_limit(), -5);
+            assert!(
+                take_managed_error(crate::compress::hew_compress_last_error_hew())
+                    .contains("non-negative")
+            );
+            assert_eq!(crate::compress::hew_compress_last_error_kind(), 0);
+
+            assert_eq!(
+                take_managed_error(crate::url::hew_url_last_error()),
+                "relative URL without a base"
+            );
+            assert_eq!(crate::password::hew_password_last_error_kind(), 2);
+            assert!(
+                take_managed_error(crate::password::hew_password_last_error())
+                    .contains("positive integer")
+            );
+
+            assert_eq!(
+                crate::crypto::hew_random_last_error_code(),
+                crate::crypto::HEW_RANDOM_NEGATIVE_LEN
+            );
+            assert_eq!(
+                crate::crypto::hew_random_last_error_code(),
+                crate::crypto::HEW_RANDOM_OK
+            );
+
+            assert_eq!(
+                crate::encrypt::hew_encrypt_last_open_error_code(),
+                crate::encrypt::HewEncryptError::ShortCiphertext as i32
+            );
+            assert_eq!(
+                crate::encrypt::hew_encrypt_last_seal_error_code(),
+                crate::encrypt::HewEncryptError::InvalidKey as i32
+            );
+            assert_eq!(
+                crate::encrypt::hew_encrypt_last_seal_error_code(),
+                crate::encrypt::HewEncryptError::None as i32
+            );
+        },
+    );
+}
+
+fn assert_migrated_slots_isolate_actors() {
+    use crate::net_error_slot_test_support::{spawn_error_slot_test_actor, with_actor_context};
+
+    let actor_a = spawn_error_slot_test_actor();
+    let actor_b = spawn_error_slot_test_actor();
+    assert!(!actor_a.is_null() && !actor_b.is_null());
+
+    with_actor_context(actor_a, || {
+        let bad_url = ManagedString::new("not a url");
+        let bad_xml = ManagedString::new("<unclosed>");
+        let pw = ManagedString::new("pw");
+        let plain = ManagedString::new("hello");
+        let mut short_key = [0x11_u8; 4];
+        let key_triple = hew_runtime::bytes::BytesTriple {
+            ptr: short_key.as_mut_ptr(),
+            offset: 0,
+            len: 4,
+        };
+        // SAFETY: managed strings and triples remain live for their calls.
+        unsafe {
+            assert!(crate::url::hew_url_parse(bad_url.as_ptr()).is_null());
+            assert!(crate::xml::hew_xml_parse(bad_xml.as_ptr()).is_null());
+            assert!(crate::password::hew_password_hash_custom(pw.as_ptr(), -1).is_null());
+            let _ = crate::compress::hew_gzip_decompress_hew(std::ptr::null(), -3);
+            let _ = crate::crypto::hew_random_bytes_hew(-1);
+            assert!(crate::encrypt::hew_encrypt_try_open_hew(
+                &raw const key_triple,
+                &raw const key_triple,
+            )
+            .is_null());
+            assert!(crate::encrypt::hew_encrypt_try_seal_base64_hew(
+                &raw const key_triple,
+                plain.as_ptr(),
+            )
+            .is_null());
+        }
+    });
+
+    with_actor_context(actor_b, || {
+        assert!(crate::url::hew_url_last_error().is_null());
+        assert!(crate::xml::hew_xml_last_error().is_null());
+        assert_eq!(crate::password::hew_password_last_error_kind(), 0);
+        assert_eq!(crate::compress::hew_compress_last_error_kind(), 0);
+        assert_eq!(
+            crate::crypto::hew_random_last_error_code(),
+            crate::crypto::HEW_RANDOM_OK
+        );
+        assert_eq!(
+            crate::encrypt::hew_encrypt_last_open_error_code(),
+            crate::encrypt::HewEncryptError::None as i32
+        );
+        assert_eq!(
+            crate::encrypt::hew_encrypt_last_seal_error_code(),
+            crate::encrypt::HewEncryptError::None as i32
+        );
+    });
+
+    with_actor_context(actor_a, || {
+        assert_eq!(
+            take_managed_error(crate::url::hew_url_last_error()),
+            "relative URL without a base"
+        );
+        assert_eq!(
+            take_managed_error(crate::xml::hew_xml_last_error()),
+            XML_PARSE_ERROR
+        );
+        assert_eq!(crate::password::hew_password_last_error_kind(), 2);
+        assert_eq!(crate::compress::hew_compress_last_error_kind(), 1);
+        assert_eq!(
+            crate::crypto::hew_random_last_error_code(),
+            crate::crypto::HEW_RANDOM_NEGATIVE_LEN
+        );
+        assert_eq!(
+            crate::encrypt::hew_encrypt_last_open_error_code(),
+            crate::encrypt::HewEncryptError::ShortCiphertext as i32
+        );
+        assert_eq!(
+            crate::encrypt::hew_encrypt_last_seal_error_code(),
+            crate::encrypt::HewEncryptError::InvalidKey as i32
+        );
+    });
+
+    // SAFETY: both test actors were spawned above and are unscheduled.
+    unsafe {
+        hew_runtime::actor::hew_actor_stop(actor_a);
+        hew_runtime::actor::hew_actor_stop(actor_b);
+        assert_eq!(hew_runtime::actor::hew_actor_free(actor_a), 0);
+        assert_eq!(hew_runtime::actor::hew_actor_free(actor_b), 0);
+    }
+}
+
+/// Every migrated std error slot (`xml`, `compress`, `url`, `password`,
+/// `crypto`, `encrypt` open/seal) must follow its actor across OS worker
+/// threads and remain isolated between two actors sharing one worker thread.
+#[test]
+fn migrated_std_error_slots_survive_worker_migration_and_isolate_actors() {
+    crate::net_error_slot_test_support::run_in_isolated_test_process(
+        "last_error_retention::migrated_std_error_slots_survive_worker_migration_and_isolate_actors",
+        &[],
+        || {
+            let _runtime = crate::net_error_slot_test_support::NetErrorSlotRuntimeGuard::new();
+            assert_migrated_slots_survive_worker_migration();
+            assert_migrated_slots_isolate_actors();
+        },
     );
 }

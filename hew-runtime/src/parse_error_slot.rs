@@ -71,6 +71,11 @@ pub enum ErrorSlotKind {
     Dns,
     TlsConnect,
     QuicWait,
+    Url,
+    Password,
+    CryptoRandom,
+    EncryptOpen,
+    EncryptSeal,
 }
 
 // ── Per-actor error storage ─────────────────────────────────────────────────

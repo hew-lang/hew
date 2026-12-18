@@ -66,7 +66,11 @@
 
 - HTTP request and response header lookups reject empty or malformed names.
   `msgpack.to_json` rejects non-finite floats with `MsgpackError.UnsupportedValue`.
-- The Rust runtime adds `Dns`, `TlsConnect` and `QuicWait` to `ErrorSlotKind`.
+- The Rust runtime adds `Dns`, `TlsConnect`, `QuicWait`, `Url`, `Password`,
+  `CryptoRandom`, `EncryptOpen` and `EncryptSeal` to `ErrorSlotKind`.
+  `path.absolute` enforces generator confinement (rejecting relative and
+  undeclared paths), and Unix `path.glob` fails closed with `PathError.Io` on
+  non-UTF-8 entries rather than silently dropping them.
 - Replace `#[returns_receiver]` with `var self` or assign the returned
   value explicitly. Compiler-only attributes outside `std/` and invalid
   arguments to `#[resource]`, `#[linear]`, `#[opaque]`, `#[intercept]`,

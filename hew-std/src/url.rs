@@ -5,20 +5,15 @@
 //! `hew_string_drop`. Null is the canonical empty string. All returned
 //! [`HewUrl`] pointers are heap-allocated via `Box` and must be freed with
 //! [`hew_url_free`].
-use std::cell::RefCell;
-
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
-
-thread_local! {
-    static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
-}
+use hew_runtime::parse_error_slot::{self, ErrorSlotKind};
 
 fn set_last_error(message: String) {
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(message));
+    parse_error_slot::set_error(ErrorSlotKind::Url, message);
 }
 
 fn clear_last_error() {
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = None);
+    parse_error_slot::clear_error(ErrorSlotKind::Url);
 }
 
 /// Opaque wrapper around a [`url::Url`].
@@ -58,17 +53,16 @@ pub unsafe extern "C" fn hew_url_parse(s: *const HewString) -> *mut HewUrl {
     }
 }
 
-/// Return the last URL parse or join error message recorded on this thread.
+/// Return the last URL parse or join error message recorded for this actor
+/// (or non-actor thread).
 ///
 /// Returns an owned managed string (release with `hew_string_drop`), or null
 /// when no error is recorded.
 #[no_mangle]
 pub extern "C" fn hew_url_last_error() -> *mut HewString {
-    LAST_ERROR.with(|slot| {
-        slot.borrow()
-            .as_deref()
-            .map_or_else(std::ptr::null_mut, string_from_str)
-    })
+    parse_error_slot::get_error(ErrorSlotKind::Url)
+        .as_deref()
+        .map_or_else(std::ptr::null_mut, string_from_str)
 }
 
 /// Return true if `url` is a non-null URL handle.

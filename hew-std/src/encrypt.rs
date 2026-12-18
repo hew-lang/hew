@@ -14,7 +14,10 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use hew_cabi::cabi::cstr_to_str;
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use hew_runtime::bytes::BytesTriple;
-use std::{cell::Cell, ffi::c_char, ptr};
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
+#[cfg(test)]
+use std::cell::Cell;
+use std::{ffi::c_char, ptr};
 use zeroize::Zeroize;
 
 const AES_256_KEY_LEN: usize = 32;
@@ -57,10 +60,23 @@ impl From<EncryptError> for HewEncryptError {
     }
 }
 
+impl HewEncryptError {
+    fn from_code(code: i32) -> Self {
+        match code {
+            0 => Self::None,
+            1 => Self::InvalidKey,
+            2 => Self::ShortCiphertext,
+            4 => Self::InvalidUtf8,
+            5 => Self::AllocationFailure,
+            6 => Self::EntropyFailure,
+            // 3 (AuthFailed) and any unknown non-zero code fail closed.
+            _ => Self::AuthFailed,
+        }
+    }
+}
+
+#[cfg(test)]
 thread_local! {
-    static LAST_OPEN_ERROR: Cell<HewEncryptError> = const { Cell::new(HewEncryptError::None) };
-    static LAST_SEAL_ERROR: Cell<HewEncryptError> = const { Cell::new(HewEncryptError::None) };
-    #[cfg(test)]
     static FORCE_SEAL_RNG_FAILURE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -76,15 +92,37 @@ fn take_forced_seal_rng_failure() -> bool {
 }
 
 fn set_last_open_error(err: HewEncryptError) {
-    LAST_OPEN_ERROR.with(|slot| slot.set(err));
+    if err == HewEncryptError::None {
+        parse_error_slot::clear_error(ErrorSlotKind::EncryptOpen);
+    } else {
+        parse_error_slot::set_error_with_metadata(
+            ErrorSlotKind::EncryptOpen,
+            ErrorMetadata {
+                kind: err as i32,
+                ..ErrorMetadata::default()
+            },
+            String::new(),
+        );
+    }
 }
 
 fn set_last_seal_error(err: HewEncryptError) {
-    LAST_SEAL_ERROR.with(|slot| slot.set(err));
+    if err == HewEncryptError::None {
+        parse_error_slot::clear_error(ErrorSlotKind::EncryptSeal);
+    } else {
+        parse_error_slot::set_error_with_metadata(
+            ErrorSlotKind::EncryptSeal,
+            ErrorMetadata {
+                kind: err as i32,
+                ..ErrorMetadata::default()
+            },
+            String::new(),
+        );
+    }
 }
 
 fn last_open_error() -> HewEncryptError {
-    LAST_OPEN_ERROR.with(Cell::get)
+    HewEncryptError::from_code(parse_error_slot::get_metadata(ErrorSlotKind::EncryptOpen).kind)
 }
 
 fn panic_with_message(message: &'static [u8]) -> ! {
@@ -198,13 +236,18 @@ pub extern "C" fn hew_encrypt_last_open_error_code() -> i32 {
     last_open_error() as i32
 }
 
-/// Return and clear the last `try_seal` error observed on this thread.
+/// Return and clear the last `try_seal` error observed in this actor (or
+/// non-actor thread).
 ///
 /// Reading is the clear, so a status is consumed exactly once and a later
 /// successful seal can never be read as the earlier failure.
 #[no_mangle]
 pub extern "C" fn hew_encrypt_last_seal_error_code() -> i32 {
-    LAST_SEAL_ERROR.with(|slot| slot.replace(HewEncryptError::None)) as i32
+    let code = parse_error_slot::get_metadata(ErrorSlotKind::EncryptSeal).kind;
+    if code != HewEncryptError::None as i32 {
+        parse_error_slot::clear_error(ErrorSlotKind::EncryptSeal);
+    }
+    code
 }
 
 /// Hew-facing fallible seal wrapper that returns base64 text.

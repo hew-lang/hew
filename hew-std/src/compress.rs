@@ -9,6 +9,7 @@
 //! allocator and are released with [`hew_compress_free`]. The `_hew` adapters
 //! instead return managed byte or string owners to compiled Hew code.
 use hew_runtime::bytes::BytesTriple;
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use std::io::{self, Read};
 
 use flate2::read::{
@@ -23,28 +24,12 @@ use std::os::raw::c_char;
 pub const DEFAULT_MAX_OUTPUT_LEN: usize = 64 * 1024 * 1024;
 
 /// Last-error classification tags returned by [`hew_compress_last_error_kind`].
+#[cfg(test)]
 const COMPRESS_ERROR_OK: i32 = 0;
 const COMPRESS_ERROR_INVALID_LIMIT: i32 = 1;
 const COMPRESS_ERROR_OUTPUT_LIMIT_EXCEEDED: i32 = 2;
 const COMPRESS_ERROR_CORRUPT_INPUT: i32 = 3;
 const COMPRESS_ERROR_CODEC_FAILED: i32 = 4;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LastError {
-    kind: i32,
-    message: Option<String>,
-    limit: i64,
-}
-
-impl LastError {
-    const fn empty() -> Self {
-        Self {
-            kind: COMPRESS_ERROR_OK,
-            message: None,
-            limit: 0,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadMode {
@@ -52,32 +37,29 @@ enum ReadMode {
     Decompress,
 }
 
-std::thread_local! {
-    static LAST_ERROR: std::cell::RefCell<LastError> =
-        const { std::cell::RefCell::new(LastError::empty()) };
-}
-
 fn set_last_error(kind: i32, msg: impl Into<String>, limit: i64) {
-    LAST_ERROR.with(|error| {
-        *error.borrow_mut() = LastError {
+    parse_error_slot::set_error_with_metadata(
+        ErrorSlotKind::Compress,
+        ErrorMetadata {
             kind,
-            message: Some(msg.into()),
             limit,
-        };
-    });
+            ..ErrorMetadata::default()
+        },
+        msg,
+    );
 }
 
 fn clear_last_error() {
-    LAST_ERROR.with(|error| *error.borrow_mut() = LastError::empty());
+    parse_error_slot::clear_error(ErrorSlotKind::Compress);
 }
 
 #[cfg(test)]
 fn get_last_error() -> String {
-    LAST_ERROR.with(|error| error.borrow().message.clone().unwrap_or_default())
+    parse_error_slot::get_error(ErrorSlotKind::Compress).unwrap_or_default()
 }
 
-/// Return and clear the reason the most recent codec call on this thread
-/// failed, or the empty string if it succeeded.
+/// Return and clear the reason the most recent codec call in this actor (or
+/// non-actor thread) failed, or the empty string if it succeeded.
 ///
 /// Reading is the clear, so a reason is consumed exactly once and a later
 /// successful call can never be read as the earlier failure. This is what
@@ -86,8 +68,9 @@ fn get_last_error() -> String {
 /// The returned legacy C string is released with [`hew_cabi::cabi::free_cstring`].
 #[must_use]
 pub extern "C" fn hew_compress_last_error() -> *mut c_char {
-    let previous = LAST_ERROR.with(|error| error.replace(LastError::empty()));
-    str_to_malloc(&previous.message.unwrap_or_default())
+    let message = parse_error_slot::get_error(ErrorSlotKind::Compress).unwrap_or_default();
+    clear_last_error();
+    str_to_malloc(&message)
 }
 
 /// Return and clear the latest codec error as an owned managed Hew string.
@@ -98,12 +81,13 @@ pub extern "C" fn hew_compress_last_error() -> *mut c_char {
 #[no_mangle]
 #[must_use]
 pub extern "C" fn hew_compress_last_error_hew() -> *mut HewString {
-    let previous = LAST_ERROR.with(|error| error.replace(LastError::empty()));
-    string_from_str(&previous.message.unwrap_or_default())
+    let message = parse_error_slot::get_error(ErrorSlotKind::Compress).unwrap_or_default();
+    clear_last_error();
+    string_from_str(&message)
 }
 
-/// Return the structured error kind for the most recent codec call on this
-/// thread without clearing the slot.
+/// Return the structured error kind for the most recent codec call in this
+/// actor (or non-actor thread) without clearing the slot.
 ///
 /// Discriminants:
 /// - `0`: ok (no error)
@@ -114,15 +98,16 @@ pub extern "C" fn hew_compress_last_error_hew() -> *mut HewString {
 #[no_mangle]
 #[must_use]
 pub extern "C" fn hew_compress_last_error_kind() -> i32 {
-    LAST_ERROR.with(|error| error.borrow().kind)
+    parse_error_slot::get_metadata(ErrorSlotKind::Compress).kind
 }
 
 /// Return the limit value associated with the most recent `InvalidLimit` or
-/// `OutputLimitExceeded` error on this thread, or `0` otherwise.
+/// `OutputLimitExceeded` error in this actor (or non-actor thread), or `0`
+/// otherwise.
 #[no_mangle]
 #[must_use]
 pub extern "C" fn hew_compress_last_error_limit() -> i64 {
-    LAST_ERROR.with(|error| error.borrow().limit)
+    parse_error_slot::get_metadata(ErrorSlotKind::Compress).limit
 }
 
 #[derive(Debug)]

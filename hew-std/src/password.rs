@@ -3,47 +3,48 @@
 //! Provides C ABI functions for hashing passwords, verifying passwords
 //! against PHC-format hashes, and hashing with a custom cost parameter. All
 //! returned strings are managed strings, released with `hew_string_drop`.
-use std::cell::RefCell;
-
 use hew_auth::password::{PasswordErrorKind, WorkLimit};
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
-
-thread_local! {
-    static LAST_ERROR: RefCell<(PasswordErrorKind, String)> =
-        const { RefCell::new((PasswordErrorKind::None, String::new())) };
-}
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 
 fn set_last_error(kind: PasswordErrorKind, detail: String) {
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = (kind, detail));
+    if kind == PasswordErrorKind::None && detail.is_empty() {
+        clear_last_error();
+    } else {
+        parse_error_slot::set_error_with_metadata(
+            ErrorSlotKind::Password,
+            ErrorMetadata {
+                kind: kind as i32,
+                ..ErrorMetadata::default()
+            },
+            detail,
+        );
+    }
 }
 
 fn clear_last_error() {
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = (PasswordErrorKind::None, String::new()));
+    parse_error_slot::clear_error(ErrorSlotKind::Password);
 }
 
-/// Return the categorized error kind recorded by the last password operation on
-/// this thread (`0` = none, `1` = malformed hash, `2` = invalid cost,
-/// `3` = hash failed, `4` = entropy unavailable).
+/// Return the categorized error kind recorded by the last password operation in
+/// this actor (or non-actor thread) (`0` = none, `1` = malformed hash,
+/// `2` = invalid cost, `3` = hash failed, `4` = entropy unavailable).
 #[no_mangle]
 pub extern "C" fn hew_password_last_error_kind() -> i32 {
-    LAST_ERROR.with(|slot| slot.borrow().0 as i32)
+    parse_error_slot::get_metadata(ErrorSlotKind::Password).kind
 }
 
-/// Return the diagnostic message recorded by the last password operation on
-/// this thread.
+/// Return the diagnostic message recorded by the last password operation in
+/// this actor (or non-actor thread).
 ///
 /// Returns an owned managed string (release with `hew_string_drop`), or null
 /// when no error is recorded.
 #[no_mangle]
 pub extern "C" fn hew_password_last_error() -> *mut HewString {
-    LAST_ERROR.with(|slot| {
-        let borrow = slot.borrow();
-        if borrow.1.is_empty() {
-            std::ptr::null_mut()
-        } else {
-            string_from_str(&borrow.1)
-        }
-    })
+    match parse_error_slot::get_error(ErrorSlotKind::Password) {
+        Some(detail) if !detail.is_empty() => string_from_str(&detail),
+        _ => std::ptr::null_mut(),
+    }
 }
 
 /// Hash `password` with Argon2id default parameters.

@@ -3,8 +3,10 @@
 //! Provides cryptographic hashing (SHA-256/384/512), HMAC-SHA256,
 //! cryptographically secure random bytes, and constant-time comparison
 //! for compiled Hew programs.
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256, Sha384, Sha512};
+#[cfg(test)]
 use std::cell::Cell;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
@@ -30,22 +32,33 @@ pub const HEW_RANDOM_RNG_FAILURE: i32 = 3;
 /// allocation before the entropy source is consulted.
 pub const HEW_RANDOM_MAX_LEN: usize = 16 * 1024 * 1024;
 
-thread_local! {
-    static LAST_RANDOM_ERROR: Cell<i32> = const { Cell::new(HEW_RANDOM_OK) };
-}
-
 fn set_last_random_error(code: i32) {
-    LAST_RANDOM_ERROR.with(|slot| slot.set(code));
+    if code == HEW_RANDOM_OK {
+        parse_error_slot::clear_error(ErrorSlotKind::CryptoRandom);
+    } else {
+        parse_error_slot::set_error_with_metadata(
+            ErrorSlotKind::CryptoRandom,
+            ErrorMetadata {
+                kind: code,
+                ..ErrorMetadata::default()
+            },
+            String::new(),
+        );
+    }
 }
 
-/// Return and clear the status of the most recent random-byte request on this
-/// thread.
+/// Return and clear the status of the most recent random-byte request in this
+/// actor (or non-actor thread).
 ///
 /// Reading is the clear, so a status is consumed exactly once and a later
 /// successful draw can never be read as the earlier failure.
 #[no_mangle]
 pub extern "C" fn hew_random_last_error_code() -> i32 {
-    LAST_RANDOM_ERROR.with(|slot| slot.replace(HEW_RANDOM_OK))
+    let code = parse_error_slot::get_metadata(ErrorSlotKind::CryptoRandom).kind;
+    if code != HEW_RANDOM_OK {
+        parse_error_slot::clear_error(ErrorSlotKind::CryptoRandom);
+    }
+    code
 }
 
 // Test-only injection of an entropy-source failure. The RNG-failure branch is

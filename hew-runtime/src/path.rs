@@ -76,10 +76,14 @@ pub unsafe extern "C" fn hew_path_is_dir(path: *const HewString) -> i32 {
 /// Return the absolute form of `path`.
 ///
 /// Resolves the path against the process working directory using
-/// [`std::path::absolute`]. Returns an owned managed string that the caller
-/// must release with `hew_string_drop`.
+/// [`std::path::absolute`]. Under generator confinement, relative paths are
+/// rejected so host `cwd` cannot leak, and absolute paths are checked against
+/// the generator read policy without exposing the internal staging path.
+/// Returns an owned managed string that the caller must release with
+/// `hew_string_drop`.
 ///
-/// Returns null on empty input, interior NUL, or resolution failure.
+/// Returns null on empty input, interior NUL, policy denial, or resolution
+/// failure.
 ///
 /// # Safety
 ///
@@ -95,8 +99,30 @@ pub unsafe extern "C" fn hew_path_absolute(path: *const HewString) -> *mut HewSt
     }
     // SAFETY: caller guarantees `path` is a live managed string.
     let rust_path = unsafe { string_as_str(path) };
-    if rust_path.contains('\0') {
+    if rust_path.is_empty() || rust_path.contains('\0') {
         return std::ptr::null_mut();
+    }
+    if crate::generator::enabled() {
+        // Confined generators must not observe host cwd, probe undeclared
+        // paths, or observe the remapped staging root.
+        if !std::path::Path::new(rust_path).is_absolute() {
+            crate::file_io::set_file_io_error(
+                "hew_path_absolute",
+                &std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "generators cannot resolve relative paths against host cwd",
+                ),
+            );
+            return std::ptr::null_mut();
+        }
+        // SAFETY: the caller lends the managed path for this call.
+        if unsafe {
+            crate::file_io::file_path(path, "hew_path_absolute", crate::generator::Access::Read)
+        }
+        .is_none()
+        {
+            return std::ptr::null_mut();
+        }
     }
     let Ok(abs) = std::path::absolute(rust_path) else {
         return std::ptr::null_mut();
@@ -104,6 +130,7 @@ pub unsafe extern "C" fn hew_path_absolute(path: *const HewString) -> *mut HewSt
     let Some(abs_str) = abs.to_str() else {
         return std::ptr::null_mut();
     };
+    crate::file_io::clear_file_io_error();
     string_from_str(abs_str)
 }
 
@@ -135,6 +162,7 @@ pub struct HewGlobResult {
 }
 
 /// Classification of a glob expansion failure.
+#[derive(Debug)]
 enum GlobFailure {
     InvalidPattern(String),
     Io(String),
@@ -240,9 +268,19 @@ fn glob_expand(pattern: &CStr) -> GlobExpansion {
     }
 }
 
-/// Expand `pattern` using the `glob` crate, matching the unix path's contract:
-/// results are the matched paths in sorted order, and an entry that cannot be
-/// read (rather than simply not matching) aborts the whole expansion.
+/// Build the `Io` failure reported when a matched glob entry cannot be
+/// represented as UTF-8.
+fn non_utf8_glob_error(pattern_text: &str) -> GlobFailure {
+    GlobFailure::Io(format!(
+        "hew_glob: expansion of '{pattern_text}' matched a non-UTF-8 path"
+    ))
+}
+
+/// Expand `pattern` using the `glob` crate: results are the matched paths in
+/// sorted order, and an entry that cannot be read (rather than simply not
+/// matching) aborts the whole expansion. Note that `glob` 0.3 filters non-UTF-8
+/// directory entries internally before yielding `PathBuf` items; if a yielded
+/// path still cannot convert to UTF-8, fail closed with [`non_utf8_glob_error`].
 #[cfg(not(target_family = "unix"))]
 fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
     let pattern_text = pattern.to_string_lossy();
@@ -278,11 +316,7 @@ fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
         match entry {
             Ok(path) => match path.to_str() {
                 Some(s) => results.push(s.replace(std::path::MAIN_SEPARATOR, "/")),
-                None => {
-                    return Err(GlobFailure::Io(format!(
-                        "hew_glob: expansion of '{pattern_text}' matched a non-UTF-8 path"
-                    )));
-                }
+                None => return Err(non_utf8_glob_error(&pattern_text)),
             },
             Err(err) => {
                 return Err(GlobFailure::Io(format!(
@@ -292,6 +326,16 @@ fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
         }
     }
     Ok(results)
+}
+
+/// Decode one POSIX `glob(3)` result entry, failing closed with
+/// [`GlobFailure::Io`] on non-UTF-8 bytes instead of silently dropping it.
+#[cfg(target_family = "unix")]
+fn decode_unix_glob_entry(entry: &CStr, pattern_text: &str) -> Result<String, GlobFailure> {
+    entry
+        .to_str()
+        .map(str::to_owned)
+        .map_err(|_| non_utf8_glob_error(pattern_text))
 }
 
 #[cfg(target_family = "unix")]
@@ -321,7 +365,9 @@ fn glob_expand_unix(pattern: &CStr) -> GlobExpansion {
     //                  the partial match list is not a result
     //
     // In all cases we must call globfree before returning.
+    let pattern_text = pattern.to_string_lossy();
     let mut results: Vec<String> = Vec::new();
+    let mut decode_error: Option<GlobFailure> = None;
 
     if rc == 0 {
         let count = g.gl_pathc;
@@ -333,8 +379,12 @@ fn glob_expand_unix(pattern: &CStr) -> GlobExpansion {
                 break;
             }
             // SAFETY: entry_ptr is a valid NUL-terminated C string.
-            if let Ok(s) = unsafe { CStr::from_ptr(entry_ptr) }.to_str() {
-                results.push(s.to_owned());
+            match decode_unix_glob_entry(unsafe { CStr::from_ptr(entry_ptr) }, &pattern_text) {
+                Ok(s) => results.push(s),
+                Err(failure) => {
+                    decode_error = Some(failure);
+                    break;
+                }
             }
         }
     }
@@ -342,7 +392,9 @@ fn glob_expand_unix(pattern: &CStr) -> GlobExpansion {
     // SAFETY: `g` was initialized and (successfully or not) filled by `glob`.
     unsafe { globfree(&raw mut g) };
 
-    let pattern_text = pattern.to_string_lossy();
+    if let Some(failure) = decode_error {
+        return Err(failure);
+    }
     match rc {
         0 => Ok(results),
         GLOB_NOMATCH => Ok(Vec::new()),
@@ -852,5 +904,163 @@ mod tests {
         assert!(ptr.is_null());
         // SAFETY: res is live.
         unsafe { hew_glob_free(res) };
+    }
+
+    /// Deterministic check of the Unix glob entry decoder independent of
+    /// whether the host filesystem (such as ZFS or APFS) permits creating
+    /// non-UTF-8 filenames.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn glob_unix_entry_decoder_rejects_non_utf8_bytes() {
+        assert_eq!(
+            decode_unix_glob_entry(c"/tmp/ok.txt", "/tmp/*.txt")
+                .ok()
+                .as_deref(),
+            Some("/tmp/ok.txt")
+        );
+
+        match decode_unix_glob_entry(c"/tmp/bad_\xff.txt", "/tmp/*.txt") {
+            Err(GlobFailure::Io(detail)) => {
+                assert!(detail.contains("non-UTF-8"), "got: {detail}");
+                assert!(detail.contains("/tmp/*.txt"), "got: {detail}");
+            }
+            other => panic!("expected GlobFailure::Io for non-UTF-8 entry, got {other:?}"),
+        }
+    }
+
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn glob_non_utf8_entry_reports_io_failure() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let dir = test_dir("glob_non_utf8");
+        let valid_file = dir.join("ok.txt");
+        std::fs::write(&valid_file, "ok").unwrap();
+        let bad_file = dir.join(OsStr::from_bytes(b"bad_\xff.txt"));
+        // Filesystems such as APFS reject non-UTF-8 filenames at creation time;
+        // only assert when the underlying filesystem permits the entry.
+        if std::fs::write(&bad_file, "bad").is_ok() {
+            let pattern = format!("{}/*.txt", dir.to_str().unwrap());
+            let cp = ManagedString::new(pattern);
+            // SAFETY: cp is a live managed string.
+            let res = unsafe { hew_glob(cp.as_ptr()) };
+            assert!(!res.is_null());
+            // SAFETY: res is a live HewGlobResult.
+            let valid = unsafe { hew_glob_is_valid(res) };
+            assert!(
+                !valid,
+                "non-UTF-8 match must fail closed rather than silently dropping entries"
+            );
+            // SAFETY: res is a live HewGlobResult.
+            assert_eq!(unsafe { hew_glob_error_kind(res) }, GLOB_ERR_IO);
+            // SAFETY: res is a live HewGlobResult.
+            assert_eq!(unsafe { hew_glob_count(res) }, 0);
+            assert!(glob_error_text(res).contains("non-UTF-8"));
+            // SAFETY: res is live.
+            unsafe { hew_glob_free(res) };
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn absolute_is_confined_under_generator_policy() {
+        if let Some(root) = std::env::var_os("HEW_PATH_ABS_GEN_ROOT") {
+            let root = PathBuf::from(root);
+            let dot = ManagedString::new(".");
+            let rel_input = ManagedString::new("input.json");
+            let undeclared = ManagedString::new(root.join("other.txt").to_str().unwrap());
+            let declared_input = ManagedString::new(root.join("input.json").to_str().unwrap());
+            let declared_output =
+                ManagedString::new(root.join("output/result.hew").to_str().unwrap());
+            // SAFETY: every managed string remains live for its call.
+            unsafe {
+                // Relative paths must not leak host cwd even when root is readable.
+                assert!(hew_path_absolute(dot.as_ptr()).is_null());
+                assert_eq!(
+                    crate::stream_error::take_last_error_kind(),
+                    crate::stream_error::IO_ERROR_KIND_PERMISSION_DENIED
+                );
+                assert!(hew_path_absolute(rel_input.as_ptr()).is_null());
+                assert_eq!(
+                    crate::stream_error::take_last_error_kind(),
+                    crate::stream_error::IO_ERROR_KIND_PERMISSION_DENIED
+                );
+                // Undeclared absolute paths are denied like is_file/is_dir.
+                assert!(hew_path_absolute(undeclared.as_ptr()).is_null());
+                assert_eq!(
+                    crate::stream_error::take_last_error_kind(),
+                    crate::stream_error::IO_ERROR_KIND_PERMISSION_DENIED
+                );
+                // Re-trigger a denial without consuming the error slots, then
+                // verify a subsequent allowed call clears both generic and stream
+                // error state.
+                assert!(hew_path_absolute(undeclared.as_ptr()).is_null());
+                assert!(!crate::hew_last_error().is_null());
+                // Declared absolute input succeeds and clears stale error state.
+                let abs_in = hew_path_absolute(declared_input.as_ptr());
+                assert!(!abs_in.is_null());
+                assert!(
+                    crate::hew_last_error().is_null(),
+                    "allowed hew_path_absolute must clear stale generic last error"
+                );
+                assert!(
+                    crate::stream_error::take_last_error().is_none(),
+                    "allowed hew_path_absolute must clear stale stream error"
+                );
+                assert_eq!(
+                    string_as_str(abs_in),
+                    std::path::absolute(root.join("input.json"))
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                );
+                string_release(abs_in);
+                // Declared absolute output succeeds without leaking staging.
+                let abs_out = hew_path_absolute(declared_output.as_ptr());
+                assert!(!abs_out.is_null());
+                let abs_out_str = string_as_str(abs_out).to_owned();
+                string_release(abs_out);
+                assert_eq!(
+                    abs_out_str,
+                    std::path::absolute(root.join("output/result.hew"))
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                );
+                assert!(!abs_out_str.contains("staging"));
+            }
+            return;
+        }
+
+        let dir = test_dir("abs_generator");
+        std::fs::create_dir_all(dir.join("staging")).unwrap();
+        std::fs::write(dir.join("input.json"), "{}").unwrap();
+        std::fs::write(dir.join("other.txt"), "secret").unwrap();
+        let record = serde_json::json!({
+            "read_files": [&dir, dir.join("input.json")],
+            "read_roots": [],
+            "output": dir.join("output"),
+            "staging": dir.join("staging"),
+        });
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "path::tests::absolute_is_confined_under_generator_policy",
+                "--nocapture",
+            ])
+            .current_dir(&dir)
+            .env("HEW_PATH_ABS_GEN_ROOT", &dir)
+            .env("HEW_GENERATE_POLICY", record.to_string())
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            child.status.success(),
+            "child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
     }
 }

@@ -310,6 +310,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   mailbox the timer holds a delivery until there is room instead of
   dropping it, and `#[every]` keeps at most one pending tick. Write
   `on_full: .Reject` on a timer to skip a tick that would wait.
+- A user `impl Clone` now runs for every copy that clones: explicit
+  `.clone()`, copies of values that hold the type, and the detach of a
+  shared `dyn (Trait + Clone)`. Side effects in a `clone` body become
+  visible where they were skipped before.
 
 ### Native, ABI and wire changes
 

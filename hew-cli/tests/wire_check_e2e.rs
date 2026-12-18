@@ -125,7 +125,7 @@ fn wire_emit_publishes_only_the_selected_protocol_and_reachable_data() {
 #[wire] type Unrelated { secret: i64 @1; }
 #[wire(version = 2)] type Page { text: string @3 since 1; }
 #[wire] type Document { pages: Vec<Page> @4; }
-#[wire] enum Analysis { Empty @1; Found(Page) @2; }
+#[open] #[wire] enum Analysis { Empty @1; Found(Page) @2; }
 #[wire] type Problem { code: i64 @5; }
 actor Analyzer {
     var secret: i64 = 19;
@@ -160,6 +160,7 @@ pub type Document {
     pages: Vec<Page> @4;
 }
 
+#[open]
 #[wire]
 pub enum Analysis {
     Empty @1;
@@ -1021,5 +1022,24 @@ fn qualified_wire_owner_survives_offline_package_install_and_reexport() {
     support::assert_success(
         &check_paths(&client.join("main.hew"), &package.join("workers.hew")),
         "compare the installed provider",
+    );
+}
+
+#[test]
+fn wire_check_accepts_fresh_tags_in_a_published_open_reply() {
+    let baseline =
+        "#[open] #[wire] enum Event { A @0; } interface Feed { receive fn next() -> Event; }";
+    let current = baseline.replace("A @0;", "A @0; B(string) @2;");
+    let added = run_wire_check(&current, baseline);
+    assert!(
+        added.status.success(),
+        "{}",
+        support::describe_output(&added)
+    );
+    let removed = run_wire_check(baseline, &current);
+    assert!(
+        !removed.status.success(),
+        "{}",
+        support::describe_output(&removed)
     );
 }

@@ -5430,6 +5430,12 @@ Use `reserved @N;` for a removed identity. Reordering automatically numbered
 members can break compatibility; pin the numbers when evolving a published
 schema (HEW-SPEC-2026.md §7.2).
 
+Add `#[open]` to a `#[wire]` enum to let older readers accept new numeric
+tags. The reader skips the payload and produces a value that only `_`
+matches. That value cannot be named, constructed or encoded. Encoding it
+or reaching a known-only match inside the declaring package raises a
+recoverable fault. Closed wire enums reject unknown tags on decode.
+
 Generic wire declarations use the same rules:
 
 ```hew

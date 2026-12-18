@@ -33,6 +33,7 @@ enum Shape {
     Timestamp(u64),
     Record(Vec<Member<String>>),
     Enum(Vec<Member<Payload>>),
+    OpenEnum(Vec<Member<Payload>>),
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -158,16 +159,23 @@ impl TypeFactService {
                     } => Shape::Record(members(table, fields, name)?),
                     DataKind::Enum {
                         table, variants, ..
-                    } => Shape::Enum(members(table, variants, |payload| {
-                        Ok(match payload {
-                            DataPayload::Unit => Payload::Unit,
-                            DataPayload::Single(value) => Payload::Single(name(value)?),
-                            DataPayload::Tuple(fields) => Payload::Tuple(names(fields)?),
-                            DataPayload::Record { table, fields } => {
-                                Payload::Record(members(table, fields, name)?)
-                            }
-                        })
-                    })?),
+                    } => {
+                        let cases = members(table, variants, |payload| {
+                            Ok(match payload {
+                                DataPayload::Unit => Payload::Unit,
+                                DataPayload::Single(value) => Payload::Single(name(value)?),
+                                DataPayload::Tuple(fields) => Payload::Tuple(names(fields)?),
+                                DataPayload::Record { table, fields } => {
+                                    Payload::Record(members(table, fields, name)?)
+                                }
+                            })
+                        })?;
+                        if table.open {
+                            Shape::OpenEnum(cases)
+                        } else {
+                            Shape::Enum(cases)
+                        }
+                    }
                 };
                 let key = name(&ty)?;
                 if let Some(previous) = schemas.get(&key) {
@@ -235,6 +243,43 @@ fn member_change<T: PartialEq>(
 }
 
 impl Operation {
+    /// Whether a changed operation differs only by additions to open wire
+    /// enums and the new payloads those cases introduce. Runtime identity
+    /// still includes every member of the published contract.
+    #[must_use]
+    pub fn extends_open_enums(&self, baseline: &Self) -> bool {
+        if self.declaration != baseline.declaration
+            || self.arguments != baseline.arguments
+            || self.request != baseline.request
+            || self.reply != baseline.reply
+            || self.fails != baseline.fails
+        {
+            return false;
+        }
+        let mut added = false;
+        for (name, old) in &baseline.schemas {
+            let Some(new) = self.schemas.get(name) else {
+                return false;
+            };
+            if old == new {
+                continue;
+            }
+            let (Shape::OpenEnum(before), Shape::OpenEnum(after)) = (old, new) else {
+                return false;
+            };
+            // Members are sorted by wire key. An existing tag keeps its payload.
+            if !before.iter().all(|member| {
+                after
+                    .binary_search_by(|candidate| candidate.key.cmp(&member.key))
+                    .is_ok_and(|index| after[index] == *member)
+            }) {
+                return false;
+            }
+            added = true;
+        }
+        added
+    }
+
     /// Explain the first difference in each shared payload schema. The
     /// operation identity remains the authority for admission.
     pub fn schema_changes<'a>(&'a self, baseline: &'a Self) -> impl Iterator<Item = String> + 'a {
@@ -247,7 +292,8 @@ impl Operation {
                 (Shape::Record(old), Shape::Record(new)) => {
                     member_change(name, old, new, String::clone)
                 }
-                (Shape::Enum(old), Shape::Enum(new)) => {
+                (Shape::Enum(old), Shape::Enum(new))
+                | (Shape::OpenEnum(old), Shape::OpenEnum(new)) => {
                     member_change(name, old, new, |payload| match payload {
                         Payload::Unit => "unit".into(),
                         Payload::Single(value) => value.clone(),

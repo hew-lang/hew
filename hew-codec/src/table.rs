@@ -70,6 +70,8 @@ pub struct Table<'a> {
     members_len: usize,
     /// A `#[wire]` type: binary formats use member tags instead of keys.
     pub tagged: bool,
+    /// Open wire enums reserve the position after the declared members.
+    pub open: bool,
     _members: PhantomData<&'a [Member<'a>]>,
 }
 
@@ -80,7 +82,16 @@ impl<'a> Table<'a> {
             members_ptr: members.as_ptr(),
             members_len: members.len(),
             tagged,
+            open: false,
             _members: PhantomData,
+        }
+    }
+
+    #[must_use]
+    pub const fn open_enum(members: &'a [Member<'a>]) -> Self {
+        Self {
+            open: true,
+            ..Self::new(members, true)
         }
     }
 
@@ -102,11 +113,12 @@ unsafe impl Send for Table<'_> {}
 unsafe impl Sync for Table<'_> {}
 
 // The compiler emits these layouts: pointer-sized strings and counts, a u64
-// tag and a u32 flag word per member, and a one-byte tagged flag per table.
+// tag and a u32 flag word per member, and one-byte tagged and open flags per table.
 const _: () = {
     let word = core::mem::size_of::<usize>();
     assert!(core::mem::size_of::<Member<'_>>() == 2 * word + 8 + 8);
     assert!(core::mem::offset_of!(Member<'_>, tag) == 2 * word);
     assert!(core::mem::offset_of!(Member<'_>, flags) == 2 * word + 8);
+    assert!(core::mem::offset_of!(Table<'_>, open) == 2 * word + 1);
     assert!(core::mem::offset_of!(Table<'_>, tagged) == 2 * word);
 };

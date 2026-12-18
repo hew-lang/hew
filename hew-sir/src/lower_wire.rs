@@ -92,6 +92,7 @@ impl InstanceService<'_> {
                         shape: *shape,
                         table: SemWireTable {
                             tagged: false,
+                            open: false,
                             members,
                         },
                         variants,

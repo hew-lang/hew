@@ -402,9 +402,12 @@ impl Builder<'_, '_> {
             );
         }
         let branch_loans = self.argument_receiver_loans.len();
+        let unknown = matches!((&plan.shape, group.variant),
+            (MatchShape::Variant { descriptor, .. }, Some(tag))
+                if descriptor.variants[tag as usize].kind == crate::SemVariantKind::UnknownWire);
         // A variant with an uninhabited payload has no values, so its branch is
         // unreachable and the source needs no arm for it.
-        if group.arms.is_empty() {
+        if group.arms.is_empty() && !unknown {
             return self.set_terminator(SemTerminator::Unreachable);
         }
 
@@ -563,10 +566,42 @@ impl Builder<'_, '_> {
             self.merge_control_states(cleaned)?;
         }
 
+        if fallthrough
+            && self.is_open()
+            && (unknown
+                || source_arms
+                    .iter()
+                    .any(|arm| self.tests_open_wire(&arm.payload_variant_predicates)))
+        {
+            let literal = self.service.intern_string("unhandled unknown wire variant");
+            let value = self.emit_typed(
+                Provenance::Synthesized,
+                &ResolvedTy::String,
+                SemOpKind::ConstStr(literal),
+            )?;
+            return self.finish_panic(Operand { value }, None, &[]);
+        }
         if fallthrough && self.is_open() {
             self.set_terminator(SemTerminator::Unreachable)?;
         }
         Ok(())
+    }
+
+    // A known-only nested pattern can miss a hidden case without reaching
+    // the outer switch's unknown branch.
+    fn tests_open_wire(&self, predicates: &[HirPayloadVariantPredicate]) -> bool {
+        predicates.iter().any(|predicate| {
+            self.service
+                .variant_shapes_by_type
+                .get(&self.ty(&predicate.payload_ty))
+                .and_then(|shape| {
+                    self.service.variant_shapes[shape.0 as usize]
+                        .variants
+                        .last()
+                })
+                .is_some_and(|variant| variant.kind == crate::SemVariantKind::UnknownWire)
+                || self.tests_open_wire(&predicate.nested)
+        })
     }
 
     /// Probe one candidate's predicate and introduce its names.
@@ -1319,14 +1354,18 @@ impl Builder<'_, '_> {
                 arms.iter()
                     .enumerate()
                     .filter_map(|(index, arm)| match arm.predicate {
+                        HirMatchArmPredicate::Wildcard => Some(index),
+                        _ if descriptor.variants[variant].kind
+                            == crate::SemVariantKind::UnknownWire =>
+                        {
+                            None
+                        }
                         HirMatchArmPredicate::EnumVariant { variant_idx, .. }
                             if usize::try_from(variant_idx).ok() == Some(variant) =>
                         {
                             Some(index)
                         }
-                        HirMatchArmPredicate::Wildcard | HirMatchArmPredicate::Binding { .. } => {
-                            Some(index)
-                        }
+                        HirMatchArmPredicate::Binding { .. } => Some(index),
                         _ => None,
                     })
                     .collect::<Vec<_>>()
@@ -1334,6 +1373,7 @@ impl Builder<'_, '_> {
             .collect::<Vec<_>>();
         for (variant, candidates) in candidates.iter().enumerate() {
             if candidates.is_empty()
+                && descriptor.variants[variant].kind != crate::SemVariantKind::UnknownWire
                 && !is_unconstructable_variant(self.service.module, &descriptor.variants[variant])
             {
                 return Err(format!("match is missing exhaustive variant tag {variant}").into());

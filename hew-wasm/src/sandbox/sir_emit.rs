@@ -2339,7 +2339,9 @@ fn structural_enum(shape: &hew_sir::SemVariantShape, members: &[u32]) -> Structu
         .iter()
         .map(|variant| {
             let kind = match variant.kind {
-                hew_sir::SemVariantKind::Unit => StructuralCaseKind::Unit,
+                hew_sir::SemVariantKind::Unit | hew_sir::SemVariantKind::UnknownWire => {
+                    StructuralCaseKind::Unit
+                }
                 hew_sir::SemVariantKind::Tuple => StructuralCaseKind::Tuple,
                 hew_sir::SemVariantKind::Struct => StructuralCaseKind::Struct,
             };

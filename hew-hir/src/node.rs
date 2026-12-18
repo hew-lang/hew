@@ -587,6 +587,8 @@ pub struct HirTypeDecl {
     /// `indirect enum`: values are pointers to a heap-allocated tagged union,
     /// which keeps recursive enums finite in size.
     pub is_indirect: bool,
+    /// The physical enum has one more case than source lookup exposes.
+    pub open_wire: bool,
     pub type_params: Vec<hew_types::ParamHead>,
     /// Struct fields in declaration order; empty for enums.
     pub fields: Vec<HirField>,

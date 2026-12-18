@@ -365,11 +365,14 @@ export function validatePackageGraph(pkg: PackageV1): void {
         node(value.Map.key);
         node(value.Map.value);
       } else if ("Record" in value) value.Record.forEach(([, id]) => node(id));
-      else if ("Variant" in value)
-        value.Variant.forEach(([, id]) => {
+      else if ("Variant" in value || "OpenVariant" in value) {
+        const cases = "Variant" in value ? value.Variant : value.OpenVariant;
+        cases.forEach(([key, id]) => {
+          if ("OpenVariant" in value)
+            require(key.tag !== null, "open wire variant is missing its tag");
           if (id != null) node(id);
         });
-      else if ("Option" in value) node(value.Option);
+      } else if ("Option" in value) node(value.Option);
       else if ("Float" in value)
         require(value.Float.bits === 32 ||
           value.Float.bits === 64, "codec float width is invalid");

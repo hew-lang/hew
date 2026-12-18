@@ -85,9 +85,12 @@ function toBridge(
       ? null
       : [toBridge(pkg, shape, node.Option, value.payload[0]!)];
   }
-  if ("Variant" in node) {
+  if ("Variant" in node || "OpenVariant" in node) {
+    const cases = "Variant" in node ? node.Variant : node.OpenVariant;
     if (value.kind !== "enum") throw new Error("codec enum is not a variant");
-    const child = node.Variant[value.tag]![1];
+    if ("OpenVariant" in node && value.tag === cases.length)
+      return [value.tag, null];
+    const child = cases[value.tag]![1];
     if (child === null) return [value.tag, null];
     const payload = shape.grouped_payloads[child]
       ? { kind: "record" as const, typeId: "", fields: value.payload }
@@ -163,12 +166,14 @@ function* fromBridge(
             ],
     };
   }
-  if ("Variant" in node) {
+  if ("Variant" in node || "OpenVariant" in node) {
+    const cases = "Variant" in node ? node.Variant : node.OpenVariant;
     if (variant === null || variant === undefined)
       throw new Error("codec enum lacks its shape");
     const pair = array(value),
       tag = Number(pair[0]),
-      child = node.Variant[tag]![1];
+      child =
+        "OpenVariant" in node && tag === cases.length ? null : cases[tag]![1];
     let payload: VmValue[] = [];
     if (child !== null) {
       const decoded = yield* fromBridge(pkg, shape, child, pair[1]!, context);
@@ -270,7 +275,13 @@ export function* executeCodec(
     error?: Bridge;
     failure?: string;
   };
-  if (result.failure !== undefined) throw new Error(result.failure);
+  if (result.failure !== undefined) {
+    if (term.direction === "encode") {
+      yield { kind: "fault", message: result.failure };
+      return UNIT;
+    }
+    throw new Error(result.failure);
+  }
   if (term.direction === "encode") {
     const bytes = array(result.value).map(Number);
     return term.format === 0 || term.format === 4

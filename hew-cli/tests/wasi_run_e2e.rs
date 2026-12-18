@@ -2278,3 +2278,15 @@ fn main() {
     support::assert_success(&output, "host powi probe");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "81\n");
 }
+
+#[test]
+fn open_wire_enum_skips_unknown_payloads_and_rejects_encoding() {
+    require_wasi_runner();
+    let source = repo_root().join("tests/vertical-slice/accept/wire_cbor_open_enum.hew");
+    let output = run_wasi_example(&source);
+    support::assert_success(&output, "run WASI open wire enum");
+    assert_eq!(
+        output.stdout,
+        b"unknown\nunknown\nunknown\nunknown\nknown\n42\n"
+    );
+}

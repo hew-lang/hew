@@ -239,6 +239,7 @@ impl crate::TypeFactService {
                         shape: (),
                         table: DataTable {
                             tagged: false,
+                            open: false,
                             members: variants
                                 .iter()
                                 .map(|variant| DataMember {
@@ -272,7 +273,7 @@ impl crate::TypeFactService {
                     DataKind::Record {
                         shape: (),
                         table: (!layout.positional)
-                            .then(|| data_table(layout.tagged, &layout.members)),
+                            .then(|| data_table(layout.tagged, layout.open, &layout.members)),
                         fields,
                     }
                 } else {
@@ -282,7 +283,7 @@ impl crate::TypeFactService {
                     }
                     DataKind::Enum {
                         shape: (),
-                        table: data_table(layout.tagged, &layout.members),
+                        table: data_table(layout.tagged, layout.open, &layout.members),
                         variants: variants
                             .iter()
                             .zip(&layout.members)
@@ -296,9 +297,10 @@ impl crate::TypeFactService {
     }
 }
 
-fn data_table(tagged: bool, members: &[crate::data_shape::SerialMember]) -> DataTable {
+fn data_table(tagged: bool, open: bool, members: &[crate::data_shape::SerialMember]) -> DataTable {
     DataTable {
         tagged,
+        open,
         members: members
             .iter()
             .map(|member| DataMember {
@@ -325,9 +327,10 @@ fn data_payload(
             table: member.map_or_else(
                 || DataTable {
                     tagged: false,
+                    open: false,
                     members: Vec::new(),
                 },
-                |member| data_table(false, &member.fields),
+                |member| data_table(false, false, &member.fields),
             ),
             fields,
         },
@@ -400,6 +403,7 @@ pub enum DataKind<A, V> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataTable {
     pub tagged: bool,
+    pub open: bool,
     pub members: Vec<DataMember>,
 }
 
@@ -667,7 +671,11 @@ pub fn property_shape<A, V>(
                     };
                     cases.push((key, payload));
                 }
-                Node::Variant(cases)
+                if table.open {
+                    Node::OpenVariant(cases)
+                } else {
+                    Node::Variant(cases)
+                }
             }
         };
         nodes[child(ty)?] = node;

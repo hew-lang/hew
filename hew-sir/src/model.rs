@@ -748,6 +748,8 @@ pub struct SemVariantField {
 /// same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SemVariantKind {
+    /// Fieldless final case of an open wire enum. Only decoding creates it.
+    UnknownWire,
     /// `Nil` - no payload.
     Unit,
     /// `Square(i64)` - positional payload.

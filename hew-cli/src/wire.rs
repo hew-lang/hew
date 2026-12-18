@@ -34,6 +34,7 @@ struct WireSchemaField {
 struct WireSchema {
     name: String,
     kind: WireSchemaKind,
+    open: bool,
     parameters: usize,
     fields: Vec<WireSchemaField>,
     variants: Vec<WireVariant>,
@@ -182,7 +183,11 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
                 None => report
                     .errors
                     .push(format!("missing service operation `{operation}`")),
-                Some(found) if found.identity != signature.identity => {
+                Some(found)
+                    if found.identity != signature.identity
+                        && !matches!((&found.concrete, &signature.concrete),
+                        (Some(new), Some(old)) if new.extends_open_enums(old)) =>
+                {
                     report.errors.push(format!(
                         "service operation `{operation}` {}",
                         found.explain(signature)
@@ -1078,6 +1083,7 @@ fn schema_from_declaration(
         schema: WireSchema {
             name: td.name.to_string(),
             kind,
+            open: layout.open,
             parameters: parameters.len(),
             fields,
             variants,
@@ -1339,6 +1345,14 @@ fn compare_wire_enum(
         }
         compare_wire_enum_variant_payload(wire_name, current_variant, baseline_variant, report);
     }
+    if baseline.schema.open {
+        if !current.schema.open {
+            report
+                .errors
+                .push(format!("wire enum `{wire_name}` is no longer open"));
+        }
+        return;
+    }
     for variant in &current.schema.variants {
         if !baseline
             .schema
@@ -1587,6 +1601,11 @@ mod tests {
     fn wire_schema_compatible_cases() {
         let compatible_clean: &[(&str, &str, &str)] = &[
             (
+                "add_to_open_enum",
+                "#[open] #[wire] enum Event { A @0; B(string) @2; }",
+                "#[open] #[wire] enum Event { A @0; }",
+            ),
+            (
                 "effective_text_keys",
                 r#"#[wire] type Message { #[serial(key = "id")] number: i64 @1; }"#,
                 r#"#[wire] type Message { #[serial(key = "id")] value: i64 @1; }"#,
@@ -1765,6 +1784,18 @@ mod tests {
     #[test]
     fn wire_schema_incompatible_enum_and_generic_cases() {
         let cases: &[(&str, &str, &str, &[&str])] = &[
+            (
+                "open_current_cannot_extend_closed_baseline",
+                "#[open] #[wire] enum Event { A @0; B @1; }",
+                "#[wire] enum Event { A @0; }",
+                &["added variant", "Event.B"],
+            ),
+            (
+                "open_baseline_still_checks_payload",
+                "#[open] #[wire] enum Event { A(i64) @0; }",
+                "#[open] #[wire] enum Event { A(string) @0; }",
+                &["Event.A"],
+            ),
             (
                 "checked_variant_text_keys",
                 r#"#[wire] #[serial(case = "snake_case")] enum Event { StartTask @1; }"#,

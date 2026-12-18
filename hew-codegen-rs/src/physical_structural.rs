@@ -937,7 +937,11 @@ impl<'ctx> StructuralEmitter<'_, '_, 'ctx> {
                     self.builder.position_at_end(*block);
                     let case = &cases[index];
                     self.append_literal(builder, &case.name)?;
-                    if case.kind != hew_mir::physical::SemVariantKind::Unit {
+                    if !matches!(
+                        case.kind,
+                        hew_mir::physical::SemVariantKind::Unit
+                            | hew_mir::physical::SemVariantKind::UnknownWire
+                    ) {
                         let payload_ty =
                             llvm_type(self.ctx, &layout.variants[index].repr)?.into_struct_type();
                         let payload = self.variant_payload_ptr(object, layout)?;

@@ -229,8 +229,16 @@ impl Checker {
     /// value, a `_` or a binding: arms are tested in order, so none of the
     /// later ones can run.
     pub(super) fn warn_unreachable_arms(&mut self, arms: &[MatchArm], scrutinee_ty: &Ty) {
+        // Only the literal wildcard reaches an unknown wire value. In
+        // particular, a preceding whole-value binding leaves that arm live.
+        let open_wire = self.is_open_wire_enum(scrutinee_ty);
         let Some(covering) = arms.iter().position(|arm| {
-            arm.guard.is_none() && self.head_admits_anything(&arm.pattern.0, scrutinee_ty)
+            arm.guard.is_none()
+                && if open_wire {
+                    matches!(arm.pattern.0, Pattern::Wildcard)
+                } else {
+                    self.head_admits_anything(&arm.pattern.0, scrutinee_ty)
+                }
         }) else {
             return;
         };
@@ -350,6 +358,15 @@ impl Checker {
             }
         }
         missing
+    }
+
+    pub(super) fn is_open_wire_enum(&self, ty: &Ty) -> bool {
+        let Ty::Named { head, .. } = ty else {
+            return false;
+        };
+        head.declaration(&self.defs)
+            .and_then(|id| self.serial_layouts.get(&id))
+            .is_some_and(|layout| layout.open)
     }
 
     pub(super) fn external_open_enum(&self, ty: &Ty) -> Option<String> {

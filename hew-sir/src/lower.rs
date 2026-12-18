@@ -1192,7 +1192,7 @@ fn is_uninhabited(module: &HirModule, ty: &ResolvedTy) -> bool {
         matches!(item, HirItem::TypeDecl(decl)
             if decl.declaration == declaration
                 && decl.kind == hew_hir::HirTypeDeclKind::Enum
-                && decl.variants.is_empty())
+                && !decl.open_wire && decl.variants.is_empty())
     })
 }
 
@@ -1244,7 +1244,8 @@ fn sem_variants_from_decl(
     args: &[ResolvedTy],
     enum_ty: &ResolvedTy,
 ) -> Result<Vec<SemVariant>, SirLoweringError> {
-    decl.variants
+    let mut variants = decl
+        .variants
         .iter()
         .map(|variant| {
             let names = variant.field_names();
@@ -1275,7 +1276,15 @@ fn sem_variants_from_decl(
                     .collect(),
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, SirLoweringError>>()?;
+    if decl.open_wire {
+        variants.push(SemVariant {
+            name: "<unknown>".into(),
+            kind: SemVariantKind::UnknownWire,
+            fields: Vec::new(),
+        });
+    }
+    Ok(variants)
 }
 
 fn require_variant_shape(

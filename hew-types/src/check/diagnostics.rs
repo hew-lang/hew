@@ -782,9 +782,14 @@ impl Checker {
     pub(super) fn is_uninhabited(&self, ty: &Ty) -> bool {
         match self.subst.resolve(ty) {
             Ty::Never => true,
-            Ty::Named { head, .. } => self.head_type_def(head).is_some_and(|definition| {
-                definition.kind == TypeDefKind::Enum && definition.variants.is_empty()
-            }),
+            ref resolved @ Ty::Named { head, .. } => {
+                self.head_type_def(head).is_some_and(|definition| {
+                    definition.kind == TypeDefKind::Enum
+                        && definition.variants.is_empty()
+                        && self.external_open_enum(resolved).is_none()
+                        && !self.is_open_wire_enum(resolved)
+                })
+            }
             _ => false,
         }
     }

@@ -1633,6 +1633,27 @@ const schema19 = {
         },
         {
           additionalProperties: false,
+          description:
+            "Only declared cases have wire keys. The next index is decode-only.",
+          properties: {
+            OpenVariant: {
+              items: {
+                maxItems: 2,
+                minItems: 2,
+                prefixItems: [
+                  { $ref: "#/$defs/Key" },
+                  { format: "uint", minimum: 0, type: ["integer", "null"] },
+                ],
+                type: "array",
+              },
+              type: "array",
+            },
+          },
+          required: ["OpenVariant"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
           properties: {
             Option: { format: "uint", minimum: 0, type: "integer" },
           },
@@ -85427,6 +85448,27 @@ const schema126 = {
     },
     {
       additionalProperties: false,
+      description:
+        "Only declared cases have wire keys. The next index is decode-only.",
+      properties: {
+        OpenVariant: {
+          items: {
+            maxItems: 2,
+            minItems: 2,
+            prefixItems: [
+              { $ref: "#/$defs/Key" },
+              { format: "uint", minimum: 0, type: ["integer", "null"] },
+            ],
+            type: "array",
+          },
+          type: "array",
+        },
+      },
+      required: ["OpenVariant"],
+      type: "object",
+    },
+    {
+      additionalProperties: false,
       properties: { Option: { format: "uint", minimum: 0, type: "integer" } },
       required: ["Option"],
       type: "object",
@@ -87573,8 +87615,8 @@ function validate358(
                         ) {
                           let missing15;
                           if (
-                            data.Option === undefined &&
-                            (missing15 = "Option")
+                            data.OpenVariant === undefined &&
+                            (missing15 = "OpenVariant")
                           ) {
                             const err76 = {
                               instancePath,
@@ -87595,7 +87637,7 @@ function validate358(
                           } else {
                             const _errs83 = errors;
                             for (const key10 in data) {
-                              if (!(key10 === "Option")) {
+                              if (!(key10 === "OpenVariant")) {
                                 const err77 = {
                                   instancePath,
                                   schemaPath: "#/oneOf/11/additionalProperties",
@@ -87614,60 +87656,213 @@ function validate358(
                               }
                             }
                             if (_errs83 === errors) {
-                              if (data.Option !== undefined) {
-                                let data25 = data.Option;
+                              if (data.OpenVariant !== undefined) {
+                                let data25 = data.OpenVariant;
                                 const _errs84 = errors;
-                                if (
-                                  !(
-                                    typeof data25 == "number" &&
-                                    !(data25 % 1) &&
-                                    !isNaN(data25) &&
-                                    isFinite(data25)
-                                  )
-                                ) {
-                                  const err78 = {
-                                    instancePath: instancePath + "/Option",
-                                    schemaPath:
-                                      "#/oneOf/11/properties/Option/type",
-                                    keyword: "type",
-                                    params: { type: "integer" },
-                                    message: "must be integer",
-                                  };
-                                  if (vErrors === null) {
-                                    vErrors = [err78];
-                                  } else {
-                                    vErrors.push(err78);
-                                  }
-                                  errors++;
-                                }
                                 if (errors === _errs84) {
-                                  if (
-                                    typeof data25 == "number" &&
-                                    isFinite(data25)
-                                  ) {
-                                    if (data25 < 0 || isNaN(data25)) {
-                                      const err79 = {
-                                        instancePath: instancePath + "/Option",
-                                        schemaPath:
-                                          "#/oneOf/11/properties/Option/minimum",
-                                        keyword: "minimum",
-                                        params: { comparison: ">=", limit: 0 },
-                                        message: "must be >= 0",
-                                      };
-                                      if (vErrors === null) {
-                                        vErrors = [err79];
-                                      } else {
-                                        vErrors.push(err79);
+                                  if (Array.isArray(data25)) {
+                                    var valid22 = true;
+                                    const len5 = data25.length;
+                                    for (let i3 = 0; i3 < len5; i3++) {
+                                      let data26 = data25[i3];
+                                      const _errs86 = errors;
+                                      if (errors === _errs86) {
+                                        if (Array.isArray(data26)) {
+                                          if (data26.length > 2) {
+                                            const err78 = {
+                                              instancePath:
+                                                instancePath +
+                                                "/OpenVariant/" +
+                                                i3,
+                                              schemaPath:
+                                                "#/oneOf/11/properties/OpenVariant/items/maxItems",
+                                              keyword: "maxItems",
+                                              params: { limit: 2 },
+                                              message:
+                                                "must NOT have more than 2 items",
+                                            };
+                                            if (vErrors === null) {
+                                              vErrors = [err78];
+                                            } else {
+                                              vErrors.push(err78);
+                                            }
+                                            errors++;
+                                          } else {
+                                            if (data26.length < 2) {
+                                              const err79 = {
+                                                instancePath:
+                                                  instancePath +
+                                                  "/OpenVariant/" +
+                                                  i3,
+                                                schemaPath:
+                                                  "#/oneOf/11/properties/OpenVariant/items/minItems",
+                                                keyword: "minItems",
+                                                params: { limit: 2 },
+                                                message:
+                                                  "must NOT have fewer than 2 items",
+                                              };
+                                              if (vErrors === null) {
+                                                vErrors = [err79];
+                                              } else {
+                                                vErrors.push(err79);
+                                              }
+                                              errors++;
+                                            } else {
+                                              const len6 = data26.length;
+                                              if (len6 > 0) {
+                                                const _errs88 = errors;
+                                                if (
+                                                  !validate359(data26[0], {
+                                                    instancePath:
+                                                      instancePath +
+                                                      "/OpenVariant/" +
+                                                      i3 +
+                                                      "/0",
+                                                    parentData: data26,
+                                                    parentDataProperty: 0,
+                                                    rootData,
+                                                    dynamicAnchors,
+                                                  })
+                                                ) {
+                                                  vErrors =
+                                                    vErrors === null
+                                                      ? validate359.errors
+                                                      : vErrors.concat(
+                                                          validate359.errors,
+                                                        );
+                                                  errors = vErrors.length;
+                                                }
+                                                var valid23 =
+                                                  _errs88 === errors;
+                                              }
+                                              if (valid23) {
+                                                if (len6 > 1) {
+                                                  let data28 = data26[1];
+                                                  const _errs89 = errors;
+                                                  if (
+                                                    !(
+                                                      typeof data28 ==
+                                                        "number" &&
+                                                      !(data28 % 1) &&
+                                                      !isNaN(data28) &&
+                                                      isFinite(data28)
+                                                    ) &&
+                                                    data28 !== null
+                                                  ) {
+                                                    const err80 = {
+                                                      instancePath:
+                                                        instancePath +
+                                                        "/OpenVariant/" +
+                                                        i3 +
+                                                        "/1",
+                                                      schemaPath:
+                                                        "#/oneOf/11/properties/OpenVariant/items/prefixItems/1/type",
+                                                      keyword: "type",
+                                                      params: {
+                                                        type: schema126
+                                                          .oneOf[11].properties
+                                                          .OpenVariant.items
+                                                          .prefixItems[1].type,
+                                                      },
+                                                      message:
+                                                        "must be integer,null",
+                                                    };
+                                                    if (vErrors === null) {
+                                                      vErrors = [err80];
+                                                    } else {
+                                                      vErrors.push(err80);
+                                                    }
+                                                    errors++;
+                                                  }
+                                                  if (errors === _errs89) {
+                                                    if (
+                                                      typeof data28 ==
+                                                        "number" &&
+                                                      isFinite(data28)
+                                                    ) {
+                                                      if (
+                                                        data28 < 0 ||
+                                                        isNaN(data28)
+                                                      ) {
+                                                        const err81 = {
+                                                          instancePath:
+                                                            instancePath +
+                                                            "/OpenVariant/" +
+                                                            i3 +
+                                                            "/1",
+                                                          schemaPath:
+                                                            "#/oneOf/11/properties/OpenVariant/items/prefixItems/1/minimum",
+                                                          keyword: "minimum",
+                                                          params: {
+                                                            comparison: ">=",
+                                                            limit: 0,
+                                                          },
+                                                          message:
+                                                            "must be >= 0",
+                                                        };
+                                                        if (vErrors === null) {
+                                                          vErrors = [err81];
+                                                        } else {
+                                                          vErrors.push(err81);
+                                                        }
+                                                        errors++;
+                                                      }
+                                                    }
+                                                  }
+                                                  var valid23 =
+                                                    _errs89 === errors;
+                                                }
+                                              }
+                                            }
+                                          }
+                                        } else {
+                                          const err82 = {
+                                            instancePath:
+                                              instancePath +
+                                              "/OpenVariant/" +
+                                              i3,
+                                            schemaPath:
+                                              "#/oneOf/11/properties/OpenVariant/items/type",
+                                            keyword: "type",
+                                            params: { type: "array" },
+                                            message: "must be array",
+                                          };
+                                          if (vErrors === null) {
+                                            vErrors = [err82];
+                                          } else {
+                                            vErrors.push(err82);
+                                          }
+                                          errors++;
+                                        }
                                       }
-                                      errors++;
+                                      var valid22 = _errs86 === errors;
+                                      if (!valid22) {
+                                        break;
+                                      }
                                     }
+                                  } else {
+                                    const err83 = {
+                                      instancePath:
+                                        instancePath + "/OpenVariant",
+                                      schemaPath:
+                                        "#/oneOf/11/properties/OpenVariant/type",
+                                      keyword: "type",
+                                      params: { type: "array" },
+                                      message: "must be array",
+                                    };
+                                    if (vErrors === null) {
+                                      vErrors = [err83];
+                                    } else {
+                                      vErrors.push(err83);
+                                    }
+                                    errors++;
                                   }
                                 }
                               }
                             }
                           }
                         } else {
-                          const err80 = {
+                          const err84 = {
                             instancePath,
                             schemaPath: "#/oneOf/11/type",
                             keyword: "type",
@@ -87675,9 +87870,9 @@ function validate358(
                             message: "must be object",
                           };
                           if (vErrors === null) {
-                            vErrors = [err80];
+                            vErrors = [err84];
                           } else {
-                            vErrors.push(err80);
+                            vErrors.push(err84);
                           }
                           errors++;
                         }
@@ -87694,6 +87889,142 @@ function validate358(
                             props0 = true;
                           }
                         }
+                        const _errs91 = errors;
+                        if (errors === _errs91) {
+                          if (
+                            data &&
+                            typeof data == "object" &&
+                            !Array.isArray(data)
+                          ) {
+                            let missing16;
+                            if (
+                              data.Option === undefined &&
+                              (missing16 = "Option")
+                            ) {
+                              const err85 = {
+                                instancePath,
+                                schemaPath: "#/oneOf/12/required",
+                                keyword: "required",
+                                params: { missingProperty: missing16 },
+                                message:
+                                  "must have required property '" +
+                                  missing16 +
+                                  "'",
+                              };
+                              if (vErrors === null) {
+                                vErrors = [err85];
+                              } else {
+                                vErrors.push(err85);
+                              }
+                              errors++;
+                            } else {
+                              const _errs93 = errors;
+                              for (const key11 in data) {
+                                if (!(key11 === "Option")) {
+                                  const err86 = {
+                                    instancePath,
+                                    schemaPath:
+                                      "#/oneOf/12/additionalProperties",
+                                    keyword: "additionalProperties",
+                                    params: { additionalProperty: key11 },
+                                    message:
+                                      "must NOT have additional properties",
+                                  };
+                                  if (vErrors === null) {
+                                    vErrors = [err86];
+                                  } else {
+                                    vErrors.push(err86);
+                                  }
+                                  errors++;
+                                  break;
+                                }
+                              }
+                              if (_errs93 === errors) {
+                                if (data.Option !== undefined) {
+                                  let data29 = data.Option;
+                                  const _errs94 = errors;
+                                  if (
+                                    !(
+                                      typeof data29 == "number" &&
+                                      !(data29 % 1) &&
+                                      !isNaN(data29) &&
+                                      isFinite(data29)
+                                    )
+                                  ) {
+                                    const err87 = {
+                                      instancePath: instancePath + "/Option",
+                                      schemaPath:
+                                        "#/oneOf/12/properties/Option/type",
+                                      keyword: "type",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
+                                    };
+                                    if (vErrors === null) {
+                                      vErrors = [err87];
+                                    } else {
+                                      vErrors.push(err87);
+                                    }
+                                    errors++;
+                                  }
+                                  if (errors === _errs94) {
+                                    if (
+                                      typeof data29 == "number" &&
+                                      isFinite(data29)
+                                    ) {
+                                      if (data29 < 0 || isNaN(data29)) {
+                                        const err88 = {
+                                          instancePath:
+                                            instancePath + "/Option",
+                                          schemaPath:
+                                            "#/oneOf/12/properties/Option/minimum",
+                                          keyword: "minimum",
+                                          params: {
+                                            comparison: ">=",
+                                            limit: 0,
+                                          },
+                                          message: "must be >= 0",
+                                        };
+                                        if (vErrors === null) {
+                                          vErrors = [err88];
+                                        } else {
+                                          vErrors.push(err88);
+                                        }
+                                        errors++;
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          } else {
+                            const err89 = {
+                              instancePath,
+                              schemaPath: "#/oneOf/12/type",
+                              keyword: "type",
+                              params: { type: "object" },
+                              message: "must be object",
+                            };
+                            if (vErrors === null) {
+                              vErrors = [err89];
+                            } else {
+                              vErrors.push(err89);
+                            }
+                            errors++;
+                          }
+                        }
+                        var _valid0 = _errs91 === errors;
+                        if (_valid0 && valid0) {
+                          valid0 = false;
+                          passing0 = [passing0, 12];
+                        } else {
+                          if (_valid0) {
+                            valid0 = true;
+                            passing0 = 12;
+                            if (props0 !== true) {
+                              props0 = true;
+                            }
+                          }
+                        }
                       }
                     }
                   }
@@ -87706,7 +88037,7 @@ function validate358(
     }
   }
   if (!valid0) {
-    const err81 = {
+    const err90 = {
       instancePath,
       schemaPath: "#/oneOf",
       keyword: "oneOf",
@@ -87714,9 +88045,9 @@ function validate358(
       message: "must match exactly one schema in oneOf",
     };
     if (vErrors === null) {
-      vErrors = [err81];
+      vErrors = [err90];
     } else {
-      vErrors.push(err81);
+      vErrors.push(err90);
     }
     errors++;
     validate358.errors = vErrors;

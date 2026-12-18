@@ -1986,6 +1986,32 @@
         },
         {
           "additionalProperties": false,
+          "description": "Only declared cases have wire keys. The next index is decode-only.",
+          "properties": {
+            "OpenVariant": {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "$ref": "#/$defs/Key"
+                  },
+                  {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": ["integer", "null"]
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            }
+          },
+          "required": ["OpenVariant"],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "Option": {
               "format": "uint",

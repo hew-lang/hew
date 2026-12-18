@@ -997,6 +997,7 @@ pub mod wire_table {
         ("members_ptr", FieldKind::Pointer),
         ("members_len", FieldKind::Word),
         ("tagged", FieldKind::Bool),
+        ("open", FieldKind::Bool),
     ]);
 
     /// Index of `members_ptr`.
@@ -1005,6 +1006,8 @@ pub mod wire_table {
     pub const MEMBERS_LEN: u32 = 1;
     /// Index of `tagged`.
     pub const TAGGED: u32 = 2;
+    /// Index of `open`.
+    pub const OPEN: u32 = 3;
 }
 
 /// All runtime C records available to lowering.

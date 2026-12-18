@@ -130,7 +130,7 @@ fn at(
                 .prop_map(move |values| Value::Map(keys.iter().cloned().zip(values).collect()))
                 .boxed()
         }
-        Node::Variant(variants) => {
+        Node::Variant(variants) | Node::OpenVariant(variants) => {
             let choices = variants
                 .iter()
                 .filter_map(|(key, payload)| {

@@ -68,11 +68,62 @@ unsafe fn bytes_of<'a>(bytes: *const BytesTriple) -> &'a [u8] {
 
 // ── Encode ──────────────────────────────────────────────────────────────────
 
+// Nested callbacks share one encoder. Latch an unknown variant until
+// the outermost walk can unwind without publishing a partial document.
+struct Encoder<T> {
+    writer: T,
+    refused: bool,
+}
+
+impl<T> Encoder<T> {
+    fn start(writer: T) -> *mut c_void {
+        Box::into_raw(Box::new(Self {
+            writer,
+            refused: false,
+        }))
+        .cast()
+    }
+}
+
+type General = Encoder<Sink<'static>>;
+type Json = Encoder<hew_codec::JsonSink<'static>>;
+
+/// Consume a failed encoder and return its owned fault. On success the
+/// caller retains the encoder for the appropriate finish operation.
+///
+/// # Safety
+/// `s` is the sole live encoder handle. `json` selects the dedicated JSON writer.
+#[no_mangle]
+pub unsafe extern "C" fn hew_ser_take_fault(
+    s: *mut c_void,
+    json: i8,
+) -> *mut crate::fault::HewFault {
+    // SAFETY: the caller supplies the matching encoder and transfers it
+    // only when the walk has refused the value.
+    unsafe {
+        if json != 0 {
+            if !(*s.cast::<Json>()).refused {
+                return core::ptr::null_mut();
+            }
+            drop(Box::from_raw(s.cast::<Json>()));
+        } else {
+            if !(*s.cast::<General>()).refused {
+                return core::ptr::null_mut();
+            }
+            drop(Box::from_raw(s.cast::<General>()));
+        }
+    }
+    Box::into_raw(Box::new(crate::fault::HewFault::with_message(
+        crate::internal::types::HEW_TRAP_USER_PANIC,
+        "cannot encode an unknown wire variant".into(),
+    )))
+}
+
 /// # Safety
 /// `sink` is a live handle from `hew_ser_new`.
 unsafe fn sink<'a>(sink: *mut c_void) -> &'a mut Sink<'static> {
     // SAFETY: the caller supplies the live, exclusively owned handle.
-    unsafe { &mut *sink.cast::<Sink<'static>>() }
+    unsafe { &mut (*sink.cast::<General>()).writer }
 }
 
 /// # Safety
@@ -84,7 +135,7 @@ unsafe fn table(table: *const Table<'static>) -> Table<'static> {
 
 #[no_mangle]
 pub extern "C" fn hew_ser_new(format_code: i32) -> *mut c_void {
-    Box::into_raw(Box::new(Sink::new(format(format_code)))).cast()
+    General::start(Sink::new(format(format_code)))
 }
 
 /// # Safety
@@ -223,7 +274,18 @@ pub unsafe extern "C" fn hew_ser_record_end(s: *mut c_void) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_variant(s: *mut c_void, t: *const Table<'static>, index: u32) {
     // SAFETY: per contract.
-    unsafe { sink(s).variant(table(t), index as usize) };
+    unsafe {
+        let table = table(t);
+        let encoder = &mut *s.cast::<General>();
+        if table.open && index as usize == table.members().len() {
+            // Complete one slot so enclosing containers can finish normally.
+            // No bytes from this walk will be returned.
+            encoder.refused = true;
+            encoder.writer.null();
+        } else {
+            encoder.writer.variant(table, index as usize);
+        }
+    }
 }
 
 /// # Safety
@@ -238,7 +300,9 @@ pub unsafe extern "C" fn hew_ser_variant_end(s: *mut c_void) {
 /// `s` is a live sink holding one complete value.
 unsafe fn finish(s: *mut c_void) -> Vec<u8> {
     // SAFETY: the caller transfers the handle here.
-    unsafe { Box::from_raw(s.cast::<Sink<'static>>()) }.finish()
+    unsafe { Box::from_raw(s.cast::<General>()) }
+        .writer
+        .finish()
 }
 
 /// Consume the sink and write its binary document to `out`.
@@ -263,8 +327,14 @@ pub unsafe extern "C" fn hew_ser_finish_bytes(s: *mut c_void, out: *mut BytesTri
 /// is writable.
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_finish_raw(s: *mut c_void, out_len: *mut usize) -> *mut u8 {
-    // SAFETY: per contract.
-    let document = unsafe { finish(s) };
+    // SAFETY: the actor encoder transfers its sole handle here.
+    let encoder = unsafe { Box::from_raw(s.cast::<General>()) };
+    if encoder.refused {
+        // SAFETY: the caller provides a writable length.
+        unsafe { out_len.write(0) };
+        return core::ptr::null_mut();
+    }
+    let document = encoder.writer.finish();
     let buffer = crate::mem::buf_try_alloc(document.len()).cast::<u8>();
     assert!(
         !buffer.is_null(),
@@ -293,12 +363,12 @@ pub unsafe extern "C" fn hew_ser_finish_string(s: *mut c_void) -> *mut HewString
 // Dedicated entries keep generated JSON walks independent of the multi-format writer.
 unsafe fn json_sink<'a>(sink: *mut c_void) -> &'a mut hew_codec::JsonSink<'static> {
     // SAFETY: the generated JSON walk owns this live handle exclusively.
-    unsafe { &mut *sink.cast::<hew_codec::JsonSink<'static>>() }
+    unsafe { &mut (*sink.cast::<Json>()).writer }
 }
 
 #[no_mangle]
 pub extern "C" fn hew_json_ser_new() -> *mut c_void {
-    Box::into_raw(Box::new(hew_codec::JsonSink::new())).cast()
+    Json::start(hew_codec::JsonSink::new())
 }
 
 /// # Safety
@@ -441,7 +511,18 @@ pub unsafe extern "C" fn hew_json_ser_variant(
     index: u32,
 ) {
     // SAFETY: per contract.
-    unsafe { json_sink(s).variant(table(t), index as usize) };
+    unsafe {
+        let table = table(t);
+        let encoder = &mut *s.cast::<Json>();
+        if table.open && index as usize == table.members().len() {
+            // Complete one slot so enclosing containers can finish normally.
+            // No bytes from this walk will be returned.
+            encoder.refused = true;
+            encoder.writer.null();
+        } else {
+            encoder.writer.variant(table, index as usize);
+        }
+    }
 }
 
 /// # Safety
@@ -459,7 +540,7 @@ pub unsafe extern "C" fn hew_json_ser_variant_end(s: *mut c_void) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_json_ser_finish_string(s: *mut c_void) -> *mut HewString {
     // SAFETY: the generated JSON walk transfers its sole handle here.
-    let document = unsafe { Box::from_raw(s.cast::<hew_codec::JsonSink<'static>>()) }.finish();
+    let document = unsafe { Box::from_raw(s.cast::<Json>()) }.writer.finish();
     let text = core::str::from_utf8(&document).expect("JSON writes UTF-8");
     string_from_str(text)
 }

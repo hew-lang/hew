@@ -222,6 +222,7 @@ impl Checker {
             declaration,
             SerialLayout {
                 tagged,
+                open: tagged && td.is_open,
                 positional: false,
                 members,
             },
@@ -262,6 +263,7 @@ impl Checker {
                 declaration,
                 SerialLayout {
                     tagged: false,
+                    open: false,
                     positional,
                     members,
                 },

@@ -116,6 +116,7 @@ impl LowerCtx<'_> {
             marker,
             is_opaque: facts.is_opaque,
             is_indirect: decl.is_indirect,
+            open_wire: decl.is_open && decl.wire.is_some(),
             type_params,
             fields,
             variants,

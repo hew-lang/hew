@@ -763,6 +763,7 @@ impl PhysicalVectorOp {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalMapOp {
     New,
+    IndexBorrow,
     CursorNext {
         result: PhysicalVariantId,
     },

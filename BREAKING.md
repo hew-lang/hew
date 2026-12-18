@@ -268,6 +268,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- Rust code matching `MapValueOp` or `PhysicalMapOp` exhaustively must
+  handle `IndexBorrow` alongside the slot operations. It borrows an
+  occupied value and traps on a missing key.
 - Rust code that matches `hew_runtime::parse_error_slot::ErrorSlotKind`
   exhaustively must handle `Dns`, `TlsConnect` and `QuicWait`.
 - **Distributed peers** must send one complete CBOR value per frame or

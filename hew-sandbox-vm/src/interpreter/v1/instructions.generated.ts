@@ -431,7 +431,8 @@ export type MapValueOp =
   | "Entries"
   | "OpenSlot"
   | "TryOpenSlot"
-  | "RefillSlot";
+  | "RefillSlot"
+  | "IndexBorrow";
 export type MathIntrinsic =
   | "Sqrt"
   | "Exp"

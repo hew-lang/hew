@@ -340,6 +340,38 @@ impl Builder<'_, '_> {
         Ok(rebuilt)
     }
 
+    /// Extend a root loan down a chain of stored fields.
+    pub(super) fn borrow_fields(
+        &mut self,
+        loans: &mut Vec<ValueId>,
+        projections: &[super::AggregateSelection],
+        leaf_ty: &ResolvedTy,
+        provenance: &Provenance,
+    ) -> Result<(), SirLoweringError> {
+        let field_tys = projections
+            .iter()
+            .skip(1)
+            .map(|(ty, _, _)| ty)
+            .chain(std::iter::once(leaf_ty));
+        for ((_, shape, field), ty) in projections.iter().zip(field_tys) {
+            let aggregate = Operand {
+                value: *loans.last().expect("a loan roots the projection"),
+            };
+            let field = u32::try_from(*field)
+                .map_err(|_| SirLoweringError::from("aggregate field exceeds u32"))?;
+            loans.push(self.emit_typed(
+                provenance.clone(),
+                ty,
+                SemOpKind::AggregateProjectBorrow {
+                    shape: *shape,
+                    aggregate,
+                    field,
+                },
+            )?);
+        }
+        Ok(())
+    }
+
     /// An owned copy of the field `place` names beneath a whole owner, or of
     /// the owner itself, read through aggregate loans that end before this
     /// returns. A mutation runs on the copy, so a fault leaves the owner as
@@ -374,30 +406,7 @@ impl Builder<'_, '_> {
             &place.root_ty,
             SemOpKind::LoadBorrow { place: root },
         )?];
-        let field_tys = place
-            .projections
-            .iter()
-            .skip(1)
-            .map(|(ty, _, _)| ty)
-            .chain(std::iter::once(&place.leaf_ty))
-            .cloned()
-            .collect::<Vec<_>>();
-        for ((_, shape, field), ty) in place.projections.iter().zip(field_tys) {
-            let aggregate = Operand {
-                value: *loans.last().expect("a loan roots the projection"),
-            };
-            let field = u32::try_from(*field)
-                .map_err(|_| SirLoweringError::from("aggregate field exceeds u32"))?;
-            loans.push(self.emit_typed(
-                provenance.clone(),
-                &ty,
-                SemOpKind::AggregateProjectBorrow {
-                    shape: *shape,
-                    aggregate,
-                    field,
-                },
-            )?);
-        }
+        self.borrow_fields(&mut loans, &place.projections, &place.leaf_ty, provenance)?;
         let leaf = *loans.last().expect("a loan names the leaf");
         let copy = self.emit_typed(
             provenance.clone(),

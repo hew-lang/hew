@@ -1563,6 +1563,7 @@ impl FunctionLowerer<'_> {
             },
             MapValueOp::Len => PhysicalMapOp::Len,
             MapValueOp::Index => PhysicalMapOp::Index,
+            MapValueOp::IndexBorrow => PhysicalMapOp::IndexBorrow,
             MapValueOp::Get => PhysicalMapOp::Get {
                 result: self.variant_id(&value.ty)?,
             },

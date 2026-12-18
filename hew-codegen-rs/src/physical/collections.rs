@@ -1272,6 +1272,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             PhysicalMapOp::Get { .. }
             | PhysicalMapOp::GetBorrow { .. }
             | PhysicalMapOp::Index
+            | PhysicalMapOp::IndexBorrow
             | PhysicalMapOp::OpenSlot { .. }
             | PhysicalMapOp::TryOpenSlot { .. }
             | PhysicalMapOp::Remove { .. } => {
@@ -1438,7 +1439,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             _ => &glue.value.ty,
         };
         let value_ty = llvm_type(self.ctx, &self.layout(payload)?.repr)?;
-        let output = if operation == PhysicalMapOp::Index {
+        let output = if matches!(operation, PhysicalMapOp::Index | PhysicalMapOp::IndexBorrow) {
             self.slots[result.0 as usize]
         } else {
             values.entry_scratch(value_ty, "map.lookup.value")?
@@ -1448,7 +1449,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             | PhysicalMapOp::GetBorrow { result: option }
             | PhysicalMapOp::Remove { value: option, .. }
             | PhysicalMapOp::TryOpenSlot { value: option, .. } => Some(option),
-            PhysicalMapOp::Index | PhysicalMapOp::OpenSlot { .. } => None,
+            PhysicalMapOp::Index | PhysicalMapOp::IndexBorrow | PhysicalMapOp::OpenSlot { .. } => {
+                None
+            }
             _ => return Err(CodegenError::FailClosed("non-lookup map action".into())),
         };
         let option_slot = if let Some(option) = option {
@@ -1466,7 +1469,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 "hew_hashmap_probe_open_slot_checked_layout"
             }
             PhysicalMapOp::Remove { .. } => "hew_hashmap_probe_remove_take_checked",
-            PhysicalMapOp::GetBorrow { .. } => "hew_hashmap_probe_get_borrow",
+            PhysicalMapOp::GetBorrow { .. } | PhysicalMapOp::IndexBorrow => {
+                "hew_hashmap_probe_get_borrow"
+            }
             _ => "hew_hashmap_probe_get_clone_checked",
         };
         let removing = matches!(operation, PhysicalMapOp::Remove { .. });

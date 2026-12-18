@@ -979,6 +979,7 @@ impl RuntimeCallFamily {
         match self {
             Self::Map(
                 MapValueOp::Index
+                | MapValueOp::IndexBorrow
                 | MapValueOp::OpenSlot
                 | MapValueOp::TryOpenSlot
                 | MapValueOp::Get

@@ -676,9 +676,9 @@ export function* collectionOperation(
           : cloneValue(entry.value)
         : undefined,
     );
-  if (operation === "Index") {
+  if (operation === "Index" || operation === "IndexBorrow") {
     if (!entry) throw new ShimFault("vector_bounds", "map key not found");
-    return cloneValue(entry.value);
+    return operation === "IndexBorrow" ? entry.value : cloneValue(entry.value);
   }
   if (operation === "OpenSlot" || operation === "TryOpenSlot") {
     if (!entry) {

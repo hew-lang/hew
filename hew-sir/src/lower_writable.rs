@@ -12,6 +12,7 @@ struct IndexedStep {
     expression: HirExpr,
     index: ValueId,
     storage: WritableIndex,
+    leaf_ty: ResolvedTy,
     projections: Vec<AggregateSelection>,
 }
 
@@ -98,6 +99,7 @@ impl Builder<'_, '_> {
             expression: root.clone(),
             index,
             storage,
+            leaf_ty: self.ty(&target.ty),
             projections,
         });
         Ok(path)
@@ -283,7 +285,10 @@ impl Builder<'_, '_> {
                 operand: object, ..
             }
             | HirExprKind::NumericCast { value: object, .. } => independent(object),
-            HirExprKind::Index { container, index } => independent(container) && independent(index),
+            HirExprKind::Index { container, index }
+            | HirExprKind::BorrowedIndex { container, index } => {
+                independent(container) && independent(index)
+            }
             HirExprKind::Call { callee, args, .. } => {
                 // Actor helpers receive state implicitly. A call can observe
                 // an actor field or mutable receiver without naming the root.
@@ -316,6 +321,53 @@ impl Builder<'_, '_> {
         self.publish_indexed_path(writeback, leaf, &Provenance::Synthesized)
     }
 
+    /// When the RHS can see the receiver, a clone-free left operand must
+    /// stay in its collection. Lend it through the operator call, then end
+    /// the loans before opening the path for replacement. Both traversals
+    /// use the same evaluated indices.
+    fn borrow_indexed_path(
+        &mut self,
+        path: &WritablePath,
+        provenance: &Provenance,
+    ) -> Result<ValueId, SirLoweringError> {
+        use hew_types::runtime_call::{ArrayValueOp, MapValueOp, VecValueOp};
+        let (HirExprKind::Index { container, .. } | HirExprKind::BorrowedIndex { container, .. }) =
+            &path.steps[0].expression.kind
+        else {
+            return Err("indexed path lacks an indexed root".into());
+        };
+        let mut loans = Vec::new();
+        let mut parent = self.lower_borrowed_read(container, &mut loans)?.value;
+        self.scope_loans.extend(loans);
+        for step in &path.steps {
+            let family = match step.storage {
+                WritableIndex::Vector => RuntimeCallFamily::Vector(VecValueOp::IndexBorrow),
+                WritableIndex::Array => RuntimeCallFamily::Array(ArrayValueOp::IndexBorrow),
+                WritableIndex::Map => RuntimeCallFamily::Map(MapValueOp::IndexBorrow),
+                WritableIndex::Bytes => return Err("a byte cannot hold an affine value".into()),
+            };
+            let element = self
+                .lower_runtime_operation_with(
+                    &step.expression,
+                    family,
+                    (&[], &[]),
+                    true,
+                    &[(0, parent), (1, step.index)],
+                )?
+                .ok_or(SirLoweringError::from("indexed loan has no result"))?;
+            if step.projections.is_empty() {
+                parent = element;
+                continue;
+            }
+            let mut fields = vec![element];
+            self.borrow_fields(&mut fields, &step.projections, &step.leaf_ty, provenance)?;
+            parent = *fields.last().expect("the element roots the field loans");
+            // The runtime boundary already registered the element loan.
+            self.scope_loans.extend(fields.into_iter().skip(1));
+        }
+        Ok(parent)
+    }
+
     pub(super) fn lower_indexed_compound(
         &mut self,
         target: &HirExpr,
@@ -325,32 +377,63 @@ impl Builder<'_, '_> {
         let path = self.resolve_writable_path(target)?;
         let root = path.base.binding;
         let seat = matches!(self.binding_target(root)?, super::BindingTarget::Place(place) if self.is_seat(place));
-        let reopen = (!Self::independent_operand(value, root, seat)).then(|| path.clone());
         let provenance = Provenance::Site(target.site);
-        let (old, writeback) = self.acquire_indexed_path(path, &provenance)?;
-        self.slot_recovery = Some((old, writeback.clone()));
         let ty = self.ty(&target.ty);
-        let (left, held) = if reopen.is_some() {
-            // The RHS may replace the collection. Preserve the original left
-            // operand, restore the receiver and reuse the evaluated keys.
-            let left = if self.owned_live.contains_key(&old) {
-                self.emit_typed(
-                    provenance.clone(),
-                    &ty,
-                    SemOpKind::CopyValue {
-                        source: Operand { value: old },
-                    },
-                )?
-            } else {
-                old
-            };
+        let (displaced, writeback, replacement) = if Self::independent_operand(value, root, seat) {
+            let (old, writeback) = self.acquire_indexed_path(path, &provenance)?;
+            self.slot_recovery = Some((old, writeback.clone()));
+            let replacement = self.compound_result(target, operator, old, value)?;
             self.slot_recovery = None;
-            self.recover_indexed_path(writeback, old)?;
-            (left, None)
+            (old, writeback, replacement)
         } else {
-            (old, Some(writeback))
+            self.service.require_type_facts(&ty)?;
+            let loan_floor = self.scope_loans.len();
+            let left = if self.service.checked_facts.rows()[&hew_types::TypeInstanceKey(ty.clone())]
+                .clone
+                == hew_types::CloneKind::None
+            {
+                self.borrow_indexed_path(&path, &provenance)?
+            } else {
+                // A copyable operand can be snapshotted even if the RHS
+                // replaces its entire collection or removes the entry.
+                let (old, writeback) = self.acquire_indexed_path(path.clone(), &provenance)?;
+                self.slot_recovery = Some((old, writeback.clone()));
+                let left = if self.owned_live.contains_key(&old) {
+                    self.emit_typed(
+                        provenance.clone(),
+                        &ty,
+                        SemOpKind::CopyValue {
+                            source: Operand { value: old },
+                        },
+                    )?
+                } else {
+                    old
+                };
+                self.slot_recovery = None;
+                self.recover_indexed_path(writeback, old)?;
+                left
+            };
+            let replacement = self.compound_result(target, operator, left, value)?;
+            let loans = self.scope_loans.split_off(loan_floor);
+            self.end_call_loans(&loans)?;
+            let (current, writeback) = self.acquire_indexed_path(path, &provenance)?;
+            (current, writeback, replacement)
         };
+        self.publish_indexed_path(writeback, replacement, &provenance)?;
+        if self.owned_live.contains_key(&displaced) {
+            self.emit_destroy(displaced)?;
+        }
+        Ok(())
+    }
 
+    fn compound_result(
+        &mut self,
+        target: &HirExpr,
+        operator: hew_hir::HirCompoundOp,
+        left: ValueId,
+        value: &HirExpr,
+    ) -> Result<ValueId, SirLoweringError> {
+        let ty = self.ty(&target.ty);
         let replacement = if let Some(dispatch) = operator.dispatch {
             // The operator borrows the displaced owner. Keep it for fault
             // recovery and release it only after publishing the replacement.
@@ -381,16 +464,6 @@ impl Builder<'_, '_> {
                 self.emit(target, SemOpKind::Binary { op, lhs, rhs })?
             }
         };
-        self.slot_recovery = None;
-        let (displaced, writeback) = if let Some(path) = reopen {
-            self.acquire_indexed_path(path, &provenance)?
-        } else {
-            (old, held.expect("independent operand keeps its writeback"))
-        };
-        self.publish_indexed_path(writeback, replacement, &provenance)?;
-        if self.owned_live.contains_key(&displaced) {
-            self.emit_destroy(displaced)?;
-        }
-        Ok(())
+        Ok(replacement)
     }
 }

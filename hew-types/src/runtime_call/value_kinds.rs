@@ -1103,6 +1103,8 @@ pub enum MapValueOp {
     TryOpenSlot,
     /// Restore a resolved slot without probing or releasing a value.
     RefillSlot,
+    /// Lend an occupied value while a compound operand needs the whole map.
+    IndexBorrow,
 }
 
 impl MapValueOp {

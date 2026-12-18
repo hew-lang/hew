@@ -970,6 +970,12 @@ the write and puts it back with the resource intact. A separate read
 such as `let row = rows["a"]` requires a copy. Use `get` to borrow a
 row that cannot be copied, or `remove` to take ownership.
 
+If the value type implements `Add`, `balances["a"] += delta` borrows
+both operands and stores the result in the occupied slot. This works
+even when the balance owns a resource. A separate map index on the
+right, as in `balances["a"] += balances["b"]`, still requires a copy
+of the right operand.
+
 A write through a path such as `grid[i].push(x)` or `rows[i].vals.push(x)`
 evaluates each index once, in order. Each collection along the path changes
 in place if it has one owner. If a snapshot still shares that level, the

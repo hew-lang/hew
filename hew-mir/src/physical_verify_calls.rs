@@ -337,6 +337,7 @@ pub(crate) fn verify_map_call(
         | PhysicalMapOp::RefillSlot
         | PhysicalMapOp::Len
         | PhysicalMapOp::Index
+        | PhysicalMapOp::IndexBorrow
         | PhysicalMapOp::ContainsKey
         | PhysicalMapOp::Insert
         | PhysicalMapOp::Clear

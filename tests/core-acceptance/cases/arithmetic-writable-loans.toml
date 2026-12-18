@@ -1,0 +1,11 @@
+[[case]]
+id = "arithmetic-writable-loans"
+intent = "Compound operators borrow aliased resource operands through nested indices and restore the slot when either the operand or operator faults."
+source = "cases/arithmetic-writable-loans.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "index\nclose 2\nclose 5\nkey\nindex\nclose 6\nclose 1\nclose 0\n7\nclose 7\nclose 4\nclose 9\nclose 3\n"
+exit = 0

@@ -99,11 +99,16 @@ impl Builder<'_, '_> {
         intermediates: &[ValueId],
     ) -> Result<ValueId, SirLoweringError> {
         let prefix = prefix.map(|value| (usize::from(dispatch.reversed), value));
-        let (receiver, other, order) = if dispatch.reversed {
+        let (receiver, other, mut order) = if dispatch.reversed {
             (right, left, [1, 0])
         } else {
             (left, right, [0, 1])
         };
+        // A prefix is already evaluated. Start its call loan only after
+        // the right operand succeeds, so a fault there can restore the slot.
+        if prefix.is_some() {
+            order.reverse();
+        }
         let self_ty = self.ty(&receiver.ty);
         let scale = dispatch.scaling.then(|| self.ty(&other.ty));
         let callee = self.service.resolve_static_trait_call(

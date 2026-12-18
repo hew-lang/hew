@@ -8257,6 +8257,31 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Map,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::Map(MapValueOp::IndexBorrow) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "map.value.index_borrow",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::Receiver(BuiltinType::HashMap),
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::TypeArgument(0),
+                            effect: E::Borrow,
+                        },
+                    ],
+                    result: R::Borrowed(K::TypeArgument(1)),
+                    failures: &[
+                        RuntimeLogicalFailure::CallbackFault,
+                        RuntimeLogicalFailure::IndexOutOfBounds,
+                    ],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Map,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::Map(MapValueOp::Get) => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "map.value.get",

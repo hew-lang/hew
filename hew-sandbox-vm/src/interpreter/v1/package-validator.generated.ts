@@ -1392,6 +1392,12 @@ const schema19 = {
             "Restore a resolved slot without probing or releasing a value.",
           type: "string",
         },
+        {
+          const: "IndexBorrow",
+          description:
+            "Lend an occupied value while a compound operand needs the whole map.",
+          type: "string",
+        },
       ],
     },
     MathIntrinsic: {
@@ -60814,6 +60820,12 @@ const schema103 = {
         "Restore a resolved slot without probing or releasing a value.",
       type: "string",
     },
+    {
+      const: "IndexBorrow",
+      description:
+        "Lend an occupied value while a compound operand needs the whole map.",
+      type: "string",
+    },
   ],
 };
 function validate309(
@@ -61089,13 +61101,54 @@ function validate309(
               valid0 = true;
               passing0 = 5;
             }
+            const _errs13 = errors;
+            if (typeof data !== "string") {
+              const err12 = {
+                instancePath,
+                schemaPath: "#/oneOf/6/type",
+                keyword: "type",
+                params: { type: "string" },
+                message: "must be string",
+              };
+              if (vErrors === null) {
+                vErrors = [err12];
+              } else {
+                vErrors.push(err12);
+              }
+              errors++;
+            }
+            if ("IndexBorrow" !== data) {
+              const err13 = {
+                instancePath,
+                schemaPath: "#/oneOf/6/const",
+                keyword: "const",
+                params: { allowedValue: "IndexBorrow" },
+                message: "must be equal to constant",
+              };
+              if (vErrors === null) {
+                vErrors = [err13];
+              } else {
+                vErrors.push(err13);
+              }
+              errors++;
+            }
+            var _valid0 = _errs13 === errors;
+            if (_valid0 && valid0) {
+              valid0 = false;
+              passing0 = [passing0, 6];
+            } else {
+              if (_valid0) {
+                valid0 = true;
+                passing0 = 6;
+              }
+            }
           }
         }
       }
     }
   }
   if (!valid0) {
-    const err12 = {
+    const err14 = {
       instancePath,
       schemaPath: "#/oneOf",
       keyword: "oneOf",
@@ -61103,9 +61156,9 @@ function validate309(
       message: "must match exactly one schema in oneOf",
     };
     if (vErrors === null) {
-      vErrors = [err12];
+      vErrors = [err14];
     } else {
-      vErrors.push(err12);
+      vErrors.push(err14);
     }
     errors++;
     validate309.errors = vErrors;

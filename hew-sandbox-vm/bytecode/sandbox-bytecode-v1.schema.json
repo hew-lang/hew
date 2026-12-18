@@ -1689,6 +1689,11 @@
           "const": "RefillSlot",
           "description": "Restore a resolved slot without probing or releasing a value.",
           "type": "string"
+        },
+        {
+          "const": "IndexBorrow",
+          "description": "Lend an occupied value while a compound operand needs the whole map.",
+          "type": "string"
         }
       ]
     },

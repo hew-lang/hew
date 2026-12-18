@@ -4484,7 +4484,19 @@ fn main() {
 }
 ```
 
-A closure whose body uses `?` or `return error` fails through its own edge, and can declare one as `|t| -> i64 fails string { .. }`; a fn type spells it `fn(string) -> i64 fails string`. A generator declared `-> Y fails E` yields `Result<Y, E>` items and stops after the first `.Err`, so a consumer writes `let y = item?;`.
+A closure whose body uses `?` or `return error` fails through its own edge, and can declare one as `|t| -> i64 fails string { .. }`; a fn type spells it `fn(string) -> i64 fails string`. A local generator declared `-> Y fails E` yields `Result<Y, E>` items and stops after the first `.Err`, so a consumer writes `let y = item?;`.
+
+A generator can move between actors or tasks when its captures and everything
+it keeps across a yield are `Send`. Returning it from a helper or pulling an
+item preserves that guarantee. An item handed to the reader has left the
+frame. For example, `gen { yield Rc.new(7); }` can move, but a generator that
+captures an existing `Rc` stays local.
+
+Use `dyn Iterator<Item = Y>` to store different generators together when
+none of them waits. Each iterator has one owner. Consume a vector of these
+iterators with `.into_iter()`. For a producer that may wait, import
+`std.stream` and call `stream.from_generator(g)` with a `Send` generator.
+The resulting stream works in `select` and closing it ends the producer.
 
 ### Fallible means `fails`
 
@@ -5969,6 +5981,22 @@ frames) and `take(n)`; each consumes the stream it adapts. `stream.forward(from,
 drains one stream into a sink and finishes it. A `Stream<T>` is also a
 `select` source: `item from input.recv() => ...` binds `Option<T>`. Full
 example: [`examples/pipe/`](../examples/pipe).
+
+### Reading from an actor
+
+Calling a `receive gen fn` creates a stream. Its first read starts one
+exclusive turn on the actor. Read to the end or close the stream before
+calling the actor again. If another actor calls the producer from inside
+the loop, its turn crashes with `CrashKind.WaitCycle`. An early close cancels
+the producer and keeps the changes it has already made.
+
+A handler declared `receive gen fn rows() -> Row fails DbError` gives you
+`Stream<Result<Row, ActorError<DbError>>>`. Each row arrives in `Ok`.
+After the last successful row, a declared failure arrives as
+`Err(.Failed(error))` and a crash as `Err(.Trapped(info))`. The next read
+returns `None`. Use `error.split()` on an `ActorError` to get `Ok(e)` for
+a declared failure. All other errors, including delivery failures and the
+reader's deadline, stay in `Err` with their original payloads.
 
 ### Regex patterns in match arms
 

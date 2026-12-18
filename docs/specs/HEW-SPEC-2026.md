@@ -7627,15 +7627,16 @@ produces `.Ok(y)`; `return error e` and a `?` whose operand fails produce
 `.Err(e)`, converted by the failure-edge rules (§2.2.1), as the last item and
 complete the generator. The consumer writes `let y = item?;` or recovers with
 `handle`, so `for` stays one construct whose item names where iteration
-stopped. A fault in the producer still faults the consumer's pull; it is never
-an `.Err`. `gen fn f() -> Result<Y, E>` yields `Result` values as data and has
-no edge. A `gen { ... }` block has no edge either: a `?` on a `Result` or a
+stopped. A fault in a local generator faults the consumer's pull.
+`gen fn f() -> Result<Y, E>` yields `Result` values as data and has no edge.
+A `gen { ... }` block has no edge either: a `?` on a `Result` or a
 `return error` in it is `E_NO_FAILURE_EDGE`, and a failing sequence is written
-as a `gen fn ... fails E`. A `receive gen fn` may declare `fails E` as well.
-Every stream that can fail reports through `for` in this same shape: `Ok`
-items, then at most one `Err`, then the end. The `Err` is a transport read
-error, the producer's declared failure `E`, or the reader's deadline
-(§4.5.1).
+as a `gen fn ... fails E`. Across an actor boundary,
+`receive gen fn f() -> Y fails E` produces a
+`Stream<Result<Y, ActorError<E>>>`. Each yield produces `.Ok(y)`. A declared
+failure produces `.Err(.Failed(e))` and a producer crash produces
+`.Err(.Trapped(info))`. Either ends the stream after that item (§6.4.4).
+The actor that crashed remains subject to supervision (§5.7).
 
 ```hew,ignore
 actor Export {
@@ -7646,9 +7647,9 @@ actor Export {
     }
 }
 
-fn copy(source: Export, out: Sink<Row>) -> Result<i64, DbError> {
+fn copy(source: Export, out: Sink<Row>) -> Result<i64, ActorError<DbError>> {
     var n = 0;
-    for item in source.rows("orders") {   // item: Result<Row, DbError>
+    for item in source.rows("orders") {   // item: Result<Row, ActorError<DbError>>
         out.send(item?).expect("sink");
         n += 1;
     }
@@ -7699,7 +7700,8 @@ fills a plain `dyn Iterator<Item = Y>`, the owned box of §3.8.2; a generator
 is affine, so it never fills `dyn (Iterator + Clone)`. A generator that waits
 cannot fill `dyn Iterator`, whose `next` does not wait. Such a sequence is
 erased as a `Stream<Y>` with `stream.from_generator(g)` (§6.4.1): an owned
-stream, `Send` when `Y` is, and usable as a `select` source.
+stream, `Send` when `Y` is, and usable as a `select` source. The generator
+itself must be `Send` to pass to `stream.from_generator`.
 
 ```hew,ignore
 import std.stream;
@@ -9725,8 +9727,8 @@ no more. Bytes already read are forwarded even if Close takes effect while
 either end is waiting. A deadline cut still aborts an unfinished transfer.
 
 `split` consumes a `Connection` and gives its two directions
-separate owners. `from_generator` erases a generator, including one that
-waits, as a stream whose items it produces on demand (§4.12).
+separate owners. `from_generator` accepts a `Send` generator, including one
+that waits, and produces a stream that supplies its items on demand (§4.12).
 
 #### 6.4.2 Operations
 
@@ -9796,9 +9798,16 @@ typed error value, as a write failure is; it never traps the reading actor.
 A `for` loop over a stream that can fail binds `Result` items: `Ok` items,
 then at most one `Err` with the transport error, the producer's declared
 failure or the reader's deadline, then the end (§4.12).
-Traps remain for broken invariants and for a producer that crashed: a sink
-released because its owning actor crashed marks the pipe faulted, and the
-consumer's next `recv` traps instead of reading a clean end.
+
+A stream from a failing actor handler reports errors in the same domain as
+a completion call. Its final `Err` carries `ActorError<E>`. The producer's
+declared error is `.Failed(e)` and its crash is `.Trapped(info)`. A crash
+leaves earlier items available and the reader continues through the error
+item to end of data. Delivery failures include `.Dead`, `.Partition` and
+`.ConnectionDropped`. The reader's deadline gives `.TimedOut`.
+
+For an ordinary pipe with no failure edge, a sink released by a crashing
+actor faults the pipe. Reading past its accepted items traps the reader.
 A sink released by a normal return, a stop or `close` publishes a clean
 end of data. A `send` never traps for a missing reader; it reports
 `SendError.Closed`. A socket `send` whose peer reset or closed the
@@ -9998,14 +10007,20 @@ running kills and reaps it.
 
 #### 6.4.8 Actor streams
 
-`receive gen fn` produces a `Stream<Y>` through the actor's producer turn.
-That stream is an owned value with the same read and close contract as
-every other `Stream`. Plain `for` waits per item. The producer holds its actor
-until the consumer closes the stream or reads its end, and the consumer's wait
-takes part in wait-cycle detection (§4.12, §5.7). The producer's actor
-remains a separate failure domain: its crash faults the stream (§6.4.4),
-and closing the stream does not promise rollback of work the producer has
-already performed.
+`receive gen fn f() -> Y` produces a `Stream<Y>`. Adding `fails E` makes
+each item a `Result<Y, ActorError<E>>` (§6.4.4). Writing `Result` as the
+yield type without `fails` sends ordinary data, so yielding an `Err` that
+way does not end the stream.
+
+`ActorError<E, Req>.split(self) -> Result<E, ActorError<Never, Req>>`
+returns `.Ok(e)` for `.Failed(e)`. Every other variant and its payload,
+including a rejected request, pass through in `.Err`.
+
+The first pull submits the request. Closing an unopened stream releases
+its arguments without running the handler. The producer holds its actor
+until the consumer closes the stream or reads its end. Plain `for` waits
+per item. These waits participate in cycle detection (§4.12, §5.7).
+Closing preserves writes the producer already made.
 
 ---
 

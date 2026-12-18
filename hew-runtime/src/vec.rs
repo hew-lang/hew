@@ -63,11 +63,11 @@ unsafe fn abort_vector() -> ! {
 
 use crate::trap_code::write_stderr;
 
-/// Ensure `v` has unique storage for at least `needed` elements.
+/// Grow or compact a private backing to fit at least `needed` elements.
 ///
 /// # Safety
 ///
-/// `v` must point to a valid, non-null `HewVec` from the sized-block allocator.
+/// `v` must point to a uniquely owned `HewVec` from the sized-block allocator.
 /// Callers must have already validated any layout descriptor semantics.
 unsafe fn ensure_cap_raw(v: *mut HewVec, needed: usize) {
     // SAFETY: caller guarantees `v` is valid.

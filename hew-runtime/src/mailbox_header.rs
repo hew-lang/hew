@@ -8,8 +8,6 @@ use crate::internal::types::HewOverflowPolicy;
 
 /// Header bit: at least two observers hold this message payload.
 pub const HEW_MSG_ENVELOPE_ALIAS_ACTIVE: u32 = 1 << 0;
-/// Header bit: payload is `Frozen`; never forks.
-pub const HEW_MSG_ENVELOPE_SHARED_FROZEN: u32 = 1 << 1;
 /// Header bit: a fork-on-write has fired.
 pub const HEW_MSG_ENVELOPE_FORKED: u32 = 1 << 2;
 /// Header bit: payload is a capability transfer; aliasing is forbidden.
@@ -18,8 +16,12 @@ pub const HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER: u32 = 1 << 3;
 pub const HEW_MSG_ENVELOPE_RESERVED_GAMMA_A: u32 = 1 << 4;
 /// Reserved for an additional shared-task payload contract.
 pub const HEW_MSG_ENVELOPE_RESERVED_GAMMA_B: u32 = 1 << 5;
-/// All bits at or above bit 6 must read zero on every header load.
-pub const HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK: u32 = !((1u32 << 6) - 1);
+/// Reject unassigned bits without renumbering the remaining contracts.
+pub const HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK: u32 = !(HEW_MSG_ENVELOPE_ALIAS_ACTIVE
+    | HEW_MSG_ENVELOPE_FORKED
+    | HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER
+    | HEW_MSG_ENVELOPE_RESERVED_GAMMA_A
+    | HEW_MSG_ENVELOPE_RESERVED_GAMMA_B);
 
 /// The closed set of runtime lifecycle signals.
 ///
@@ -176,12 +178,7 @@ mod tests {
     /// Validation admits every assigned contract bit and refuses every other.
     #[test]
     fn header_validation_refuses_every_unassigned_bit() {
-        let assigned = HEW_MSG_ENVELOPE_ALIAS_ACTIVE
-            | HEW_MSG_ENVELOPE_SHARED_FROZEN
-            | HEW_MSG_ENVELOPE_FORKED
-            | HEW_MSG_ENVELOPE_CAPABILITY_TRANSFER
-            | HEW_MSG_ENVELOPE_RESERVED_GAMMA_A
-            | HEW_MSG_ENVELOPE_RESERVED_GAMMA_B;
+        let assigned = 0b11_1101;
         assert_eq!(header_validate(assigned), assigned);
         for bit in (0..32).map(|shift| 1u32 << shift) {
             let admitted = std::panic::catch_unwind(|| header_validate(bit)).is_ok();

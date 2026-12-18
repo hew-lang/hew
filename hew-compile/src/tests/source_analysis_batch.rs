@@ -912,3 +912,62 @@ fn deferred_closure_and_effect_facts_finalize_independently_for_each_root() {
     assert_eq!(batch.dependency_bootstraps(), 1);
     assert_eq!(batch.dependency_cache_hits(), 1);
 }
+
+#[test]
+fn macro_definitions_and_invocations_match_fresh_check_in_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let label = dir.path().join("example.hew");
+    let label = label.to_str().unwrap();
+    let options = test_options();
+    let mut batch = SourceAnalysisBatch::new(options.clone());
+
+    // Prime the batch with an ordinary root so a dependency checkpoint is live.
+    let warmup = assert_equivalent("fn main() {}", label, &options, &mut batch);
+    assert!(warmup.stopped.is_none(), "{:?}", warmup.diagnostics);
+    assert_eq!(batch.reused_roots(), 1);
+
+    let cases = [
+        (
+            "E_TYPE_MISMATCH",
+            "macro\tbad_value {\n    () => expr { \"not_an_int\" }\n}\n\nfn main() {\n    let x: i64 = bad_value!();\n    println(x);\n}\n",
+        ),
+        (
+            "E_MACRO_PRIVATE_REFERENCE",
+            "fn secret() -> i64 { 42 }\n\npub macro\treveal {\n    () => expr { secret() }\n}\n\nfn main() {}\n",
+        ),
+        (
+            "E_MACRO_UNBOUND_NAME",
+            "macro\tdoubled {\n    ($value:expr) => expr { helper($value) }\n}\n\nfn main() {}\n",
+        ),
+    ];
+
+    for (expected_code, source) in cases {
+        let state = assert_equivalent(source, label, &options, &mut batch);
+        assert!(
+            state.stopped.is_some(),
+            "{expected_code}: macro example must fail checking"
+        );
+        let codes: Vec<_> = state
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| match &diagnostic.kind {
+                FrontendDiagnosticKind::Type(error) => {
+                    hew_types::error::reported_code(error.kind.as_kind_str(), &error.message).0
+                }
+                FrontendDiagnosticKind::Parse(error) => {
+                    hew_types::error::reported_code(error.kind.as_kind_str(), &error.message).0
+                }
+                FrontendDiagnosticKind::Hir(error) => Some(error.kind.code().to_string()),
+                FrontendDiagnosticKind::Message(message) => Some(message.code.clone()),
+            })
+            .collect();
+        assert!(
+            codes.iter().any(|code| code == expected_code),
+            "{expected_code}: expected diagnostic code in {codes:?}"
+        );
+    }
+
+    // Macro roots must bypass checkpoint reuse rather than stripping root
+    // expansion contexts or skipping `validate_macro_templates`.
+    assert_eq!(batch.reused_roots(), 1);
+}

@@ -328,7 +328,12 @@ fn dependency_program(
     // Directory roots and source-less/synthetic roots retain their existing
     // frontend authority. A physical root inside the dependency closure would
     // need cycle-aware reanchoring and cannot use this independent-root seed.
+    // Programs with macro templates, expansion contexts, or macro-used imports
+    // also require full template validation and root-owned hygiene contexts
+    // that the root-stripped dependency checkpoint does not carry.
     if root.source_paths.len() != 1
+        || !program.expansions.is_empty()
+        || !program.expansions.used_imports.is_empty()
         || !program
             .items
             .iter()

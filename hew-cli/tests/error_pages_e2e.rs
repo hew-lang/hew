@@ -2,7 +2,7 @@
 //!
 //! `docs/diagnostics/<CODE>.md` pages show the mistake in a
 //! ```` ```hew,compile_fail ```` fence. This test checks each such example with
-//! `hew check` and requires `<CODE>` both in the terminal header
+//! the `hew check` pipeline and requires `<CODE>` both in the terminal header
 //! (`error[<CODE>]`) and in `--format json`, so a page cannot keep an example
 //! that no longer triggers its error, and the two outputs cannot disagree. The fixed
 //! examples in plain ```` ```hew ```` fences run under `make test-doc-examples`.
@@ -39,6 +39,16 @@ fn failing_examples(page: &str) -> Vec<String> {
     examples
 }
 
+fn json_diagnostic_codes(json: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|diagnostic| diagnostic["code"].as_str().map(str::to_string))
+        .collect()
+}
+
 fn hew_check(path: &std::path::Path, json: bool) -> std::process::Output {
     let mut command = Command::new(hew_binary());
     command.arg("check");
@@ -48,25 +58,10 @@ fn hew_check(path: &std::path::Path, json: bool) -> std::process::Output {
     command
         .arg(path)
         .env("NO_COLOR", "1")
+        .env_remove("HEW_FORMAT")
         .current_dir(path.parent().expect("example directory"))
         .output()
         .expect("hew check must run")
-}
-
-/// The codes `hew check --format json` reports, and the terminal output.
-fn checked_codes(source: &str, scratch: &std::path::Path) -> (Vec<String>, String) {
-    let path = scratch.join("example.hew");
-    fs::write(&path, source).expect("write example");
-    let json = String::from_utf8_lossy(&hew_check(&path, true).stdout).into_owned();
-    let codes = serde_json::from_str::<serde_json::Value>(&json)
-        .ok()
-        .and_then(|value| value.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|diagnostic| diagnostic["code"].as_str().map(str::to_string))
-        .collect();
-    let text = String::from_utf8_lossy(&hew_check(&path, false).stderr).into_owned();
-    (codes, text)
 }
 
 #[test]
@@ -96,31 +91,50 @@ fn every_failing_example_reports_its_page_code() {
     }
     let checked = examples.len();
 
-    // Each example is two compiler runs; spread them over the available cores.
+    // Run in-process with one shared dependency cache per worker so stdlib
+    // analysis is not repeated across hundreds of examples.
     let scratch = tempfile::tempdir().expect("scratch directory");
+    let options = hew_compile::FrontendOptions {
+        module_search_paths: Some(vec![repo_root().to_path_buf()]),
+        ..hew_compile::FrontendOptions::default()
+    };
     let next = AtomicUsize::new(0);
     let failures = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    // Cap worker count so large machines do not run dozens of redundant
+    // dependency-cache bootstraps while smaller CI runners still use all cores.
+    let workers = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZero::get)
+        .min(8);
     std::thread::scope(|scope| {
         for worker in 0..workers {
             let (examples, next, failures) = (&examples, &next, &failures);
+            let worker_options = options.clone();
             let directory = scratch.path().join(worker.to_string());
             fs::create_dir(&directory).expect("worker directory");
-            scope.spawn(move || {
-                while let Some((code, index, example)) =
-                    examples.get(next.fetch_add(1, Ordering::Relaxed))
-                {
-                    let (codes, text) = checked_codes(example, &directory);
-                    let in_text = text.contains(&format!("error[{code}]"))
-                        || text.contains(&format!("warning[{code}]"));
-                    if !codes.contains(code) || !in_text {
-                        failures.lock().unwrap().push(format!(
-                            "{PAGES}/{code}.md example {index}: expected `{code}` in the \
-                             header and JSON, JSON reported {codes:?}\n{text}"
-                        ));
+            let label = directory.join("example.hew").display().to_string();
+            std::thread::Builder::new()
+                .name(format!("error-pages-{worker}"))
+                .stack_size(hew_compile::COMPILER_STACK_SIZE)
+                .spawn_scoped(scope, move || {
+                    let mut batch = hew_compile::SourceAnalysisBatch::new(worker_options);
+                    while let Some((code, index, example)) =
+                        examples.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        let checked =
+                            hew_cli::check_source_for_diagnostics(&mut batch, example, &label);
+                        let codes = json_diagnostic_codes(&checked.json);
+                        let in_text = checked.text.contains(&format!("error[{code}]"))
+                            || checked.text.contains(&format!("warning[{code}]"));
+                        if !codes.contains(code) || !in_text {
+                            failures.lock().unwrap().push(format!(
+                                "{PAGES}/{code}.md example {index}: expected `{code}` in the \
+                                 header and JSON, JSON reported {codes:?}\n{}",
+                                checked.text
+                            ));
+                        }
                     }
-                }
-            });
+                })
+                .expect("spawn error-pages worker");
         }
     });
     let mut failures = failures.into_inner().unwrap();
@@ -132,4 +146,66 @@ fn every_failing_example_reports_its_page_code() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+#[test]
+fn cli_subprocess_smoke_test() {
+    let scratch = tempfile::tempdir().expect("scratch directory");
+    let path = scratch.path().join("example.hew");
+
+    // Representative parse, type, macro, semantic-lowering, and warning-only
+    // pages exercised through the real CLI binary to verify flag plumbing,
+    // exact exit codes, stream separation, JSON output, and terminal headers.
+    let cases = [
+        ("E_CLOSURE_PIPE_SYNTAX", 1, "error"),
+        ("E_TYPE_MISMATCH", 1, "error"),
+        ("E_MACRO_PRIVATE_REFERENCE", 1, "error"),
+        ("E_DEFER_SUSPENDS", 1, "error"),
+        ("E_ACTOR_REF_CYCLE", 0, "warning"),
+    ];
+    for (code, expected_exit, expected_severity) in cases {
+        let page_path = repo_root().join(PAGES).join(format!("{code}.md"));
+        let page = fs::read_to_string(&page_path).expect("read smoke-test error page");
+        let example = failing_examples(&page)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("{PAGES}/{code}.md has no `hew,compile_fail` example"));
+        fs::write(&path, &example).expect("write smoke-test example");
+
+        let json_output = hew_check(&path, true);
+        assert_eq!(
+            json_output.status.code(),
+            Some(expected_exit),
+            "{code}: unexpected exit code from `hew check --format json`"
+        );
+        let json_stderr = String::from_utf8_lossy(&json_output.stderr);
+        assert!(
+            json_stderr.is_empty(),
+            "{code}: expected empty stderr from `hew check --format json`, got:\n{json_stderr}"
+        );
+        let json_stdout = String::from_utf8_lossy(&json_output.stdout);
+        let codes = json_diagnostic_codes(&json_stdout);
+        assert!(
+            codes.contains(&code.to_string()),
+            "{code}: expected `{code}` in JSON output, got {codes:?}\nstdout:\n{json_stdout}"
+        );
+
+        let text_output = hew_check(&path, false);
+        assert_eq!(
+            text_output.status.code(),
+            Some(expected_exit),
+            "{code}: unexpected exit code from `hew check`"
+        );
+        let text_stdout = String::from_utf8_lossy(&text_output.stdout);
+        assert!(
+            text_stdout.is_empty(),
+            "{code}: expected empty stdout from `hew check`, got:\n{text_stdout}"
+        );
+        let text_stderr = String::from_utf8_lossy(&text_output.stderr);
+        let expected_header = format!("{expected_severity}[{code}]");
+        assert!(
+            text_stderr.contains(&expected_header),
+            "{code}: expected `{expected_header}` on stderr, got:\n{text_stderr}"
+        );
+    }
 }

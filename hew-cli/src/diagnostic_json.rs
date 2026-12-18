@@ -48,6 +48,18 @@ pub(crate) fn set_output_format(format: OutputFormat) {
     OUTPUT_FORMAT.with(|f| *f.borrow_mut() = format);
 }
 
+/// Replace the active output format for the current thread and return the
+/// previous format so callers can restore state re-entrantly.
+pub(crate) fn swap_output_format(format: OutputFormat) -> OutputFormat {
+    OUTPUT_FORMAT.with(|f| std::mem::replace(&mut *f.borrow_mut(), format))
+}
+
+/// Replace the per-thread JSON diagnostic buffer and return the previous
+/// buffer so nested render scopes do not clobber each other.
+pub(crate) fn swap_json_diagnostics(next: Vec<JsonDiagnostic>) -> Vec<JsonDiagnostic> {
+    JSON_DIAGNOSTICS.with(|d| std::mem::replace(&mut *d.borrow_mut(), next))
+}
+
 /// Returns `true` when JSON diagnostic collection is active on this thread.
 pub(crate) fn json_output_active() -> bool {
     OUTPUT_FORMAT.with(|f| *f.borrow() == OutputFormat::Json)

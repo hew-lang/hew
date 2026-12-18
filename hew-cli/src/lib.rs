@@ -79,6 +79,87 @@ use hew_types::error::DiagChannel;
 
 pub(crate) use hew_compile::COMPILER_STACK_SIZE;
 
+/// Rendered diagnostics and exit code produced by an in-process `hew check`.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct CheckedDiagnostics {
+    /// Exit code `hew check` would return.
+    pub exit_code: i32,
+    /// Diagnostic array rendered through `--format json`.
+    pub json: String,
+    /// Diagnostics rendered through the terminal text renderer.
+    pub text: String,
+}
+
+/// RAII scope isolating per-thread diagnostic format, JSON buffer, and text
+/// capture state so in-process diagnostic rendering is re-entrant and safe on unwind.
+struct RenderStateGuard {
+    format: args::OutputFormat,
+    json: Vec<diagnostic_json::JsonDiagnostic>,
+    capture: Option<String>,
+}
+
+impl RenderStateGuard {
+    fn enter(format: args::OutputFormat, capture_text: bool) -> Self {
+        Self {
+            format: diagnostic_json::swap_output_format(format),
+            json: diagnostic_json::swap_json_diagnostics(Vec::new()),
+            capture: diagnostic::swap_diagnostic_capture(capture_text.then(String::new)),
+        }
+    }
+
+    fn finish_json(self) -> String {
+        let json = diagnostic_json::take_json_diagnostics();
+        drop(self);
+        json
+    }
+
+    fn finish_text(self) -> String {
+        let text = diagnostic::finish_diagnostic_capture();
+        drop(self);
+        text
+    }
+}
+
+impl Drop for RenderStateGuard {
+    fn drop(&mut self) {
+        diagnostic::swap_diagnostic_capture(self.capture.take());
+        diagnostic_json::swap_json_diagnostics(std::mem::take(&mut self.json));
+        diagnostic_json::swap_output_format(self.format);
+    }
+}
+
+/// Run the shared `hew check` frontend, warning-promotion, and deep-gate
+/// pipeline over `source` using `batch` as the single authoritative
+/// configuration, then render the resulting diagnostics through both the JSON
+/// and terminal text renderers.
+#[doc(hidden)]
+#[must_use]
+pub fn check_source_for_diagnostics(
+    batch: &mut hew_compile::SourceAnalysisBatch,
+    source: &str,
+    label: &str,
+) -> CheckedDiagnostics {
+    let target = batch.options().target.clone();
+    let checked = batch.check_source_with_state(source, label);
+    let outcome = finish_checked_program(label, target, checked, hew_compile::CheckSet::Check);
+
+    let json_guard = RenderStateGuard::enter(args::OutputFormat::Json, false);
+    let exit_code = render_check_outcome(&outcome, false, |_| {});
+    let json = json_guard.finish_json();
+
+    let text_guard = RenderStateGuard::enter(args::OutputFormat::Text, true);
+    let text_exit_code = render_check_outcome(&outcome, true, |_| {});
+    debug_assert_eq!(exit_code, text_exit_code);
+    let text = text_guard.finish_text();
+
+    CheckedDiagnostics {
+        exit_code,
+        json,
+        text,
+    }
+}
+
 /// Run the `hew` command line with the process arguments.
 ///
 /// # Panics
@@ -398,13 +479,24 @@ fn is_embedded_stdlib_substrate(input: &str, source: &str) -> bool {
     hew_types::module_registry::find_enclosing_hew_root(&path).is_some()
 }
 
-fn run_check_deep_gates(
+enum CheckOutcome {
+    FrontendFailed(hew_compile::FrontendFailure),
+    DeepGateFailed {
+        result: hew_compile::CheckOutput,
+        diagnostics: Vec<hew_compile::FrontendDiagnostic>,
+    },
+    Passed {
+        result: hew_compile::CheckOutput,
+        semantics: Option<Box<hew_compile::SessionOutput>>,
+    },
+}
+
+fn collect_check_deep_gates(
     input: &str,
-    target: &target::TargetSpec,
+    session_target: hew_compile::SessionTarget,
     state: &hew_compile::FileFrontendState,
-    levels: &hew_types::LintLevels,
     checks: hew_compile::CheckSet,
-) -> Result<Option<hew_compile::SessionOutput>, DiagChannel> {
+) -> Result<Option<hew_compile::SessionOutput>, Vec<hew_compile::FrontendDiagnostic>> {
     // `std/builtins.hew` is compiler-embedded, while `std/prelude.hew` is an
     // import-only authority manifest. Neither has a standalone lowering
     // surface: the former is pre-registered by the checker and the latter's
@@ -420,15 +512,75 @@ fn run_check_deep_gates(
         return Ok(None);
     };
 
-    let _ = levels;
-    lower_program_to_semantics(
-        &state.program,
-        tco,
-        &state.typecheck_result.sources,
-        target,
-        checks,
-    )
-    .map(Some)
+    let mut session =
+        hew_compile::Session::new(session_target, hew_compile::DiagnosticPolicy::default());
+    session.checks = checks;
+    session
+        .lower_program(&state.program, tco)
+        .map(Some)
+        .map_err(|error| {
+            hew_compile::session_error_to_frontend(error, &state.typecheck_result.sources)
+        })
+}
+
+fn finish_checked_program(
+    input: &str,
+    session_target: hew_compile::SessionTarget,
+    checked: Result<
+        (hew_compile::CheckOutput, hew_compile::FileFrontendState),
+        hew_compile::FrontendFailure,
+    >,
+    checks: hew_compile::CheckSet,
+) -> CheckOutcome {
+    let (result, state) = match checked {
+        Ok(checked) => checked,
+        Err(failure) => return CheckOutcome::FrontendFailed(failure),
+    };
+    let deep_started = std::time::Instant::now();
+    let lowered = collect_check_deep_gates(input, session_target, &state, checks);
+    measure_compile_phase("semantic lowering", deep_started.elapsed());
+    match lowered {
+        Ok(semantics) => CheckOutcome::Passed {
+            result,
+            semantics: semantics.map(Box::new),
+        },
+        Err(diagnostics) => CheckOutcome::DeepGateFailed {
+            result,
+            diagnostics,
+        },
+    }
+}
+
+/// Render all diagnostics from `outcome` in the separate frontend and lowering
+/// passes `hew check` uses, returning the resulting exit code.
+fn render_check_outcome(
+    outcome: &CheckOutcome,
+    emit_text_fallback: bool,
+    on_frontend_ok: impl FnOnce(&hew_compile::CheckOutput),
+) -> i32 {
+    match outcome {
+        CheckOutcome::FrontendFailed(failure) => {
+            let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
+            if emit_text_fallback && failure.diagnostics.is_empty() {
+                diagnostic::emit_plain_diagnostic_line(&failure.message);
+            }
+            channel.unwrap_or(DiagChannel::User).exit_code()
+        }
+        CheckOutcome::DeepGateFailed {
+            result,
+            diagnostics,
+        } => {
+            compile::render_frontend_diagnostics(&result.diagnostics);
+            on_frontend_ok(result);
+            let channel = compile::render_frontend_diagnostics(diagnostics);
+            channel.unwrap_or(DiagChannel::User).exit_code()
+        }
+        CheckOutcome::Passed { result, .. } => {
+            compile::render_frontend_diagnostics(&result.diagnostics);
+            on_frontend_ok(result);
+            0
+        }
+    }
 }
 
 fn emit_module(
@@ -2162,41 +2314,31 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
             }
         }
     }
-    let (result, state) = match checked {
-        Ok(result) => result,
-        Err(failure) => {
-            let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
-            if !json && failure.diagnostics.is_empty() {
-                eprintln!("{}", failure.message);
-            }
-            return channel.unwrap_or(DiagChannel::User).exit_code();
-        }
-    };
-
-    measure_compile_phase("frontend", frontend_started.elapsed());
-    compile::render_frontend_diagnostics(&result.diagnostics);
-    // Stack hints and explain-cow are human-only diagnostic surfaces; suppress
-    // them under JSON so stdout carries only the diagnostic array.
-    if !json && a.show_stack_hints {
-        diagnostic::print_stack_hints(&result.source, &input, &result.stack_hints);
+    if checked.is_ok() {
+        measure_compile_phase("frontend", frontend_started.elapsed());
     }
-
     // Only `--explain-cow` reads the optimized SIR; a plain check verifies once.
     let checks = if !json && a.explain_cow {
         hew_compile::CheckSet::Build
     } else {
         hew_compile::CheckSet::Check
     };
-    let deep_started = std::time::Instant::now();
-    let semantics =
-        match run_check_deep_gates(&input, &target, &state, &options.lint_levels, checks) {
-            Ok(output) => output,
-            Err(channel) => return channel.exit_code(),
-        };
-    measure_compile_phase("semantic lowering", deep_started.elapsed());
-    if !json && a.explain_cow {
-        if let Some(output) = semantics {
-            explain_cow::print(&output.semantics().module, &input, &result.source);
+    let outcome = finish_checked_program(&input, frontend_options.target.clone(), checked, checks);
+    let exit_code = render_check_outcome(&outcome, !json, |result| {
+        // Stack hints and explain-cow are human-only diagnostic surfaces; suppress
+        // them under JSON so stdout carries only the diagnostic array.
+        if !json && a.show_stack_hints {
+            diagnostic::print_stack_hints(&result.source, &input, &result.stack_hints);
+        }
+    });
+    if exit_code != 0 {
+        return exit_code;
+    }
+    if let CheckOutcome::Passed { result, semantics } = outcome {
+        if !json && a.explain_cow {
+            if let Some(output) = semantics {
+                explain_cow::print(&output.semantics().module, &input, &result.source);
+            }
         }
     }
 
@@ -3076,5 +3218,40 @@ mod json_diagnostic_flush_tests {
         assert!(body_calls_process_exit(
             "fn bad() -> i32 {\n    std::process::exit(1);\n}"
         ));
+    }
+
+    #[test]
+    fn render_state_guard_restores_format_buffers_and_capture_on_drop_and_unwind() {
+        use super::{args, diagnostic, diagnostic_json, DiagChannel, RenderStateGuard};
+
+        let outer = RenderStateGuard::enter(args::OutputFormat::Json, true);
+        diagnostic_json::push_json_diagnostic(diagnostic_json::coded_message_diagnostic(
+            "E_OUTER",
+            "outer json",
+            DiagChannel::User,
+        ));
+        diagnostic::emit_plain_diagnostic_line("outer text");
+
+        {
+            let inner = RenderStateGuard::enter(args::OutputFormat::Text, true);
+            assert!(!diagnostic_json::json_output_active());
+            diagnostic::emit_plain_diagnostic_line("inner text");
+            assert_eq!(inner.finish_text(), "inner text\n");
+        }
+
+        assert!(diagnostic_json::json_output_active());
+        let unwind = std::panic::catch_unwind(|| {
+            let _panicking = RenderStateGuard::enter(args::OutputFormat::Text, false);
+            assert!(!diagnostic_json::json_output_active());
+            panic!("simulated render panic");
+        });
+        assert!(unwind.is_err());
+
+        assert!(diagnostic_json::json_output_active());
+        let outer_text = diagnostic::finish_diagnostic_capture();
+        assert_eq!(outer_text, "outer text\n");
+        let outer_json = outer.finish_json();
+        assert!(outer_json.contains("E_OUTER"), "{outer_json}");
+        assert!(!diagnostic_json::json_output_active());
     }
 }

@@ -181,6 +181,11 @@
 - Rust consumers of the compiler's map operations must handle
   `IndexBorrow` for a compound write that borrows a map entry.
 
+- Service grants and `hew wire check` compare operations and their
+  reachable schemas structurally. Rolling upgrades can add optional fields
+  at fresh tags, remove optional fields with reserved tags, add operations
+  and extend open enums; incompatible contracts fail before dispatch.
+
 ## [0.14.0] - 2026-12-14
 
 ### Added

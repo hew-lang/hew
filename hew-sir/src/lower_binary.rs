@@ -62,7 +62,11 @@ impl Builder<'_, '_> {
                 None => StepLeft::Expr(first),
                 Some((value, facts)) => StepLeft::Value(*value, facts),
             };
-            let value = self.lower_binary_step(whole, step.op, left, &step.right)?;
+            let value = if let Some(dispatch) = step.dispatch {
+                self.lower_arithmetic_call(whole, dispatch, left, &step.right)?
+            } else {
+                self.lower_binary_step(whole, step.op, left, &step.right)?
+            };
             let Some(shell) = shell else {
                 return Ok(value);
             };
@@ -70,6 +74,61 @@ impl Builder<'_, '_> {
             previous = Some((value, shell));
         }
         Err("a binary chain has at least one step".into())
+    }
+
+    /// Pass the receiver first while evaluating in source order. A prefix
+    /// value can occupy either parameter, as in `a * b * money()`.
+    fn lower_arithmetic_call(
+        &mut self,
+        whole: &HirExpr,
+        dispatch: hew_types::ArithmeticDispatch,
+        left: StepLeft<'_>,
+        right: &HirExpr,
+    ) -> Result<ValueId, SirLoweringError> {
+        let (left, prefix) = match left {
+            StepLeft::Expr(expr) => (expr, None),
+            StepLeft::Value(value, expr) => (expr, Some((usize::from(dispatch.reversed), value))),
+        };
+        let (receiver, other, order) = if dispatch.reversed {
+            (right, left, [1, 0])
+        } else {
+            (left, right, [0, 1])
+        };
+        let self_ty = self.ty(&receiver.ty);
+        let scale = dispatch.scaling.then(|| self.ty(&other.ty));
+        let callee = self.service.resolve_static_trait_call(
+            dispatch.declaring_trait,
+            dispatch.method,
+            &self_ty,
+            scale.as_slice(),
+            whole.site,
+            &self.substitution,
+        )?;
+        if callee.signature.return_ty != self.ty(&whole.ty) {
+            return Err("arithmetic method must return its receiver type".into());
+        }
+        let mut loans = Vec::new();
+        let arguments = self.lower_user_arguments_with_prefix(
+            &[receiver.clone(), other.clone()],
+            &order,
+            &callee.signature.params,
+            &mut loans,
+            prefix,
+        )?;
+        let temporary = prefix.map(|(_, value)| value);
+        self.finish_user_call(
+            super::PreparedCallee::Direct {
+                target: callee.id,
+                site: Some(whole.site),
+            },
+            callee.signature,
+            arguments,
+            &loans,
+            temporary.as_slice(),
+            true,
+            None,
+        )?
+        .ok_or_else(|| "arithmetic method returned no value".into())
     }
 
     fn lower_step_left(

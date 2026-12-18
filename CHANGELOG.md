@@ -158,6 +158,12 @@
   iteration yields `HashSetIter<T>`, and native collection mutators take the
   owned handle's address.
 
+- Operators and compound assignments dispatch through explicit,
+  non-suspending arithmetic trait impls, so user types such as `Money` get
+  `+`, `-`, unary `-` and scaling by numbers. Unsigned integers have no `Neg`;
+  division scales only on the right; an indexed `+=` evaluates its index
+  once.
+
 ## [0.14.0] - 2026-12-14
 
 ### Added

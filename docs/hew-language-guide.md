@@ -3592,6 +3592,55 @@ fn main() {
 
 Declare the impl as `impl Trait for Type`, bound the parameter `<T: Trait>`, and call the method on the param. Monomorphized per concrete type. A bare `impl Type { ... }` does not satisfy the bound — always write `impl Trait for Type`.
 
+### Arithmetic traits (experimental)
+
+Write an explicit impl to give a type an arithmetic operator. For example,
+`Add` lets a function add two prices without knowing how a price is stored.
+
+```hew
+type Money {
+    cents: i64;
+}
+
+impl Add for Money {
+    fn add(self, other: Money) -> Money {
+        Money { cents: self.cents + other.cents }
+    }
+}
+
+impl MulBy<i64> for Money {
+    fn mul_by(self, n: i64) -> Money {
+        Money { cents: self.cents * n }
+    }
+}
+
+fn total<T: Add>(a: T, b: T) -> T {
+    a + b
+}
+
+fn main() {
+    let price = Money { cents: 125 };
+    let shipping = Money { cents: 50 };
+    println(total(2 * price, shipping).cents); // 300
+    println(total(2, 3)); // 5
+}
+```
+
+The same-type operators are `Add.add` (`+`), `Sub.sub` (`-`), `Mul.mul` (`*`),
+`Div.div` (`/`) and `Rem.rem` (`%`). Each takes another value of the receiver's
+type and returns that type. Unary minus calls `Neg.neg` with just the receiver.
+All integer and floating-point types implement these traits except that
+unsigned integers have no `Neg`. An inherent method named `add` alone cannot
+satisfy `T: Add` or supply `+`.
+
+For a built-in integer or float `N`, `MulBy<N>.mul_by` supports both
+`price * n` and `n * price`. Hew evaluates the left operand first in both
+forms. `DivBy<N>.div_by` supports only `price / n`. Compound assignments
+use the same operations and evaluate the target once, including any index.
+An operator may allocate or fault. It may never suspend, even through a
+helper. Wrapping operators remain built in, as do duration arithmetic and
+string and byte concatenation.
+
 ### Multi-bound and where-clause functions
 
 ```hew
@@ -4491,10 +4540,10 @@ Protected prelude declarations such as `Display` cannot be redeclared.
 
 The runtime can call `Hash`, `Eq`, `Ord`, `PartialOrd`, `Display` and `Clone`
 during operations such as lookup, comparison, interpolation and copying.
-These hooks and both `std.stream.Codec` methods (`encode` and `decode`) must
-return without suspending. The checker reports a wait at the impl even
-when the program never calls it. Fetch any data you need before constructing
-the value.
+These hooks, arithmetic operators and both `std.stream.Codec` methods
+(`encode` and `decode`) must return without suspending. The checker reports
+a wait at the impl even when the program never calls it. Fetch any data you
+need before constructing the value.
 
 ### Lexical callable names
 

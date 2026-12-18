@@ -19,32 +19,28 @@ impl Checker {
         impl super::NodeVisitor for Eligibility<'_> {
             fn visit_expr(&mut self, expr: &Expr, span: &Span) {
                 let key = super::SpanKey::in_module(span, self.checker.current_module_idx);
-                if self.failure.is_some()
-                    || self.checker.compile_time_values.contains_key(&key)
-                    || self
-                        .checker
-                        .expr_types
-                        .get(&key)
-                        .is_some_and(|ty| matches!(self.checker.subst.resolve(ty), Ty::Error))
-                {
+                if self.failure.is_some() || self.checker.compile_time_values.contains_key(&key) {
                     return;
                 }
-                let callable = self
+                let ty = self
                     .checker
                     .expr_types
                     .get(&key)
-                    .map(|ty| self.checker.subst.resolve(ty))
-                    .is_some_and(|ty| {
-                        matches!(
-                            ty,
-                            Ty::Function { .. } | Ty::Closure { .. } | Ty::GenericCallable { .. }
-                        )
-                    });
+                    .map(|ty| self.checker.subst.resolve(ty));
+                if matches!(ty, Some(Ty::Error)) {
+                    return;
+                }
+                let callable = matches!(
+                    ty,
+                    Some(Ty::Function { .. } | Ty::Closure { .. } | Ty::GenericCallable { .. })
+                );
                 let construct = if callable
                     && matches!(expr, Expr::Ident(_) | Expr::FieldAccess { .. })
                     && !self.checker.constant_constructor(expr, span)
                 {
                     Some("a function value")
+                } else if self.checker.arithmetic_dispatch.contains_key(&key) {
+                    Some("a user-defined arithmetic call")
                 } else if self.checker.user_comparison_dispatch.contains_key(&key) {
                     Some("a user-defined comparison call")
                 } else if self.checker.constant_non_scalar_comparison(expr) {

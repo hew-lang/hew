@@ -1,0 +1,11 @@
+[[case]]
+id = "arithmetic-aliases"
+intent = "Compound assignments normalize aliases on locals, fields and actor state before choosing built-in or trait arithmetic."
+source = "cases/arithmetic-aliases.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "33\nab\n0.5\n"
+exit = 0

@@ -1,0 +1,11 @@
+[[case]]
+id = "arithmetic-primitive-methods"
+intent = "User methods on numbers remain callable alongside prelude operators and generic Add bounds."
+source = "cases/arithmetic-primitive-methods.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "1007\n-3\n7\n"
+exit = 0

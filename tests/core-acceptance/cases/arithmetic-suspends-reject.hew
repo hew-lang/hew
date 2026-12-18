@@ -1,0 +1,16 @@
+type Amount {
+    value: i64;
+}
+
+fn wait_for_value() -> i64 {
+    sleep(1ms);
+    1
+}
+
+impl Add for Amount {
+    fn add(self, other: Amount) -> Amount {
+        Amount { value: self.value + other.value + wait_for_value() }
+    }
+}
+
+fn main() {}

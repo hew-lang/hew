@@ -4,7 +4,10 @@ A method called by the runtime may suspend.
 
 The runtime can call `Hash`, `Eq`, `Ord`, `PartialOrd`, `Display`, `Clone` and
 the `encode` and `decode` methods of `std.stream.Codec` where the caller
-cannot wait. The checker reports the wait at the impl.
+cannot wait. The same rule applies to the arithmetic traits `Add`, `Sub`,
+`Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>` and `DivBy<N>`. The checker reports
+the wait at the impl, even if a helper suspends or the program never uses
+the hook.
 
 ## Example
 

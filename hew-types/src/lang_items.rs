@@ -33,6 +33,22 @@ use strum::{EnumIter, IntoEnumIterator};
 /// semantic hook requires a compiler change so misspelled keys fail closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumIter)]
 pub enum LangItem {
+    Add,
+    AddAdd,
+    Sub,
+    SubSub,
+    Neg,
+    NegNeg,
+    Mul,
+    MulMul,
+    Div,
+    DivDiv,
+    Rem,
+    RemRem,
+    MulBy,
+    MulByMulBy,
+    DivBy,
+    DivByDivBy,
     Index,
     IndexGet,
     IndexAt,
@@ -73,9 +89,36 @@ pub enum LangItem {
 }
 
 impl LangItem {
+    pub(crate) const ARITHMETIC: [Self; 8] = [
+        Self::Add,
+        Self::Sub,
+        Self::Neg,
+        Self::Mul,
+        Self::Div,
+        Self::Rem,
+        Self::MulBy,
+        Self::DivBy,
+    ];
+
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
+            Self::Add => "add",
+            Self::AddAdd => "add_add",
+            Self::Sub => "sub",
+            Self::SubSub => "sub_sub",
+            Self::Neg => "neg",
+            Self::NegNeg => "neg_neg",
+            Self::Mul => "mul",
+            Self::MulMul => "mul_mul",
+            Self::Div => "div",
+            Self::DivDiv => "div_div",
+            Self::Rem => "rem",
+            Self::RemRem => "rem_rem",
+            Self::MulBy => "mul_by",
+            Self::MulByMulBy => "mul_by_mul_by",
+            Self::DivBy => "div_by",
+            Self::DivByDivBy => "div_by_div_by",
             Self::Index => "index",
             Self::IndexGet => "index_get",
             Self::IndexAt => "index_at",

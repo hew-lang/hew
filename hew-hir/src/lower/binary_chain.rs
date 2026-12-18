@@ -257,6 +257,7 @@ impl LowerCtx<'_> {
         }
         let ChainValue { first, mut steps } = chain;
         steps.push(HirBinaryStep {
+            dispatch: self.arithmetic_dispatch.get(&dispatch_key).copied(),
             op,
             right,
             result: None,

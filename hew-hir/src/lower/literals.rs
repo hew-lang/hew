@@ -93,6 +93,21 @@ impl LowerCtx<'_> {
             );
         };
 
+        if let Some(&dispatch) = self.arithmetic_dispatch.get(&self.mk_key(span)) {
+            let kind = self.make_static_trait_dispatch_call(
+                crate::StaticTraitSelf::Receiver(Box::new(operand_expr)),
+                Vec::new(),
+                hew_types::CallTarget::static_trait(dispatch.declaring_trait, dispatch.method),
+                hew_types::ParamHead::receiver(dispatch.declaring_trait),
+                LoweredCallArgs {
+                    args: Vec::new(),
+                    evaluation_order: Vec::new(),
+                },
+                result_ty.clone(),
+                span,
+            );
+            return (kind, result_ty);
+        }
         if !Self::unary_shape_supported(op, &operand_ty, &result_ty) {
             self.diagnostics.push(HirDiagnostic::new(
                 HirDiagnosticKind::UnaryOperatorUnsupportedInMir {

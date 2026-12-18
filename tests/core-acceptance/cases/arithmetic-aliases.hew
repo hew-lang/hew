@@ -1,0 +1,44 @@
+type Cents = i64;
+
+type Name = string;
+
+type Ratio = f64;
+
+type Money {
+    balance: Cents;
+}
+
+type Cash = Money;
+
+impl Add for Money {
+    fn add(self, other: Money) -> Money {
+        Money { balance: self.balance + other.balance }
+    }
+}
+
+actor Till {
+    var total: Cents = 0;
+
+    receive fn add(x: Cents) -> Cents {
+        total += x;
+        total
+    }
+}
+
+fn main() {
+    var price: Cents = 5;
+    price += 2;
+    price *= 3;
+    var cash: Cash = Money { balance: price };
+    cash.balance += 10;
+    cash += Money { balance: 2 };
+    let till = spawn Till;
+    println(till.add(cash.balance).expect("total"));
+    var name: Name = "a";
+    name += "b";
+    println(name);
+    var ratio: Ratio = 1.5;
+    ratio -= 0.5;
+    ratio /= 2.0;
+    println(ratio);
+}

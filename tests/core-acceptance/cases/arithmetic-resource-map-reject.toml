@@ -1,0 +1,12 @@
+[[case]]
+id = "arithmetic-resource-map-reject"
+intent = "Compound assignment needs the same copyable map value as an explicit indexed read."
+source = "cases/arithmetic-resource-map-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_ELEMENT_NO_COPY"
+line = 21
+column = 5

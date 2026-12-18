@@ -1,0 +1,28 @@
+#[resource]
+type R {
+    v: i64;
+}
+
+impl R {
+    fn close(consume self) {
+        println(f"close {self.v}");
+    }
+}
+
+impl Add for R {
+    fn add(self, other: R) -> R {
+        R { v: self.v + other.v }
+    }
+}
+
+fn next() -> i64 {
+    println("index");
+    0
+}
+
+fn main() {
+    var xs: Vec<R> = Vec.new();
+    xs.push(R { v: 10 });
+    xs[next()] += R { v: 5 };
+    println(xs[0].v);
+}

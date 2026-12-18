@@ -192,7 +192,8 @@ impl Builder<'_, '_> {
             HirExprKind::TupleIndex { tuple, .. } => Self::stable_argument_read(tuple),
             HirExprKind::SubsumedValue { source, .. } => Self::stable_argument_read(source),
             HirExprKind::Binary { first, steps } => {
-                HirExprKind::binary_operands(first, steps).all(Self::stable_argument_read)
+                steps.iter().all(|step| step.dispatch.is_none())
+                    && HirExprKind::binary_operands(first, steps).all(Self::stable_argument_read)
             }
             HirExprKind::Unary { operand, .. } => Self::stable_argument_read(operand),
             HirExprKind::NumericCast { value, .. }
@@ -1271,12 +1272,12 @@ impl Builder<'_, '_> {
                 }
             }
         }
-        let mut lowered_args = self.lower_user_arguments_with_receiver(
+        let mut lowered_args = self.lower_user_arguments_with_prefix(
             args,
             evaluation_order,
             &signature.params[seats..],
             &mut loans,
-            prelowered_receiver,
+            prelowered_receiver.map(|value| (0, value)),
         )?;
         self.record_send_arguments_at(&expr.span, &lowered_args);
         if let Some(actor) = actor {
@@ -1647,20 +1648,20 @@ impl Builder<'_, '_> {
         params: &[SemAbiParam],
         loans: &mut Vec<ValueId>,
     ) -> Result<Vec<crate::BoundaryOperand>, SirLoweringError> {
-        self.lower_user_arguments_with_receiver(args, evaluation_order, params, loans, None)
+        self.lower_user_arguments_with_prefix(args, evaluation_order, params, loans, None)
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "one argument boundary owns receiver transfer, coercions and loan tracking"
     )]
-    fn lower_user_arguments_with_receiver(
+    pub(super) fn lower_user_arguments_with_prefix(
         &mut self,
         args: &[HirExpr],
         evaluation_order: &[usize],
         params: &[SemAbiParam],
         loans: &mut Vec<ValueId>,
-        prelowered_receiver: Option<ValueId>,
+        prelowered: Option<(usize, ValueId)>,
     ) -> Result<Vec<crate::BoundaryOperand>, SirLoweringError> {
         if args.len() != params.len() {
             return Err("call arguments differ from the callee's parameters".into());
@@ -1678,9 +1679,9 @@ impl Builder<'_, '_> {
                     params[later].passing == SemParamPassing::Consume,
                 )
             });
-            let operand = if let Some(value) = prelowered_receiver.filter(|_| index == 0) {
+            let operand = if let Some((_, value)) = prelowered.filter(|(slot, _)| *slot == index) {
                 if self.value_ty(value).as_ref() != Some(&expected.ty) {
-                    return Err("prelowered receiver differs from its parameter type".into());
+                    return Err("prelowered argument differs from its parameter type".into());
                 }
                 if expected.passing == SemParamPassing::Consume {
                     Operand {

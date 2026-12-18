@@ -1828,3 +1828,455 @@ impl usize {
         (self as u64).try_to_char()
     }
 }
+
+// Arithmetic operators dispatch through these declarations by identity.
+
+#[lang_item("add")]
+pub trait Add {
+    #[lang_item(add_add)]
+    fn add(self, other: Self) -> Self;
+}
+
+#[lang_item("sub")]
+pub trait Sub {
+    #[lang_item(sub_sub)]
+    fn sub(self, other: Self) -> Self;
+}
+
+#[lang_item("neg")]
+pub trait Neg {
+    #[lang_item(neg_neg)]
+    fn neg(self) -> Self;
+}
+
+#[lang_item("mul")]
+pub trait Mul {
+    #[lang_item(mul_mul)]
+    fn mul(self, other: Self) -> Self;
+}
+
+#[lang_item("div")]
+pub trait Div {
+    #[lang_item(div_div)]
+    fn div(self, other: Self) -> Self;
+}
+
+#[lang_item("rem")]
+pub trait Rem {
+    #[lang_item(rem_rem)]
+    fn rem(self, other: Self) -> Self;
+}
+
+#[lang_item("mul_by")]
+pub trait MulBy<N> {
+    #[lang_item(mul_by_mul_by)]
+    fn mul_by(self, n: N) -> Self;
+}
+
+#[lang_item("div_by")]
+pub trait DivBy<N> {
+    #[lang_item(div_by_div_by)]
+    fn div_by(self, n: N) -> Self;
+}
+
+impl Add for i8 {
+    fn add(self, other: i8) -> i8 {
+        self + other
+    }
+}
+
+impl Sub for i8 {
+    fn sub(self, other: i8) -> i8 {
+        self - other
+    }
+}
+
+impl Neg for i8 {
+    fn neg(self) -> i8 {
+        -self
+    }
+}
+
+impl Mul for i8 {
+    fn mul(self, other: i8) -> i8 {
+        self * other
+    }
+}
+
+impl Div for i8 {
+    fn div(self, other: i8) -> i8 {
+        self / other
+    }
+}
+
+impl Rem for i8 {
+    fn rem(self, other: i8) -> i8 {
+        self % other
+    }
+}
+
+impl Add for i16 {
+    fn add(self, other: i16) -> i16 {
+        self + other
+    }
+}
+
+impl Sub for i16 {
+    fn sub(self, other: i16) -> i16 {
+        self - other
+    }
+}
+
+impl Neg for i16 {
+    fn neg(self) -> i16 {
+        -self
+    }
+}
+
+impl Mul for i16 {
+    fn mul(self, other: i16) -> i16 {
+        self * other
+    }
+}
+
+impl Div for i16 {
+    fn div(self, other: i16) -> i16 {
+        self / other
+    }
+}
+
+impl Rem for i16 {
+    fn rem(self, other: i16) -> i16 {
+        self % other
+    }
+}
+
+impl Add for i32 {
+    fn add(self, other: i32) -> i32 {
+        self + other
+    }
+}
+
+impl Sub for i32 {
+    fn sub(self, other: i32) -> i32 {
+        self - other
+    }
+}
+
+impl Neg for i32 {
+    fn neg(self) -> i32 {
+        -self
+    }
+}
+
+impl Mul for i32 {
+    fn mul(self, other: i32) -> i32 {
+        self * other
+    }
+}
+
+impl Div for i32 {
+    fn div(self, other: i32) -> i32 {
+        self / other
+    }
+}
+
+impl Rem for i32 {
+    fn rem(self, other: i32) -> i32 {
+        self % other
+    }
+}
+
+impl Add for i64 {
+    fn add(self, other: i64) -> i64 {
+        self + other
+    }
+}
+
+impl Sub for i64 {
+    fn sub(self, other: i64) -> i64 {
+        self - other
+    }
+}
+
+impl Neg for i64 {
+    fn neg(self) -> i64 {
+        -self
+    }
+}
+
+impl Mul for i64 {
+    fn mul(self, other: i64) -> i64 {
+        self * other
+    }
+}
+
+impl Div for i64 {
+    fn div(self, other: i64) -> i64 {
+        self / other
+    }
+}
+
+impl Rem for i64 {
+    fn rem(self, other: i64) -> i64 {
+        self % other
+    }
+}
+
+impl Add for isize {
+    fn add(self, other: isize) -> isize {
+        self + other
+    }
+}
+
+impl Sub for isize {
+    fn sub(self, other: isize) -> isize {
+        self - other
+    }
+}
+
+impl Neg for isize {
+    fn neg(self) -> isize {
+        -self
+    }
+}
+
+impl Mul for isize {
+    fn mul(self, other: isize) -> isize {
+        self * other
+    }
+}
+
+impl Div for isize {
+    fn div(self, other: isize) -> isize {
+        self / other
+    }
+}
+
+impl Rem for isize {
+    fn rem(self, other: isize) -> isize {
+        self % other
+    }
+}
+
+impl Add for u8 {
+    fn add(self, other: u8) -> u8 {
+        self + other
+    }
+}
+
+impl Sub for u8 {
+    fn sub(self, other: u8) -> u8 {
+        self - other
+    }
+}
+
+impl Mul for u8 {
+    fn mul(self, other: u8) -> u8 {
+        self * other
+    }
+}
+
+impl Div for u8 {
+    fn div(self, other: u8) -> u8 {
+        self / other
+    }
+}
+
+impl Rem for u8 {
+    fn rem(self, other: u8) -> u8 {
+        self % other
+    }
+}
+
+impl Add for u16 {
+    fn add(self, other: u16) -> u16 {
+        self + other
+    }
+}
+
+impl Sub for u16 {
+    fn sub(self, other: u16) -> u16 {
+        self - other
+    }
+}
+
+impl Mul for u16 {
+    fn mul(self, other: u16) -> u16 {
+        self * other
+    }
+}
+
+impl Div for u16 {
+    fn div(self, other: u16) -> u16 {
+        self / other
+    }
+}
+
+impl Rem for u16 {
+    fn rem(self, other: u16) -> u16 {
+        self % other
+    }
+}
+
+impl Add for u32 {
+    fn add(self, other: u32) -> u32 {
+        self + other
+    }
+}
+
+impl Sub for u32 {
+    fn sub(self, other: u32) -> u32 {
+        self - other
+    }
+}
+
+impl Mul for u32 {
+    fn mul(self, other: u32) -> u32 {
+        self * other
+    }
+}
+
+impl Div for u32 {
+    fn div(self, other: u32) -> u32 {
+        self / other
+    }
+}
+
+impl Rem for u32 {
+    fn rem(self, other: u32) -> u32 {
+        self % other
+    }
+}
+
+impl Add for u64 {
+    fn add(self, other: u64) -> u64 {
+        self + other
+    }
+}
+
+impl Sub for u64 {
+    fn sub(self, other: u64) -> u64 {
+        self - other
+    }
+}
+
+impl Mul for u64 {
+    fn mul(self, other: u64) -> u64 {
+        self * other
+    }
+}
+
+impl Div for u64 {
+    fn div(self, other: u64) -> u64 {
+        self / other
+    }
+}
+
+impl Rem for u64 {
+    fn rem(self, other: u64) -> u64 {
+        self % other
+    }
+}
+
+impl Add for usize {
+    fn add(self, other: usize) -> usize {
+        self + other
+    }
+}
+
+impl Sub for usize {
+    fn sub(self, other: usize) -> usize {
+        self - other
+    }
+}
+
+impl Mul for usize {
+    fn mul(self, other: usize) -> usize {
+        self * other
+    }
+}
+
+impl Div for usize {
+    fn div(self, other: usize) -> usize {
+        self / other
+    }
+}
+
+impl Rem for usize {
+    fn rem(self, other: usize) -> usize {
+        self % other
+    }
+}
+
+impl Add for f32 {
+    fn add(self, other: f32) -> f32 {
+        self + other
+    }
+}
+
+impl Sub for f32 {
+    fn sub(self, other: f32) -> f32 {
+        self - other
+    }
+}
+
+impl Neg for f32 {
+    fn neg(self) -> f32 {
+        -self
+    }
+}
+
+impl Mul for f32 {
+    fn mul(self, other: f32) -> f32 {
+        self * other
+    }
+}
+
+impl Div for f32 {
+    fn div(self, other: f32) -> f32 {
+        self / other
+    }
+}
+
+impl Rem for f32 {
+    fn rem(self, other: f32) -> f32 {
+        self % other
+    }
+}
+
+impl Add for f64 {
+    fn add(self, other: f64) -> f64 {
+        self + other
+    }
+}
+
+impl Sub for f64 {
+    fn sub(self, other: f64) -> f64 {
+        self - other
+    }
+}
+
+impl Neg for f64 {
+    fn neg(self) -> f64 {
+        -self
+    }
+}
+
+impl Mul for f64 {
+    fn mul(self, other: f64) -> f64 {
+        self * other
+    }
+}
+
+impl Div for f64 {
+    fn div(self, other: f64) -> f64 {
+        self / other
+    }
+}
+
+impl Rem for f64 {
+    fn rem(self, other: f64) -> f64 {
+        self % other
+    }
+}

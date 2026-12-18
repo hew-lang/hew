@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 
 pub(super) use binary_chain::BinaryLeft;
 
+mod arithmetic;
 mod binary_chain;
 mod compile_time;
 mod generics_eq;

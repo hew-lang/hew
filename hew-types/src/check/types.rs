@@ -505,6 +505,8 @@ pub struct TypeCheckOutput {
     /// a user-provided `impl` overriding the derived comparison. See
     /// [`UserComparisonDispatch`].
     pub user_comparison_dispatch: HashMap<SpanKey, UserComparisonDispatch>,
+    /// Arithmetic calls keyed by prefix, unary expression or assignment span.
+    pub arithmetic_dispatch: HashMap<SpanKey, ArithmeticDispatch>,
     /// Explicit widening targets for numeric binary and index operands.
     pub numeric_operand_coercions: HashMap<SpanKey, Ty>,
     /// Declared C-boundary signatures for `#[extern_symbol]` methods, keyed by
@@ -2074,20 +2076,13 @@ pub(super) struct ActorFieldInfo {
     pub deferred: bool,
 }
 
-/// Position context for `synthesize_index` (`obj[k]`).
-///
-/// The result type and recorded runtime call differ between a read (`let x =
-/// m[k]`) and an assignment target (`m[k] = v`).  For `HashMap<K, V>` a read
-/// yields `Option<V>` and records `hew_hashmap_get_layout`, while an assignment
-/// target yields the bare `V` (the RHS checks against `V`) and records
-/// `hew_hashmap_insert_layout`.  Other receivers (Vec, string, bytes) are
-/// context-insensitive and ignore this flag.
+/// A compound target must support both reading the old element and
+/// writing its replacement, with one evaluation of the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum IndexContext {
-    /// `obj[k]` appearing in value position (read).
     Read,
-    /// `obj[k]` appearing as the target of an assignment (`obj[k] = rhs`).
-    AssignTarget,
+    Write,
+    ReadWrite,
 }
 
 /// Checker-owned type-shape annotation for an assignment target.
@@ -2390,6 +2385,17 @@ pub enum MethodCallRewrite {
         /// Checker-owned receiver ownership bit from the declaring trait.
         consumes_receiver: bool,
     },
+}
+
+/// A checked operator slot. A concrete receiver also names its implementation
+/// for effect checking. A generic receiver selects that body at instantiation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArithmeticDispatch {
+    pub declaring_trait: crate::DefId,
+    pub method: crate::DefId,
+    pub implementation: Option<crate::DefId>,
+    pub scaling: bool,
+    pub reversed: bool,
 }
 
 /// A `==`/`!=`/`<`/`<=`/`>`/`>=` binary expression whose operand type has a
@@ -3743,6 +3749,7 @@ pub struct Checker {
     /// Checker-side accumulator for
     /// [`TypeCheckOutput::user_comparison_dispatch`].
     pub(super) user_comparison_dispatch: HashMap<SpanKey, UserComparisonDispatch>,
+    pub(super) arithmetic_dispatch: HashMap<SpanKey, ArithmeticDispatch>,
     pub(super) numeric_operand_coercions: HashMap<SpanKey, Ty>,
     /// Declaring provenance for attributed methods, keyed by the selected
     /// source declaration so lexical and canonical aliases share one fact.
@@ -4880,6 +4887,7 @@ impl Checker {
             unrendered_assertion_operands: HashSet::new(),
             unbounded_stops: HashSet::new(),
             user_comparison_dispatch: HashMap::new(),
+            arithmetic_dispatch: HashMap::new(),
             numeric_operand_coercions: HashMap::new(),
             extern_method_origins: HashMap::new(),
             extern_method_signatures: HashMap::new(),

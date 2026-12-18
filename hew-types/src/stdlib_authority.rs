@@ -954,6 +954,22 @@ mod tests {
             .expect("embedded stdlib authority sources must load");
 
         for key in [
+            LangItem::Add,
+            LangItem::AddAdd,
+            LangItem::Sub,
+            LangItem::SubSub,
+            LangItem::Neg,
+            LangItem::NegNeg,
+            LangItem::Mul,
+            LangItem::MulMul,
+            LangItem::Div,
+            LangItem::DivDiv,
+            LangItem::Rem,
+            LangItem::RemRem,
+            LangItem::MulBy,
+            LangItem::MulByMulBy,
+            LangItem::DivBy,
+            LangItem::DivByDivBy,
             LangItem::Index,
             LangItem::IndexGet,
             LangItem::IndexAt,

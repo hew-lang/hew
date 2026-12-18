@@ -803,19 +803,18 @@ impl Checker {
     fn check_compound_operator(
         &mut self,
         op: hew_parser::ast::CompoundAssignOp,
-        target_ty: &Ty,
+        target: &Ty,
         span: &Span,
     ) {
         use hew_parser::ast::CompoundAssignOp as Op;
-        let resolved = self.normalize_for_use(target_ty);
         let arithmetic = matches!(
             op,
             Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::Modulo
         );
-        if !arithmetic && matches!(resolved, Ty::IntLiteral { .. }) {
-            self.require_integer_class(target_ty, span);
+        if !arithmetic && matches!(target, Ty::IntLiteral { .. }) {
+            self.require_integer_class(target, span);
         }
-        let admitted = match &resolved {
+        let admitted = match target {
             Ty::Var(_) | Ty::Error => true,
             Ty::Bool => matches!(op, Op::BitAnd | Op::BitOr | Op::BitXor),
             Ty::String | Ty::Bytes => op == Op::Add,
@@ -834,7 +833,7 @@ impl Checker {
             format!(
                 "cannot apply `{}=` to `{}`",
                 op.binary(),
-                resolved.user_facing()
+                target.user_facing()
             ),
         );
     }
@@ -1951,14 +1950,8 @@ impl Checker {
                     }
                 }
 
-                // Index targets (`obj[k] = rhs`) synthesize in assignment
-                // context so the target type is the element/value type the RHS
-                // must match — for `HashMap<K, V>` this is the bare `V` (a read
-                // would instead yield `Option<V>`), and the checker records the
-                // `hew_hashmap_insert_layout` runtime call at the index span.
-                // Synthesizing the target must not read it as a value: an
-                // assignment overwrites the place, so a moved-out place is
-                // exactly what a re-initialization is allowed to name.
+                // A plain assignment may initialize a moved-out place. Compound
+                // assignment also needs a valid read of the old value.
                 self.place_write_depth += usize::from(op.is_none());
                 let target_ty = match &target.0 {
                     Expr::Index { object, index } => {
@@ -1966,7 +1959,11 @@ impl Checker {
                             object,
                             index,
                             &target.1,
-                            IndexContext::AssignTarget,
+                            if op.is_some() {
+                                IndexContext::ReadWrite
+                            } else {
+                                IndexContext::Write
+                            },
                         );
                         // `synthesize_index` is called directly here (not via the
                         // `synthesize` dispatch tail), so stamp `expr_types` for
@@ -2063,20 +2060,47 @@ impl Checker {
                         self.mark_binding_written(name, span);
                     }
                 }
-                let resolved_target = self.subst.resolve(&target_ty);
-                let time_target = resolved_target.is_duration()
-                    || resolved_target.is_instant()
-                    || resolved_target.is_timestamp();
-                if let Some(op) = (*op).filter(|_| !time_target) {
-                    self.check_compound_operator(op, &target_ty, span);
-                }
-                if let (Some(op), true) = (*op, time_target) {
-                    self.check_time_compound(op, &resolved_target, value, span);
-                } else if op.is_some()
-                    && resolved_target.is_numeric()
-                    && !resolved_target.is_numeric_literal()
-                {
-                    self.check_compound_value(value, &resolved_target);
+                if let Some(op) = *op {
+                    let resolved_target = self.normalize_for_use(&target_ty);
+                    if resolved_target.is_duration()
+                        || resolved_target.is_instant()
+                        || resolved_target.is_timestamp()
+                    {
+                        self.check_time_compound(op, &resolved_target, value, span);
+                    } else if matches!(resolved_target, Ty::Named { .. } | Ty::AssocType { .. })
+                        && !self.is_numeric_parameter(&resolved_target)
+                    {
+                        let rhs = self.synthesize(&value.0, &value.1);
+                        let rhs = self.normalize_for_use(&rhs);
+                        if rhs != Ty::Error
+                            && self
+                                .select_arithmetic(
+                                    op.binary(),
+                                    (&resolved_target, &target.1),
+                                    (&rhs, &value.1),
+                                    span,
+                                )
+                                .is_none()
+                        {
+                            self.report_error(
+                                TypeErrorKind::BinaryOperandTypes,
+                                span,
+                                format!(
+                                    "cannot apply `{}=` to `{}` and `{}`",
+                                    op.binary(),
+                                    resolved_target.user_facing(),
+                                    rhs.user_facing()
+                                ),
+                            );
+                        }
+                    } else {
+                        self.check_compound_operator(op, &resolved_target, span);
+                        if resolved_target.is_numeric() && !resolved_target.is_numeric_literal() {
+                            self.check_compound_value(value, &resolved_target);
+                        } else {
+                            self.check_against(&value.0, &value.1, &target_ty);
+                        }
+                    }
                 } else if self
                     .rebind_inferred_closure_binding(&target.0, value, &target_ty)
                     .is_none()

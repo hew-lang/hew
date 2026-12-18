@@ -2034,6 +2034,13 @@ impl Checker {
                     && right_resolved == Ty::Bytes
                 {
                     Ty::Bytes // bytes concatenation into a fresh buffer
+                } else if let Some(ty) = self.select_arithmetic(
+                    op,
+                    (&left_resolved, left.span()),
+                    (&right_resolved, &right.1),
+                    expr_span,
+                ) {
+                    ty
                 } else {
                     let help = (matches!(op, BinaryOp::Add)
                         && (left_resolved == Ty::String) != (right_resolved == Ty::String))

@@ -1208,7 +1208,7 @@ impl Checker {
     /// The trait in `trait_id`'s chain that declares `method_name`: the
     /// trait itself, or the supertrait an inline impl method is inherited
     /// from.
-    pub(super) fn declaring_trait_of(
+    pub(in crate::check) fn declaring_trait_of(
         &self,
         trait_id: crate::DefId,
         method_name: &str,
@@ -1888,6 +1888,14 @@ impl Checker {
             .map_or(super::super::types::SourceImplOrigin::Source, |row| {
                 row.origin
             });
+        // Numeric prelude impls provide operators and bound evidence. Publishing
+        // their methods here would make user extensions like x.add(y) ambiguous.
+        if origin == super::super::types::SourceImplOrigin::Prelude
+            && receiver.is_numeric()
+            && self.arithmetic_trait(trait_id)
+        {
+            return;
+        }
         let methods = self
             .primitive_trait_impls
             .entry((canonical_key, trait_id))

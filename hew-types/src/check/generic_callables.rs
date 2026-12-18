@@ -567,6 +567,20 @@ struct GeneralizationUses<'a> {
 }
 
 impl super::lints::NodeVisitor for GeneralizationUses<'_> {
+    fn visit_stmt(&mut self, statement: &super::Stmt, span: &Span) {
+        // The binary operation in `x op= y` is implicit in the statement.
+        if let super::Stmt::Assign {
+            target,
+            op: Some(_),
+            value,
+        } = statement
+        {
+            if self.any_ambiguous([&target.1, &value.1]) {
+                self.ambiguous.push(span.clone());
+            }
+        }
+    }
+
     fn visit_expr(&mut self, expression: &super::Expr, span: &Span) {
         use hew_parser::ast::{BinaryOp, Expr, UnaryOp};
         if let Expr::Binary { first, steps } = expression {

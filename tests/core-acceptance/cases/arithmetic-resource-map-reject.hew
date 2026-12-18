@@ -1,0 +1,22 @@
+#[resource]
+type R {
+    v: i64;
+}
+
+impl R {
+    fn close(consume self) {
+        println(f"close {self.v}");
+    }
+}
+
+impl Add for R {
+    fn add(self, other: R) -> R {
+        R { v: self.v + other.v }
+    }
+}
+
+fn main() {
+    var m: HashMap<string, R> = HashMap.new();
+    m.insert("k", R { v: 7 });
+    m["k"] += R { v: 1 };
+}

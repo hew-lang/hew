@@ -24,6 +24,25 @@ impl LowerCtx<'_> {
         }
     }
 
+    /// Explicit reads and compound targets use the same checked slot loan.
+    pub(super) fn index_read_kind(
+        &self,
+        container: HirExpr,
+        index: HirExpr,
+        span: &Span,
+    ) -> HirExprKind {
+        let container = Box::new(container);
+        let index = Box::new(index);
+        if self
+            .borrowed_element_index_reads
+            .contains(&self.mk_key(span))
+        {
+            HirExprKind::BorrowedIndex { container, index }
+        } else {
+            HirExprKind::Index { container, index }
+        }
+    }
+
     fn coerce_expr_value(
         &mut self,
         mut lowered: HirExpr,
@@ -1240,24 +1259,8 @@ impl LowerCtx<'_> {
                         };
                     }
 
-                    // `m[k]` on a `HashMap` falls through to a plain `Index`:
-                    // read, it traps on a missing key like `v[i]` out of bounds;
-                    // as an assignment target it inserts.
-
-                    // C-2 single-element Vec indexing: result type is element type T.
-                    // D432: the checker records the reads whose element has no
-                    // clone; those bind a loan of the slot instead of copying.
-                    let borrowed = self
-                        .borrowed_element_index_reads
-                        .contains(&self.mk_key(&span));
-                    let container = Box::new(container);
-                    let index = Box::new(index_expr);
                     (
-                        if borrowed {
-                            HirExprKind::BorrowedIndex { container, index }
-                        } else {
-                            HirExprKind::Index { container, index }
-                        },
+                        self.index_read_kind(container, index_expr, &span),
                         result_ty,
                     )
                 }

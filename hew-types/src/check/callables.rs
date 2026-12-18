@@ -335,11 +335,10 @@ impl Checker {
     /// Aliases of affine loans keep the original owner in the binding flow.
     pub(super) fn reads_affine_loan(&self, expr: &Expr, span: &Span) -> bool {
         let key = super::SpanKey::in_module(span, self.current_module_idx);
-        if !self
-            .expr_types
-            .get(&key)
-            .is_some_and(|ty| self.place_read_transfers_ownership(&self.subst.resolve(ty)))
-        {
+        let Some(ty) = self.expr_types.get(&key).map(|ty| self.subst.resolve(ty)) else {
+            return false;
+        };
+        if !self.place_read_transfers_ownership(&ty) {
             return false;
         }
         if self.borrowed_element_index_reads.contains(&key)
@@ -347,8 +346,17 @@ impl Checker {
         {
             return true;
         }
-        // A value join may borrow on only one incoming path. The
-        // destination still needs ownership on every path to write.
+        // A callable join produces a value with the common invocation and
+        // copy guarantees. Inheriting a parameter loan from one arm would
+        // suppress the joined value's own move on a consuming invocation.
+        if matches!(
+            expr,
+            Expr::If { .. } | Expr::IfLet { .. } | Expr::Match { .. }
+        ) && ty.callable_signature().is_some()
+        {
+            return false;
+        }
+        // A write through an alias still requires ownership on every path.
         let loan = |value: &Spanned<Expr>| {
             hew_parser::stack::ensure_sufficient_stack(|| {
                 self.reads_affine_loan(&value.0, &value.1)

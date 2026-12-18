@@ -160,6 +160,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   including one inside a record, collection, `Rc` or generic payload, is
   refused at the field declaration. Keep it in the code that steps the
   machine and pass an identifier instead.
+- `Frozen` is no longer a built-in marker trait. Remove `Frozen` bounds,
+  or use `Send` where the value crosses an actor or task boundary; `Sync`
+  still governs concurrent borrows. A program may declare its own trait
+  named `Frozen`.
+- Iterating a `HashSet` yields a `HashSetIter<T>`. Use that type in explicit
+  annotations, or call `to_vec().into_iter()` for a `VecIter`. Build cursors
+  through `iter()` or `into_iter()`, not their fields.
 
 ### Behaviour changes
 
@@ -225,6 +232,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 - `ActorError.Refused.outcome()` is `CallOutcome.Ran`: the refusing
   interceptor and any outer layers ran and may have had effects. Retry a
   refused call only when the operation is safe to repeat.
+- Copies of a `Vec`, `HashMap` or `HashSet` share one backing until a write
+  detaches the changed level. A copy no longer retains each `Rc` element, and
+  an actor's heap budget counts a retained backing once. A write to a shared
+  collection, including removing a `Vec` end, needs room for the
+  replacement.
 
 ### Native, ABI and wire changes
 
@@ -329,6 +341,12 @@ Old spellings and layouts quoted below are history, not current guidance.
 - **Rust crates using Hew's libraries:** `hew_types::RuntimeCallFamily`
   keeps only `VecNew` of its vector variants, and `hew_types::VecGetElem`
   and `VecSliceElem` are gone.
+
+- Collection headers, the `HashSet` representation, the storage visitor and
+  the collection mutator signatures changed. A mutator takes the address of
+  the owned handle and may replace it: use the updated handle after a
+  successful call. Rebuild native packages and embedders, and regenerate
+  sandbox bytecode with the matching compiler.
 
 ## Hew 0.14.0
 

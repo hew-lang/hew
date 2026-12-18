@@ -152,6 +152,12 @@
   ordering, `Display`, `Clone`, codec `encode` and `decode`) cannot suspend,
   and a trait impl cannot supply `close`.
 
+- Copies of `Vec`, `HashMap` and `HashSet` share one backing and detach one
+  level on a shared write, so copy, send, loop and capture are O(1).
+  `Frozen` is retired; `Send` is the only boundary marker. `HashSet`
+  iteration yields `HashSetIter<T>`, and native collection mutators take the
+  owned handle's address.
+
 ## [0.14.0] - 2026-12-14
 
 ### Added

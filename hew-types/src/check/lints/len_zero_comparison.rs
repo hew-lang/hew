@@ -46,7 +46,7 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
     super::walk_body(body, &mut visitor);
     for hit in visitor.hits {
         let (message, suggestion) = hit.render();
-        ctx.emit(
+        ctx.warn(
             levels,
             LintId::LenZeroComparison,
             &hit.span,

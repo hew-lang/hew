@@ -2131,6 +2131,25 @@ fn verify_callable_table<'a>(
                     }));
                 }
             }
+            CallableInstance::DirectBody { entry } => {
+                if module.callable(*entry).is_none_or(|declared| {
+                    declared.declaration != callable.declaration
+                        || !matches!(
+                            declared.instance,
+                            CallableInstance::Monomorphic | CallableInstance::Generic(_)
+                        )
+                        || !admits_direct_signature(
+                            module,
+                            &declared.signature,
+                            &callable.signature,
+                        )
+                }) {
+                    diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
+                        callable: callable.id,
+                        reason: "direct body differs from its declared entry".into(),
+                    }));
+                }
+            }
             CallableInstance::Monomorphic => {
                 if !monomorphic_declarations.insert(callable.declaration) {
                     diagnostics.push(module_diag(
@@ -2642,6 +2661,33 @@ fn verify_generic_template_headers<'a>(
     templates
 }
 
+/// Inference can strengthen only an ordinary borrowed slot. All other
+/// parts of the declared contract must survive substitution exactly.
+fn admits_direct_signature(
+    module: &SemModule,
+    declared: &crate::SemSignature,
+    actual: &crate::SemSignature,
+) -> bool {
+    declared.failure_domain == actual.failure_domain
+        && declared.return_ty == actual.return_ty
+        && declared.params.len() == actual.params.len()
+        && declared.params.iter().zip(&actual.params).all(|(a, b)| {
+            a == b
+                || (a.ty == b.ty
+                    && a.passing == SemParamPassing::Borrow
+                    && b.passing == SemParamPassing::Consume
+                    && !a.caller_visible_projection
+                    && !b.caller_visible_projection
+                    && module
+                        .type_facts
+                        .get(&hew_types::TypeInstanceKey(a.ty.clone()))
+                        .is_some_and(|row| {
+                            row.class == hew_types::ValueClass::CowValue
+                                && row.clone != hew_types::CloneKind::None
+                        }))
+        })
+}
+
 /// Verify the semantic identity of one concrete SIR generic body.
 ///
 /// Verify concrete semantic type arguments and substituted borrow contracts
@@ -2736,7 +2782,7 @@ fn verify_generic_callable_instance(
             return;
         }
     };
-    if callable.signature != expected_signature {
+    if !admits_direct_signature(module, &expected_signature, &callable.signature) {
         diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
             callable: callable.id,
             reason: "generic instance signature does not equal its semantic template signature after substitution"

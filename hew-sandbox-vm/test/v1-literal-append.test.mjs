@@ -153,7 +153,7 @@ test("bool strings are immortal and no-op string ops retain exact or compact sla
   const call = (entry, args) => {
     const reg = resolveRuntime(entry, undefined);
     assert.equal(reg.kind, "ordinary");
-    return reg.shim({}, args);
+    return reg.shim({ observe: { stringCopied() {} } }, args);
   };
 
   // BoolToString returns immortal zero-byte storage matching boolStringValue.

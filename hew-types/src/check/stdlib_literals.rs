@@ -34,6 +34,7 @@ const RESERVED_RENDERED_METRIC_NAMES: &[&str] = &[
     "heap_freed_total",
     "heap_allocations_total",
     "collection_detaches_total",
+    "string_copied_bytes_total",
     "heap_frees_total",
     "scheduler_workers",
     "scheduler_runnable_actors",
@@ -1197,7 +1198,8 @@ mod tests {
                 "stale false-positive metric name not reserved by hew-runtime::observe: {name}"
             );
         }
-        assert_eq!(RESERVED_RENDERED_METRIC_NAMES.len(), 59);
+        assert_eq!(RESERVED_RENDERED_METRIC_NAMES.len(), 60);
+        assert!(validate_metric_name("string.copied_bytes_total").is_some());
         assert!(validate_metric_name("collection.detaches_total").is_some());
         assert!(
             !hew_runtime::observe::rendered_name_collides_with_builtin(

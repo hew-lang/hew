@@ -190,6 +190,13 @@
   distinct unknowns stay distinct as map keys and set members. Wire codecs
   handle fixed arrays, reply-only collection keys and payload declarations
   that share a leaf name across modules.
+- Direct calls borrow parameters the callee only reads and transfer the
+  owner when it changes or keeps the value, so `v = add(v, i)` reuses unique
+  storage and `s = s + t` grows like `s += t`. No signature changes are
+  needed.
+- New default warning `repeated_detach` for loops that keep two versions
+  of a value alive and write one, with a machine-applicable fix for map
+  entries.
 
 ## [0.14.0] - 2026-12-14
 

@@ -321,7 +321,7 @@ fn try_flag(
     }
 
     let elem = suggested_elem_name(coll.name.as_str());
-    ctx.emit(
+    ctx.warn(
         levels,
         LintId::NeedlessRangeLoop,
         &(pattern.1.start..iterable.1.end),

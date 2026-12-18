@@ -83,11 +83,18 @@ Scrape output uses underscore metric names (`heap_live_bytes`) while `read` and
 a `# TYPE` line and an integer sample. When actor attribution has samples, the
 scrape also includes labelled per-handler series.
 
+Each scrape samples heap and hot counters once, before allocating its output
+buffers. For example, `string_copied_bytes_total` reports the UTF-8 bytes
+copied when the scrape began. A later `observe.read("string.copied_bytes_total")`
+includes copies made since that sample.
+
 Example excerpt:
 
 ```text
 # TYPE heap_live_bytes gauge
 heap_live_bytes 32
+# TYPE string_copied_bytes_total counter
+string_copied_bytes_total 242
 # TYPE actors_attributed_turns_by_handler_total counter
 actors_attributed_turns_by_handler_total{dispatch="0x...",msg_type="...",handler="Counter.increment"} 2
 # TYPE supervisor_restarts_by_child_total counter
@@ -159,6 +166,7 @@ the scrape leaves it out.
 | `heap.live_bytes` | gauge | no | Bytes of live storage requested from the runtime allocator, including retained pools. |
 | `heap.allocated_total` | counter | yes | Total bytes recorded by hot-tier heap allocation probes. |
 | `heap.freed_total` | counter | yes | Total bytes recorded by hot-tier heap free probes. |
+| `string.copied_bytes_total` | counter | yes | UTF-8 bytes copied by string concatenation and append, charging the prefix on growth or detach. |
 | `collection.detaches_total` | counter | yes | Shared collection backings detached for a write. |
 | `heap.allocations_total` | counter | yes | Number of heap allocations recorded by hot-tier probes. |
 | `heap.frees_total` | counter | yes | Number of heap frees recorded by hot-tier probes. |
@@ -315,6 +323,7 @@ environment variable is one of:
 Use `HEW_OBSERVE=hot` when you need:
 
 - Heap allocation totals and counts.
+- String copy costs and collection detach counts.
 - Actor turn totals and duration totals.
 - Per-handler actor attribution in scrape output.
 

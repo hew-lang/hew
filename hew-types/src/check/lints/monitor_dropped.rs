@@ -48,7 +48,7 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
         if refused_within(ctx, &span) {
             continue;
         }
-        ctx.emit(
+        ctx.warn(
             levels,
             LintId::MonitorDropped,
             &span,

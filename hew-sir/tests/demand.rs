@@ -324,6 +324,52 @@ fn an_explicit_root_lowers_only_its_resolved_library_call_closure() {
 }
 
 #[test]
+fn exported_root_preserves_borrows_while_concrete_callees_infer_passing() {
+    use hew_sir::{CallableInstance, SemParamPassing};
+
+    let (hir, facts) = lower_hir(
+        r"
+        fn keep<T>(value: T) -> T { value }
+        pub fn published(value: string) -> string { keep(value) }
+        fn main() { println(keep(42)); }
+        ",
+    );
+    assert!(facts.errors.is_empty(), "{:?}", facts.errors);
+    let published = declaration_of(&hir, "published");
+    let module = lower_module_with_roots(&hir, &facts, &[published])
+        .unwrap()
+        .module;
+    assert!(verify_module(&module).is_empty());
+    let mut passing = Vec::new();
+    for callable in &module.callables {
+        if callable.declaration == published {
+            let expected = match callable.instance {
+                CallableInstance::Monomorphic => SemParamPassing::Borrow,
+                CallableInstance::DirectBody { entry } => {
+                    assert_eq!(module.callable(entry).unwrap().declaration, published);
+                    SemParamPassing::Consume
+                }
+                _ => panic!("unexpected published entry"),
+            };
+            assert_eq!(callable.signature.params[0].passing, expected);
+        } else if matches!(callable.instance, CallableInstance::Generic(_)) {
+            passing.push(callable.signature.params[0].passing);
+        }
+    }
+    assert_eq!(
+        module
+            .callables
+            .iter()
+            .filter(|c| c.declaration == published)
+            .count(),
+        2
+    );
+    assert_eq!(passing.len(), 2);
+    assert!(passing.contains(&SemParamPassing::ReadOnly));
+    assert!(passing.contains(&SemParamPassing::Consume));
+}
+
+#[test]
 fn explicit_roots_are_unioned_with_the_resolved_entry() {
     let (hir, type_facts) = lower_hir(
         r"

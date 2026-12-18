@@ -205,8 +205,11 @@ mod producer_tests {
     fn diagnostics(source: &str) -> Vec<TypeError> {
         let parsed = hew_parser::parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-        let output = Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]))
-            .check_program(&parsed.program);
+        let mut checker = Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]));
+        let mut sources = hew_types::LintSources::new();
+        sources.set_root(source.to_owned());
+        checker.set_lint_sources(sources);
+        let output = checker.check_program(&parsed.program);
         output.errors.into_iter().chain(output.warnings).collect()
     }
 
@@ -219,6 +222,27 @@ mod producer_tests {
         let info = DiagnosticInfo::new(source, diagnostic.fixes);
         // Human prose is absent from the edit contract entirely.
         build_code_actions(source, std::slice::from_ref(&info)).remove(0)
+    }
+
+    #[test]
+    fn repeated_detach_action_replaces_only_the_map_update() {
+        let source = r#"fn main() {
+            var index: HashMap<string, Vec<i64>> = HashMap.new();
+            index.insert("é", [0]);
+            for x in 0..10 {
+                var values = index["é"];
+                values.push(x);
+                index.insert("é", values);
+                println(index.len());
+            }
+        }"#;
+        let kind = TypeErrorKind::Lint(hew_types::LintId::RepeatedDetach);
+        let fix = action(source, &kind);
+        let info = DiagnosticInfo::new(source, vec![fix]);
+        let edits = machine_applicable_edits(source, &[info]).unwrap();
+        let updated = apply_edits(source, &edits).unwrap();
+        assert!(updated.contains("index[\"é\"].push(x);\n                println(index.len());"));
+        assert!(diagnostics(&updated).is_empty());
     }
 
     #[test]

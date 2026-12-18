@@ -452,28 +452,27 @@ fn transferable_roots(
         Some(crate::OwnerRoot::Local(root)) => Some(root),
         _ => None,
     };
-    let mut open_borrows: BTreeSet<crate::PlaceId> = BTreeSet::new();
+    // Track each loan independently. A closed loan of the same root
+    // cannot stand in for another loan without an end marker.
+    let mut loans = BTreeMap::new();
     let mut closed = BTreeSet::new();
-    let mut borrow_roots = BTreeMap::new();
     for operation in function.blocks.iter().flat_map(crate::SemBlock::operations) {
         match (&operation.kind, operation.results.as_slice()) {
-            (SemOpKind::LoadBorrow { place }, results) => {
-                let Some(root) = local_root(*place) else {
-                    continue;
-                };
-                if let [result] = results {
-                    borrow_roots.insert(result.id, root);
+            (SemOpKind::LoadBorrow { place }, [result]) => {
+                if let Some(root) = local_root(*place) {
+                    loans.insert(result.id, root);
                 }
-                open_borrows.insert(root);
             }
             (SemOpKind::EndBorrow { borrow }, _) => {
-                if let Some(root) = borrow_roots.get(&borrow.value) {
-                    closed.insert(*root);
-                }
+                closed.insert(borrow.value);
             }
             _ => {}
         }
     }
+    let open_borrows: BTreeSet<_> = loans
+        .into_iter()
+        .filter_map(|(value, root)| (!closed.contains(&value)).then_some(root))
+        .collect();
     function
         .places
         .iter()
@@ -485,7 +484,7 @@ fn transferable_roots(
         .filter(|place| {
             // A loan that never ends could still be reading the contents where
             // liveness sees nothing; leave those roots to their copies.
-            !open_borrows.contains(&place.id) || closed.contains(&place.id)
+            !open_borrows.contains(&place.id)
         })
         .filter(|place| {
             facts

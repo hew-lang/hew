@@ -75,6 +75,10 @@ pub struct SirInstanceKey {
 /// are not sufficient to identify a generic instance on their own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CallableInstance {
+    /// Private body behind an entry that must keep its declared signature.
+    DirectBody {
+        entry: CallableId,
+    },
     Monomorphic,
     /// A private member of the concrete actor named by `SemCallableKind::HewActor`.
     /// Source declaration, that actor owner and the arguments of the member's

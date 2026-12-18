@@ -336,11 +336,14 @@ impl Builder<'_, '_> {
                     shape,
                     Provenance::Synthesized,
                 )?;
-                if let (Some(place), crate::SemParamPassing::Consume) = (
-                    self.receiver_seat,
-                    self.callable.signature.params[0].passing,
-                ) {
-                    self.restore_taken_place(place, fields[1].id, Provenance::Synthesized)?;
+                if let Some(place) = self.receiver_seat {
+                    // A forwarding adapter takes even a scalar receiver.
+                    // Source bodies leave a scalar in its original slot.
+                    if self.callable.signature.params[0].passing == crate::SemParamPassing::Consume
+                        || self.service.direct_bodies.contains_key(&self.callable.id)
+                    {
+                        self.restore_taken_place(place, fields[1].id, Provenance::Synthesized)?;
+                    }
                 }
                 result.operand.value = fields[0].id;
                 Some((ty, shape))

@@ -326,4 +326,33 @@ fn snapshots_at_n_and_four_n() {
     observe::set_hot_tier_enabled(true);
     let actual = [cost(16), cost(64)];
     assert_eq!(actual, [CopyCost::default(), CopyCost::default()]);
+    string_cost(64);
+    string_cost(256);
+}
+
+/// Both operations contribute to the same counter, so an accidental return
+/// to fresh concatenation cannot make the end-to-end budget read zero.
+fn string_cost(n: u64) {
+    use hew_runtime::string::{hew_string_append_checked, hew_string_concat};
+
+    let suffix = string_from_str("é");
+    let mut value = ptr::null_mut();
+    let before = observe::hot_counters_snapshot().string_copied_bytes_total;
+    // SAFETY: every successful append transfers the sole receiver. Concat
+    // borrows both inputs and each remaining owner is released once.
+    unsafe {
+        for _ in 0..n {
+            let mut status = -1;
+            value = hew_string_append_checked(value, suffix, &raw mut status);
+            assert_eq!(status, 0);
+        }
+        let appended = observe::hot_counters_snapshot().string_copied_bytes_total;
+        assert!((2 * n..=6 * n).contains(&(appended - before)));
+        let joined = hew_string_concat(value, suffix);
+        let after = observe::hot_counters_snapshot().string_copied_bytes_total;
+        assert_eq!(after - appended, 2 * (n + 1));
+        string_release(joined);
+        string_release(value);
+        string_release(suffix);
+    }
 }

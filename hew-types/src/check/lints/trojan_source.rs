@@ -72,7 +72,7 @@ fn emit(
     c: char,
     out: &mut Vec<TypeError>,
 ) {
-    ctx.emit(
+    ctx.warn(
         levels,
         kind.id,
         span,

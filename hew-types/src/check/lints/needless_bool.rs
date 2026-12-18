@@ -42,7 +42,7 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
                 "replace the whole `if` with the negated condition (`!…`)".to_string(),
             )
         };
-        ctx.emit(
+        ctx.warn(
             levels,
             LintId::NeedlessBool,
             &span,

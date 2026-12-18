@@ -317,3 +317,33 @@ fn code_action_unknown_document_warns_but_empty_request_is_quiet() {
     assert!(actions.is_empty());
     assert!(logs.is_empty(), "{logs}");
 }
+
+#[test]
+fn repeated_detach_offers_the_checked_map_edit_in_utf16() {
+    let source = r#"fn main() {
+        var m: HashMap<i64, Vec<i64>> = HashMap.new();
+        let k = 7;
+        m.insert(k, [3]);
+        for x in 0..4 {
+            println("🍁"); var xs = m[k]; xs.push(x); m.insert(k, xs);
+        }
+        println(m[k].len());
+    }"#;
+    let uri = Url::parse("file:///test.hew").unwrap();
+    let doc = make_doc(source);
+    let diagnostic = diagnostic_with_fixes(&uri, source, "repeated_detach");
+    let actions = lsp_code_actions_for_diagnostic(&uri, &doc, &diagnostic, None, Some(9));
+    assert_eq!(actions.len(), 1);
+    let edit = action_edit(&actions[0]);
+    assert_eq!(edit.text_document.version, Some(9));
+    let OneOf::Left(text) = &edit.edits[0] else {
+        panic!("expected text edit")
+    };
+    let start = position_to_offset(source, &doc.line_offsets, text.range.start);
+    let end = position_to_offset(source, &doc.line_offsets, text.range.end);
+    assert_eq!(
+        &source[start..end],
+        "var xs = m[k]; xs.push(x); m.insert(k, xs);"
+    );
+    assert_eq!(text.new_text, "m[k].push(x);");
+}

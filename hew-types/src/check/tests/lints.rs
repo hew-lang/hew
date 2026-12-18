@@ -4741,3 +4741,113 @@ fn open(w: Worker) {{
         ["monitor(w).expect(\"a worker is an actor\")"]
     );
 }
+
+fn detach_warnings(body: &str) -> Vec<TypeError> {
+    let source = format!(
+        "fn main() {{
+        var v: Vec<i64> = [1, 2];
+        var m: HashMap<i64, Vec<i64>> = HashMap.new();
+        let k = 7;
+        m.insert(k, [3]);
+        {body}
+    }}"
+    );
+    let output = check_with_lint_defaults(&source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    output
+        .warnings
+        .into_iter()
+        .filter(|warning| warning.kind == TypeErrorKind::Lint(LintId::RepeatedDetach))
+        .collect()
+}
+
+#[test]
+fn repeated_detach_warns_for_both_patterns_but_edits_only_the_map() {
+    let warnings = detach_warnings(
+        "for x in 0..4 {
+        let before = v;
+        v.push(x);
+        println(before.len());
+        var xs = m[k];
+        xs.push(x);
+        m.insert(k, xs);
+    }",
+    );
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].fixes.is_empty());
+    assert_eq!(warnings[1].fixes[0].edits[0].new_text, "m[k].push(x);");
+}
+
+#[test]
+fn repeated_detach_tracks_map_membership_and_both_forms_of_reinsertion() {
+    for body in [
+        "for x in 0..4 { var xs = m[k]; m.remove(k); xs.push(x); m.insert(k, xs); }",
+        "for x in 0..4 { var xs = m[k]; xs.push(x); m[x] = xs; }",
+        "for x in 0..4 { var xs = m[k]; xs.push(x); m[k] = v; }",
+    ] {
+        assert!(detach_warnings(body).is_empty(), "{body}");
+    }
+    let warnings = detach_warnings("for x in 0..4 { var xs = m[k]; xs.push(x); m[k] = xs; }");
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].fixes[0].edits[0].new_text, "m[k].push(x);");
+    for body in [
+        "for x in 0..4 { var xs = m[k]; m.remove(x); xs.push(x); m[k] = xs; }",
+        "for x in 0..4 { var xs = m[k]; xs.push(v.pop()); m[k] = xs; }",
+        "for x in 0..4 { var xs = m[k]; xs.push(x); m[k] = xs; println(xs.len()); }",
+        "for x in 0..4 { var xs = m[k]; xs.push(x); /* keep */ m[k] = xs; }",
+    ] {
+        let warnings = detach_warnings(body);
+        assert_eq!(warnings.len(), 1, "{body}");
+        assert!(warnings[0].fixes.is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn repeated_detach_distinguishes_inner_exits_from_outer_backedges() {
+    for body in [
+        "for x in 0..4 { let old = v; for j in 0..2 { v.push(j); } println(old.len()); }",
+        "for x in 0..4 { let old = v; while x > 0 { v.push(x); break; } println(old.len()); }",
+        "for x in 0..4 { let old = v; loop { v.push(x); break; } println(old.len()); }",
+        "for x in 0..4 { let old = v; for j in 0..2 { v.push(j); continue; } println(old.len()); }",
+        "for x in 0..4 { for j in 0..2 { let old = v; v.push(j); println(old.len()); } }",
+    ] {
+        assert_eq!(detach_warnings(body).len(), 1, "{body}");
+    }
+    for body in [
+        "for x in 0..4 { let old = v; for j in 0..2 { v.push(j); return; } println(old.len()); }",
+        "for x in 0..4 { let old = v; while false { v.push(x); } println(old.len()); }",
+        "for x in 0..4 { let old = v; for j in 0..0 { v.push(j); } println(old.len()); }",
+        "for x in 0..4 { let old = v; loop { v.push(x); println(old.len()); break; } break; }",
+    ] {
+        assert!(detach_warnings(body).is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn repeated_detach_requires_a_live_alias_on_a_repeating_path() {
+    for body in [
+        "let before = v; for x in 0..4 { v.push(x); println(before.len()); }",
+        "for x in 0..4 { var old = v; old = [5]; v.push(x); println(old.len()); }",
+        "for x in 0..4 { let old = v; v.push(x); if x > 1 { let old = [1]; println(old.len()); } }",
+        "for x in 0..4 { let old = v; v.push(x); println(old.len()); break; }",
+        "for x in 0..4 { let old = v; if x == 1 { v.push(x); } else { println(old.len()); } }",
+        "for x in 0..1 { let old = v; v.push(x); println(old.len()); }",
+        "for x in 0..4 { let old = v; v.clear(); v.push(x); println(old.len()); }",
+        "for x in 0..4 { var xs = m[k]; xs.push(x); m.insert(x, xs); }",
+        "for x in 0..4 { var j = k; var xs = m[j]; xs.push(x); j += 1; m.insert(j, xs); }",
+    ] {
+        assert!(detach_warnings(body).is_empty(), "{body}");
+    }
+    for body in [
+        "var s = \"a\"; for x in 0..4 { let old = s; s = s + \"b\"; println(old); }",
+        "for x in 0..4 { let old = v; v[0] += x; println(old.len()); }",
+        "for x in 0..4 { let old = v; if x > 1 { v.push(x); println(old.len()); continue; } }",
+        "for x in 0..4 { var xs = m[k]; xs.push(x); m.insert(k, xs); println(xs.len()); }",
+        "for x in 0..4 { var xs = m[k]; xs.push(v.pop()); m.insert(k, xs); }",
+        "for x in 0..4 { var xs = m[k]; /* keep */ xs.push(x); m.insert(k, xs); }",
+    ] {
+        let warnings = detach_warnings(body);
+        assert_eq!(warnings.len(), 1, "{body}");
+        assert!(warnings[0].fixes.is_empty(), "{body}");
+    }
+}

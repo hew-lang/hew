@@ -470,3 +470,122 @@ fn fix_refuses_overlapping_producer_edits_without_writing() {
             && diagnostic["message"].as_str().unwrap().contains("overlap")));
     assert_eq!(fs::read(path).unwrap(), source.as_bytes());
 }
+
+#[test]
+fn repeated_detach_edit_rechecks_and_runs_the_same_program() {
+    support::require_codegen();
+    let source = r"fn main() {
+        var m: HashMap<i64, Vec<i64>> = HashMap.new();
+        let k = 7;
+        m.insert(k, [3]);
+        for x in 0..4 {
+            var xs = m[k];
+            xs.push(x);
+            m.insert(k, xs);
+        }
+        for item in m[k] { println(item); }
+    }";
+    let (_dir, path) = write_fixture(source);
+    let file = path.to_str().unwrap();
+    let check = || {
+        let output = run(&["check", "--format=json", file]);
+        assert!(output.status.success(), "{}", describe_output(&output));
+        parse_json_array(&output)
+    };
+    let execute = || {
+        let output = run(&["run", file]);
+        assert!(output.status.success(), "{}", describe_output(&output));
+        output.stdout
+    };
+    let before = execute();
+    assert_eq!(before, b"3\n0\n1\n2\n3\n");
+    let diagnostics = check();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "repeated_detach");
+    let fix = &diagnostics[0]["fixes"][0];
+    assert_eq!(fix["applicability"], "machine_applicable");
+    assert_eq!(fix["edits"][0]["new_text"], "m[k].push(x);");
+    let applied = run(&["fix", "--format=json", file]);
+    assert!(applied.status.success(), "{}", describe_output(&applied));
+    assert!(check().is_empty());
+    assert_eq!(execute(), before);
+}
+
+#[test]
+fn repeated_detach_matches_measured_loop_costs_and_indexed_fix() {
+    support::require_codegen();
+    let source = r#"
+import std.observe;
+fn detaches() -> i64 { observe.read("collection.detaches_total").expect("hot") }
+fn add(v: Vec<i64>, x: i64) -> Vec<i64> { var g = v; g.push(x); g }
+fn main() {
+    var m: HashMap<i64, Vec<i64>> = HashMap.new();
+    m.insert(1, [0]);
+    var d = detaches();
+    for i in 0..100 {
+        var removed = m[1];
+        m.remove(1);
+        removed.push(i);
+        m.insert(1, removed);
+    }
+    println(detaches() - d);
+    var v = [0];
+    d = detaches();
+    for i in 0..100 {
+        let before = v;
+        v = add(v, i);
+        assert(before.len() == i + 1);
+    }
+    println(detaches() - d);
+    d = detaches();
+    for i in 0..10 {
+        let keep = v;
+        for j in 0..10 { v.push(j); }
+        assert(keep.len() == 101 + i * 10);
+    }
+    println(detaches() - d);
+    d = detaches();
+    for i in 0..100 {
+        var items = m[1];
+        items.push(i);
+        m[1] = items;
+    }
+    println(detaches() - d);
+    assert(m[1].len() == 201 && m[1][200] == 99);
+}"#;
+    let (_dir, path) = write_fixture(source);
+    let file = path.to_str().unwrap();
+    let warnings = || {
+        let output = run(&["check", "--format=json", file]);
+        assert!(output.status.success(), "{}", describe_output(&output));
+        parse_json_array(&output)
+    };
+    let costs = || {
+        let output = Command::new(hew_binary())
+            .args(["run", file])
+            .env("HEW_OBSERVE", "hot")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", describe_output(&output));
+        output.stdout
+    };
+    assert_eq!(costs(), b"0\n100\n10\n100\n");
+    let before = warnings();
+    assert_eq!(before.len(), 3, "{before:?}");
+    for (finding, snapshot) in before.iter().zip(["let before", "let keep", "var items"]) {
+        assert_eq!(finding["code"], "repeated_detach");
+        assert_eq!(
+            finding["span"]["start_byte"],
+            source.find(snapshot).unwrap()
+        );
+    }
+    assert_eq!(before[2]["fixes"][0]["applicability"], "machine_applicable");
+    assert_eq!(
+        before[2]["fixes"][0]["edits"][0]["new_text"],
+        "m[1].push(i);"
+    );
+    let applied = run(&["fix", "--format=json", file]);
+    assert!(applied.status.success(), "{}", describe_output(&applied));
+    assert_eq!(warnings().len(), 2);
+    assert_eq!(costs(), b"0\n100\n10\n0\n");
+}

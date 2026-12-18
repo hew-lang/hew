@@ -219,7 +219,8 @@ pub(crate) fn verify_value_capability(
         return Err("selected capability declaration disagrees with its callable".to_string());
     }
     let exact_instance = match &selected.instance {
-        CallableInstance::ActorMember { .. }
+        CallableInstance::DirectBody { .. }
+        | CallableInstance::ActorMember { .. }
         | CallableInstance::ActorInterceptEntry { .. }
         | CallableInstance::ActorSupervisorIntercept { .. }
         | CallableInstance::Closure(_)

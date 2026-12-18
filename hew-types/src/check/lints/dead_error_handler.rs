@@ -34,7 +34,7 @@ impl NodeVisitor for DeadErrorHandler<'_> {
                 };
                 if let Some((_, err_ty)) = operand_ty.as_result() {
                     if self.ctx.checker.is_uninhabited(err_ty) {
-                        self.ctx.emit(
+                        self.ctx.warn(
                             self.levels,
                             LintId::DeadErrorHandler,
                             span,
@@ -53,7 +53,7 @@ impl NodeVisitor for DeadErrorHandler<'_> {
                 };
                 if let Some((_, err_ty)) = inner_ty.as_result() {
                     if self.ctx.checker.is_uninhabited(err_ty) {
-                        self.ctx.emit(
+                        self.ctx.warn(
                             self.levels,
                             LintId::DeadErrorHandler,
                             span,

@@ -562,6 +562,9 @@ impl Checker {
                                     implemented_trait: Some(trait_ref.clone()),
                                 };
                                 let type_parameters = default_binders.source_parameters();
+                                let requires_mutable_receiver = registered
+                                    .as_ref()
+                                    .is_some_and(|sig| sig.requires_mutable_receiver);
                                 let (params, return_type) = if let Some(sig) = registered {
                                     // Qualified trait signatures registered outside an impl
                                     // scope can still include a concrete receiver
@@ -676,6 +679,7 @@ impl Checker {
                                     param_names,
                                     params,
                                     return_type,
+                                    requires_mutable_receiver,
                                     consumes_receiver,
                                     ..FnSig::default()
                                 };

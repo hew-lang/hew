@@ -261,7 +261,10 @@ export class IndexedString {
   }
 
   /** Consume this receiver, retaining the suffix's borrowed snapshot. */
-  append(suffix: IndexedString): IndexedString {
+  append(
+    suffix: IndexedString,
+    observe?: { stringCopied(bytes: number): void },
+  ): IndexedString {
     const bytes = suffix.encoded();
     const added = suffix.scalarLength;
     if (!bytes.length) return this;
@@ -269,10 +272,14 @@ export class IndexedString {
     const oldLength = storage.byteLength;
     const oldScalars = storage.scalarLength;
     const newLength = oldLength + bytes.length;
+    // An empty receiver has no allocation. Native append starts it at
+    // the suffix length and grows geometrically on subsequent appends.
     const capacity =
-      newLength > storage.bytes.length
-        ? Math.max(newLength, storage.bytes.length * 2, 16)
-        : storage.bytes.length;
+      storage.bytes.length === 0
+        ? newLength
+        : newLength > storage.bytes.length
+          ? Math.max(newLength, storage.bytes.length * 2, 16)
+          : storage.bytes.length;
     const changed = storage.owners !== 1 || capacity !== storage.bytes.length;
     if (changed) this.prepareGrowth?.(capacity, storage.owners !== 1);
     if (storage.owners !== 1) {
@@ -284,6 +291,7 @@ export class IndexedString {
       buffer.set(storage.bytes.subarray(0, oldLength));
       storage.bytes = buffer;
     }
+    observe?.stringCopied(bytes.length + (changed ? oldLength : 0));
     if (changed) this.storageChanged?.();
     storage.bytes.set(bytes, oldLength);
     storage.byteLength = newLength;

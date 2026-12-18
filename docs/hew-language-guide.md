@@ -1291,8 +1291,45 @@ fn main() {
 }
 ```
 
-Return a value when a helper builds a collection. An ordinary borrowed
-parameter does not grant permission to mutate the caller's binding.
+Return the updated collection when a helper builds it. On a direct call Hew
+borrows ordinary parameters that the callee only reads. A callee that changes,
+stores, returns, captures or sends a value gets its own reference. The same
+rule applies when the callee forwards the value to another owning parameter.
+The caller hands over its reference at the last use, or keeps a copy when
+it still needs the old value.
+
+```hew
+fn add(items: Vec<i64>, item: i64) -> Vec<i64> {
+    var grown = items;
+    grown.push(item);
+    grown
+}
+
+fn main() {
+    var v: Vec<i64> = Vec.new();
+    for i in 0..1000 { v = add(v, i); }
+    println(v.len());
+}
+```
+
+When `v` is unique, each call can reuse its storage. The same applies to
+`s = s + t`, which grows a unique string like `s += t`. A later read, even
+from a deferred action or a later argument, preserves the value it needs.
+Inference leaves callable types and explicit `consume` contracts unchanged.
+
+### Avoid repeated copies in a loop
+
+The `repeated_detach` warning means a loop keeps both versions of a collection
+alive across a write. If you only need the previous length, save
+`let previous = v.len();` before calling `v.push(x);`. Keeping a snapshot
+of the whole vector and reading it after the push copies the backing on
+each iteration.
+
+For a map of vectors, replace `var xs = m[k]; xs.push(x); m.insert(k, xs);`
+with `m[k].push(x);`. Both forms require the key to exist. When the key and
+argument are safe to evaluate and the copy has no other uses, `hew fix` and
+the editor can apply the change. If the old version is needed, Hew explains
+the cost and leaves the code alone.
 
 ### Reuse a passed value without clone (intra-actor)
 

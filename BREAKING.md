@@ -198,6 +198,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 - `hew wire check --against` now fails on new required fields and on
   optional fields removed without `reserved`, even when a field carries
   `since`. Run it before deploying.
+- A loop that repeatedly detaches shared storage now gets the default
+  `repeated_detach` warning, so builds that treat warnings as errors can
+  fail. Save only what you need before the write, or write the entry in
+  place (`m[k].push(x);`); the editor and `hew fix` offer that edit when it
+  is safe.
 
 ### Behaviour changes
 
@@ -421,6 +426,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   such limit. Open wire enums hold an unknown value as its tag and payload,
   so native layouts of open wire enums changed; rebuild services and clients
   together.
+
+- Compiler API: SIR `CallableInstance` gains `DirectBody`, `LintId` gains
+  `RepeatedDetach`, and `HotCounterSnapshot` gains
+  `string_copied_bytes_total` (hot counter `string.copied_bytes_total`).
+  Exhaustive matches and struct literals must handle them.
 
 ## Hew 0.14.0
 

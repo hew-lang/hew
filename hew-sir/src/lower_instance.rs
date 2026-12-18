@@ -24,6 +24,8 @@ impl<'a> InstanceService<'a> {
             callable_facts: super::callable_facts::CallableFacts::new(facts),
             pointer_width: facts.pointer_width,
             checked_facts,
+            passing: super::passing::Plan::default(),
+            direct_bodies: HashMap::new(),
             table: CallableTable::from_hir(module),
             states: Vec::new(),
             statuses: Vec::new(),
@@ -1063,6 +1065,7 @@ impl<'a> InstanceService<'a> {
         });
         self.states.push(CallableState::Unreached);
         self.statuses.push(None);
+        self.apply_passing(id, &[]);
         Ok(id)
     }
 
@@ -1073,6 +1076,9 @@ impl<'a> InstanceService<'a> {
         }
         self.set_state(callable, CallableState::Queued);
         self.pending.push_back(callable);
+        if let Some(&body) = self.direct_bodies.get(&callable) {
+            self.request_body(body);
+        }
     }
 
     /// Demand the `close` body of every newly admitted `#[resource]` record
@@ -1375,6 +1381,11 @@ impl<'a> InstanceService<'a> {
                 callable.0
             ))
         })?;
+        if let CallableInstance::DirectBody { entry } = callable_meta.instance {
+            let mut input = self.input_for_callable(entry)?;
+            input.callable = callable_meta;
+            return Ok(input);
+        }
         if let CallableInstance::Closure(id) = callable_meta.instance {
             let closure = self.closures.get(id.0 as usize).ok_or_else(|| {
                 SirLoweringError::from("closure body has no enclosing callable".to_string())
@@ -1461,7 +1472,8 @@ impl<'a> InstanceService<'a> {
             });
         }
         let substitution = match &callable_meta.instance {
-            CallableInstance::ActorMember { .. }
+            CallableInstance::DirectBody { .. }
+            | CallableInstance::ActorMember { .. }
             | CallableInstance::ActorInterceptEntry { .. }
             | CallableInstance::ActorSupervisorIntercept { .. }
             | CallableInstance::Closure(_)
@@ -1997,10 +2009,11 @@ impl<'a> InstanceService<'a> {
             call_conv: SemCallConv::Default,
             kind: SemCallableKind::HewDirect,
         });
-        self.by_instance.insert(key, id);
-        self.states.push(CallableState::Queued);
+        self.states.push(CallableState::Unreached);
         self.statuses.push(None);
-        self.pending.push_back(id);
+        self.apply_passing(id, &key.type_args);
+        self.by_instance.insert(key, id);
+        self.request_body(id);
         Ok(id)
     }
 

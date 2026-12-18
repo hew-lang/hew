@@ -479,7 +479,13 @@ impl Builder<'_, '_> {
         let affine = self.service.checked_facts.rows()[&TypeInstanceKey(ty)].clone
             == hew_types::CloneKind::None
             || self.opaque_projection_owner(expr).is_some();
-        let operand = if !later_arguments_are_stable && !affine {
+        // An immutable parameter already borrowed from the caller cannot
+        // be displaced by evaluating a later argument.
+        let stable_parameter = matches!(&expr.kind, HirExprKind::BindingRef {
+            resolved: ResolvedRef::Binding(binding), ..
+        } if matches!(self.binding_target(*binding)?, BindingTarget::Value(value)
+            if self.params.iter().any(|p| p.value == value && p.own == OwnKind::Guaranteed)));
+        let operand = if !later_arguments_are_stable && !affine && !stable_parameter {
             Ok(Operand {
                 value: lower_initial_value_transfer(
                     self,
@@ -1131,6 +1137,7 @@ impl Builder<'_, '_> {
         let (callee, signature, actor) = match target {
             CallTarget::User(declaration) | CallTarget::ImplMethod(declaration) => {
                 let target = self.resolve_direct_user_call(*declaration, expr.site)?;
+                let target = self.service.direct_body(target);
                 let actor = match target.kind {
                     SemCallableKind::HewActor(actor) => Some(actor),
                     SemCallableKind::HewDirect | SemCallableKind::HewClosure => None,
@@ -1475,6 +1482,7 @@ impl Builder<'_, '_> {
             expr.site,
             &self.substitution,
         )?;
+        let callee = self.service.direct_body(callee);
         let signature = callee.signature.clone();
         let result_ty = self.ty(&expr.ty);
         let leading = receiver.receiver().cloned();

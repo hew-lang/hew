@@ -340,7 +340,7 @@ fn main() {
 }
 
 #[test]
-fn aggregate_call_borrows_caller_and_returns_an_independent_owner() {
+fn aggregate_call_transfers_an_independent_owner() {
     let lowered = lower_source(
         r#"type Packet {
     label: string;
@@ -373,7 +373,7 @@ fn main() {
         .iter()
         .find(|callable| lowered.module.defs.path(callable.declaration) == "echo")
         .expect("echo must have an exact callable header");
-    assert_eq!(echo.signature.params[0].passing, SemParamPassing::Borrow);
+    assert_eq!(echo.signature.params[0].passing, SemParamPassing::Consume);
     assert_eq!(
         echo.signature.return_ty,
         lowered.module.aggregate_shapes[0].aggregate_ty
@@ -384,16 +384,12 @@ fn main() {
         .iter()
         .find(|function| function.callable == echo.id)
         .expect("echo must have a demanded body");
-    assert!(echo_body
+    assert_eq!(echo_body.params[0].own, hew_sir::OwnKind::Owned);
+    assert!(!echo_body
         .blocks
         .iter()
         .flat_map(hew_sir::SemBlock::operations)
-        .any(|op| {
-            matches!(op.kind, SemOpKind::CopyValue { .. })
-                && op.results.first().is_some_and(|result| {
-                    result.ty == echo.signature.return_ty && result.own == hew_sir::OwnKind::Owned
-                })
-        }));
+        .any(|op| matches!(op.kind, SemOpKind::CopyValue { .. })));
 
     let main = lowered
         .module
@@ -409,7 +405,7 @@ fn main() {
                 result: CallResult::Value(result),
                 ..
             } if args.len() == 1
-                && args[0].decision == BoundaryDecision::Borrow
+                && args[0].decision == BoundaryDecision::Move
                 && result.ty == echo.signature.return_ty
                 && result.own == hew_sir::OwnKind::Owned
         )
@@ -651,7 +647,7 @@ fn main() -> i64 {
 }
 
 #[test]
-fn borrowed_temporary_fields_can_return_an_independent_owner() {
+fn projected_temporary_fields_can_return_an_independent_owner() {
     let lowered = lower_source(
         r#"type Inner {
     text: string;
@@ -688,7 +684,7 @@ fn main() -> i64 {
             .flat_map(hew_sir::SemBlock::operations)
             .filter(|op| { matches!(op.kind, SemOpKind::AggregateProjectBorrow { .. }) })
             .count(),
-        2
+        1
     );
     let echo = lowered
         .module
@@ -696,16 +692,12 @@ fn main() -> i64 {
         .iter()
         .find(|f| lowered.module.defs.path(f.declaration) == "echo")
         .unwrap();
-    assert!(
-        echo.blocks
-            .iter()
-            .flat_map(hew_sir::SemBlock::operations)
-            .any(|op| {
-                matches!(op.kind, SemOpKind::CopyValue { .. })
-                    && op.results[0].own == hew_sir::OwnKind::Owned
-            }),
-        "the callee must copy the guaranteed parameter before returning it"
-    );
+    assert_eq!(echo.params[0].own, hew_sir::OwnKind::Owned);
+    assert!(main
+        .blocks
+        .iter()
+        .flat_map(hew_sir::SemBlock::operations)
+        .any(|op| matches!(op.kind, SemOpKind::AggregateProjectCopy { .. })));
 }
 
 #[test]

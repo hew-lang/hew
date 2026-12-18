@@ -1,0 +1,51 @@
+import std.observe;
+
+fn add(items: Vec<i64>, item: i64) -> Vec<i64> {
+    var grown = items;
+    grown.push(item);
+    grown
+}
+
+fn detaches() -> i64 {
+    observe.read("collection.detaches_total").expect("enable the hot tier")
+}
+
+fn copied() -> i64 {
+    observe.read("string.copied_bytes_total").expect("enable the hot tier")
+}
+
+fn exercise(n: i64) {
+    var v: Vec<i64> = Vec.new();
+    for i in 0..n {
+        v.push(i);
+    }
+    for _ in 0..n {
+        let _ = v.pop();
+    }
+    let start = detaches();
+    for i in 0..n {
+        v = add(v, i);
+    }
+    println(detaches() - start);
+    assert(v.len() == n);
+    assert(v[n - 1] == n - 1);
+    let old = v;
+    let shared = detaches();
+    v = add(v, n);
+    assert(detaches() - shared == 1);
+    assert(old.len() == n && v.len() == n + 1);
+    var s = "";
+    let t = "é";
+    let initial = copied();
+    for _ in 0..n {
+        s = s + t;
+    }
+    let bytes = copied() - initial;
+    assert(bytes >= n * 2 && bytes <= n * 6);
+    println(s.len());
+}
+
+fn main() {
+    exercise(64);
+    exercise(256);
+}

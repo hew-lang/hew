@@ -162,7 +162,15 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         builder.bind_actor_state(source)?;
         builder.bind_session_places(source)?;
         for parameter in &source_params {
-            builder.bind_private_value_parameter(parameter)?;
+            // Only the discovery pass and declared callable boundaries
+            // can need private storage for a borrowed, mutable value.
+            if !builder
+                .service
+                .direct_bodies
+                .contains_key(&builder.callable.id)
+            {
+                builder.bind_private_value_parameter(parameter)?;
+            }
             if let BindingTarget::Value(value) = builder.binding_target(parameter.id)? {
                 if (parameter.mutable && builder.value_own_kind(value) == Some(OwnKind::None))
                     || builder.value_own_kind(value) == Some(OwnKind::Owned)
@@ -190,9 +198,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         Ok(builder)
     }
 
-    /// Mutable value parameters operate on private values. Use the canonical
-    /// copy contract for both direct callables and their aggregate containers;
-    /// the incoming borrowed ABI keeps the caller's value intact.
+    /// Discovery and closures with a declared ABI need a private slot.
+    /// Direct bodies already receive their owner or only read the argument.
     pub(super) fn bind_private_value_parameter(
         &mut self,
         parameter: &HirBinding,
@@ -201,6 +208,16 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             return Ok(());
         }
         let ty = self.ty(&parameter.ty);
+        if self.service.inferred(&self.callable) && self.service.ordinary(&ty) {
+            // A proven read-only parameter needs no loop-carried versions.
+            let index = self.binding_declarations[&parameter.id];
+            if let BindingTarget::Value(value) = self.binding_target(parameter.id)? {
+                if self.value_own_kind(value) == Some(OwnKind::Guaranteed) {
+                    self.source_bindings[index].mutable = false;
+                }
+            }
+            return Ok(());
+        }
         let BindingTarget::Value(source) = self.binding_target(parameter.id)? else {
             return Ok(());
         };
@@ -402,7 +419,11 @@ impl<'hir, 'service> Builder<'hir, 'service> {
     fn lower_body(&mut self, source: BodySource) -> Result<(), SirLoweringError> {
         self.enter_task_scope()?;
         self.lower_safepoint(true)?;
-        let result = self.lower_source_body(source)?;
+        let result = if let Some(&body) = self.service.direct_bodies.get(&self.callable.id) {
+            self.lower_passing_adapter(body)?
+        } else {
+            self.lower_source_body(source)?
+        };
         let result = result
             .map(|operand| {
                 self.coerce_value(
@@ -450,7 +471,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 | CallableInstance::SupervisorStopBound { .. }
                 | CallableInstance::ActorConstruction { .. },
                 true,
-            ) => {}
+            )
+            | (CallableInstance::DirectBody { .. }, _) => {}
             (
                 CallableInstance::ActorMember { .. }
                 | CallableInstance::ActorInterceptEntry { .. }
@@ -479,7 +501,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 self.ty(&self.function.return_ty).user_facing()
             ).into());
         }
-        self.record_generator_send_obligations()?;
+        if !self.service.direct_bodies.contains_key(&self.callable.id) {
+            self.record_generator_send_obligations()?;
+        }
         if let Err(error) = self.lower_body(source) {
             // A refusal names the source step that made it.
             return Err(error.at(self.current_span.clone()));

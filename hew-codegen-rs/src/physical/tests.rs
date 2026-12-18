@@ -1248,10 +1248,16 @@ fn checked_add_emits_a_real_overflow_branch() {
 #[test]
 fn bytes_retain_is_void_and_preserves_the_aggregate() {
     let triple = native_emission_triple();
+    // Keep the caller's bytes live so the call must retain an alias.
     let semantic = lower_source(
         r#"
         fn snapshot(input: bytes) -> bytes { input }
-        fn main() { let _copy = snapshot(b""); }
+        fn main() {
+            let original = b"";
+            let copy = snapshot(original);
+            let _before = original.len();
+            let _after = copy.len();
+        }
     "#,
     );
     let inventory = hew_mir::physical::physical_type_inventory(&semantic);

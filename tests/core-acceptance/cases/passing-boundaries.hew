@@ -1,0 +1,69 @@
+fn grow(var items: Vec<i64>, x: i64) -> Vec<i64> {
+    items.push(x);
+    items
+}
+
+fn left(v: Vec<i64>, n: i64) -> Vec<i64> {
+    if n == 0 {
+        return grow(v, 9);
+    }
+    right(v, n - 1)
+}
+
+fn right(v: Vec<i64>, n: i64) -> Vec<i64> {
+    left(v, n)
+}
+
+fn inspect(items: Vec<i64>) -> i64 {
+    items.len()
+}
+
+trait Replace {
+    fn replace(var self, value: string) -> string;
+}
+
+type Boxed {
+    value: string;
+}
+
+impl Replace for Boxed {
+    fn replace(var self, value: string) -> string {
+        let old = self.value;
+        self.value = value;
+        old
+    }
+}
+
+fn fail() -> string {
+    panic("suffix");
+    ""
+}
+
+fn main() {
+    var box: dyn Replace = Boxed { value: "old" };
+    assert(box.replace("first") == "old");
+    assert(box.replace("second") == "first");
+    var v = [1, 2];
+    let callback: fn(Vec<i64>, i64) -> Vec<i64> = grow;
+    let kept = callback(v, 3);
+    assert(inspect(v) == 2);
+    v = grow(v, inspect(v));
+    assert(kept[2] == 3);
+    assert(v[2] == 2);
+    v = right(v, 3);
+    defer {
+        println(v.len());
+    }
+    println(grow(v, 5).len());
+    var s = "ab";
+    s = s + s;
+    let before = s;
+    s = s + "é" + "!";
+    let caught = scope {
+        s = s + fail();
+        false
+    } handle _ { true };
+    assert(caught);
+    println(before);
+    println(s);
+}

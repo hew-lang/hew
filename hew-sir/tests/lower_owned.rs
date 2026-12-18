@@ -436,7 +436,7 @@ fn bytes_runtime_transform_and_failure_edges_are_explicit_and_checked() {
 }
 
 #[test]
-fn owned_string_and_bytes_calls_copy_borrows_and_clean_both_exits() {
+fn owned_string_and_bytes_calls_transfer_owners_and_clean_both_exits() {
     let lowered = lower_source(
         r#"
         fn keep_text(value: string) -> string { return value; }
@@ -491,13 +491,13 @@ fn owned_string_and_bytes_calls_copy_borrows_and_clean_both_exits() {
             .signature
             .params
             .iter()
-            .all(|param| param.passing == SemParamPassing::Borrow));
+            .all(|param| param.passing == SemParamPassing::Consume));
     }
     for function in lowered.module.functions.iter().filter(|function| {
         lowered.module.defs.path(function.declaration) == "keep_text"
             || lowered.module.defs.path(function.declaration) == "keep_bytes"
     }) {
-        assert!(function
+        assert!(!function
             .blocks
             .iter()
             .flat_map(hew_sir::SemBlock::operations)
@@ -508,7 +508,7 @@ fn owned_string_and_bytes_calls_copy_borrows_and_clean_both_exits() {
             if let SemTerminator::Call { args, .. } = &block.terminator {
                 assert!(args
                     .iter()
-                    .all(|argument| argument.decision == BoundaryDecision::Borrow));
+                    .all(|argument| argument.decision == BoundaryDecision::Move));
             }
         }
     }
@@ -1090,4 +1090,88 @@ fn only_indirect_variant_construction_is_checked_materialization() {
     assert_eq!(variant_builds("label"), (0, 1));
     // Each indirect `Chain` value boxes its payload under a checked acquisition.
     assert_eq!(variant_builds("chain"), (2, 0));
+}
+
+#[test]
+fn recursive_passing_reaches_only_the_parameters_that_escape() {
+    let lowered = lower_source(
+        r#"
+        fn first(v: Vec<i64>, label: string, n: i64) -> Vec<i64> {
+            second(v, label, n)
+        }
+        fn second(v: Vec<i64>, label: string, n: i64) -> Vec<i64> {
+            if n == 0 { println(label.len()); return v; }
+            first(v, label, n - 1)
+        }
+        fn main() { println(first([1], "hi", 3).len()); }
+    "#,
+    );
+    assert!(verify_module(&lowered.module).is_empty());
+    for name in ["first", "second"] {
+        let header = lowered
+            .module
+            .callables
+            .iter()
+            .find(|c| lowered.module.defs.path(c.declaration) == name)
+            .unwrap();
+        assert_eq!(header.signature.params[0].passing, SemParamPassing::Consume);
+        assert_eq!(header.signature.params[1].passing, SemParamPassing::Borrow);
+    }
+}
+
+#[test]
+fn borrowed_function_value_adapts_to_the_same_owning_direct_body() {
+    let lowered = lower_source(
+        r#"
+        fn keep(value: string) -> string { value }
+        fn main() {
+            let f: fn(string) -> string = keep;
+            println(f(keep("hi")));
+        }
+    "#,
+    );
+    let module = &lowered.module;
+    assert!(
+        verify_module(module).is_empty(),
+        "{}",
+        hew_sir::dump_sir(module)
+    );
+    let (entry, direct) = module
+        .callables
+        .iter()
+        .find_map(|header| {
+            if let hew_sir::CallableInstance::DirectBody { entry } = header.instance {
+                Some((module.callable(entry).unwrap(), header))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(entry.signature.params[0].passing, SemParamPassing::Borrow);
+    assert_eq!(direct.signature.params[0].passing, SemParamPassing::Consume);
+    assert_eq!(module.functions.iter().flat_map(|f| &f.blocks)
+        .filter(|block| matches!(block.terminator, SemTerminator::Call { callee, .. } if callee == direct.id)).count(), 2);
+}
+
+#[test]
+fn reading_a_mutable_parameter_does_not_create_a_private_owner() {
+    let lowered = lower_source(
+        r"
+        fn size(var items: Vec<i64>) -> i64 { items.len() }
+        fn main() { println(size([1, 2])); }
+    ",
+    );
+    let module = &lowered.module;
+    assert!(verify_module(module).is_empty());
+    let size = module
+        .functions
+        .iter()
+        .find(|f| module.defs.path(f.declaration) == "size")
+        .unwrap();
+    assert_eq!(size.params[0].own, hew_sir::OwnKind::Guaranteed);
+    assert!(!size
+        .blocks
+        .iter()
+        .flat_map(hew_sir::SemBlock::operations)
+        .any(|op| matches!(op.kind, SemOpKind::CopyValue { .. })));
 }

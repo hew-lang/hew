@@ -1,6 +1,3 @@
-#[path = "support/checked.rs"]
-mod checked;
-
 use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{lower_module, verify_module, BoundaryDecision, SemModule, SemOpKind, SemTerminator};
 use hew_types::{module_registry::ModuleRegistry, Checker};
@@ -462,22 +459,20 @@ fn mutable_callable_parameters_keep_private_state_without_caller_visible_borrows
         .iter()
         .find(|function| module.defs.path(function.declaration) == "advance")
         .unwrap();
-    assert_eq!(advance.params[0].own, hew_sir::OwnKind::Guaranteed);
-    let copied = advance.blocks.iter().flat_map(hew_sir::SemBlock::operations)
-        .find(|op| matches!(&op.kind, SemOpKind::CopyValue { source } if source.value == advance.params[0].value)).unwrap();
+    assert_eq!(advance.params[0].own, hew_sir::OwnKind::Owned);
+    assert!(!advance.blocks.iter().flat_map(hew_sir::SemBlock::operations)
+        .any(|op| matches!(&op.kind, SemOpKind::CopyValue { source } if source.value == advance.params[0].value)));
     let private = advance
         .blocks
         .iter()
         .flat_map(hew_sir::SemBlock::operations)
         .find_map(|op| match op.kind {
-            SemOpKind::StoreInit { place, ref value }
-                if checked::source(advance, value.value) == copied.results[0].id =>
-            {
+            SemOpKind::StoreInit { place, ref value } if value.value == advance.params[0].value => {
                 Some(place)
             }
             _ => None,
         })
-        .expect("the private parameter copy must initialize local storage");
+        .expect("the incoming owner must initialize local storage");
     for block in &advance.blocks {
         if let SemTerminator::IndirectCall { callee, .. } = &block.terminator {
             assert_eq!(callee.decision, hew_sir::BoundaryDecision::BorrowMut);

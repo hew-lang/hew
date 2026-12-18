@@ -1,0 +1,14 @@
+[[case]]
+id = "inferred-passing"
+intent = "A last-use direct argument with spare capacity never detaches and UTF-8 addition copies linear total bytes."
+source = "cases/inferred-passing.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = "0\n64\n0\n256\n"
+exit = 0

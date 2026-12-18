@@ -701,9 +701,8 @@ impl InstanceService<'_> {
         for parameter in params {
             let ty = substitution.apply(&parameter.ty);
             self.require_type_facts(&ty)?;
-            // Messages and spawn arguments transfer every owning field. A
-            // method call is an ordinary call and lends unless the source
-            // consumes.
+            // Messages and spawn arguments transfer every owning field.
+            // Private methods start with the declared contract for inference.
             let owned = OwnKind::of_ty(&ty, self.checked_facts.rows())? == OwnKind::Owned;
             signature.params.push(SemAbiParam {
                 ty,
@@ -757,6 +756,7 @@ impl InstanceService<'_> {
         );
         self.states.push(CallableState::Unreached);
         self.statuses.push(None);
+        self.apply_passing(id, &substitution.args);
         self.request_body(id);
         Ok(id)
     }

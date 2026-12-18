@@ -102,7 +102,7 @@ fn map_bindings_copies_calls_and_returns_share_semantic_value_contracts() {
         .flat_map(|f| &f.blocks)
         .flat_map(hew_sir::SemBlock::operations)
         .any(|op| {
-            matches!(op.kind, SemOpKind::CopyValue { .. }) && op.results[0].own == OwnKind::Owned
+            matches!(op.kind, SemOpKind::LoadCopy { .. }) && op.results[0].own == OwnKind::Owned
         }));
     assert!(
         module.aggregate_shapes.is_empty(),

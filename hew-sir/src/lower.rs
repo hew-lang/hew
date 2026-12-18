@@ -1,3 +1,6 @@
+#[path = "lower_passing.rs"]
+mod passing;
+
 #[path = "lower_wire.rs"]
 mod wire;
 
@@ -301,12 +304,14 @@ pub fn lower_module_with_demand(
     // `SiteId -> call_site_type_args` fact, applies the enclosing semantic
     // substitution, and creates its own closed instance worklist.
     let analysis = hew_hir::analyze_hir(module);
-    let mut service = InstanceService::new(module, facts);
-    match demand {
-        SirLoweringDemand::Entry => service.request_entry(),
-        SirLoweringDemand::EveryCallable => service.request_every_callable(),
-    }
-    service.lower_pending();
+    let service = InstanceService::infer(module, facts, |service| {
+        match demand {
+            SirLoweringDemand::Entry => service.request_entry(),
+            SirLoweringDemand::EveryCallable => service.request_every_callable(),
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|never: std::convert::Infallible| match never {});
 
     service.finish(crate::SemDebugFacts::project(analysis))
 }
@@ -344,10 +349,11 @@ pub fn lower_analyzed_module_with_roots(
     roots: &[DefId],
 ) -> Result<LoweredModule, Vec<SirRootSelectionError>> {
     let module = analysis.module();
-    let mut service = InstanceService::new(module, facts);
-    service.request_roots(roots)?;
-    service.request_entry();
-    service.lower_pending();
+    let mut service = InstanceService::infer(module, facts, |service| {
+        service.request_roots(roots)?;
+        service.request_entry();
+        Ok::<_, Vec<SirRootSelectionError>>(())
+    })?;
     let debug = crate::SemDebugFacts::project(analysis);
     let unreached_refusals = if service.hit_limit {
         Vec::new()
@@ -896,6 +902,8 @@ struct InstanceService<'a> {
     /// rather than recomputing one, and projects the rows its own bodies
     /// mention onto the module it produces.
     checked_facts: TypeFactService,
+    passing: passing::Plan,
+    direct_bodies: HashMap<CallableId, CallableId>,
     table: CallableTable<'a>,
     states: Vec<CallableState>,
     statuses: Vec<Option<SirLoweringStatus>>,

@@ -147,6 +147,9 @@ fn name_of(
         CallableInstance::Monomorphic if entry_declaration == Some(callable.declaration) => {
             source(ENTRY_DISPLAY_NAME.to_owned())
         }
+        CallableInstance::DirectBody { entry } => {
+            name_of(module, *entry, enclosing, ordinals, last_def, depth + 1)
+        }
         CallableInstance::Monomorphic => source(declared()),
         CallableInstance::ActorMember { type_args } if type_args.is_empty() => source(declared()),
         CallableInstance::ActorMember { type_args }

@@ -119,6 +119,7 @@ impl Builder<'_, '_> {
             whole.site,
             &self.substitution,
         )?;
+        let callee = self.service.direct_body(callee);
         if callee.signature.return_ty != self.ty(&whole.ty) {
             return Err("arithmetic method must return its receiver type".into());
         }
@@ -265,18 +266,35 @@ impl Builder<'_, '_> {
         }
         if left_ty == ResolvedTy::String {
             return match op {
-                BinaryOp::Add => self
-                    .lower_binary_runtime(
+                // Literal backing is immortal. It can never grow in place.
+                BinaryOp::Add if matches!(left, StepLeft::Expr(expr) if matches!(expr.kind, HirExprKind::Literal(_))) => {
+                    self.lower_binary_runtime(
                         whole,
                         hew_types::RuntimeCallFamily::StringConcat,
                         left,
                         right,
                     )?
                     .ok_or_else(|| {
-                        SirLoweringError::from(
-                            "string concatenation must produce a value".to_string(),
-                        )
-                    }),
+                        SirLoweringError::from("string concatenation must produce a value")
+                    })
+                }
+                BinaryOp::Add => {
+                    // Evaluate the prefix before the suffix. Its independent
+                    // owner becomes a take only when all paths permit it.
+                    let (prefix, facts) = match left {
+                        StepLeft::Expr(expr) => (self.lower_consuming_value(expr)?, expr),
+                        StepLeft::Value(value, facts) => (value, facts),
+                    };
+                    self.lower_runtime_operation_with_temporaries(
+                        whole,
+                        hew_types::RuntimeCallFamily::StringAppend,
+                        (&[facts, right], &[]),
+                        true,
+                        &[(0, prefix)],
+                        &[],
+                    )?
+                    .ok_or_else(|| SirLoweringError::from("string append must produce a value"))
+                }
                 BinaryOp::Equal | BinaryOp::NotEqual => {
                     let equals = self
                         .lower_binary_runtime(

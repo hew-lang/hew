@@ -87,10 +87,10 @@ fn methods_and_hooks_are_private_bodies_of_their_actor() {
         describe.signature.params[0].passing,
         SemParamPassing::BorrowMut
     );
-    // The method lends its owned argument like an ordinary function.
+    // The method appends to its prefix, independently of the state loan.
     assert_eq!(
         describe.signature.params[1].passing,
-        SemParamPassing::Borrow
+        SemParamPassing::Consume
     );
     let handler = module
         .functions

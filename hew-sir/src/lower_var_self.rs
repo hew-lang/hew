@@ -142,6 +142,7 @@ impl Builder<'_, '_> {
             return self.lower_generator_next(expr, receiver);
         }
         let callee = self.resolve_mutable_callee(expr, call_target, target, &receiver_ty)?;
+        let callee = self.service.direct_body(callee);
         let source = self
             .service
             .table

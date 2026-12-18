@@ -2173,8 +2173,12 @@ declaration displaces.
 `policy(target)` is the other view: its calls still complete — the handler result wrapped in `Result<R, ActorError<E, Req>>`, with `Req` inferred for rejected requests — and the policy chooses only what happens when the destination mailbox is full. A bare handle waits for room; `policy(target, on_full: .Reject)` refuses instead of parking and reports `ActorError.Rejected(failure)`. Read `failure.reason` for the refusal reason. The owned request remains in `failure.message`: `.retry()` consumes it and resubmits to the original actor; `.to(other)` consumes it and resubmits to a compatible handler. Both wait for completion. Dropping the request releases its payload. Only a rejection returns the request to retry. For any other error, `error.outcome()` says whether the delivery ran, counting the actor's interceptors as well as the handler: `CallOutcome.NotRun` means nothing ran and a repeated call cannot run it twice, while `Ran` and `Unknown` mean it may already have taken effect. For example, `ActorError.Refused` gives `Ran` because the refusing interceptor ran even though the handler did not. `policy` completes, `mailbox` submits.
 
 Use a mailbox view when submission must not wait for handler completion.
-Admission may still wait when the destination declares `block`. A callback into an actor whose handler
-is waiting needs submission semantics to avoid a completion-call cycle.
+An ordinary send can wait for ownership transfer and, on an imported handle,
+for the destination to acknowledge admission. This also applies to `.retry()`
+and `.to(other)`. The `.Reject` option avoids waiting for mailbox space.
+Only destination admission yields `Delivery.Accepted`.
+Use a one-way send for a callback into an actor whose handler is waiting
+for you, to avoid a completion-call cycle.
 
 ### Interceptors
 
@@ -2184,12 +2188,15 @@ A helper or callback that waits also triggers `E_INTERCEPT_WAIT`. Keep the
 policy in actor state, or move work that needs a reply into a receive handler.
 Use `call.refuse(reason)` to finish the delivery without running the handler.
 
-To record an event without waiting, use
-`mailbox(audit, on_full: .Reject).record(event)` and handle the result.
-If admission requires waiting for ownership transfer or a remote
-acknowledgement, the request comes back with `SendError.Backpressure` before
-publication. A completion call through `policy(audit, on_full: .Reject)`
-still waits for a reply.
+A one-way send written directly in an interceptor uses immediate admission
+when the receiver's declaration never waits for room or when you specify
+`.Reject`. For example, handle the result of
+`mailbox(audit, on_full: .Reject).record(event)`. If ownership transfer would
+wait or the actor is remote, the request comes back with
+`SendError.Backpressure` before publication. A retry inside the interceptor
+has the same restriction. A receive handler can retry the returned message
+and wait for acknowledgement. A completion call through
+`policy(audit, on_full: .Reject)` still waits for a reply.
 
 ### Ask / request-reply
 
@@ -2568,7 +2575,10 @@ The hook and a caller matching `ActorError.Trapped(info)` can both inspect
 `info.stage`. A delivery starts in `DeliveryStage.BeforeHandler` when an
 interceptor runs. Refusal cleanup stays there. The handler runs in
 `InHandler`, and its normal return puts the remaining interceptor code in
-`AfterHandler`. A lifecycle or system fault has `stage: .None`.
+`AfterHandler`. A lifecycle or system fault has `stage: .None`. If a failed
+child start traps the spawning handler, the parent sees `InHandler` while
+the child's own start failure has no stage. When constructing a `CrashInfo`
+literal for a fault outside a delivery, include `stage: .None`.
 
 ```hew
 import std.failure.{CrashInfo, CrashAction};

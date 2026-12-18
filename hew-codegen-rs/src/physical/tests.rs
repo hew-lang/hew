@@ -2501,10 +2501,28 @@ fn only_waiting_submissions_register_a_parking_edge() {
     let triple = native_emission_triple();
     let machine =
         crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
-    for (policy, waits) in [("Reject", false), ("Wait", true)] {
+    for (policy, waits) in [
+        ("Reject", true),
+        ("DropNewest", true),
+        ("Wait", true),
+        ("Reject", false),
+        ("DropNewest", false),
+    ] {
+        let send = format!("let _ = mailbox(audit, on_full: .{policy}).record(1);");
+        let body = if waits {
+            format!("fn main() {{ let audit = spawn Audit; {send} }}")
+        } else {
+            format!(
+                "actor Worker {{
+                let audit: Audit;
+                #[intercept] fn guard(call: Call<Self>) -> Outcome<Self> {{ {send} call.proceed() }}
+                receive fn run() {{}}
+            }}
+            fn main() {{ let _ = spawn Worker {{ audit: spawn Audit }}; }}"
+            )
+        };
         let semantic = lower_source(&format!(
-            "actor Audit {{ #[wire] receive fn record(n: i64) {{}} }}
-             fn main() {{ let _ = mailbox(spawn Audit, on_full: .{policy}).record(1); }}"
+            "actor Audit {{ #[wire] receive fn record(n: i64) {{}} }} {body}"
         ));
         let inventory = hew_mir::physical::physical_type_inventory(&semantic);
         let target = physical_target_for_inventory(&triple, &inventory).unwrap();

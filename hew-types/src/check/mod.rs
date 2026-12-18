@@ -3910,9 +3910,7 @@ impl Checker {
             .into_iter()
             .map(|(k, kind)| {
                 let resolved_kind = match kind {
-                    ActorMethodKind::Message { method, policy } => {
-                        ActorMethodKind::Message { method, policy }
-                    }
+                    message @ ActorMethodKind::Message { .. } => message,
                     ActorMethodKind::Ask {
                         method,
                         reply_ty,

@@ -383,7 +383,10 @@ impl LowerCtx<'_> {
             // `.to(actor)` readdresses AND resubmits in one call: the
             // readdressed description is an internal temporary that never
             // reaches a binding, so it is built and submitted here.
-            if let ActorDeliveryCall::Readdress { policy, .. } = operation {
+            if let ActorDeliveryCall::Readdress {
+                policy, admission, ..
+            } = operation
+            {
                 let Some(message_ty) = Self::submitted_message_ty(&ty) else {
                     return self.unsupported_expr(
                         span,
@@ -410,7 +413,7 @@ impl LowerCtx<'_> {
                     kind: HirExprKind::ActorDelivery {
                         receiver: Box::new(readdressed),
                         args: Vec::new(),
-                        operation: ActorDeliveryCall::Submit { policy },
+                        operation: ActorDeliveryCall::Submit { policy, admission },
                     },
                     span,
                 };

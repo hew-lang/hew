@@ -30,9 +30,11 @@ impl RequestKind {
         }
     }
 
-    /// Completion calls still need a reply, even when they reject a full queue.
-    pub(crate) const fn immediate_submission(self) -> bool {
-        matches!(self, Self::SendReject | Self::SendDropNewest)
+    /// Compiler-to-runtime submission tag. The caller's permission to park
+    /// is local to one attempt and must never travel with a wire request.
+    #[must_use]
+    pub const fn submission_tag(self, immediate: bool) -> u8 {
+        self as u8 | if immediate { IMMEDIATE } else { 0 }
     }
 
     pub(crate) const fn completion_policy(self) -> Option<i32> {
@@ -40,6 +42,33 @@ impl RequestKind {
             Self::CallWait => Some(0),
             Self::CallReject => Some(1),
             Self::SendWait | Self::SendReject | Self::SendDropNewest => None,
+        }
+    }
+}
+
+const IMMEDIATE: u8 = 1 << 7;
+
+#[derive(Clone, Copy)]
+pub(crate) struct RequestAdmission {
+    pub kind: RequestKind,
+    pub immediate: bool,
+}
+
+impl RequestAdmission {
+    pub(crate) const fn acknowledged(kind: RequestKind) -> Self {
+        Self {
+            kind,
+            immediate: false,
+        }
+    }
+
+    pub(crate) fn submission(tag: u8) -> Option<Self> {
+        let kind = RequestKind::from_wire(tag & !IMMEDIATE)?;
+        let immediate = tag & IMMEDIATE != 0;
+        match kind {
+            RequestKind::SendReject | RequestKind::SendDropNewest => Some(Self { kind, immediate }),
+            RequestKind::SendWait if !immediate => Some(Self::acknowledged(kind)),
+            _ => None,
         }
     }
 }

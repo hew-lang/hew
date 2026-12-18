@@ -1320,7 +1320,8 @@ impl Builder<'_, '_> {
             HirExprKind::ActorDelivery {
                 receiver,
                 args,
-                operation: hew_types::actor_delivery::ActorDeliveryCall::Submit { policy },
+                operation:
+                    hew_types::actor_delivery::ActorDeliveryCall::Submit { policy, admission },
             } => {
                 if !args.is_empty() {
                     return Err("submission has unexpected operands".into());
@@ -1342,6 +1343,7 @@ impl Builder<'_, '_> {
                     crate::ActorOperation::Submit {
                         actor,
                         policy: *policy,
+                        admission: *admission,
                         message_ty,
                         result_ty,
                     },

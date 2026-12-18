@@ -359,11 +359,15 @@ impl Checker {
         // yield the same delivery outcome an ordinary call does.
         if method == "retry" && args.is_empty() {
             self.mark_expr_moved(&receiver.0, &receiver.1);
+            let admission = self.submission_admission(old_policy, false);
             self.actor_delivery_calls.insert(
                 SpanKey::in_module(span, self.current_module_idx),
-                ActorDeliveryCall::Submit { policy: old_policy },
+                ActorDeliveryCall::Submit {
+                    policy: old_policy,
+                    admission,
+                },
             );
-            self.record_submission_suspension(span, old_policy.may_suspend());
+            self.record_submission_suspension(span, admission.may_suspend());
             return Some(delivery::result_type(ty.clone()));
         }
         if method != "to" || args.len() != 1 || args[0].name().is_some() {
@@ -380,15 +384,33 @@ impl Checker {
         let readdressed = delivery::readdressed_message(target, payload, old_policy, &dest_ty);
         self.expect_type(target, readdressed.actor, &destination.1);
         self.mark_expr_moved(&receiver.0, &receiver.1);
+        let admission = self.submission_admission(readdressed.policy, false);
         self.actor_delivery_calls.insert(
             SpanKey::in_module(span, self.current_module_idx),
             ActorDeliveryCall::Readdress {
+                admission,
                 policy: readdressed.policy,
                 target_is_view: readdressed.through_view,
             },
         );
-        self.record_submission_suspension(span, readdressed.policy.may_suspend());
+        self.record_submission_suspension(span, admission.may_suspend());
         Some(readdressed.result)
+    }
+
+    pub(super) fn submission_admission(
+        &self,
+        policy: SendPolicy,
+        local_only: bool,
+    ) -> delivery::Admission {
+        if policy.may_suspend() {
+            delivery::Admission::Acknowledged
+        } else if self.in_interceptor_body() {
+            delivery::Admission::Immediate
+        } else if local_only {
+            delivery::Admission::Local
+        } else {
+            delivery::Admission::Acknowledged
+        }
     }
 
     #[expect(
@@ -526,13 +548,30 @@ impl Checker {
             self.record_submission_suspension(span, true);
             return completion;
         }
-        self.actor_method_dispatch
-            .insert(key, ActorMethodKind::Message { method, policy });
+        // A wire handler can require the destination's acknowledgement
+        // even when the mailbox policy never waits for room.
+        let local_only = target
+            .actor_handle_identity()
+            .and_then(|(head, _)| {
+                self.actor_protocol_descriptors
+                    .get(self.defs.path(head.id.declaration()))
+            })
+            .and_then(|protocol| protocol.handlers.iter().find(|h| h.declaration == method))
+            .is_some_and(|handler| !handler.wire);
+        let admission = self.submission_admission(policy, local_only);
+        self.actor_method_dispatch.insert(
+            key,
+            ActorMethodKind::Message {
+                method,
+                policy,
+                admission,
+            },
+        );
         if timer_view.is_some() {
             self.record_submission_suspension(span, false);
             return delivery::nominal(crate::KnownDecl::Timer, Vec::new());
         }
-        self.record_submission_suspension(span, policy.may_suspend());
+        self.record_submission_suspension(span, admission.may_suspend());
         delivery::result_type(delivery::message_type(
             target.clone(),
             Ty::Tuple(payload),

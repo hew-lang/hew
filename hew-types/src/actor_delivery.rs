@@ -27,7 +27,7 @@ pub const DECLARATIONS: &[KnownDecl] = &[
     KnownDecl::Outcome,
 ];
 
-/// A view's policy is immutable and determines its submission effect.
+/// A mailbox policy governs what happens when the destination is full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SendPolicy {
     Reject,
@@ -65,6 +65,25 @@ impl SendPolicy {
     }
 }
 
+/// How the caller obtains admission, decided at the submission site.
+/// A returned message carries its policy, never its previous caller's mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    /// Interceptor send. Refuse before publication if admission would park.
+    Immediate,
+    /// A local handler with a non-blocking mailbox policy.
+    Local,
+    /// Wait for capacity or for a possible remote acknowledgement.
+    Acknowledged,
+}
+
+impl Admission {
+    #[must_use]
+    pub const fn may_suspend(self) -> bool {
+        matches!(self, Self::Acknowledged)
+    }
+}
+
 /// Selected operations carried independently of source and linker spellings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActorDeliveryCall {
@@ -93,10 +112,12 @@ pub enum ActorDeliveryCall {
     },
     Readdress {
         policy: SendPolicy,
+        admission: Admission,
         target_is_view: bool,
     },
     Submit {
         policy: SendPolicy,
+        admission: Admission,
     },
     Resume {
         policy: SendPolicy,

@@ -17,7 +17,7 @@ use crate::reply_channel::native::{
 use crate::reply_channel::{
     hew_reply_channel_cancel, hew_reply_channel_free, HewReplyChannel, HewReplyDropFn,
 };
-use crate::request_state::{RequestKind, RequestOutcome, RequestState};
+use crate::request_state::{RequestAdmission, RequestKind, RequestOutcome, RequestState};
 use crate::wake::HewWaker;
 use hew_cabi::value::HewValueReleaseStart;
 use std::sync::Arc;
@@ -232,11 +232,6 @@ impl HewActorCall {
                             crate::mailbox::native::request_transfer_pending(self.local().admission.as_ref())
                         } =>
                     {
-                        if self.kind.immediate_submission() {
-                            // Neither a busy ownership provider nor a competing
-                            // reservation has accepted the unpublished request.
-                            return self.refuse(AskError::Backpressure);
-                        }
                         return self.poll_deadline()
                     }
                     Ok(SendOutcome::Failed) => match self.kind {
@@ -517,11 +512,11 @@ pub unsafe extern "C" fn hew_actor_call_init_in_place(
             drop_reply,
             waker,
             deadline_ns,
-            if policy == 0 {
+            RequestAdmission::acknowledged(if policy == 0 {
                 RequestKind::CallWait
             } else {
                 RequestKind::CallReject
-            },
+            }),
             reply_release,
             *caller,
             dispatch,
@@ -588,11 +583,11 @@ pub unsafe extern "C" fn hew_actor_call_init_inline(
             drop_reply,
             waker,
             deadline_ns,
-            if policy == 0 {
+            RequestAdmission::acknowledged(if policy == 0 {
                 RequestKind::CallWait
             } else {
                 RequestKind::CallReject
-            },
+            }),
             reply_release,
             *caller,
             dispatch,
@@ -665,7 +660,7 @@ pub(crate) unsafe fn actor_call_new(
             drop_reply,
             waker,
             deadline_ns,
-            kind,
+            RequestAdmission::acknowledged(kind),
             reply_release,
             caller,
             dispatch,
@@ -716,11 +711,11 @@ pub unsafe extern "C" fn hew_actor_call_resume_in_place(
             drop_reply,
             waker,
             deadline_ns,
-            if policy == 0 {
+            RequestAdmission::acknowledged(if policy == 0 {
                 RequestKind::CallWait
             } else {
                 RequestKind::CallReject
-            },
+            }),
             reply_release,
             *caller,
             dispatch,
@@ -765,13 +760,14 @@ unsafe fn actor_call_resume_into(
     drop_reply: Option<HewReplyDropFn>,
     waker: *const HewWaker,
     deadline_ns: i64,
-    kind: RequestKind,
+    mode: RequestAdmission,
     reply_release: Option<HewValueReleaseStart>,
     caller: crate::actor_caller::HewCallerStamp,
     dispatch: *const c_void,
     remote_admission: crate::platform::host_io::RemoteAdmissionSlot,
     reply_layout: *const hew_cabi::value::HewValueLayout,
 ) -> *mut HewActorCall {
+    let kind = mode.kind;
     // SAFETY: caller transfers `envelope` ownership when `Some` is returned.
     if let Some(imported) = unsafe {
         crate::platform::host_io::try_start_imported_actor_call(
@@ -782,7 +778,7 @@ unsafe fn actor_call_resume_into(
             reply_size,
             deadline_ns,
             waker,
-            kind,
+            mode,
         )
     } {
         // SAFETY: `slot` (if present) is writable frame storage.
@@ -816,8 +812,7 @@ unsafe fn actor_call_resume_into(
     let deadline = crate::request_deadline::RequestDeadline::from_raw(deadline_ns);
     // A local immediate sender checks expiry at admission and has no wait to
     // wake. An authenticated inbound request still needs its queue observer.
-    let timer = if deadline_ns >= 0 && (!kind.immediate_submission() || remote_admission.is_some())
-    {
+    let timer = if deadline_ns >= 0 && !mode.immediate {
         // SAFETY: the descriptor remains live for construction and is retained.
         unsafe { hew_coro_sleep_until_new(deadline_ns, waker) }
     } else {
@@ -850,7 +845,7 @@ unsafe fn actor_call_resume_into(
             waker,
             caller,
             request.clone(),
-            kind,
+            mode,
         )
     };
     // SAFETY: `slot` (if present) is writable frame storage.
@@ -1007,10 +1002,7 @@ unsafe fn submit_init(
     payload_layout: *const hew_cabi::value::HewValueLayout,
     out_status: *mut i32,
 ) -> *mut HewActorCall {
-    let Some(
-        kind @ (RequestKind::SendWait | RequestKind::SendReject | RequestKind::SendDropNewest),
-    ) = RequestKind::from_wire(kind)
-    else {
+    let Some(mode) = RequestAdmission::submission(kind) else {
         std::process::abort();
     };
     // SAFETY: sealing only allocates the envelope; the fields still belong to
@@ -1052,7 +1044,7 @@ unsafe fn submit_init(
             None,
             waker,
             deadline_ns,
-            kind,
+            mode,
             None,
             *caller,
             dispatch,
@@ -1254,7 +1246,18 @@ mod tests {
     };
 
     #[test]
-    fn immediate_submission_returns_the_request_when_transfer_would_wait() {
+    fn only_immediate_submission_returns_the_request_when_transfer_would_wait() {
+        for kind in [RequestKind::SendReject, RequestKind::SendDropNewest] {
+            assert!(RequestKind::from_wire(kind.submission_tag(true)).is_none());
+            for immediate in [false, true] {
+                exercise_busy_provider(kind, immediate);
+            }
+        }
+    }
+
+    fn exercise_busy_provider(kind: RequestKind, immediate: bool) {
+        use std::sync::atomic::AtomicBool;
+        static BUSY: AtomicBool = AtomicBool::new(true);
         use hew_cabi::managed::{
             HewManagedStorageVisitor, HewManagedValueDescriptor, HewManagedWalkKind,
             TRANSFER_PENDING,
@@ -1266,13 +1269,16 @@ mod tests {
         ) -> i32 {
             // SAFETY: the provider walk lends this visitor until return.
             match unsafe { (*visitor).kind } {
-                HewManagedWalkKind::PrepareTransfer => TRANSFER_PENDING,
+                HewManagedWalkKind::PrepareTransfer if BUSY.load(Ordering::SeqCst) => {
+                    TRANSFER_PENDING
+                }
                 _ => 0,
             }
         }
 
         let _guard = crate::runtime_test_guard();
         let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+        BUSY.store(true, Ordering::SeqCst);
         let (ready, waker) = Readiness::new();
         let drops = Arc::new(AtomicUsize::new(0));
         let mut source = Arc::into_raw(drops.clone());
@@ -1301,7 +1307,7 @@ mod tests {
                 drop_counted,
                 waker.descriptor(),
                 -1,
-                RequestKind::SendReject as u8,
+                kind.submission_tag(immediate),
                 None,
                 &crate::actor_caller::local_sender(),
                 ptr::null(),
@@ -1310,25 +1316,39 @@ mod tests {
                 &raw mut status,
             );
             assert_eq!(status, 0);
-            assert_eq!(
-                hew_actor_call_poll(operation),
+            if !immediate {
+                assert_eq!(hew_actor_call_poll(operation), -1);
+                assert!(crate::mailbox::hew_mailbox_try_recv(mailbox).is_null());
+                BUSY.store(false, Ordering::SeqCst);
+            }
+            let expected = if immediate {
                 AskError::Backpressure as i32
-            );
+            } else {
+                0
+            };
+            assert_eq!(hew_actor_call_poll(operation), expected);
             let mut refused = false;
             let mut discarded = false;
             assert_eq!(
                 hew_actor_submit_take(operation, &raw mut refused, &raw mut discarded),
-                AskError::Backpressure as i32
+                expected
             );
-            assert!(refused && !discarded);
+            assert_eq!(refused, immediate);
+            assert!(!discarded);
             hew_actor_call_free(operation);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            if immediate {
+                drop_counted((&raw mut source).cast());
+            } else {
+                let queued = crate::mailbox::hew_mailbox_try_recv(mailbox);
+                assert!(!queued.is_null());
+                crate::mailbox::hew_msg_node_free(queued);
+            }
             assert!(crate::mailbox::hew_mailbox_try_recv(mailbox).is_null());
             drop(actor);
             crate::mailbox::hew_mailbox_free(mailbox);
             drop(waker);
             assert_eq!(Arc::strong_count(&ready), 1);
-            assert_eq!(drops.load(Ordering::SeqCst), 0);
-            drop_counted((&raw mut source).cast());
             assert_eq!(drops.load(Ordering::SeqCst), 1);
         }
     }

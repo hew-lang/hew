@@ -23,7 +23,7 @@ type BeginCall = unsafe fn(
     usize,
     i64,
     *const HewWaker,
-    crate::request_state::RequestKind,
+    crate::request_state::RequestAdmission,
 ) -> *mut HewRemoteCall;
 
 #[derive(Debug)]

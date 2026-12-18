@@ -54,6 +54,7 @@ impl Checker {
         } else if matches!(resolved_reply, Ty::Unit) {
             ActorMethodKind::Message {
                 method,
+                admission: crate::actor_delivery::Admission::Acknowledged,
                 policy: crate::actor_delivery::SendPolicy::Reject,
             }
         } else {

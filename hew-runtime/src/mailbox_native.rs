@@ -272,6 +272,14 @@ pub(crate) unsafe fn poll_request_admission(
         None => admit(None),
     };
     wait.resolved_target = resolved_target;
+    // An immediate attempt has no wake registration. A busy provider or
+    // competing reservation still leaves the request unpublished.
+    if wait.wake.is_none() && matches!(outcome, super::SendOutcome::Failed)
+        // SAFETY: this poll owns the unpublished envelope.
+        && unsafe { request_transfer_pending(Some(wait)) }
+    {
+        return Err(AskError::Backpressure);
+    }
     if matches!(
         outcome,
         super::SendOutcome::Enqueued
@@ -343,7 +351,7 @@ pub(crate) unsafe fn request_wait_resume(
     waker: *const HewWaker,
     caller: crate::actor_caller::HewCallerStamp,
     state: Option<Arc<crate::request_state::RequestState>>,
-    kind: crate::request_state::RequestKind,
+    mode: crate::request_state::RequestAdmission,
 ) -> Option<HewNativeAsk> {
     if envelope.is_null() {
         return None;
@@ -356,7 +364,7 @@ pub(crate) unsafe fn request_wait_resume(
     // live descriptor until any required readiness references are retained.
     let wake = unsafe {
         crate::reply_channel::hew_reply_channel_retain(channel.cast());
-        if kind.immediate_submission() {
+        if mode.immediate {
             (*envelope).transfer_waker = None;
             None
         } else {
@@ -368,7 +376,7 @@ pub(crate) unsafe fn request_wait_resume(
     };
     Some(HewNativeAsk {
         caller,
-        obligated: kind.completion_policy().is_some(),
+        obligated: mode.kind.completion_policy().is_some(),
         token,
         message,
         envelope,

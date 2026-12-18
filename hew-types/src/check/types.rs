@@ -2563,6 +2563,7 @@ pub enum ActorMethodKind {
     Message {
         method: crate::DefId,
         policy: crate::actor_delivery::SendPolicy,
+        admission: crate::actor_delivery::Admission,
     },
     /// A completion call: dispatch to an actor receive handler and wait for
     /// its outcome. `policy` is how the call's own admission behaves when the

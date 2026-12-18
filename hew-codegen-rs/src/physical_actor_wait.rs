@@ -723,6 +723,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         source: StorageId,
         unwind: Option<&PhysicalEdge>,
         policy: hew_types::actor_delivery::SendPolicy,
+        admission: hew_types::actor_delivery::Admission,
         dispatch: PointerValue<'ctx>,
         owns_target: bool,
     ) -> CodegenResult<(IntValue<'ctx>, IntValue<'ctx>, IntValue<'ctx>)> {
@@ -795,7 +796,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         args.append(request);
         args.push(waker);
         args.push(self.request_deadline()?);
-        args.push(self.ctx.i8_type().const_int(kind as u64, false));
+        let immediate = admission == hew_types::actor_delivery::Admission::Immediate;
+        args.push(
+            self.ctx
+                .i8_type()
+                .const_int(u64::from(kind.submission_tag(immediate)), false),
+        );
         args.push(payload_release);
         args.lend(stamp);
         args.push(dispatch);
@@ -872,7 +878,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.clear_owned(source)?;
         // Immediate admission has already transferred the message or retained
         // an unpublished request. No wait edge or parking continuation exists.
-        if policy.may_suspend() {
+        if !immediate {
             self.wait_for_submission(frame, operation, unwind)?;
         }
         let refused = self
@@ -903,7 +909,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_load(self.ctx.bool_type(), discarded, "submission.was_discarded")
             .llvm_ctx("read discard outcome")?
             .into_int_value();
-        if policy == SendPolicy::Reject {
+        if immediate && policy == SendPolicy::Reject {
             // Taking a rejection returned its fields. An accepted or discarded
             // message belongs to the receiver, leaving no caller cleanup to poll.
             self.free_handle("hew_actor_call_free", operation)?;

@@ -3790,9 +3790,16 @@ impl Checker {
             );
             return Ty::Error;
         }
-        self.actor_method_dispatch
-            .insert(key, ActorMethodKind::Message { method, policy });
-        self.record_submission_suspension(span, policy.may_suspend());
+        let admission = self.submission_admission(policy, true);
+        self.actor_method_dispatch.insert(
+            key,
+            ActorMethodKind::Message {
+                method,
+                policy,
+                admission,
+            },
+        );
+        self.record_submission_suspension(span, admission.may_suspend());
         crate::actor_delivery::result_type(crate::actor_delivery::message_type(
             target.clone(),
             Ty::Tuple(payload),

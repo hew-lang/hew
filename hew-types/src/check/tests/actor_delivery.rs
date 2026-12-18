@@ -42,7 +42,8 @@ fn main() {
             .filter(|call| matches!(
                 call,
                 ActorDeliveryCall::Submit {
-                    policy: SendPolicy::Reject
+                    policy: SendPolicy::Reject,
+                    ..
                 } | ActorDeliveryCall::Readdress {
                     policy: SendPolicy::Reject,
                     ..
@@ -67,14 +68,16 @@ fn main() {
                     && source
                         .get(span.start..span.end)
                         .is_some_and(|spelling| spelling.trim_end() == call)
-                    && *effect == SuspensionEffect::Never),
-            "delivery `{call}` must not wait for admission"
+                    && *effect == SuspensionEffect::MaySuspend),
+            "delivery `{call}` must retain its admission suspension: {:?}",
+            output.suspension_effects.calls
         );
     }
 }
 
+/// Both policies can await destination admission over an imported actor handle.
 #[test]
-fn mailbox_policy_determines_admission_suspension() {
+fn mailbox_policies_record_destination_admission_suspension() {
     let source = r"actor Worker { #[wire] receive fn process(value: i64) {} }
         fn main() {
             let worker = spawn Worker;
@@ -85,10 +88,7 @@ fn mailbox_policy_determines_admission_suspension() {
         }";
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
-    for (call, expected) in [
-        ("quick.process(1)", SuspensionEffect::Never),
-        ("sender.process(42)", SuspensionEffect::MaySuspend),
-    ] {
+    for call in ["quick.process(1)", "sender.process(42)"] {
         let start = source.find(call).unwrap();
         assert!(output
             .suspension_effects
@@ -96,10 +96,12 @@ fn mailbox_policy_determines_admission_suspension() {
             .iter()
             .any(|(span, effect)| span.start == start
                 && span.end == start + call.len()
-                && *effect == expected));
+                && *effect == SuspensionEffect::MaySuspend));
     }
 }
 
+/// A local rejection never waits for room. A wire handler can also be
+/// addressed through an imported handle, which needs an acknowledgement.
 #[test]
 fn cleanup_can_submit_only_without_an_admission_wait() {
     let local = r"
@@ -111,13 +113,13 @@ fn cleanup_can_submit_only_without_an_admission_wait() {
             }
         }
         fn main() {}";
+    let output = check_source(local);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
     for program in [
-        local.to_string(),
+        local.replace(".Reject", ".Wait"),
         local.replace("receive fn", "#[wire] receive fn"),
     ] {
         let output = check_source(&program);
-        assert!(output.errors.is_empty(), "{:#?}", output.errors);
-        let output = check_source(&program.replace(".Reject", ".Wait"));
         assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
         assert_eq!(output.errors[0].kind, TypeErrorKind::ResourceCloseSuspends);
     }
@@ -910,6 +912,36 @@ fn assert_interceptor_waits(source: &str, expected: &[&str]) {
 }
 
 #[test]
+fn interceptor_admission_is_scoped_to_the_authored_send() {
+    assert_interceptor_waits(
+        r"
+        actor Audit { #[wire] receive fn record(n: i64) {} }
+        fn relay(target: Audit) {
+            let _ = mailbox(target, on_full: .Reject).record(2);
+        }
+        actor Worker {
+            let audit: Audit;
+            #[intercept] fn guard(call: Call<Self>) -> Outcome<Self> {
+                match mailbox(audit, on_full: .Reject).record(1) {
+                    .Err(.Rejected(f)) => { let _ = f.message.retry(); }
+                    _ => {}
+                }
+                match mailbox(audit, on_full: .DropNewest).record(2) {
+                    .Err(.Rejected(f)) => { let _ = f.message.to(audit); }
+                    _ => {}
+                }
+                relay(audit);
+                call.proceed()
+            }
+            receive fn run() {}
+        }
+        fn main() {}
+    ",
+        &["relay(audit)"],
+    );
+}
+
+#[test]
 fn interceptors_reject_each_wait_at_its_expression() {
     let source =
         include_str!("../../../../tests/core-acceptance/cases/check-interceptor-waits.hew");
@@ -1063,4 +1095,26 @@ fn main() {}
             "Ticket { output: .None }",
         ],
     );
+}
+
+#[test]
+fn interceptor_groups_destructured_cleanup_but_preserves_nested_calls() {
+    let source = r"
+type Ticket { output: Option<Sink<i64>>; }
+fn pair() -> (Ticket, Ticket) { (Ticket { output: .None }, Ticket { output: .None }) }
+type Slow {}
+impl Slow { fn again(self) -> Slow { sleep(0ns); self } }
+fn delayed() -> Slow { sleep(0ns); Slow {} }
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let (left, right) = pair();
+        let _ = delayed().again();
+        call.proceed()
+    }
+    receive fn run() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(source, &["pair()", "delayed()", "delayed().again()"]);
 }

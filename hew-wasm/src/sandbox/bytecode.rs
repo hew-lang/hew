@@ -1020,6 +1020,8 @@ pub enum ActorOperation {
     Spawn { actor: u32 },
     #[serde(rename = "self_handle")]
     SelfHandle { actor: u32 },
+    #[serde(rename = "mailbox_set_bound")]
+    MailboxSetBound { actor: u32, waiters: bool },
     #[serde(rename = "stop")]
     Stop {
         #[serde(flatten)]
@@ -1210,7 +1212,8 @@ pub fn package_schema() -> Result<serde_json::Value, String> {
         match value {
             serde_json::Value::Object(object) => {
                 if object.get("format").and_then(serde_json::Value::as_str) == Some("uint32") {
-                    object.insert("maximum".to_string(), u32::MAX.into());
+                    // Some uint32 fields cross a narrower signed ABI.
+                    object.entry("maximum").or_insert_with(|| u32::MAX.into());
                 }
                 for child in object.values_mut() {
                     integer_ranges(child);

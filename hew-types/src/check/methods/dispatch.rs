@@ -399,6 +399,12 @@ impl Checker {
                 && (self.module_binding_in_current_file(*name)
                     || self.module_fn_exports.contains(&key)
                     || declaration.is_some_and(|id| self.fn_sigs.contains_key(&id)));
+            if !looks_like_module_call
+                && matches!(method, "set_capacity" | "set_waiters")
+                && self.actor_delivery_view_builtin(&receiver.0) == Some("mailbox")
+            {
+                return self.check_mailbox_setter(method, explicit_type_args.is_some(), args, span);
+            }
             if looks_like_module_call {
                 self.record_method_call_receiver_kind(
                     span,

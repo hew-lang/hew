@@ -108,3 +108,70 @@ fn retired_marks_report_recoverable_kinds_at_exact_sites() {
         }
     }
 }
+
+#[test]
+fn mailbox_preserves_written_bounds_and_policy() {
+    for clause in [
+        "",
+        "mailbox unbounded;",
+        "mailbox 256;",
+        "mailbox 256 waiters 32;",
+        "mailbox 256 waiters 32 overflow block;",
+        "mailbox 1 waiters 0 overflow coalesce(id) fallback fail;",
+        "mailbox 2147483647 waiters 2147483647;",
+    ] {
+        let source = format!("actor A {{ {clause} receive fn run(id: i64) {{ let unbounded = id; let waiters = unbounded; }} }}");
+        let parsed = parse(&source);
+        assert!(parsed.errors.is_empty(), "{clause}: {:?}", parsed.errors);
+        for word in ["waiters", "unbounded"] {
+            let markers = parsed
+                .contextual_keyword_starts
+                .iter()
+                .filter(|start| source[**start..].starts_with(word))
+                .count();
+            assert_eq!(
+                markers,
+                usize::from(clause.contains(word)),
+                "{word} in {clause}"
+            );
+        }
+        let formatted = format_source(&source, &parsed.program);
+        let written = formatted
+            .lines()
+            .find(|line| line.trim_start().starts_with("mailbox"));
+        assert_eq!(written.map(str::trim).unwrap_or_default(), clause);
+        let reparsed = parse(&formatted);
+        assert!(reparsed.errors.is_empty(), "{:?}", reparsed.errors);
+        assert_eq!(formatted, format_source(&formatted, &reparsed.program));
+    }
+}
+
+#[test]
+fn mailbox_rejects_duplicate_or_invalid_bounds() {
+    for (clause, message) in [
+        ("1; mailbox 2", "duplicate"),
+        ("1; mailbox unbounded", "duplicate"),
+        ("unbounded; mailbox 1", "duplicate"),
+        ("", "capacity"),
+        ("0", "capacity"),
+        ("-1", "capacity"),
+        ("2147483648", "capacity"),
+        ("4294967296", "capacity"),
+        ("1 waiters", "waiter"),
+        ("1 waiters -1", "waiter"),
+        ("1 waiters 2147483648", "waiter"),
+        ("unbounded overflow fail", "unbounded"),
+        ("unbounded waiters 0", "unbounded"),
+        ("1 overflow", "overflow"),
+    ] {
+        let parsed = parse(&format!("actor A {{ mailbox {clause}; }}"));
+        assert!(
+            parsed
+                .errors
+                .iter()
+                .any(|err| err.severity == Severity::Error && err.message.contains(message)),
+            "{clause}: {:?}",
+            parsed.errors
+        );
+    }
+}

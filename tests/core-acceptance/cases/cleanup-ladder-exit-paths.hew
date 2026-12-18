@@ -22,7 +22,7 @@ fn label(n: i64) -> string {
     f"key-{n}"
 }
 
-fn exits(store: Store, mode: i64) -> i64 fails ActorError {
+fn exits(store: Store, mode: i64) -> i64 fails ActorError<Never, _> {
     let outer = Lease { name: f"outer{mode}" };
     let early = Lease { name: f"early{mode}" };
     if mode == 1 {

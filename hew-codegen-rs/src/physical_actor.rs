@@ -1972,7 +1972,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     value,
                     protocol.actor,
                     protocol.message,
-                    protocol.policy,
                     *target,
                     result,
                 )?;
@@ -2046,6 +2045,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             }
             ActorOperation::Spawn(id)
             | ActorOperation::SelfHandle(id)
+            | ActorOperation::MailboxSetBound { actor: id, .. }
             | ActorOperation::StreamStart { actor: id, .. }
             | ActorOperation::Submit { actor: id, .. }
             | ActorOperation::TimerSchedule { actor: id, .. } => *id,
@@ -2090,6 +2090,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 unreachable!("special boundary returned above")
             }
             ActorOperation::Spawn(_) => self.emit_actor_spawn(actor, &sources, result)?,
+            ActorOperation::MailboxSetBound { waiters, .. } => {
+                self.emit_mailbox_set_bound(&sources, waiters, unwind)?
+            }
             ActorOperation::SelfHandle(_) => {
                 let result = result.ok_or_else(|| {
                     CodegenError::FailClosed("`self` requires its actor handle result".into())
@@ -2169,6 +2172,61 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .llvm_ctx("record actor boundary status")?;
         }
         self.emit_call_outcome(status, result, Some(normal), unwind)
+    }
+
+    fn emit_mailbox_set_bound(
+        &self,
+        sources: &[StorageId],
+        waiters: bool,
+        unwind: Option<&PhysicalEdge>,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let [source] = sources else {
+            return Err(CodegenError::FailClosed(
+                "mailbox setter requires one bound".into(),
+            ));
+        };
+        let setter = runtime_abi::declare(self.ctx, self.llvm, "hew_actor_set_mailbox_bound")?;
+        let status = call_value(
+            &self.builder,
+            setter,
+            &[
+                self.waiting_state()?.into(),
+                self.ctx
+                    .i32_type()
+                    .const_int(u64::from(waiters), false)
+                    .into(),
+                self.load(*source, "mailbox.bound")?.into(),
+            ],
+            "mailbox.set.status",
+        )?
+        .into_int_value();
+        let ok = self.ctx.append_basic_block(self.value, "mailbox.resized");
+        let invalid = self.ctx.append_basic_block(self.value, "mailbox.invalid");
+        let zero = self.ctx.i32_type().const_zero();
+        let valid = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, status, zero, "mailbox.valid")
+            .llvm_ctx("check dynamic mailbox bound")?;
+        self.builder
+            .build_conditional_branch(valid, ok, invalid)
+            .llvm_ctx("route invalid mailbox bound")?;
+        self.builder.position_at_end(invalid);
+        let message = self.borrowed_string_literal(if waiters {
+            "mailbox waiter bound must be in 0..=2147483647"
+        } else {
+            "mailbox capacity must be in 1..=2147483647"
+        });
+        let constructor = runtime_abi::declare(self.ctx, self.llvm, "hew_fault_new_panic")?;
+        let fault = self.runtime_call_value(constructor, &[message.into()], "mailbox.fault")?;
+        self.store_active_fault(fault, HEW_TRAP_USER_PANIC)?;
+        self.attach_active_fault_site(self.fault_site.get())?;
+        if let Some(edge) = unwind {
+            self.emit_edge(edge)?;
+        } else {
+            self.emit_propagate_fault()?;
+        }
+        self.builder.position_at_end(ok);
+        Ok(zero)
     }
 
     #[allow(
@@ -2489,34 +2547,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             table.set_initializer(&periodic_ty.const_array(&periodic));
             table.as_pointer_value()
         };
-        let spawn = get_or_declare_external(
-            self.llvm,
-            "hew_actor_construct_native",
-            size_ty.fn_type(
-                &[
-                    ptr.into(),
-                    size_ty.into(),
-                    ptr.into(),
-                    ptr.into(),
-                    ptr.into(),
-                    ptr.into(),
-                    self.ctx.i32_type().into(),
-                    self.ctx.i32_type().into(),
-                    self.ctx.i64_type().into(),
-                    ptr.into(),
-                    ptr.into(),
-                    ptr.into(),
-                    ptr.into(),
-                    self.ctx.i32_type().into(),
-                    ptr.into(),
-                    ptr.into(),
-                    ptr.into(),
-                    self.ctx.i32_type().into(),
-                    ptr.into(),
-                ],
-                false,
-            ),
-        )?;
+        let spawn = runtime_abi::declare(self.ctx, self.llvm, "hew_actor_construct_native")?;
         let callback = |suffix| {
             self.llvm
                 .get_function(&symbol(actor.id, suffix))
@@ -2582,6 +2613,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     self.ctx
                         .i32_type()
                         .const_int(u64::from(actor.mailbox_capacity.unwrap_or(0)), false)
+                        .into(),
+                    self.ctx
+                        .i32_type()
+                        .const_int(u64::from(actor.mailbox_waiters.unwrap_or(0)), false)
                         .into(),
                     self.ctx.i32_type().const_int(overflow, false).into(),
                     self.ctx

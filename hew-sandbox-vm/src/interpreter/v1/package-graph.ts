@@ -306,6 +306,10 @@ export function validatePackageGraph(pkg: PackageV1): void {
     }
   }
   for (const actor of actors) {
+    require(actor.mailbox_capacity != null ||
+      (actor.mailbox_waiters == null &&
+        actor.overflow ===
+          "block"), "an unbounded mailbox cannot declare waiters or an overflow policy");
     if (actor.max_heap_bytes != null) width(actor.max_heap_bytes);
     managedType(actor.state_type);
     for (const id of [
@@ -403,6 +407,10 @@ export function validatePackageGraph(pkg: PackageV1): void {
     switch (operation.op) {
       case "identity":
       case "local_observation":
+        break;
+      case "mailbox_set_bound":
+        require(at(actors, operation.actor, "actor").mailbox_capacity !=
+          null, "mailbox setter requires a bounded actor");
         break;
       case "spawn":
       case "self_handle":
@@ -747,15 +755,21 @@ export function validatePackageGraph(pkg: PackageV1): void {
       if ("args" in term) term.args.forEach(boundary);
       if ("normal" in term) edge(term.normal);
       if ("unwind" in term) edge(term.unwind);
-      if ("request_shapes" in term) {
-        const reject =
-          (term.op === "actor.call" &&
-            term.operation.op === "call_start" &&
-            term.operation.protocol.policy === "reject") ||
-          (term.op === "suspend" &&
-            term.kind === "Ask" &&
-            term.detail.policy === "reject");
-        requestShapes(term.request_shapes, reject);
+      if (term.op === "actor.call" || term.op === "suspend") {
+        const call =
+          term.op === "actor.call" && term.operation.op === "call_start"
+            ? term.operation.protocol
+            : term.op === "suspend" && term.kind === "Ask"
+              ? term.detail
+              : null;
+        // An old unbounded waiting call has no rejection payload. A
+        // bounded one can exhaust its waiter credits under either policy.
+        requestShapes(
+          term.request_shapes,
+          call !== null &&
+            (call.policy === "reject" ||
+              at(actors, call.actor, "actor").mailbox_capacity != null),
+        );
       }
       switch (term.op) {
         case "materialize":
@@ -847,6 +861,10 @@ export function validatePackageGraph(pkg: PackageV1): void {
           break;
         case "actor.call":
           actorOperation(term.operation);
+          if (term.operation.op === "mailbox_set_bound")
+            require(term.args.length === 1 &&
+              term.result ==
+                null, "mailbox setter requires one bound and no result");
           if (
             term.operation.op === "supervisor_start" ||
             term.operation.op === "retry_start"

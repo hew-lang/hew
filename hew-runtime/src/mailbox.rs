@@ -27,7 +27,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::atomic::{AtomicU64, AtomicU8};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::internal::types::{HewError, HewOverflowPolicy};
 use crate::lifetime::live_actors::ActorIncarnation;
@@ -902,6 +902,7 @@ impl DetachedTerminalNodes {
     unsafe fn retire(mut self, mailbox: &HewMailbox) {
         if self.notify_not_full {
             mailbox.notify_not_full_all();
+            mailbox.capacity_readiness().notify();
         }
         while !self.head.is_null() {
             let node = self.head;
@@ -1517,17 +1518,14 @@ struct SlowPathQueue {
 /// freed address. The registration id is minted from a monotonic
 /// counter scoped to the whole process and never reused, so it identifies
 /// exactly the registration that minted it.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type BlockedSenderId = u64;
 
 /// Monotonic counter for [`BlockedSenderId`]; never reuses an id within a
 /// process. `0` is reserved as "no registration" (an admitted-immediately
 /// send never parks a waiter and so never needs to be detached).
-#[cfg(not(target_arch = "wasm32"))]
 static NEXT_BLOCKED_SENDER_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Mint the next [`BlockedSenderId`].
-#[cfg(not(target_arch = "wasm32"))]
 fn next_blocked_sender_id() -> BlockedSenderId {
     // 1 is the first valid id; in practice u64 will never wrap during a process.
     NEXT_BLOCKED_SENDER_ID.fetch_add(1, Ordering::Relaxed)
@@ -1538,7 +1536,6 @@ fn next_blocked_sender_id() -> BlockedSenderId {
 /// cancellation, or close wins the registration race.
 #[derive(Debug)]
 struct BlockedSender {
-    #[cfg(not(target_arch = "wasm32"))]
     id: BlockedSenderId,
     sender: ActorIncarnation,
     slot: *mut HewReadSlot,
@@ -1561,6 +1558,128 @@ const fn needs_slow_path(policy: HewOverflowPolicy) -> bool {
     )
 }
 
+/// One charge per suspended producer. The registration retains only this
+/// ledger, never the destination actor or its queues. Readiness subscriptions
+/// (including timers and transfers) do not by themselves own a credit.
+#[derive(Debug)]
+struct WaiterLedger {
+    state: Mutex<Waiters>,
+    readiness: crate::wake::ReadinessRegistrations,
+}
+
+#[derive(Debug)]
+struct Waiters {
+    promoting: bool,
+    limit: usize,
+    foreign: usize,
+    cooperative: VecDeque<BlockedSender>,
+    native: VecDeque<std::sync::Weak<crate::wake::OwnedWaker>>,
+}
+
+impl WaiterLedger {
+    fn new(limit: i64) -> Self {
+        Self {
+            readiness: crate::wake::ReadinessRegistrations::default(),
+            state: Mutex::new(Waiters {
+                promoting: false,
+                limit: usize::try_from(limit).unwrap_or(usize::MAX),
+                foreign: 0,
+                cooperative: VecDeque::new(),
+                native: VecDeque::new(),
+            }),
+        }
+    }
+}
+
+impl Waiters {
+    fn full(&self) -> bool {
+        self.foreign + self.cooperative.len() + self.native.len() >= self.limit
+    }
+}
+
+fn remove_parked(ledger: &WaiterLedger, id: BlockedSenderId) -> Option<BlockedSender> {
+    let mut waiters = ledger.state.lock_or_recover();
+    let index = waiters
+        .cooperative
+        .iter()
+        .position(|entry| entry.id == id)?;
+    waiters.cooperative.remove(index)
+}
+
+/// Cancellation must not pin a mailbox or follow a reused channel address.
+pub(crate) struct ParkedAsk {
+    waiters: std::sync::Weak<WaiterLedger>,
+    id: BlockedSenderId,
+}
+
+impl ParkedAsk {
+    pub(crate) fn cancel(self) {
+        if let Some(waiter) = self
+            .waiters
+            .upgrade()
+            .and_then(|ledger| remove_parked(&ledger, self.id))
+        {
+            // SAFETY: removal won against both admission and close. The node
+            // owns the sender reference and its unpublished payload.
+            unsafe { hew_msg_node_free(waiter.node) };
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ForeignCredit(Arc<WaiterLedger>);
+
+impl Drop for ForeignCredit {
+    fn drop(&mut self) {
+        self.0.state.lock_or_recover().foreign -= 1;
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct CapacityRegistration {
+    pub(crate) waker: Arc<crate::wake::OwnedWaker>,
+    charged: Option<Arc<WaiterLedger>>,
+}
+
+impl CapacityRegistration {
+    pub(crate) fn release(&mut self) {
+        let Some(ledger) = self.charged.take() else {
+            return;
+        };
+        {
+            let mut waiters = ledger.state.lock_or_recover();
+            let key = Arc::downgrade(&self.waker);
+            let Some(index) = waiters.native.iter().position(|entry| entry.ptr_eq(&key)) else {
+                return;
+            };
+            waiters.native.remove(index);
+            if index != 0 {
+                return;
+            }
+        }
+        // A cancelled head may have received the last wake. A timer or
+        // the next caller can now use the vacant slot.
+        ledger.readiness.notify();
+    }
+
+    pub(crate) fn subscribe(&mut self, mailbox: &HewMailbox) {
+        if self
+            .charged
+            .as_ref()
+            .is_some_and(|old| !Arc::ptr_eq(old, &mailbox.waiters))
+        {
+            self.release();
+        }
+        mailbox.capacity_readiness().register(&self.waker);
+    }
+}
+
+impl Drop for CapacityRegistration {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 /// Dual-queue actor mailbox.
 ///
 /// Uses a lock-free MPSC queue for the fast path (unbounded, `DropNew`,
@@ -1577,18 +1696,15 @@ pub struct HewMailbox {
     sys_queue: MpscQueue,
     /// Mutex-protected user queue for Block/DropOld/Coalesce policies.
     slow_path: Mutex<SlowPathQueue>,
-    /// FIFO producer continuations waiting for a bounded Block mailbox slot.
-    /// Separate from `slow_path` because close may be invoked by a callback
-    /// while that queue lock is already held.
-    blocked_senders: Mutex<VecDeque<BlockedSender>>,
-    pub(crate) native_capacity: crate::wake::ReadinessRegistrations,
     /// Queued user messages plus bounded fast-path slots reserved by in-flight
     /// producers.
     pub(crate) count: AtomicI64,
     /// Approximate system-queue message count for observability.
     sys_count: AtomicUsize,
     /// Maximum user-queue capacity (`-1` or `0` = unbounded).
-    pub(crate) capacity: i64,
+    capacity: AtomicI64,
+    /// Separate from the queue so close in a policy callback cannot deadlock.
+    waiters: Arc<WaiterLedger>,
     /// Policy applied when user-queue is at capacity.
     overflow: HewOverflowPolicy,
     /// Presence flag paired with [`Self::coalesce_match_fn`] so sends with no
@@ -1657,6 +1773,99 @@ pub(crate) fn terminal_losses_by_type() -> Vec<(usize, u64)> {
 }
 
 impl HewMailbox {
+    pub(crate) fn capacity_readiness(&self) -> &crate::wake::ReadinessRegistrations {
+        &self.waiters.readiness
+    }
+
+    pub(crate) fn capacity(&self) -> i64 {
+        self.capacity.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_waiters(&self, limit: usize) {
+        self.waiters.state.lock_or_recover().limit = limit;
+    }
+
+    fn foreign_credit(&self) -> Option<ForeignCredit> {
+        let mut waiters = self.waiters.state.lock_or_recover();
+        if waiters.full() || self.count.load(Ordering::Acquire) > self.capacity() {
+            return None;
+        }
+        waiters.foreign += 1;
+        Some(ForeignCredit(self.waiters.clone()))
+    }
+
+    /// Serialize a native caller's FIFO position with claiming a queued slot.
+    /// A successful promotion retires the charge before another registration
+    /// can inspect the bound. The reservation includes unpublished nodes.
+    fn reserve_or_park(
+        &self,
+        registration: Option<&mut CapacityRegistration>,
+    ) -> Result<bool, SendOutcome> {
+        let mut waiters = self.waiters.state.lock_or_recover();
+        if self.is_closed() {
+            return Err(SendOutcome::Closed);
+        }
+        let first = waiters.native.front().is_none_or(|head| {
+            registration
+                .as_ref()
+                .is_some_and(|entry| head.ptr_eq(&Arc::downgrade(&entry.waker)))
+        });
+        if first && !waiters.promoting && try_reserve_capacity(self) {
+            if let Some(entry) = registration {
+                if entry.charged.take().is_some() {
+                    waiters.native.pop_front();
+                    // Keep publication ordered even if several slots opened at once.
+                    waiters.promoting = true;
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        if let Some(entry) = registration {
+            if entry.charged.is_none() {
+                if waiters.full() || self.count.load(Ordering::Acquire) > self.capacity() {
+                    return Err(SendOutcome::Failed);
+                }
+                waiters.native.push_back(Arc::downgrade(&entry.waker));
+                entry.charged = Some(self.waiters.clone());
+            }
+        }
+        Err(SendOutcome::WouldWait)
+    }
+
+    /// Capacity may become available through dequeue, rollback or growth.
+    fn promote_senders(&self, queue: &mut SlowPathQueue) -> Vec<BlockedSender> {
+        let mut promoted = Vec::new();
+        let mut senders = self.waiters.state.lock_or_recover();
+        while !self.is_closed() && self.count.load(Ordering::Acquire) < self.capacity() {
+            let Some(waiter) = senders.cooperative.pop_front() else {
+                break;
+            };
+            enqueue_bounded_slow_path_node(self, queue, waiter.node);
+            update_high_water_mark(self);
+            MESSAGES_SENT.fetch_add(1, Ordering::Relaxed);
+            promoted.push(waiter);
+        }
+        promoted
+    }
+
+    fn wake_promoted(promoted: &[BlockedSender]) {
+        for waiter in promoted {
+            // SAFETY: removal transferred this retained slot and the queue owns the node.
+            unsafe { wake_blocked_sender(waiter, ReadStatus::Data) };
+        }
+    }
+
+    fn set_capacity(&self, capacity: i64) {
+        let mut queue = self.slow_path.lock_or_recover();
+        self.capacity.store(capacity, Ordering::Release);
+        let promoted = self.promote_senders(&mut queue);
+        drop(queue);
+        Self::wake_promoted(&promoted);
+        self.notify_not_full_all();
+        self.capacity_readiness().notify();
+    }
+
     pub(crate) fn allow_first_main_turn(&self) {
         // A producer may already have sent to the actor during construction.
         let _ = self.first_turn.compare_exchange(
@@ -1718,7 +1927,7 @@ impl HewMailbox {
     pub(crate) fn stats(&self) -> hew_observe_protocol::MailboxStats {
         let [dropped_new, dropped_old, coalesced, dropped_on_stop, ..] = self.loss_counts();
         hew_observe_protocol::MailboxStats {
-            capacity: self.capacity,
+            capacity: self.capacity(),
             policy: match self.overflow {
                 HewOverflowPolicy::Block => "block",
                 HewOverflowPolicy::DropNew => "drop_new",
@@ -1889,19 +2098,18 @@ fn update_high_water_mark(mb: &HewMailbox) {
     }
 }
 
-/// Atomically reserve one slot in a bounded lock-free mailbox.
+/// Atomically reserve one queued slot, including unpublished work.
 ///
 /// Returns `false` without changing `count` when the mailbox is already at
 /// capacity. The caller must either publish one node with
 /// [`enqueue_reserved_fast_user_node`] or release the reservation if allocation
 /// fails.
-fn try_reserve_fast_path_capacity(mb: &HewMailbox) -> bool {
-    debug_assert!(mb.capacity > 0);
-    debug_assert!(!mb.use_slow_path);
+fn try_reserve_capacity(mb: &HewMailbox) -> bool {
+    debug_assert!(mb.capacity() > 0);
 
     let mut current = mb.count.load(Ordering::Acquire);
     loop {
-        if current >= mb.capacity {
+        if current >= mb.capacity() {
             return false;
         }
         match mb.count.compare_exchange_weak(
@@ -1916,9 +2124,9 @@ fn try_reserve_fast_path_capacity(mb: &HewMailbox) -> bool {
     }
 }
 
-fn release_fast_path_capacity(mb: &HewMailbox) {
+fn release_capacity(mb: &HewMailbox) {
     let previous = mb.count.fetch_sub(1, Ordering::AcqRel);
-    debug_assert!(previous > 0, "fast-path capacity reservation underflow");
+    debug_assert!(previous > 0, "capacity reservation underflow");
 }
 
 // ── Constructors ────────────────────────────────────────────────────────
@@ -1947,11 +2155,10 @@ pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
             user_queue: VecDeque::new(),
             reserved: Vec::new(),
         }),
-        blocked_senders: Mutex::new(VecDeque::new()),
-        native_capacity: crate::wake::ReadinessRegistrations::default(),
         count: AtomicI64::new(0),
         sys_count: AtomicUsize::new(0),
-        capacity: -1,
+        capacity: AtomicI64::new(-1),
+        waiters: Arc::new(WaiterLedger::new(-1)),
         overflow: HewOverflowPolicy::DropNew,
         has_coalesce_match_fn: std::sync::atomic::AtomicBool::new(false),
         coalesce_match_fn: Mutex::new(None),
@@ -1996,11 +2203,10 @@ pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailb
             user_queue: VecDeque::new(),
             reserved: Vec::new(),
         }),
-        blocked_senders: Mutex::new(VecDeque::new()),
-        native_capacity: crate::wake::ReadinessRegistrations::default(),
         count: AtomicI64::new(0),
         sys_count: AtomicUsize::new(0),
-        capacity: i64::from(capacity),
+        capacity: AtomicI64::new(i64::from(capacity)),
+        waiters: Arc::new(WaiterLedger::new(i64::from(capacity))),
         overflow: policy,
         has_coalesce_match_fn: std::sync::atomic::AtomicBool::new(false),
         coalesce_match_fn: Mutex::new(None),
@@ -2054,11 +2260,10 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
             user_queue: VecDeque::new(),
             reserved: Vec::new(),
         }),
-        blocked_senders: Mutex::new(VecDeque::new()),
-        native_capacity: crate::wake::ReadinessRegistrations::default(),
         count: AtomicI64::new(0),
         sys_count: AtomicUsize::new(0),
-        capacity: cap,
+        capacity: AtomicI64::new(cap),
+        waiters: Arc::new(WaiterLedger::new(cap)),
         overflow: policy,
         has_coalesce_match_fn: std::sync::atomic::AtomicBool::new(false),
         coalesce_match_fn: Mutex::new(None),
@@ -2225,8 +2430,11 @@ unsafe fn send_with_overflow(
     // Lock-free bounded mailboxes must claim capacity before allocating or
     // publishing a node so concurrent producers cannot all pass the same
     // check. Slow-path policies retain their mutex-backed handling below.
-    if mb.capacity > 0 && !mb.use_slow_path {
-        if !try_reserve_fast_path_capacity(mb) {
+    if mb.capacity() > 0 && !mb.use_slow_path {
+        if !try_reserve_capacity(mb) {
+            if mb.count.load(Ordering::Acquire) > mb.capacity() {
+                return SendOutcome::Failed;
+            }
             let admission = declared_admission(mb.overflow, !reply_channel.is_null());
             return match admission {
                 DeclaredAdmission::DiscardIncoming => {
@@ -2254,7 +2462,8 @@ unsafe fn send_with_overflow(
             )
         };
         if node.is_null() {
-            release_fast_path_capacity(mb);
+            release_capacity(mb);
+            mb.capacity_readiness().notify();
             return SendOutcome::Oom;
         }
 
@@ -2266,10 +2475,13 @@ unsafe fn send_with_overflow(
 
     // The queue lock serializes slow policy decisions. Count includes accepted
     // unpublished native reservations, so no other producer can steal a slot.
-    if mb.capacity > 0 && mb.use_slow_path {
+    if mb.capacity() > 0 && mb.use_slow_path {
         let mut q = mb.slow_path.lock_or_recover();
         let len = mb.count.load(Ordering::Acquire);
-        if len >= mb.capacity {
+        if len > mb.capacity() {
+            return SendOutcome::Failed;
+        }
+        if len == mb.capacity() {
             let declared = if mb.overflow == HewOverflowPolicy::Coalesce {
                 normalize_coalesce_fallback(mb.load_coalesce_fallback())
             } else {
@@ -2290,12 +2502,15 @@ unsafe fn send_with_overflow(
                     if non_blocking || mb.overflow != HewOverflowPolicy::Block {
                         return SendOutcome::WouldWait;
                     }
+                    let Some(_credit) = mb.foreign_credit() else {
+                        return SendOutcome::Failed;
+                    };
                     loop {
                         if mb.is_closed() {
                             return SendOutcome::Closed;
                         }
                         let len = mb.count.load(Ordering::Acquire);
-                        if len < mb.capacity {
+                        if len < mb.capacity() {
                             break;
                         }
                         // Join the condvar predicate mutex before releasing the
@@ -2451,7 +2666,7 @@ unsafe fn enqueue_user_node(mb: &HewMailbox, node: *mut HewMsgNode) {
 /// payloads remain unpublished until their ownership transaction commits.
 fn enqueue_bounded_slow_path_node(mb: &HewMailbox, q: &mut SlowPathQueue, node: *mut HewMsgNode) {
     debug_assert!(mb.use_slow_path);
-    debug_assert!(mb.capacity > 0);
+    debug_assert!(mb.capacity() > 0);
 
     mb.count.fetch_add(1, Ordering::Release);
     mb.publishing_user_message();
@@ -2496,7 +2711,7 @@ unsafe fn enqueue_user_node_inner(
     MESSAGES_SENT.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Publish a node after [`try_reserve_fast_path_capacity`] has already
+/// Publish a node after [`try_reserve_capacity`] has already
 /// incremented `count`.
 ///
 /// # Safety
@@ -2505,7 +2720,7 @@ unsafe fn enqueue_user_node_inner(
 /// `node.next == null`, and the caller must own one capacity reservation.
 unsafe fn enqueue_reserved_fast_user_node(mb: &HewMailbox, node: *mut HewMsgNode) {
     mb.publishing_user_message();
-    debug_assert!(mb.capacity > 0);
+    debug_assert!(mb.capacity() > 0);
     debug_assert!(!mb.use_slow_path);
 
     // SAFETY: `node` was allocated with next == null.
@@ -2615,10 +2830,17 @@ pub(crate) struct NativeReservation<'a> {
     victim: *mut HewMsgNode,
     coalesced: bool,
     counted: bool,
+    promoted: bool,
 }
 
 impl Drop for NativeReservation<'_> {
     fn drop(&mut self) {
+        if self.promoted {
+            self.mailbox.waiters.state.lock_or_recover().promoting = false;
+            if self.node.is_null() {
+                self.mailbox.capacity_readiness().notify();
+            }
+        }
         if self.node.is_null() {
             return;
         }
@@ -2627,7 +2849,7 @@ impl Drop for NativeReservation<'_> {
             queue.reserved.retain(|node| *node != self.victim);
         }
         if self.counted {
-            release_fast_path_capacity(self.mailbox);
+            release_capacity(self.mailbox);
         }
         // SAFETY: refusal returns both unpublished references to their caller.
         unsafe {
@@ -2636,8 +2858,14 @@ impl Drop for NativeReservation<'_> {
             hew_msg_node_free(self.node);
         }
         if self.counted || !self.victim.is_null() {
+            if self.counted && self.mailbox.use_slow_path {
+                let promoted = self
+                    .mailbox
+                    .promote_senders(&mut self.mailbox.slow_path.lock_or_recover());
+                HewMailbox::wake_promoted(&promoted);
+            }
             self.mailbox.notify_not_full_all();
-            self.mailbox.native_capacity.notify();
+            self.mailbox.capacity_readiness().notify();
         }
     }
 }
@@ -2659,7 +2887,7 @@ impl NativeReservation<'_> {
             }
             if mb.is_closed() {
                 if self.counted {
-                    release_fast_path_capacity(mb);
+                    release_capacity(mb);
                 }
                 self.node = ptr::null_mut();
                 drop(queue);
@@ -2687,7 +2915,7 @@ impl NativeReservation<'_> {
                     unsafe {
                         hew_msg_node_free(displaced);
                     }
-                    mb.native_capacity.notify();
+                    mb.capacity_readiness().notify();
                     return SendOutcome::Coalesced;
                 }
                 let displaced = queue.user_queue.remove(index).expect("reserved victim");
@@ -2701,7 +2929,7 @@ impl NativeReservation<'_> {
         } else {
             self.node = ptr::null_mut();
             if mb.is_closed() {
-                release_fast_path_capacity(mb);
+                release_capacity(mb);
                 // SAFETY: close consumes the already committed request.
                 unsafe { hew_msg_node_free(node) };
                 return SendOutcome::Enqueued;
@@ -2711,8 +2939,8 @@ impl NativeReservation<'_> {
         }
         update_high_water_mark(mb);
         MESSAGES_SENT.fetch_add(1, Ordering::Relaxed);
-        if mb.use_slow_path {
-            mb.native_capacity.notify();
+        if mb.use_slow_path && !self.promoted {
+            mb.capacity_readiness().notify();
         }
         SendOutcome::Enqueued
     }
@@ -2725,17 +2953,19 @@ impl NativeReservation<'_> {
 /// The mailbox is pinned; envelope and reply are unpublished unique references.
 #[expect(
     clippy::too_many_lines,
+    clippy::too_many_arguments,
     reason = "one policy decision reserves its existing queue seam"
 )]
-pub(crate) unsafe fn reserve_native_request(
-    mb: &HewMailbox,
+pub(crate) unsafe fn reserve_registered_request<'a>(
+    mb: &'a HewMailbox,
     msg_type: i32,
     envelope: *mut HewMsgEnvelope,
     reply: *mut c_void,
     obligated: bool,
     terminal: bool,
     caller: crate::actor_caller::HewCallerStamp,
-) -> Result<NativeReservation<'_>, SendOutcome> {
+    registration: Option<&mut CapacityRegistration>,
+) -> Result<NativeReservation<'a>, SendOutcome> {
     let admission = mb.enter_admission(caller).ok_or(SendOutcome::Closed)?;
     // SAFETY: this wrapper borrows both caller-owned references until commit.
     let node = unsafe { msg_node_init_owned(msg_type, envelope, reply) };
@@ -2751,17 +2981,23 @@ pub(crate) unsafe fn reserve_native_request(
         victim: ptr::null_mut(),
         coalesced: false,
         counted: false,
+        promoted: false,
     };
     if mb.use_slow_path {
         let mut queue = mb.slow_path.lock_or_recover();
         if mb.is_closed() {
             return Err(SendOutcome::Closed);
         }
+        if !terminal && (obligated || mb.overflow == HewOverflowPolicy::Block) {
+            reservation.promoted = mb.reserve_or_park(registration)?;
+            reservation.counted = true;
+            return Ok(reservation);
+        }
         let occupied = mb.count.load(Ordering::Acquire);
-        if mb.capacity > 0 && !terminal && occupied >= mb.capacity {
-            if obligated || mb.overflow == HewOverflowPolicy::Block {
-                return Err(SendOutcome::WouldWait);
-            }
+        if !terminal && occupied > mb.capacity() {
+            return Err(SendOutcome::Failed);
+        }
+        if !terminal && occupied == mb.capacity() {
             // A concurrent replacement pins its victim. An unpublished slot
             // may also supply a match or an evictable message. Neither proves
             // refusal, even for a sender that rejects capacity waits.
@@ -2827,8 +3063,13 @@ pub(crate) unsafe fn reserve_native_request(
             }
         }
         mb.count.fetch_add(1, Ordering::Release);
-    } else if mb.capacity > 0 && !terminal {
-        if !try_reserve_fast_path_capacity(mb) {
+    } else if mb.capacity() > 0 && !terminal && obligated {
+        reservation.promoted = mb.reserve_or_park(registration)?;
+    } else if mb.capacity() > 0 && !terminal {
+        if !try_reserve_capacity(mb) {
+            if mb.count.load(Ordering::Acquire) > mb.capacity() {
+                return Err(SendOutcome::Failed);
+            }
             let admission = declared_admission(mb.overflow, obligated);
             if admission == DeclaredAdmission::AwaitCapacity {
                 return Err(SendOutcome::WouldWait);
@@ -2850,6 +3091,24 @@ pub(crate) unsafe fn reserve_native_request(
     }
     reservation.counted = true;
     Ok(reservation)
+}
+
+#[cfg(test)]
+unsafe fn reserve_native_request(
+    mb: &HewMailbox,
+    msg_type: i32,
+    envelope: *mut HewMsgEnvelope,
+    reply: *mut c_void,
+    obligated: bool,
+    terminal: bool,
+    caller: crate::actor_caller::HewCallerStamp,
+) -> Result<NativeReservation<'_>, SendOutcome> {
+    // SAFETY: tests retain these unpublished references and do not subscribe.
+    unsafe {
+        reserve_registered_request(
+            mb, msg_type, envelope, reply, obligated, terminal, caller, None,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -3027,7 +3286,7 @@ pub(crate) unsafe fn mailbox_await_send(
     let Some(_admission) = mailbox.enter_admission(caller) else {
         return (HewError::ErrActorStopped as i32, 0);
     };
-    if mailbox.capacity <= 0 || mailbox.overflow != HewOverflowPolicy::Block {
+    if mailbox.capacity() <= 0 || mailbox.overflow != HewOverflowPolicy::Block {
         return (HewError::ErrMailboxFull as i32, 0);
     }
 
@@ -3049,7 +3308,7 @@ pub(crate) unsafe fn mailbox_await_send(
     if node.is_null() {
         return (HewError::ErrOom as i32, 0);
     }
-    if mailbox.count.load(Ordering::Acquire) < mailbox.capacity {
+    if mailbox.count.load(Ordering::Acquire) < mailbox.capacity() {
         enqueue_bounded_slow_path_node(mailbox, &mut queue, node);
         drop(queue);
         update_high_water_mark(mailbox);
@@ -3063,13 +3322,20 @@ pub(crate) unsafe fn mailbox_await_send(
     // deadlock with callbacks that close from inside a coalesce traversal.
     #[cfg(test)]
     run_block_pre_wait_hook(mailbox);
-    let mut waiters = mailbox.blocked_senders.lock_or_recover();
+    let mut waiters = mailbox.waiters.state.lock_or_recover();
     if mailbox.is_closed() {
         drop(waiters);
         drop(queue);
         // SAFETY: refusal preserves the source's fields and sender reference.
         unsafe { refuse_raw_node(node) };
         return (HewError::ErrActorStopped as i32, 0);
+    }
+    if waiters.full() || mailbox.count.load(Ordering::Acquire) > mailbox.capacity() {
+        drop(waiters);
+        drop(queue);
+        // SAFETY: refusal leaves the payload with its producer.
+        unsafe { refuse_raw_node(node) };
+        return (HewError::ErrMailboxFull as i32, 0);
     }
     // SAFETY: the caller owns the creator ref, so the slot is live to retain.
     unsafe { read_slot_retain(slot) };
@@ -3079,7 +3345,7 @@ pub(crate) unsafe fn mailbox_await_send(
     // that reused this allocation.
     let sender = unsafe { ActorIncarnation::of(actor) };
     let id = next_blocked_sender_id();
-    waiters.push_back(BlockedSender {
+    waiters.cooperative.push_back(BlockedSender {
         id,
         sender,
         slot,
@@ -3120,7 +3386,7 @@ pub(crate) unsafe fn mailbox_send_with_reply_cooperative(
     }
     // SAFETY: caller guarantees a live mailbox.
     let mailbox = unsafe { &*mb };
-    if mailbox.capacity <= 0 || mailbox.overflow != HewOverflowPolicy::Block {
+    if mailbox.capacity() <= 0 || mailbox.overflow != HewOverflowPolicy::Block {
         // SAFETY: caller guarantees the ordinary send preconditions.
         return unsafe { mailbox_send_with_reply(mb, msg_type, data, size, reply_channel, caller) };
     }
@@ -3146,7 +3412,7 @@ pub(crate) unsafe fn mailbox_send_with_reply_cooperative(
     if node.is_null() {
         return HewError::ErrOom as i32;
     }
-    if mailbox.count.load(Ordering::Acquire) < mailbox.capacity {
+    if mailbox.count.load(Ordering::Acquire) < mailbox.capacity() {
         enqueue_bounded_slow_path_node(mailbox, &mut queue, node);
         drop(queue);
         update_high_water_mark(mailbox);
@@ -3156,7 +3422,7 @@ pub(crate) unsafe fn mailbox_send_with_reply_cooperative(
 
     #[cfg(test)]
     run_block_pre_wait_hook(mailbox);
-    let mut waiters = mailbox.blocked_senders.lock_or_recover();
+    let mut waiters = mailbox.waiters.state.lock_or_recover();
     if mailbox.is_closed() {
         drop(waiters);
         drop(queue);
@@ -3164,12 +3430,31 @@ pub(crate) unsafe fn mailbox_send_with_reply_cooperative(
         unsafe { refuse_raw_node(node) };
         return HewError::ErrActorStopped as i32;
     }
-    waiters.push_back(BlockedSender {
-        // An ask waiter has no capacity-wait read slot and is never detached
-        // by id (its caller is suspended on the reply channel instead); mint
-        // one anyway so every waiter carries a unique, non-zero identity.
-        #[cfg(not(target_arch = "wasm32"))]
-        id: next_blocked_sender_id(),
+    if waiters.full() || mailbox.count.load(Ordering::Acquire) > mailbox.capacity() {
+        drop(waiters);
+        drop(queue);
+        // SAFETY: refusal leaves the payload and reply with their producer.
+        unsafe { refuse_raw_node(node) };
+        return HewError::ErrMailboxFull as i32;
+    }
+    let id = next_blocked_sender_id();
+    let registration = ParkedAsk {
+        waiters: Arc::downgrade(&mailbox.waiters),
+        id,
+    };
+    // SAFETY: the pending node owns a live reply reference. Cancellation
+    // takes the registration before joining this same waiter lock.
+    if !unsafe {
+        (&*reply_channel.cast::<crate::reply_channel::HewReplyChannel>()).park_ask(registration)
+    } {
+        drop(waiters);
+        drop(queue);
+        // SAFETY: no transfer occurred on the cancelled channel.
+        unsafe { refuse_raw_node(node) };
+        return HewError::ErrClosed as i32;
+    }
+    waiters.cooperative.push_back(BlockedSender {
+        id,
         sender: ActorIncarnation::NONE,
         slot: ptr::null_mut(),
         node,
@@ -3196,14 +3481,7 @@ pub(crate) unsafe fn mailbox_detach_await_send(mb: *mut HewMailbox, id: BlockedS
     }
     // SAFETY: caller guarantees a live mailbox.
     let mailbox = unsafe { &*mb };
-    let removed = {
-        let mut waiters = mailbox.blocked_senders.lock_or_recover();
-        waiters
-            .iter()
-            .position(|waiter| waiter.id == id)
-            .and_then(|position| waiters.remove(position))
-    };
-    if let Some(waiter) = removed {
+    if let Some(waiter) = remove_parked(&mailbox.waiters, id) {
         // SAFETY: removal transferred exclusive ownership of the unpublished node.
         unsafe { hew_msg_node_free(waiter.node) };
         // SAFETY: the waiter owned exactly one retained slot ref.
@@ -3678,8 +3956,9 @@ unsafe fn close_mailbox(mb: *mut HewMailbox, flags: usize) {
     let mb = unsafe { &*mb };
     if mb.admission.fetch_or(flags, Ordering::AcqRel) & ADMISSION_CLOSED == 0 {
         let blocked: Vec<_> = {
-            let mut waiters = mb.blocked_senders.lock_or_recover();
-            waiters.drain(..).collect()
+            let mut waiters = mb.waiters.state.lock_or_recover();
+            waiters.native.clear();
+            waiters.cooperative.drain(..).collect()
         };
         for waiter in blocked {
             // SAFETY: draining transferred exclusive ownership of the unpublished node.
@@ -3696,7 +3975,7 @@ unsafe fn close_mailbox(mb: *mut HewMailbox, flags: usize) {
         // coalesce key/drop callback. Always use the protocol: a sender may
         // already be parked even if coalesce configuration changed afterward.
         mb.notify_not_full_all();
-        mb.native_capacity.notify();
+        mb.capacity_readiness().notify();
     }
 }
 
@@ -3841,25 +4120,14 @@ pub(crate) unsafe fn mailbox_try_recv_with_origin(mb: *mut HewMailbox) -> RecvNo
         if let Some(node) = q.user_queue.pop_front() {
             mb.count.fetch_sub(1, Ordering::Release);
             MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
-            let blocked_sender = {
-                let mut waiters = mb.blocked_senders.lock_or_recover();
-                waiters.pop_front()
-            };
-            if let Some(waiter) = &blocked_sender {
-                enqueue_bounded_slow_path_node(mb, &mut q, waiter.node);
-                update_high_water_mark(mb);
-                MESSAGES_SENT.fetch_add(1, Ordering::Relaxed);
-            }
+            let promoted = mb.promote_senders(&mut q);
             drop(q);
-            if let Some(waiter) = blocked_sender {
-                // SAFETY: the waiter was removed under its lock and its node is
-                // now admitted; this edge owns the retained slot ref.
-                unsafe { wake_blocked_sender(&waiter, ReadStatus::Data) };
-            } else {
+            HewMailbox::wake_promoted(&promoted);
+            if promoted.is_empty() {
                 // Preserve the foreign-thread blocking sender path.
                 mb.notify_not_full_one();
             }
-            mb.native_capacity.notify();
+            mb.capacity_readiness().notify();
             return RecvNode {
                 node,
                 origin: Origin::User,
@@ -3870,8 +4138,8 @@ pub(crate) unsafe fn mailbox_try_recv_with_origin(mb: *mut HewMailbox) -> RecvNo
         if let TryDequeueResult::Node(node) = unsafe { mb.user_fast.try_dequeue() } {
             mb.count.fetch_sub(1, Ordering::Release);
             MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
-            if mb.capacity > 0 {
-                mb.native_capacity.notify();
+            if mb.capacity() > 0 {
+                mb.capacity_readiness().notify();
             }
             return RecvNode {
                 node,
@@ -3977,6 +4245,42 @@ pub unsafe extern "C" fn hew_mailbox_sys_len(mb: *const HewMailbox) -> usize {
     unsafe { &*mb }.sys_count.load(Ordering::Acquire)
 }
 
+/// Change a bound on the mailbox of the invoking actor only.
+/// # Safety
+/// The compiler lends the active invocation for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_actor_set_mailbox_bound(
+    state: *const crate::coro_state::HewCoroState,
+    waiters: i32,
+    value: i64,
+) -> i32 {
+    if state.is_null()
+        || !(0..=i64::from(i32::MAX)).contains(&value)
+        || (waiters == 0 && value == 0)
+    {
+        return 1;
+    }
+    // SAFETY: generated code retains its current actor invocation.
+    let target = unsafe { &*state }.execution().actor_turn;
+    crate::lifetime::live_actors::with_live_incarnation(target, |actor| {
+        // SAFETY: the incarnation pin retains the mailbox during the change.
+        let mailbox = unsafe { &*actor.actor().mailbox.cast::<HewMailbox>() };
+        if mailbox.capacity() <= 0 {
+            return 1;
+        }
+        if waiters == 0 {
+            mailbox.set_capacity(value);
+        } else {
+            let Ok(limit) = usize::try_from(value) else {
+                return 1;
+            };
+            mailbox.set_waiters(limit);
+        }
+        0
+    })
+    .unwrap_or(1)
+}
+
 /// Return the mailbox capacity. Returns `0` for unbounded mailboxes.
 ///
 /// # Safety
@@ -3985,7 +4289,7 @@ pub unsafe extern "C" fn hew_mailbox_sys_len(mb: *const HewMailbox) -> usize {
 pub unsafe extern "C" fn hew_mailbox_capacity(mb: *const HewMailbox) -> usize {
     cabi_guard!(mb.is_null(), 0);
     // SAFETY: Caller guarantees `mb` is valid.
-    let cap = unsafe { &*mb }.capacity;
+    let cap = unsafe { &*mb }.capacity();
     usize::try_from(cap).unwrap_or(0)
 }
 
@@ -4086,8 +4390,9 @@ pub unsafe extern "C" fn hew_mailbox_free(mb: *mut HewMailbox) {
     // Defensive teardown for callers that skipped `mailbox_close`: no parked
     // producer may retain a slot or copied payload beyond mailbox ownership.
     let blocked: Vec<_> = {
-        let mut waiters = mailbox.blocked_senders.lock_or_recover();
-        waiters.drain(..).collect()
+        let mut waiters = mailbox.waiters.state.lock_or_recover();
+        waiters.native.clear();
+        waiters.cooperative.drain(..).collect()
     };
     for waiter in blocked {
         // SAFETY: draining transferred exclusive ownership of the unpublished node.
@@ -4120,6 +4425,29 @@ pub unsafe extern "C" fn hew_mailbox_free(mb: *mut HewMailbox) {
 mod tests {
     use super::*;
     use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+
+    #[test]
+    fn cooperative_waiter_limit_and_detachment() {
+        // SAFETY: the test owns both creator slots and the mailbox through close.
+        unsafe {
+            let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block);
+            assert_eq!(hew_mailbox_send(mb, 1, ptr::null_mut(), 0), 0);
+            let a = crate::read_slot::hew_read_slot_new();
+            let b = crate::read_slot::hew_read_slot_new();
+            let park = |slot| mailbox_await_send(mb, 2, ptr::null_mut(), 0, ptr::null_mut(), slot);
+            let (status, first) = park(a);
+            assert_eq!(status, MAILBOX_AWAIT_SEND_SUSPEND);
+            assert_eq!(park(b), (HewError::ErrMailboxFull as i32, 0));
+            mailbox_detach_await_send(mb, first);
+            assert_eq!(park(b).0, MAILBOX_AWAIT_SEND_SUSPEND);
+            mailbox_detach_await_send(mb, first);
+            assert_eq!(park(a), (HewError::ErrMailboxFull as i32, 0));
+            mailbox_close(mb);
+            crate::read_slot::hew_read_slot_free(a);
+            crate::read_slot::hew_read_slot_free(b);
+            hew_mailbox_free(mb);
+        }
+    }
 
     #[test]
     fn cooperative_block_sender_is_admitted_and_signalled_after_dequeue() {
@@ -4239,7 +4567,8 @@ mod tests {
 
         // SAFETY: this test exclusively owns the mailbox for inspection.
         let mailbox = unsafe { &*mb };
-        let waiters = mailbox.blocked_senders.lock_or_recover();
+        let guard = mailbox.waiters.state.lock_or_recover();
+        let waiters = &guard.cooperative;
         assert_eq!(
             waiters.len(),
             1,
@@ -4255,7 +4584,7 @@ mod tests {
              address — matching on that address (the pre-fix behaviour) would \
              have found and removed this waiter instead of leaving it alone"
         );
-        drop(waiters);
+        drop(guard);
 
         // SAFETY: this test owns the mailbox; close drains and deposits the
         // surviving waiter's slot before the creator ref is freed.
@@ -4275,6 +4604,8 @@ mod tests {
     fn detach_by_id_removes_exactly_the_registering_waiter() {
         // SAFETY: this test exclusively owns the mailbox.
         let mb = unsafe { hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block) };
+        // SAFETY: this fixture exercises two concurrent waiters on one queued slot.
+        unsafe { (*mb).set_waiters(2) };
         // SAFETY: mailbox and zero-sized payload are valid.
         assert_eq!(unsafe { hew_mailbox_send(mb, 1, ptr::null_mut(), 0) }, 0);
 
@@ -4296,7 +4627,8 @@ mod tests {
 
         // SAFETY: this test exclusively owns the mailbox for inspection.
         let mailbox = unsafe { &*mb };
-        let waiters = mailbox.blocked_senders.lock_or_recover();
+        let guard = mailbox.waiters.state.lock_or_recover();
+        let waiters = &guard.cooperative;
         assert_eq!(
             waiters.len(),
             1,
@@ -4306,7 +4638,7 @@ mod tests {
             waiters[0].id, id_b,
             "the untouched registration must remain parked"
         );
-        drop(waiters);
+        drop(guard);
 
         // SAFETY: `slot_a`'s waiter was removed by detach and freed its own
         // retained ref; this test's creator ref is the last owner.
@@ -4317,6 +4649,38 @@ mod tests {
         // SAFETY: this test retains the slot and mailbox creator ownership.
         unsafe {
             crate::read_slot::hew_read_slot_free(slot_b);
+            hew_mailbox_free(mb);
+        }
+    }
+
+    #[test]
+    fn cancelled_cooperative_ask_releases_one_waiter_before_dequeue() {
+        let _runtime = crate::runtime_test_guard();
+        // SAFETY: this fixture is the only consumer. Each parked node takes
+        // the sender reference and cancellation retires it before teardown.
+        unsafe {
+            let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block);
+            assert_eq!(hew_mailbox_send(mb, 1, ptr::null_mut(), 0), 0);
+            for _ in 0..2 {
+                let channel = crate::reply_channel::hew_reply_channel_new();
+                crate::reply_channel::hew_reply_channel_retain(channel);
+                assert_eq!(
+                    mailbox_send_with_reply_cooperative(
+                        mb,
+                        2,
+                        ptr::null_mut(),
+                        0,
+                        channel.cast(),
+                        crate::actor_caller::local_sender()
+                    ),
+                    0
+                );
+                crate::reply_channel::hew_reply_channel_cancel(channel);
+                crate::reply_channel::hew_reply_channel_cancel(channel);
+                crate::reply_channel::hew_reply_channel_free(channel);
+            }
+            hew_msg_node_free(hew_mailbox_try_recv(mb));
+            assert!(hew_mailbox_try_recv(mb).is_null());
             hew_mailbox_free(mb);
         }
     }
@@ -4396,7 +4760,7 @@ mod tests {
             ] {
                 let mb = hew_mailbox_new_with_policy(0, policy);
                 assert!(!mb.is_null());
-                assert_eq!((*mb).capacity, -1);
+                assert_eq!((*mb).capacity(), -1);
                 assert!(!(*mb).use_slow_path);
                 let val: i32 = 99;
                 let rc =
@@ -4461,7 +4825,7 @@ mod tests {
     #[test]
     fn bounded_fast_path_reserves_capacity_atomically() {
         use std::sync::atomic::AtomicBool;
-        use std::sync::{Arc, Barrier};
+        use std::sync::Barrier;
         use std::thread;
 
         const CAPACITY: i32 = 1;
@@ -4554,7 +4918,7 @@ mod tests {
     /// consumer, each policy has exact eviction, rejection and drop counts.
     #[test]
     fn bounded_slow_path_copy_admission_never_overshoots_capacity() {
-        use std::sync::{Arc, Barrier};
+        use std::sync::Barrier;
         use std::thread;
 
         const SENDERS: usize = 16;
@@ -4656,7 +5020,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn bounded_slow_path_alias_admission_never_overshoots_capacity() {
-        use std::sync::{Arc, Barrier};
+        use std::sync::Barrier;
         use std::thread;
 
         const SENDERS: usize = 16;
@@ -5295,6 +5659,8 @@ mod tests {
         // SAFETY: the mailbox remains live until both senders join.
         unsafe {
             let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block);
+            // SAFETY: this fixture exercises two concurrent waiters on one queued slot.
+            (*mb).set_waiters(2);
             let filler: i32 = 1;
             assert_eq!(
                 hew_mailbox_send(
@@ -5755,7 +6121,7 @@ mod tests {
             hew_reply_channel_free, hew_reply_channel_is_ready_for_test, hew_reply_channel_new,
             hew_reply_channel_retain, hew_reply_wait_timeout,
         };
-        use std::sync::{Arc, Barrier};
+        use std::sync::Barrier;
         use std::thread;
         use std::time::Duration;
         // Reply channels are counted process-wide.
@@ -5880,7 +6246,7 @@ mod tests {
 
     #[test]
     fn fast_path_queue_tolerates_concurrent_producers_and_immediate_frees() {
-        use std::sync::{Arc, Barrier};
+        use std::sync::Barrier;
         use std::thread;
 
         const PRODUCERS: usize = if cfg!(miri) { 2 } else { 8 };
@@ -6680,6 +7046,74 @@ mod tests {
             let payload = mailbox_malloc(size_of::<u64>()).cast::<u64>();
             payload.write(key);
             hew_msg_envelope_new(payload.cast(), size_of::<u64>(), Some(count_envelope_drop))
+        }
+    }
+
+    #[test]
+    fn waiter_promotion_preserves_fifo_across_resize_and_rollback() {
+        // SAFETY: this fixture holds the mailbox and both registrations until
+        // the unpublished reservations have been rolled back.
+        unsafe {
+            for policy in [HewOverflowPolicy::Block, HewOverflowPolicy::Fail] {
+                let mb = hew_mailbox_new_with_policy(1, policy);
+                let mailbox = &*mb;
+                assert_eq!(hew_mailbox_send(mb, 1, ptr::null_mut(), 0), 0);
+                let registration = || {
+                    let (ready, waker) = crate::wake::blocking::Readiness::new();
+                    let mut entry = CapacityRegistration {
+                        waker: Arc::new(waker),
+                        charged: None,
+                    };
+                    entry.subscribe(mailbox);
+                    (ready, entry)
+                };
+                let (_, mut a) = registration();
+                let (ready, mut b) = registration();
+                let (_, mut c) = registration();
+                let attempt =
+                    |entry: &mut CapacityRegistration| mailbox.reserve_or_park(Some(entry));
+                assert!(matches!(attempt(&mut a), Err(SendOutcome::WouldWait)));
+                assert!(matches!(attempt(&mut b), Err(SendOutcome::Failed)));
+                mailbox.set_waiters(2);
+                assert!(matches!(attempt(&mut b), Err(SendOutcome::WouldWait)));
+                mailbox.set_waiters(0);
+                assert!(matches!(attempt(&mut c), Err(SendOutcome::Failed)));
+                mailbox.set_capacity(3);
+                assert!(ready.take_ready());
+                assert!(matches!(attempt(&mut b), Err(SendOutcome::WouldWait)));
+                let env = hew_msg_envelope_new(ptr::null_mut(), 0, None);
+                let reservation = reserve_registered_request(
+                    mailbox,
+                    2,
+                    env,
+                    ptr::null_mut(),
+                    true,
+                    false,
+                    crate::actor_caller::local_sender(),
+                    Some(&mut a),
+                )
+                .unwrap();
+                assert_eq!(hew_mailbox_len(mb), 2);
+                assert!(matches!(attempt(&mut b), Err(SendOutcome::WouldWait)));
+                drop(reservation);
+                assert!(ready.take_ready());
+                let replacement = reserve_registered_request(
+                    mailbox,
+                    3,
+                    env,
+                    ptr::null_mut(),
+                    true,
+                    false,
+                    crate::actor_caller::local_sender(),
+                    Some(&mut b),
+                )
+                .unwrap();
+                drop(replacement);
+                hew_msg_envelope_release(env);
+                hew_msg_node_free(hew_mailbox_try_recv(mb));
+                assert_eq!(hew_mailbox_len(mb), 0);
+                hew_mailbox_free(mb);
+            }
         }
     }
 

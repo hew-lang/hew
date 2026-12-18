@@ -43,7 +43,7 @@ actor Store {
     }
 }
 
-fn report(label: string, result: Result<i64, ActorError<Never, Never>>) {
+fn report<Req>(label: string, result: Result<i64, ActorError<Never, Req>>) {
     match result {
         .Ok(value) => println(f"{label} {value}"),
         .Err(_) => println(f"{label} failed"),

@@ -1498,7 +1498,14 @@ impl TypeFactService {
                     }
                     return Err(ClassError::UnknownDeclaration { name: owner });
                 };
-                if definition.is_indirect
+                // Opaque owners have no structural fields. Treating the
+                // empty declaration as a record would derive equality for
+                // unrelated handles, including sealed actor requests.
+                if head
+                    .declaration(&self.context.defs)
+                    .and_then(|id| self.context.declarations.get(&id))
+                    .is_some_and(|decl| decl.is_opaque)
+                    || definition.is_indirect
                     || (builtin.is_some() && definition.type_params.len() != args.len())
                 {
                     return Ok(None);

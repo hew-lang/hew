@@ -242,6 +242,45 @@ test("actor heap limits reject before execution when accounting is unavailable",
   assert.deepEqual(trace.final_state.stdout, []);
 });
 
+test("mailbox bounds preserve the signed admission range and reject unbounded waiters", async () => {
+  const pkg = JSON.parse(
+    fs.readFileSync(
+      new URL("../fixtures/15-actor-counter/bytecode.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const actor = pkg.actors[0];
+  actor.mailbox_capacity = 1;
+  actor.mailbox_waiters = 0;
+  assert.equal((await runBytecode(pkg)).result, "ok");
+  for (const capacity of [0, 2147483648, null]) {
+    actor.mailbox_capacity = capacity;
+    await rejected(pkg);
+  }
+  actor.mailbox_capacity = 2147483647;
+  for (const waiters of [-1, 2147483648]) {
+    actor.mailbox_waiters = waiters;
+    await rejected(pkg);
+  }
+});
+
+test("bounded waiting calls must carry the shape of a retained request", async () => {
+  const pkg = JSON.parse(
+    fs.readFileSync(
+      new URL("../fixtures/16-actor-ask-reply/bytecode.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const ask = pkg.functions
+    .flatMap((fn) => fn.blocks)
+    .map((block) => block.term)
+    .find((term) => term.kind === "Ask");
+  assert.equal(ask.detail.policy, "wait");
+  pkg.actors[ask.detail.actor].mailbox_capacity = 1;
+  delete ask.request_shapes;
+  await rejected(pkg);
+});
+
 test("unknown actor and supervisor policies reject before execution", async () => {
   const supervisor = JSON.parse(
     fs.readFileSync(

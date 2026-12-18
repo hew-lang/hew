@@ -74,7 +74,13 @@
         },
         "mailbox_capacity": {
           "format": "uint32",
-          "maximum": 4294967295,
+          "maximum": 2147483647,
+          "minimum": 1,
+          "type": ["integer", "null"]
+        },
+        "mailbox_waiters": {
+          "format": "uint32",
+          "maximum": 2147483647,
           "minimum": 0,
           "type": ["integer", "null"]
         },
@@ -243,6 +249,25 @@
             }
           },
           "required": ["op", "actor"],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "actor": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "mailbox_set_bound",
+              "type": "string"
+            },
+            "waiters": {
+              "type": "boolean"
+            }
+          },
+          "required": ["op", "actor", "waiters"],
           "type": "object"
         },
         {

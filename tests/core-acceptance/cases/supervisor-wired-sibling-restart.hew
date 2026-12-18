@@ -38,14 +38,14 @@ fn main() -> i64 {
     let other = spawn Shop { seed: "ledger" };
     let checkout = shop.checkout;
     let ledger = shop.ledger;
-    assert(checkout.next() == .Ok(24));
+    assert(checkout.next().expect("actor reply") == 24);
     let _ = ledger.fail();
     restarted(ledger);
-    assert(checkout.next() == .Ok(25));
-    assert(other.checkout.next() == .Ok(24));
+    assert(checkout.next().expect("actor reply") == 25);
+    assert(other.checkout.next().expect("actor reply") == 24);
     let _ = checkout.fail();
     restarted(checkout);
-    assert(checkout.next() == .Ok(24));
+    assert(checkout.next().expect("actor reply") == 24);
     stop(shop); stopped(shop);
     stop(other); stopped(other);
     0

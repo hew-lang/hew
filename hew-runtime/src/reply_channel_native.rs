@@ -24,6 +24,7 @@ pub use operation::{
 #[derive(Default)]
 pub(super) struct NativeReplyOwner {
     pub(super) waker: Option<OwnedWaker>,
+    pub(super) parked: Option<crate::mailbox::ParkedAsk>,
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
     payload_owned: bool,
     binding: Option<crate::owned_value_budget::transfer::DestinationBinding>,
@@ -198,6 +199,7 @@ pub unsafe extern "C" fn hew_reply_channel_new_native(
     // SAFETY: the descriptor and optional layout are live for construction.
     unsafe {
         let native_owner = NativeReplyOwner {
+            parked: None,
             waker: Some(OwnedWaker::retain(&*waker)),
             value_owner: crate::owned_value_budget::current_owner(),
             payload_owned: false,

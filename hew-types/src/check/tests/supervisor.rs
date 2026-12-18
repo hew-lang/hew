@@ -124,7 +124,7 @@ fn generic_supervisor_infers_config_and_child_type_before_function_projection() 
     let output = check_source(
         r#"fn main() {
     let group = spawn Group { seed: "owned" };
-    let value: Result<string, ActorError<Never>> = group.worker.get();
+    let value: Result<string, ActorError<Never, _>> = group.worker.get();
     stop(group); stopped(group);
 }
 
@@ -202,7 +202,7 @@ supervisor Group<T>(seed: Vec<T>) {
 
 fn main() {
     let group = spawn Group { seed: ["owned"] };
-    let values: Result<Vec<string>, ActorError<Never>> = group.worker.get();
+    let values: Result<Vec<string>, ActorError<Never, _>> = group.worker.get();
     stop(group); stopped(group);
 }
 "#,

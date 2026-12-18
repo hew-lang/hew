@@ -144,7 +144,11 @@ fn main() {}
     assert_eq!(actor.max_heap_bytes, None);
     assert_eq!(
         actor.protocol_descriptor.mailbox,
-        MailboxContract::Unbounded
+        MailboxContract::Bounded {
+            capacity: 1024,
+            waiters: 1024,
+            overflow: OverflowContract::Block,
+        }
     );
     assert!(!actor.cycle_capable);
 }
@@ -301,8 +305,30 @@ fn main() {}
         actor.protocol_descriptor.mailbox,
         MailboxContract::Bounded {
             capacity: 16,
+            waiters: 16,
             overflow: OverflowContract::DropOld,
         }
+    );
+}
+
+#[test]
+fn actor_explicit_mailbox_contracts() {
+    let output = lower(
+        "actor Queue { mailbox 256 waiters 0; receive fn work() {} }
+         actor Log { mailbox unbounded; receive fn write() {} }",
+    );
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert_eq!(
+        find_actor(&output, "Queue").protocol_descriptor.mailbox,
+        MailboxContract::Bounded {
+            capacity: 256,
+            waiters: 0,
+            overflow: OverflowContract::Block,
+        }
+    );
+    assert_eq!(
+        find_actor(&output, "Log").protocol_descriptor.mailbox,
+        MailboxContract::Unbounded
     );
 }
 

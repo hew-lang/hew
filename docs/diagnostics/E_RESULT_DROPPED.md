@@ -3,8 +3,9 @@
 A `Result` was ignored, so its error would be lost.
 
 A call that returns `Result` can fail. Using it as a statement and ignoring the
-value would hide the failure, so every `Result` must be handled. Actor sends
-return `Result<T, ActorError>` too, because the actor may have stopped.
+value would hide the failure, so every `Result` must be handled. Actor calls
+return `Result<T, ActorError<E, Req>>` because the actor can stop or refuse
+a request. A refusal returns the request for retry.
 
 ## Example
 

@@ -1646,6 +1646,28 @@ fn disambiguate_mismatch_labels(expected: &Ty, actual: &Ty) -> (String, String) 
     if expected_label != actual_label {
         return (expected_label, actual_label);
     }
+    // The source spelling hides the sealed request behind an inference
+    // hole. Name its handler when the two holes stand for different calls.
+    let request = |ty: &Ty| {
+        let Ty::Named { head, args } = ty.as_result().map_or(ty, |(_, error)| error) else {
+            return None;
+        };
+        if *head != crate::KnownDecl::ActorError.head() {
+            return None;
+        }
+        let (_, payload, policy) = crate::actor_delivery::message_parts(args.get(1)?)?;
+        let (method, ..) = crate::actor_delivery::request_parts(payload)?;
+        let view = match policy {
+            crate::actor_delivery::SendPolicy::Declared => "declared",
+            crate::actor_delivery::SendPolicy::Reject => "rejecting",
+        };
+        Some(format!("{view} request for {}", method.spelling))
+    };
+    if let (Some(left), Some(right)) = (request(expected), request(actual)) {
+        if left != right {
+            return (left, right);
+        }
+    }
     let qualify = |ty: &Ty, label: &str| {
         let Ty::Named {
             head: crate::TypeHead::Builtin(kind),

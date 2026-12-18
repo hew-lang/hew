@@ -184,7 +184,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         // MIR edge.
         let mut join = self.exit_join("ask.release");
         self.builder.position_at_end(completed);
-        self.emit_actor_call_take(operation, actor, message, policy, target, result)?;
+        self.emit_actor_call_take(operation, actor, message, target, result)?;
         self.leave(&mut join, suspend::EXIT_NORMAL)?;
         self.builder.position_at_end(cancelled);
         self.initialize_cancellation_fault()?;
@@ -554,16 +554,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     /// Materialize the selected value using the same reply and rejection recipes
     /// as an ordinary call. The operation releases only what was not taken; the
     /// caller releases the drained handle.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "exact selected completion protocol"
-    )]
     pub(super) fn emit_actor_call_take(
         &self,
         operation: PointerValue<'ctx>,
         actor: ActorId,
         message: u32,
-        policy: hew_types::actor_delivery::SendPolicy,
         target: StorageId,
         result: StorageId,
     ) -> CodegenResult<()> {
@@ -612,28 +607,26 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .value(&self.builder, take, "ask.outcome")?
             .into_int_value();
         let done = self.ctx.append_basic_block(self.value, "ask.taken");
-        if policy == hew_types::actor_delivery::SendPolicy::Reject {
-            let rejected = self.ctx.append_basic_block(self.value, "ask.rejected");
-            let replied = self.ctx.append_basic_block(self.value, "ask.replied");
-            let rejected_request = self
-                .builder
-                .build_load(ptr, request, "ask.rejected.envelope")
-                .llvm_ctx("take returned request evidence")?
-                .into_pointer_value();
-            let refused = self
-                .builder
-                .build_is_not_null(rejected_request, "ask.refused")
-                .llvm_ctx("classify owned request rejection")?;
-            self.builder
-                .build_conditional_branch(refused, rejected, replied)
-                .llvm_ctx("select owned rejection")?;
-            self.builder.position_at_end(rejected);
-            self.emit_ask_refused(result, target, message, rejected_request, status)?;
-            self.builder
-                .build_unconditional_branch(done)
-                .llvm_ctx("finish rejected request")?;
-            self.builder.position_at_end(replied);
-        }
+        let rejected = self.ctx.append_basic_block(self.value, "ask.rejected");
+        let replied = self.ctx.append_basic_block(self.value, "ask.replied");
+        let rejected_request = self
+            .builder
+            .build_load(ptr, request, "ask.rejected.envelope")
+            .llvm_ctx("take returned request evidence")?
+            .into_pointer_value();
+        let refused = self
+            .builder
+            .build_is_not_null(rejected_request, "ask.refused")
+            .llvm_ctx("classify owned request rejection")?;
+        self.builder
+            .build_conditional_branch(refused, rejected, replied)
+            .llvm_ctx("select owned rejection")?;
+        self.builder.position_at_end(rejected);
+        self.emit_ask_refused(result, target, message, rejected_request, status)?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish rejected request")?;
+        self.builder.position_at_end(replied);
         let is_ok = self
             .builder
             .build_int_compare(
@@ -681,7 +674,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(())
     }
 
-    /// A Reject call returned its original request as nonadmission evidence.
+    /// The call returned its original request as nonadmission evidence.
     /// The status explains the refusal; a status alone must never manufacture
     /// ownership, since the same size failure can follow handler execution.
     fn emit_ask_refused(

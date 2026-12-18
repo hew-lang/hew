@@ -691,6 +691,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
     state_clone: HewStateCloneFn,
     stop_release: Option<hew_cabi::value::HewValueReleaseStart>,
     capacity: i32,
+    waiters: i32,
     overflow: i32,
     max_heap_bytes: u64,
     sys_dispatch: Option<HewSysDispatchFn>,
@@ -709,8 +710,8 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         // SAFETY: generated code supplies a writable optional cursor output.
         unsafe { rejected_state_release.write(ptr::null_mut()) };
     }
-    if construction.is_null() {
-        // SAFETY: construction is null; release caller-owned state and fail closed.
+    if construction.is_null() || capacity < 0 || waiters < 0 {
+        // SAFETY: construction is invalid; release caller-owned state and fail closed.
         unsafe {
             release_rejected_native_state(
                 state,
@@ -766,6 +767,8 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         }
         return crate::lifetime::local_handles::HewLocalPidId::INVALID;
     }
+    // SAFETY: this actor has not been published yet.
+    unsafe { (*mailbox).set_waiters(usize::try_from(waiters).expect("validated waiter bound")) };
     // Configure coalescing before the actor is published: no sender can reach
     // this mailbox yet, so the key matcher is in place for the first send.
     if coalesce_match.is_some() {
@@ -1067,7 +1070,7 @@ pub(crate) unsafe fn try_submit_native_request(
     reply: *mut c_void,
     obligated: bool,
     caller: crate::actor_caller::HewCallerStamp,
-    capacity: Option<&std::sync::Arc<crate::wake::OwnedWaker>>,
+    capacity: Option<&mut mailbox::CapacityRegistration>,
 ) -> crate::mailbox::SendOutcome {
     // SAFETY: forwards the uniquely owned request and its optional reply.
     unsafe {
@@ -1093,7 +1096,7 @@ pub(crate) unsafe fn try_submit_native_request_capturing_target(
     reply: *mut c_void,
     obligated: bool,
     caller: crate::actor_caller::HewCallerStamp,
-    capacity: Option<&std::sync::Arc<crate::wake::OwnedWaker>>,
+    capacity: Option<&mut mailbox::CapacityRegistration>,
     target_out: &mut Option<live_actors::ActorIncarnation>,
 ) -> crate::mailbox::SendOutcome {
     // SAFETY: forwards the uniquely owned request and its optional reply.
@@ -1145,7 +1148,7 @@ unsafe fn submit_native_request(
     obligated: bool,
     terminal: bool,
     caller: crate::actor_caller::HewCallerStamp,
-    capacity: Option<&std::sync::Arc<crate::wake::OwnedWaker>>,
+    mut capacity: Option<&mut mailbox::CapacityRegistration>,
     target_out: Option<&mut Option<live_actors::ActorIncarnation>>,
 ) -> crate::mailbox::SendOutcome {
     // Attachment termination is completion of work already admitted by its
@@ -1175,8 +1178,8 @@ unsafe fn submit_native_request(
                 mailbox::SendOutcome::ShuttingDown
             };
         }
-        if let Some(waker) = capacity {
-            mailbox.native_capacity.register(waker);
+        if let Some(entry) = capacity.as_deref_mut() {
+            entry.subscribe(mailbox);
         }
         // Reserve receiver cleanup before queue publication or policy disposal.
         // SAFETY: the send pin retains this receiver and the envelope is unpublished.
@@ -1185,7 +1188,9 @@ unsafe fn submit_native_request(
         }
         // SAFETY: the send pin and receiver binding cover publication.
         let outcome = unsafe {
-            admit_bound_native_request(actor, message, envelope, reply, obligated, terminal, caller)
+            admit_bound_native_request(
+                actor, message, envelope, reply, obligated, terminal, caller, capacity,
+            )
         };
 
         if matches!(
@@ -1235,12 +1240,14 @@ pub(crate) unsafe fn submit_bound_native_envelope(
             false,
             false,
             caller,
+            None,
         )
     }
 }
 
 #[expect(
     clippy::too_many_lines,
+    clippy::too_many_arguments,
     reason = "the ownership transaction stays between reservation and publication"
 )]
 unsafe fn admit_bound_native_request(
@@ -1251,6 +1258,7 @@ unsafe fn admit_bound_native_request(
     obligated: bool,
     terminal: bool,
     caller: crate::actor_caller::HewCallerStamp,
+    registration: Option<&mut mailbox::CapacityRegistration>,
 ) -> crate::mailbox::SendOutcome {
     // SAFETY: the caller retains this exact actor allocation.
     let a = unsafe { &*actor };
@@ -1324,7 +1332,7 @@ unsafe fn admit_bound_native_request(
     // is consulted. Reservation pins a coalesced/evicted victim without loss.
     // SAFETY: this exact mailbox and both unpublished request references remain pinned.
     let reservation = match unsafe {
-        mailbox::reserve_native_request(
+        mailbox::reserve_registered_request(
             &*a.mailbox.cast(),
             message,
             envelope,
@@ -1332,6 +1340,7 @@ unsafe fn admit_bound_native_request(
             obligated,
             terminal,
             caller,
+            registration,
         )
     } {
         Ok(reservation) => reservation,

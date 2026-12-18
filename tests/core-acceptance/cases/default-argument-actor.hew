@@ -10,11 +10,11 @@ actor Box<T> {
 fn supplied(service: remote.Service) -> string { service.label().expect("service") }
 fn main() {
     let counter = spawn Counter;
-    assert(counter.read(b: mark(2)) == .Ok(72));
-    assert(counter.read(3, 4) == .Ok(34));
+    assert(counter.read(b: mark(2)).expect("actor reply") == 72);
+    assert(counter.read(3, 4).expect("actor reply") == 34);
     let box = spawn Box<string>;
-    assert(box.count() == .Ok(0));
-    assert(box.count(["owned".to_upper()]) == .Ok(1));
+    assert(box.count().expect("actor reply") == 0);
+    assert(box.count(["owned".to_upper()]).expect("actor reply") == 1);
     let service = spawn remote.Service;
     assert(supplied(service) == "DEFINITION");
     stop(service);

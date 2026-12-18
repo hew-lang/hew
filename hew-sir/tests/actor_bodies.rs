@@ -115,6 +115,28 @@ fn methods_and_hooks_are_private_bodies_of_their_actor() {
 }
 
 #[test]
+fn mailbox_bounds_must_fit_the_signed_spawn_abi_together() {
+    let mut module = lower_source(COUNTER);
+    for (capacity, waiters) in [
+        (Some(0), Some(1)),
+        (Some(u32::MAX), Some(1)),
+        (Some(1), Some(u32::MAX)),
+        (None, Some(0)),
+        (Some(1), None),
+    ] {
+        module.actors[0].mailbox_capacity = capacity;
+        module.actors[0].mailbox_waiters = waiters;
+        assert!(
+            verify_module(&module).iter().any(|diagnostic| {
+                matches!(&diagnostic.kind, SirDiagnosticKind::InvalidTerminator { reason }
+                if reason.contains("mailbox bounds"))
+            }),
+            "{capacity:?}, {waiters:?}"
+        );
+    }
+}
+
+#[test]
 fn private_method_cannot_read_a_field_omitted_from_its_input_contract() {
     let mut module = lower_source(COUNTER);
     let describe = body_named(&module, "method_describe");

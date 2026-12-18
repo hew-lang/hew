@@ -7,7 +7,7 @@ actor Store {
     }
 }
 
-fn track(first: Store, second: Store) -> i64 fails ActorError {
+fn track(first: Store, second: Store) -> i64 fails ActorError<Never, _> {
     var n = 1;
     defer println(f"defer n={n}");
     let one = first.get("k")?;
@@ -17,7 +17,7 @@ fn track(first: Store, second: Store) -> i64 fails ActorError {
     one + two + n
 }
 
-fn count(store: Store, stop_at: i64, dead: Store) -> i64 fails ActorError {
+fn count(store: Store, stop_at: i64, dead: Store) -> i64 fails ActorError<Never, _> {
     var n = 0;
     defer println(f"loop defer n={n}");
     for i in 0..4 {
@@ -33,7 +33,7 @@ fn count(store: Store, stop_at: i64, dead: Store) -> i64 fails ActorError {
 
 // The receiver loan of `items.push` is live while its argument's ask
 // suspends; the defer still reads `items` on that ask's fault exit.
-fn fill(store: Store) -> i64 fails ActorError {
+fn fill(store: Store) -> i64 fails ActorError<Never, _> {
     var items: Vec<i64> = Vec.new();
     defer println(f"items {items.len()}");
     items.push(store.get("k")?);
@@ -41,7 +41,7 @@ fn fill(store: Store) -> i64 fails ActorError {
     items.len()
 }
 
-fn show(label: string, result: Result<i64, ActorError>) {
+fn show<Req>(label: string, result: Result<i64, ActorError<Never, Req>>) {
     match result {
         .Ok(v) => println(f"{label} ok {v}"),
         .Err(e) => println(f"{label} err {e}"),

@@ -409,9 +409,8 @@ impl Error for RegisterError {}
 
 /// The error of a handler that cannot fail.
 ///
-/// `Never` has no values, so `ActorError<Never>.Failed` can never be
-/// constructed: a call on an infallible handler reports transport and
-/// lifecycle outcomes only.
+/// `Never` has no values, so a call on an infallible handler cannot return
+/// `ActorError.Failed`. Admission, transport and lifecycle failures remain possible.
 pub enum Never {
 }
 
@@ -446,8 +445,9 @@ impl<A> Error for StartError<A> {}
 /// Error of a completion call on an actor handle.
 ///
 /// `E` is the handler's declared `fails` type — `Never` when the handler
-/// cannot fail. `Req` carries an unaccepted request when admission may reject it.
-/// Omitted parameters default to `Never`.
+/// cannot fail. A call infers a sealed request type `Req` so a refusal can
+/// return the request, including when the waiters are full. Omitted type
+/// arguments in an annotation default to `Never`.
 ///
 /// Only `Rejected` returns the sealed request for direct resubmission;
 /// `Restarting` also guarantees the handler did not run, so callers may await

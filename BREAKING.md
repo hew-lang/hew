@@ -254,9 +254,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   replacement.
 
 - A reader of an open `#[wire]` enum accepts an unknown tag, skips its
-  payload and yields a value only `_` matches. Encoding that value, or
-  letting it reach a known-only match inside the declaring package, raises a
-  recoverable fault. Closed wire enums still refuse unknown tags.
+  payload and yields an unnamed value that a wildcard or an irrefutable
+  binding matches. Encoding that value, or letting it reach a known-only
+  match inside the declaring package, raises a recoverable fault. Closed wire enums still refuse unknown tags.
 
 ### Native, ABI and wire changes
 

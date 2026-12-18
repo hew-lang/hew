@@ -514,3 +514,25 @@ fn shared_generic_type_graph_preserves_collection_and_clone_admission() {
         output.errors,
     );
 }
+
+#[test]
+fn only_map_indices_on_the_writable_path_avoid_the_copy_requirement() {
+    let source = r"
+#[resource]
+type Ticket { id: i64; }
+impl Ticket { fn close(consume self) {} }
+type Row { ticket: Ticket; count: i64; values: Vec<i64>; }
+fn main() {
+    var rows: HashMap<i64, Row> = HashMap.new();
+    rows[0].count += 1;
+    rows[0].values.push(2);
+    rows[0].values.push(rows[1].count);
+}
+";
+    let output = check(source);
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    let error = &output.errors[0];
+    assert!(error.message.contains("E_ELEMENT_NO_COPY"), "{error:?}");
+    assert_eq!(&source[error.span.clone()], "rows[1]");
+    check_ok("fn read<V: Clone>(rows: HashMap<i64, V>) -> V { rows[0] } fn main() {}");
+}

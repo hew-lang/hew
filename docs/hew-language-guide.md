@@ -964,6 +964,12 @@ Use a `var` binding to write through an existing key. For example,
 `scores["alice"] += 5` increments a score and `index["even"].push(2)` appends
 to a vector. A missing key faults. Use `insert` to add a new key.
 
+You can also write `rows["a"].count += 1` or `rows["a"].values.push(2)`
+when the row owns a resource. The map moves the row out of its slot for
+the write and puts it back with the resource intact. A separate read
+such as `let row = rows["a"]` requires a copy. Use `get` to borrow a
+row that cannot be copied, or `remove` to take ownership.
+
 A write through a path such as `grid[i].push(x)` or `rows[i].vals.push(x)`
 evaluates each index once, in order. Each collection along the path changes
 in place if it has one owner. If a snapshot still shares that level, the

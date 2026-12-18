@@ -98,12 +98,14 @@ impl Checker {
                 continue;
             }
             let before = self.errors.len();
+            self.current_type_param_bounds.push(check.type_param_bounds);
             self.validate_collection_value_clone_type(
                 &value,
                 check.collection,
                 &check.operation,
                 &check.span,
             );
+            self.current_type_param_bounds.pop();
             for error in &mut self.errors[before..] {
                 error.source_module.clone_from(&check.source_module);
             }

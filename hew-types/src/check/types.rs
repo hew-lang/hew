@@ -2105,8 +2105,9 @@ pub(super) struct ActorFieldInfo {
     pub deferred: bool,
 }
 
-/// A compound target must support both reading the old element and
-/// writing its replacement, with one evaluation of the index.
+/// A compound write borrows the old value in its open slot. A plain
+/// index may still become part of a writable projection when its
+/// enclosing assignment or mutable method is resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum IndexContext {
     Read,
@@ -2719,11 +2720,13 @@ pub(super) struct DeferredHashMapAdmission {
     pub(super) type_param_bounds: ParamBounds,
 }
 
-/// A map value or set element copy obligation deferred until inference settles.
+/// A map value or set element copy obligation deferred until inference and
+/// the enclosing receiver mode are settled.
 /// Copying projections, cloning and snapshot iteration share this obligation.
 /// Drained with the collection admission checks.
 #[derive(Debug, Clone)]
 pub(super) struct DeferredCollectionValueCopy {
+    pub(super) type_param_bounds: ParamBounds,
     pub(super) span: Span,
     pub(super) val_ty: Ty,
     pub(super) collection: BuiltinType,

@@ -1446,6 +1446,28 @@ impl Checker {
         None
     }
 
+    /// Repeated visits to one expression create one copy obligation.
+    /// Keep the declaration's bounds until the operation is known to copy.
+    pub(super) fn defer_collection_value_copy(
+        &mut self,
+        ty: &Ty,
+        collection: BuiltinType,
+        operation: &str,
+        span: &Span,
+    ) {
+        let type_param_bounds = self.active_param_bounds();
+        self.deferred_collection_value_copy
+            .entry(SpanKey::in_module(span, self.current_module_idx))
+            .or_insert_with(|| super::types::DeferredCollectionValueCopy {
+                span: span.clone(),
+                val_ty: ty.clone(),
+                collection,
+                operation: operation.to_string(),
+                source_module: self.current_module.clone(),
+                type_param_bounds,
+            });
+    }
+
     /// Checker boundary for map value and set element copying operations.
     /// Projections, cloning and snapshot iteration require a copy operation;
     /// inserting, borrowing, removing and clearing affine elements do not.
@@ -1463,15 +1485,7 @@ impl Checker {
         // Inference is still in flight here; the obligation is checked once the
         // value type has settled.
         if resolved.has_inference_var() {
-            self.deferred_collection_value_copy
-                .entry(SpanKey::in_module(span, self.current_module_idx))
-                .or_insert_with(|| super::types::DeferredCollectionValueCopy {
-                    span: span.clone(),
-                    val_ty: ty.clone(),
-                    collection,
-                    operation: operation.to_string(),
-                    source_module: self.current_module.clone(),
-                });
+            self.defer_collection_value_copy(ty, collection, operation, span);
             return true;
         }
         if let Some(blocker) = self.element_clone_blocker(ty) {

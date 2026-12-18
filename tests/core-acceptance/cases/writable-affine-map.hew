@@ -1,0 +1,32 @@
+#[resource]
+type Ticket {
+    name: string;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(self.name);
+    }
+}
+
+type Row {
+    ticket: Ticket;
+    count: i64;
+    values: Vec<i64>;
+}
+
+fn main() {
+    var m: HashMap<string, Row> = HashMap.new();
+    m.insert("k", Row { ticket: Ticket { name: "closed" }, count: 2, values: [] });
+    m["k"].count += 1;
+    m["k"].values.push(7);
+    m["k"].values[0] += 2;
+    let missing = scope {
+        m["missing"].count -= 1;
+        false
+    } handle failure { true };
+    assert(missing);
+    let row = m.remove("k").expect("still present");
+    println(row.count);
+    println(row.values[0]);
+}

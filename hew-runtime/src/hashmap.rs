@@ -1524,19 +1524,54 @@ pub unsafe extern "C-unwind" fn hew_hashmap_clear_layout(m: *mut *mut HewLayoutH
 
 /// Empty the map before returning its detached key/value owners for release.
 /// # Safety
-/// `m` is a live exclusively borrowed map. The returned cursor is owned.
+/// `slot` is a live exclusively borrowed map. The returned cursor is owned.
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashmap_clear_release(
     slot: *mut *mut HewLayoutHashMap,
 ) -> *mut HewReleaseCursor {
-    // SAFETY: the caller exclusively lends the receiver slot.
-    let m = unsafe { handle(slot) };
-    cabi_guard!(m.is_null(), ptr::null_mut());
-    // SAFETY: the receiver owns every occupied slot; no callback runs until all
-    // entries have transferred and the visible map is empty.
+    // SAFETY: the synchronous caller lends the same exclusive handle slot.
     unsafe {
+        let mut status = 0;
+        let cursor = hew_hashmap_clear_checked(slot, &raw mut status);
+        if status == hew_cabi::managed::HEAP_EXCEEDED {
+            if let Some(owner) = crate::owned_value_budget::current_owner() {
+                owner.heap_exceeded();
+            }
+        }
+        cursor
+    }
+}
+
+/// Clear a map or its zero-sized set specialization. A shared table needs
+/// only initial capacity. Quota refusal leaves the receiver unchanged.
+/// # Safety
+/// The caller lends a live owner slot and writable, disjoint status output.
+/// On success the caller must drain the returned release cursor.
+#[no_mangle]
+pub unsafe extern "C" fn hew_hashmap_clear_checked(
+    slot: *mut *mut HewLayoutHashMap,
+    status: *mut i32,
+) -> *mut HewReleaseCursor {
+    cabi_guard!(status.is_null(), ptr::null_mut());
+    // SAFETY: the slot pins all descriptors and entries until publication.
+    unsafe {
+        status.write(hew_cabi::managed::UNDESCRIBED);
+        let m = handle(slot);
+        cabi_guard!(m.is_null(), ptr::null_mut());
         validate_op_map(m);
-        let m = probe::ensure_unique(slot, false).unwrap_or_else(|_| std::process::abort());
+        if (*m).owners.load(Ordering::Acquire) != 1 {
+            let result = managed::empty_replacement(&*m);
+            match result {
+                Ok(empty) => slot.write(empty),
+                Err(error) => {
+                    status.write(error);
+                    return ptr::null_mut();
+                }
+            }
+            status.write(0);
+            return release_walker::hew_hashmap_release_begin(m);
+        }
+        status.write(0);
         let map = &mut *m;
         let mut cursors = Vec::new();
         for index in 0..map.cap {

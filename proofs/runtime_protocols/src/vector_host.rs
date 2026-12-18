@@ -37,6 +37,7 @@ pub mod owned_value_budget {
     pub unsafe fn prepare_vector_detach(
         _: &ValueOwner,
         _: *const hew_cabi::vec::HewVec,
+        _: usize,
     ) -> Result<DetachPermit, i32> {
         panic!("vector: quota path outside proof")
     }
@@ -61,6 +62,9 @@ pub mod owned_value_budget {
         None
     }
     impl ValueOwner {
+        pub fn heap_exceeded(&self) {
+            panic!("vector: quota path outside proof")
+        }
         pub fn prepare_backing_change(
             &self,
             _: Option<ManagedStorage>,

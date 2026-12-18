@@ -226,7 +226,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         hashmap::hew_hashmap_free_layout,
         hashmap::hew_hashmap_clone_layout,
         hashmap::hew_hashmap_cursor_next_layout,
-        hashmap::hew_hashmap_make_unique_managed,
+        hashmap::hew_hashmap_clear_checked,
         hashmap::hew_hashmap_probe_remove_take_checked,
         hashmap::hew_hashset_probe_remove_checked,
         vec::hew_vec_is_unique,

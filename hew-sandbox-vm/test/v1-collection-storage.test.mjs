@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { resolveRuntime } from "../dist/interpreter/v1/shims.js";
 import { collectionOperation } from "../dist/interpreter/v1/value-operations.js";
+import { INITIAL_CAPACITY } from "../dist/interpreter/v1/hash-policy.generated.js";
+import {
+  HeapExceeded,
+  ManagedBudget,
+  ManagedLayouts,
+} from "../dist/interpreter/v1/managed-budget.js";
 import {
   UNIT,
   byteVectorValue,
@@ -291,6 +297,77 @@ function collection(family, operation, args) {
 }
 
 for (const n of [32, 128]) {
+  test(`clearing a shared vector never reads its ${n} discarded slots`, () => {
+    const work = elementWork(0);
+    const source = vector(work.watch(Array.from({ length: n }, () => int(1))));
+    const copy = cloneValue(source);
+    copy.prepareMutation = () => assert.fail("clear needs no backing bytes");
+    assert.equal(collection("Vector", "Clear", [copy]), copy);
+    assert.equal(vectorLength(copy), 0);
+    assert.equal(vectorStorage(copy).capacity, 0);
+    assert.equal(vectorStorage(source).owners, 1);
+    assert.equal(vectorLength(source), n);
+    assert.equal(releaseVector(source).length, n);
+    assert.deepEqual(releaseVector(copy), []);
+  });
+
+  for (const family of ["Map", "Set"]) {
+    test(`clearing a shared ${family} reserves only an empty table without visiting ${n} entries`, () => {
+      const source = collection(family, "New", []);
+      for (let i = 0; i < n; i++)
+        collection(family, "Insert", [source, int(i), int(i)]);
+      const original = source.storage;
+      const copy = cloneValue(source);
+      const map = family === "Map";
+      const layouts = new ManagedLayouts([
+        { id: 0, slot_bytes: "8", kind: "scalar" },
+        map
+          ? { id: 1, slot_bytes: "8", kind: "map", key: 0, value: 0 }
+          : { id: 1, slot_bytes: "8", kind: "set", element: 0 },
+      ]);
+      const width = map ? 16n : 8n;
+      const retained = BigInt(original.capacity) * width;
+      const fresh = BigInt(INITIAL_CAPACITY) * width;
+      let visits = 0;
+      for (const entry of original.entries.values()) {
+        const key = entry.key;
+        Object.defineProperty(entry, "key", {
+          get() {
+            visits++;
+            return key;
+          },
+        });
+      }
+      for (const limit of [retained + fresh - 1n, retained + fresh]) {
+        const budget = new ManagedBudget(layouts, limit);
+        const snapshot = budget.retain({ value: source, type: 1 });
+        const writer = budget.retain({ value: copy, type: 1 });
+        copy.prepareMutation = (...args) =>
+          budget.checkMapMutation(copy, 1, ...args);
+        const clear = () => collection(family, "Clear", [copy]);
+        if (limit === retained + fresh - 1n) {
+          assert.throws(clear, HeapExceeded);
+          assert.equal(copy.storage, original);
+          assert.equal(original.owners, 2);
+          assert.equal(budget.liveBytes, retained);
+        } else {
+          assert.equal(clear(), copy);
+          assert.equal(copy.storage.capacity, INITIAL_CAPACITY);
+          assert.equal(copy.storage.entries.size, 0);
+          assert.equal(original.owners, 1);
+          assert.equal(budget.liveBytes, limit);
+        }
+        writer.release();
+        assert.equal(budget.liveBytes, retained);
+        snapshot.release();
+        assert.equal(budget.liveBytes, 0n);
+      }
+      assert.equal(visits, 0);
+      assert.equal(releaseMap(source).length, n);
+      assert.deepEqual(releaseMap(copy), []);
+    });
+  }
+
   test(`retaining ${n} plain vector aliases allocates no backing`, () => {
     const work = elementWork(0);
     const source = vector(
@@ -393,6 +470,32 @@ for (const n of [32, 128]) {
     assert.equal(vectorStorage(capture.environment), vectorStorage(source));
   });
 }
+
+test("clear preserves a unique vector's capacity but a shared clear sheds even unused slots", () => {
+  const value = vector([int(1), int(2)]);
+  const backing = vectorStorage(value);
+  takeVectorEnd(value, false);
+  const clearing = collectionOperation(
+    {},
+    { family: "Vector", operation: "Clear" },
+    [value],
+    [],
+    null,
+  );
+  const release = clearing.next().value;
+  assert.equal(release.kind, "release");
+  assert.deepEqual(release.retained, [int(2)]);
+  assert.equal(clearing.next().value, value);
+  assert.equal(vectorStorage(value), backing);
+  assert.equal(backing.capacity, 2);
+  const copy = cloneValue(value);
+  assert.equal(collection("Vector", "Clear", [copy]), copy);
+  assert.equal(vectorStorage(copy).capacity, 0);
+  assert.equal(backing.owners, 1);
+  assert.equal(backing.capacity, 2);
+  assert.deepEqual(releaseVector(value), []);
+  assert.deepEqual(releaseVector(copy), []);
+});
 
 test("a partially advanced cursor drains linearly after becoming unique", () => {
   const swap = resolveRuntime({ family: "Vector", detail: "Swap" }).shim;

@@ -1,6 +1,7 @@
 import type { RuntimeContinuation } from "./shims.js";
 import {
   UNIT,
+  clearVector,
   mutableVector,
   writableVectorSlots,
   occupiedSlots,
@@ -298,7 +299,7 @@ function publishTable(
 ): MapStorage {
   const old = receiver.storage;
   const detached = old.owners > 1;
-  receiver.prepareMutation?.(staged.capacity, detached, copiedKey);
+  receiver.prepareMutation?.(staged, copiedKey);
   if (detached) {
     const result = staged === old ? emptyTable(old.capacity) : staged;
     if (staged === old) result.tombstones = new Set(old.tombstones);
@@ -492,8 +493,8 @@ export function* collectionOperation(
     if (receiver?.kind !== "vector")
       throw new Error("vector operation has no vector");
     if (operation === "Clear") {
-      mutableVector(receiver);
-      const items = receiver.items.splice(0);
+      const items = clearVector(receiver);
+      if (!items.length) return receiver;
       yield {
         kind: "release",
         value: { kind: "vector", elementType: receiver.elementType, items },
@@ -562,6 +563,10 @@ export function* collectionOperation(
     return option(pkg, shape);
   }
   if (operation === "Clear") {
+    if (table.owners > 1) {
+      publishTable(receiver, emptyTable(INITIAL_CAPACITY));
+      return receiver;
+    }
     const target = publishTable(receiver, table);
     const entries = [...occupiedSlots(target)];
     const items =

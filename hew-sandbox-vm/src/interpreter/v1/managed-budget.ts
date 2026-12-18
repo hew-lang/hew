@@ -1,6 +1,7 @@
 import {
   vectorElement,
   type VmMap,
+  type MapStorage,
   type CollectionStorage,
   vectorLength,
   vectorStorage,
@@ -702,9 +703,13 @@ export class ManagedBudget {
   }
 
   checkPayload(bytes: bigint, children: readonly ManagedRoot[]): void {
-    const allocations = this.allocations(children);
-    allocations.set({}, checked(bytes));
-    if (this.refuses(total(allocations))) throw new HeapExceeded();
+    // With no incoming edges the retained graph already accounts for
+    // everything except the new allocation.
+    const retained = children.length
+      ? total(this.allocations(children))
+      : this.liveBytes;
+    if (this.refuses(checked(retained + checked(bytes))))
+      throw new HeapExceeded();
     this.changed();
   }
 
@@ -713,10 +718,11 @@ export class ManagedBudget {
   checkMapMutation(
     value: VmMap,
     type: number,
-    capacity: number,
-    detached: boolean,
+    staged: MapStorage,
     copiedKey?: VmValue,
   ): void {
+    const detached = value.storage.owners > 1;
+    const { capacity } = staged;
     const row = this.layouts.row(type);
     if (row.kind !== "map" && row.kind !== "set")
       throw new Error("map has no canonical entry descriptor");
@@ -725,7 +731,9 @@ export class ManagedBudget {
     if (copiedKey)
       children.push({ value: this.layouts.copy(copiedKey, key), type: key });
     if (detached) {
-      for (const entry of value.storage.entries.values()) {
+      // The staged table contains exactly the entries that survive the
+      // mutation. In particular a shared clear has no children to copy.
+      for (const entry of staged.entries.values()) {
         children.push({ value: this.layouts.copy(entry.key, key), type: key });
         if (row.kind === "map")
           children.push({

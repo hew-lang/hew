@@ -13,7 +13,7 @@ use hew_cabi::{
 
 #[derive(Clone, Copy)]
 enum Collection {
-    Vector(*const HewVec),
+    Vector(*const HewVec, usize),
     Map(*const HewLayoutHashMap),
 }
 
@@ -23,8 +23,8 @@ impl Collection {
         // SAFETY: the caller pins the complete, initialized collection for this visit.
         unsafe {
             match self {
-                Self::Vector(v) => {
-                    visit::visit_vector_range(v, 0, (*v).len, backing, &raw const visitor)
+                Self::Vector(v, len) => {
+                    visit::visit_vector_range(v, 0, len, backing, &raw const visitor)
                 }
                 Self::Map(m) => visit::visit_map_range(m, 0, backing, &raw const visitor),
             }
@@ -66,7 +66,7 @@ pub(crate) unsafe fn prepare_shared_vector_release(
     vector: *const HewVec,
 ) -> SharedRelease<'_> {
     // SAFETY: caller holds the vector until the atomic decrement.
-    unsafe { prepare_release(owner, Collection::Vector(vector)) }
+    unsafe { prepare_release(owner, Collection::Vector(vector, (*vector).len)) }
 }
 
 pub(crate) unsafe fn prepare_shared_map_release(
@@ -82,12 +82,16 @@ pub(crate) struct DetachPermit {
     reservation: StorageReservation,
 }
 
-unsafe fn prepare_detach(owner: &ValueOwner, old: Collection) -> Result<DetachPermit, i32> {
+unsafe fn prepare_detach(
+    owner: &ValueOwner,
+    old: Collection,
+    retained: Collection,
+) -> Result<DetachPermit, i32> {
     let mut ledger = owner.ledger();
     let before = ledger.live;
     let mut walk = Walk::new(owner, &mut ledger, HewManagedWalkKind::ClonePlan);
     // SAFETY: the mutator retains the original owner throughout detachment.
-    let status = unsafe { old.visit(&mut walk, false) };
+    let status = unsafe { retained.visit(&mut walk, false) };
     let bytes = (walk.ledger.live - before).checked_add(walk.fresh);
     walk.rollback();
     if status != 0 {
@@ -109,9 +113,16 @@ unsafe fn prepare_detach(owner: &ValueOwner, old: Collection) -> Result<DetachPe
 pub(crate) unsafe fn prepare_vector_detach(
     owner: &ValueOwner,
     vector: *const HewVec,
+    len: usize,
 ) -> Result<DetachPermit, i32> {
     // SAFETY: the mutator pins all source elements until commit or abort.
-    unsafe { prepare_detach(owner, Collection::Vector(vector)) }
+    unsafe {
+        prepare_detach(
+            owner,
+            Collection::Vector(vector, (*vector).len),
+            Collection::Vector(vector, len),
+        )
+    }
 }
 
 pub(crate) unsafe fn prepare_map_detach(
@@ -119,7 +130,7 @@ pub(crate) unsafe fn prepare_map_detach(
     map: *const HewLayoutHashMap,
 ) -> Result<DetachPermit, i32> {
     // SAFETY: the mutator pins all occupied entries until commit or abort.
-    unsafe { prepare_detach(owner, Collection::Map(map)) }
+    unsafe { prepare_detach(owner, Collection::Map(map), Collection::Map(map)) }
 }
 
 impl DetachPermit {
@@ -142,7 +153,7 @@ impl DetachPermit {
 
     pub(crate) unsafe fn commit_vector(self, vector: *const HewVec) {
         // SAFETY: the caller supplies the complete unpublished clone.
-        unsafe { self.commit(Collection::Vector(vector)) }
+        unsafe { self.commit(Collection::Vector(vector, (*vector).len)) }
     }
 
     pub(crate) unsafe fn commit_map(self, map: *const HewLayoutHashMap) {

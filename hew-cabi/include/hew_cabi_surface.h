@@ -2999,6 +2999,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1337] = {
      "BytesTriple, i64, ) -> BytesTriple\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
+    {"hew_hashmap_clear_checked",
+     "{\"native\": \"fn hew_hashmap_clear_checked( *mut *mut HewLayoutHashMap, "
+     "*mut i32, ) -> *mut HewReleaseCursor\", \"wasm32-wasip1\": \"fn "
+     "hew_hashmap_clear_checked( *mut *mut HewLayoutHashMap, *mut i32, ) -> "
+     "*mut HewReleaseCursor\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashmap_clear_layout",
      "{\"native\": \"fn hew_hashmap_clear_layout( *mut *mut "
      "HewLayoutHashMap)\", \"wasm32-wasip1\": \"fn hew_hashmap_clear_layout( "
@@ -3126,12 +3133,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1337] = {
      "i64\", \"wasm32-wasip1\": \"fn hew_hashmap_len_layout( *const "
      "HewLayoutHashMap) -> i64\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_hashmap_make_unique_managed",
-     "{\"native\": \"fn hew_hashmap_make_unique_managed( *mut *mut "
-     "HewLayoutHashMap) -> i32\", \"wasm32-wasip1\": \"fn "
-     "hew_hashmap_make_unique_managed( *mut *mut HewLayoutHashMap) -> i32\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashmap_new_with_layout",
      "{\"native\": \"fn hew_hashmap_new_with_layout( *const HewMapKeyLayout, "

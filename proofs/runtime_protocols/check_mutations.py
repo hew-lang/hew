@@ -1781,8 +1781,8 @@ MUTATIONS = [
         "vector_truncate_narrowing",
         "vector",
         "vec.rs",
-        "checked_index(new_len, old_len)",
-        "checked_index(new_len as u32 as i64, old_len)",
+        "checked_range(0, new_len, old_len)",
+        "checked_range(0, new_len as u32 as i64, old_len)",
         "vector_truncate_checks_entire",
     ),
     (
@@ -1834,15 +1834,14 @@ MUTATIONS = [
         "vector_owned_self_overwrite",
     ),
 ]
-# All callers go through the same owner-slot operation. Exercise each
-# descriptor-backed mutation that the width histories drive.
+# Truncation copies only the surviving prefix. Other mutations detach
+# the complete live range through the ordinary owner-slot operation.
 DETACH = "let (v, _old) = unique(slot, 0);"
 DETACHES = {
     "set": 'armed: !copy,\n        };\n        let index = require_index(index, (*v).len, "Vec.set()");',
     "remove_owned": 'let idx = require_index(index, len, "Vec.remove()");',
     "swap": "if i == j {\n            return;\n        }",
     "pop": "if (*v).len == 0 {\n            return 0;\n        }",
-    "truncate": "let Some(new_len) = checked_index(new_len, old_len) else {\n            return ptr::null_mut();\n        };",
 }
 MUTATIONS += [
     (
@@ -1856,6 +1855,14 @@ MUTATIONS += [
     for name, before in DETACHES.items()
 ]
 MUTATIONS += [
+    (
+        "vector_width_truncate_detach",
+        "vector_width",
+        "vec.rs",
+        "if !hew_vec_is_unique(v) {",
+        "if false {",
+        None,
+    ),
     (
         "vector_width_managed_detach",
         "vector_width",

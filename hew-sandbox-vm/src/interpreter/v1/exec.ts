@@ -1425,8 +1425,8 @@ class ExecutorV1 {
         : undefined;
     } else if (value.kind === "map") {
       value.prepareMutation = budget
-        ? (capacity, detached, copiedKey) =>
-            budget.checkMapMutation(value, type, capacity, detached, copiedKey)
+        ? (staged, copiedKey) =>
+            budget.checkMapMutation(value, type, staged, copiedKey)
         : undefined;
     } else if (value.kind === "vector") {
       value.prepareMutation = budget

@@ -1286,6 +1286,11 @@ the inner vectors shared until one of them changes. A unique collection
 updates in place and can grow as needed. A collection of move-only elements
 remains move-only.
 
+Clearing a shared collection releases its reference to the old backing.
+The other copies keep their contents. The cleared vector starts with no
+slots, and a cleared map or set starts with an empty table at its initial
+capacity. Clearing a unique collection keeps its capacity for reuse.
+
 `Send` is the only marker for crossing actor and task boundaries. `Sync`
 governs concurrent borrows. Each actor counts a shared backing once against
 its heap limit. A write that needs a new backing must fit the new storage

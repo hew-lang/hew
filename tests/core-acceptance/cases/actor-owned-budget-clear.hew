@@ -1,0 +1,54 @@
+// The source retains each backing. A new empty table fits, a second full one does not.
+#[max_heap(17000)]
+actor Collections {
+    var values: Vec<string>;
+    var table: HashMap<i64, string>;
+    receive fn clear_vector() -> i64 {
+        values.clear();
+        assert(values.is_empty());
+        values.push("new");
+        values.len()
+    }
+    receive fn clear_table() -> i64 {
+        table.clear();
+        assert(table.len() == 0);
+        table.insert(300, "new");
+        table.len()
+    }
+}
+
+#[max_heap(4800)]
+actor Members {
+    var members: HashSet<i64>;
+    receive fn reset() -> i64 {
+        members.clear();
+        assert(members.is_empty());
+        members.insert(300);
+        members.len()
+    }
+}
+
+fn main() {
+    var values: Vec<string> = [];
+    var table: HashMap<i64, string> = HashMap.new();
+    var members: HashSet<i64> = HashSet.new();
+    for i in 0..200 {
+        values.push(f"value-{i}");
+        table.insert(i, f"value-{i}");
+        members.insert(i);
+    }
+    let a = spawn Collections { values: values, table: table };
+    let b = spawn Collections { values: values, table: table };
+    let c = spawn Members { members: members };
+    println(a.clear_vector().expect("vector clear"));
+    println(b.clear_table().expect("table clear"));
+    println(c.reset().expect("set clear"));
+    stop(a);
+    stopped(a);
+    stop(b);
+    stopped(b);
+    stop(c);
+    stopped(c);
+    assert(values[0] == "value-0" && table[0] == "value-0" && members.contains(0));
+    println(values.len() + table.len() + members.len());
+}

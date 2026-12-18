@@ -15,6 +15,31 @@ use crate::release_walker::HewReleaseCursor;
 use core::{ffi::c_void, ptr};
 use hew_cabi::managed::HEAP_EXCEEDED;
 
+/// Reserve the replacement and only the children retained in its prefix.
+/// The caller holds the shared source live until publication succeeds.
+pub(super) unsafe fn detach_prefix(
+    owner: &ValueOwner,
+    slot: *mut *mut HewVec,
+    len: usize,
+    capacity: usize,
+) -> Result<OldVector, i32> {
+    // SAFETY: the exclusive slot owns an initialized vector of at least len elements.
+    unsafe {
+        let vector = *slot;
+        let width = crate::owned_value_budget::visit::slot_bytes(owned_descriptor(vector))?;
+        let bytes = width.checked_mul(capacity as u64).ok_or(HEAP_EXCEEDED)?;
+        let backing = owner
+            .prepare_backing_change(None, bytes, false)
+            .map_err(|_| HEAP_EXCEEDED)?;
+        let children = crate::owned_value_budget::prepare_vector_detach(owner, vector, len)?;
+        let detached = super::copy_vector(vector, len, capacity);
+        children.commit_vector(detached);
+        backing.commit(buffer_start(detached) as usize);
+        slot.write(detached);
+        Ok(OldVector(vector))
+    }
+}
+
 /// Run only after checking every other input. A shared receiver keeps its old
 /// physical reference through the mutation, including reads of borrowed inputs.
 unsafe fn prepare_backing(
@@ -25,24 +50,16 @@ unsafe fn prepare_backing(
     // SAFETY: caller supplies the validated handle slot and typed live inputs.
     unsafe {
         let vector = *slot;
-        let layout = owned_descriptor(vector);
-        let width = crate::owned_value_budget::visit::slot_bytes(layout)?;
         let capacity = capacity_for((*vector).cap, needed).ok_or(HEAP_EXCEEDED)?;
-        let bytes = width.checked_mul(capacity as u64).ok_or(HEAP_EXCEEDED)?;
         if !super::hew_vec_is_unique(vector) {
-            let backing = owner
-                .prepare_backing_change(None, bytes, false)
-                .map_err(|_| HEAP_EXCEEDED)?;
-            let children = crate::owned_value_budget::prepare_vector_detach(owner, vector)?;
-            let detached = super::copy_vector(vector, capacity);
-            children.commit_vector(detached);
-            backing.commit(buffer_start(detached) as usize);
-            slot.write(detached);
-            return Ok((None, OldVector(vector)));
+            let old = detach_prefix(owner, slot, (*vector).len, capacity)?;
+            return Ok((None, old));
         }
         if capacity == (*vector).cap {
             return Ok((None, OldVector(ptr::null_mut())));
         }
+        let width = crate::owned_value_budget::visit::slot_bytes(owned_descriptor(vector))?;
+        let bytes = width.checked_mul(capacity as u64).ok_or(HEAP_EXCEEDED)?;
         let old = if (*vector).data.is_null() {
             None
         } else {

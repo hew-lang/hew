@@ -351,6 +351,57 @@ mod tests {
     }
 
     #[test]
+    fn shared_truncate_reserves_only_the_retained_prefix() {
+        use crate::vec::{
+            hew_vec_clone_owned, hew_vec_free_owned, hew_vec_new_with_elem_layout,
+            hew_vec_push_owned_move, hew_vec_truncate_release,
+        };
+        // Four eight-byte slots and ten bytes of text. Only two new slots fit.
+        for limit in [57, 58] {
+            let owner = ValueOwner::new(Some(limit));
+            let layout = vector_layout();
+            // SAFETY: both handles and their matching account interests remain
+            // live until the test explicitly releases them in the same account.
+            unsafe {
+                let mut v = hew_vec_new_with_elem_layout(
+                    &raw const crate::layout_intrinsics::hew_layout_val_string,
+                );
+                for word in ["a", "bb", "ccc", "dddd"] {
+                    let text = hew_cabi::string::string_from_str(word);
+                    hew_vec_push_owned_move(&raw mut v, (&raw const text).cast());
+                }
+                let mut copy = hew_vec_clone_owned(v);
+                for value in [v, copy] {
+                    owner
+                        .acquire_value(&layout, (&raw const value).cast())
+                        .unwrap()
+                        .commit();
+                }
+                super::super::with_value_owner(&Some(owner.clone()), || {
+                    assert_eq!(owner.live_bytes(), 42);
+                    crate::release_walker::hew_release_sync(hew_vec_truncate_release(
+                        &raw mut copy,
+                        2,
+                    ));
+                    assert_eq!((*v).len, 4);
+                    if limit == 58 {
+                        assert_ne!(v, copy);
+                        assert_eq!((*copy).len, 2);
+                        assert_eq!(owner.live_bytes(), 58);
+                    } else {
+                        assert_eq!(v, copy);
+                        assert_eq!(owner.live_bytes(), 42);
+                    }
+                    hew_vec_free_owned(v);
+                    assert_eq!(owner.live_bytes(), if limit == 58 { 19 } else { 42 });
+                    hew_vec_free_owned(copy);
+                    assert_eq!(owner.live_bytes(), 0);
+                });
+            }
+        }
+    }
+
+    #[test]
     fn bounded_transfer_reuses_immutable_string_edges_and_rolls_back_refusal() {
         use crate::owned_value_budget::transfer::ValueTransfer;
         use hew_cabi::managed::HewManagedStorageVisitor;

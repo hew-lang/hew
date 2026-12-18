@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-owned-budget-clear"
+intent = "Clearing shared vectors, maps and sets reserves only empty storage and leaves every source intact."
+source = "cases/actor-owned-budget-clear.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "1\n1\n1\n600\n"
+exit = 0

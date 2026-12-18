@@ -65,11 +65,7 @@ export interface VmMap {
   storage: MapStorage;
   closed?: boolean;
   storageChanged?: () => void;
-  prepareMutation?: (
-    capacity: number,
-    detached: boolean,
-    copiedKey?: VmValue,
-  ) => void;
+  prepareMutation?: (staged: MapStorage, copiedKey?: VmValue) => void;
 }
 
 /** Scan in native slot order, without sorting on each insertion. */
@@ -458,6 +454,18 @@ export function releaseVector(value: VmVector): VmValue[] {
       : [];
   value.closed = true;
   return items;
+}
+
+/** Return only elements that this owner must release. A snapshot keeps
+ * the old allocation and every element when a shared vector is cleared. */
+export function clearVector(value: VmVector): VmValue[] {
+  const storage = vectorStorage(value);
+  if (storage.owners === 1) return mutableVector(value).items.splice(0);
+  storage.owners--;
+  value.items = [];
+  value.storage = { items: value.items, bytes: false, capacity: 0, owners: 1 };
+  value.storageChanged?.();
+  return [];
 }
 
 export function clearByteVector(value: VmVector): VmVector {

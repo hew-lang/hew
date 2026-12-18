@@ -473,15 +473,6 @@ pub(super) unsafe fn ensure_unique(
     }
 }
 
-/// Make a map or set unique before clearing it, preserving the original on refusal.
-/// # Safety
-/// The slot exclusively lends one live owner.
-#[no_mangle]
-pub unsafe extern "C" fn hew_hashmap_make_unique_managed(slot: *mut *mut HewLayoutHashMap) -> i32 {
-    // SAFETY: caller holds the owner slot for the duration of this operation.
-    unsafe { ensure_unique(slot, true) }.err().unwrap_or(0)
-}
-
 /// Remove a found entry after checking the full cost of a required detach.
 /// A quota refusal leaves the ready probe and its owner slot intact.
 /// # Safety

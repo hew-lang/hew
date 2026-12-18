@@ -7818,7 +7818,7 @@ impl RuntimeCallFamily {
                         effect: E::Move,
                     }],
                     result: R::UpdatedReceiver(K::Receiver(BuiltinType::Vec)),
-                    failures: &[RuntimeLogicalFailure::HeapExceeded],
+                    failures: &[],
                 }),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,

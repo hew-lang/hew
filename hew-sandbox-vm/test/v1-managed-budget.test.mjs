@@ -447,7 +447,7 @@ for (const n of [32, 128]) {
     const second = budget.retain({ value: copy, type: 4 });
     assert.equal(budget.liveBytes, bytes);
     assert.throws(
-      () => budget.checkMapMutation(copy, 4, capacity, true),
+      () => budget.checkMapMutation(copy, 4, storage),
       HeapExceeded,
     );
     assert.equal(copy.storage, storage);

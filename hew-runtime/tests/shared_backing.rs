@@ -170,6 +170,58 @@ unsafe fn string_owners(string: *const HewString) -> u32 {
     }
 }
 
+unsafe fn check_discard(
+    vector: *mut HewVec,
+    map: *mut HewLayoutHashMap,
+    set: *mut HewLayoutHashSet,
+    rc: *mut u8,
+) {
+    // SAFETY: each temporary owns one alias of a populated collection.
+    unsafe {
+        let mut cleared = hew_vec_clone_owned(vector);
+        let mut prefix = hew_vec_clone_owned(vector);
+        let mut table = hew_hashmap_clone_layout(map);
+        let mut members = hew_hashset_clone_layout(set);
+        let owners = hew_rc_strong_count(rc);
+        let keys = KEY_CLONES.load(Ordering::Relaxed);
+        let before = observe::hot_counters_snapshot();
+        hew_vec_clear(&raw mut cleared);
+        hew_hashmap_clear_layout(&raw mut table);
+        hew_hashset_clear_layout(&raw mut members);
+        let empty = observe::hot_counters_snapshot();
+        assert_eq!(
+            empty.collection_copied_elements_total,
+            before.collection_copied_elements_total
+        );
+        assert_eq!(
+            empty.collection_traversed_slots_total,
+            before.collection_traversed_slots_total
+        );
+        assert_eq!(KEY_CLONES.load(Ordering::Relaxed), keys);
+        assert_eq!((*cleared).cap, 0);
+        assert_eq!(hew_hashmap_len_layout(table), 0);
+        assert_eq!(hew_hashset_len_layout(members), 0);
+        assert_eq!(hew_rc_strong_count(rc), owners);
+        hew_runtime::release_walker::hew_release_sync(hew_vec_truncate_release(&raw mut prefix, 2));
+        let truncated = observe::hot_counters_snapshot();
+        assert_eq!(
+            truncated.collection_copied_elements_total - empty.collection_copied_elements_total,
+            2
+        );
+        assert_eq!(
+            truncated.collection_traversed_slots_total - empty.collection_traversed_slots_total,
+            2
+        );
+        assert_eq!(hew_rc_strong_count(rc), owners + 2);
+        assert_eq!(((*prefix).len, (*prefix).cap), (2, 2));
+        hew_vec_free_owned(prefix);
+        hew_vec_free_owned(cleared);
+        hew_hashmap_free_layout(table);
+        hew_hashset_free_layout(members);
+        assert_eq!(hew_rc_strong_count(rc), owners);
+    }
+}
+
 fn cost(n: i64) -> CopyCost {
     let rc_layout = HewValueLayout {
         size: size_of::<*mut u8>(),
@@ -216,6 +268,7 @@ fn cost(n: i64) -> CopyCost {
                 fault
             )));
         }
+        check_discard(vector, map, set, rc);
         let mut plain_copies = [ptr::null_mut(); 16];
         let counters = observe::hot_counters_snapshot();
         let before = counters.heap_allocations_total;

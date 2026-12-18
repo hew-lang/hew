@@ -28,6 +28,32 @@ pub(super) fn backing_bytes(map: &HewLayoutHashMap, cap: usize) -> Result<u64, i
         .ok_or(HEAP_EXCEEDED)
 }
 
+/// Reserve only the empty table. No child interests transfer to it.
+pub(super) unsafe fn empty_replacement(
+    map: &HewLayoutHashMap,
+) -> Result<*mut HewLayoutHashMap, i32> {
+    let backing = if let Some(owner) = current_owner() {
+        let bytes = backing_bytes(map, LAYOUT_INIT_CAP)?;
+        Some(
+            owner
+                .prepare_backing_change(None, bytes, false)
+                .map_err(|_| HEAP_EXCEEDED)?,
+        )
+    } else {
+        None
+    };
+    // SAFETY: the shared table pins its validated descriptors through construction.
+    let empty = unsafe {
+        hew_hashmap_new_with_layout(&raw const map.key_layout, &raw const map.val_layout)
+    };
+    if let Some(backing) = backing {
+        // SAFETY: the constructor returned an initialized, unpublished table.
+        backing.commit(unsafe { (*empty).entries } as usize);
+    }
+    crate::observe::record_collection_detach(0, 0, 0);
+    Ok(empty)
+}
+
 fn copied(layout: *const HewValueLayout, slot: *const c_void) -> HewManagedInput {
     HewManagedInput {
         layout,

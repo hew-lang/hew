@@ -8535,6 +8535,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_hashmap_clear_checked( *mut *mut HewLayoutHashMap, *mut i32, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_hashmap_clear_checked( *mut *mut HewLayoutHashMap, *mut i32, ) -> *mut HewReleaseCursor"
+      },
+      "symbol": "hew_hashmap_clear_checked"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -8832,21 +8847,6 @@
         "wasm32-wasip1": "fn hew_hashmap_len_layout( *const HewLayoutHashMap) -> i64"
       },
       "symbol": "hew_hashmap_len_layout"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "non-declarable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_hashmap_make_unique_managed( *mut *mut HewLayoutHashMap) -> i32",
-        "wasm32-wasip1": "fn hew_hashmap_make_unique_managed( *mut *mut HewLayoutHashMap) -> i32"
-      },
-      "symbol": "hew_hashmap_make_unique_managed"
     },
     {
       "availability": [

@@ -252,7 +252,7 @@ unsafe fn unique(slot: *mut *mut HewVec, needed: usize) -> (*mut HewVec, OldVect
             return (v, OldVector(ptr::null_mut()));
         }
         let capacity = capacity_for((*v).cap, needed).unwrap_or_else(|| allocation_size_overflow());
-        let detached = copy_vector(v, capacity);
+        let detached = copy_vector(v, (*v).len, capacity);
         slot.write(detached);
         (detached, OldVector(v))
     }
@@ -1107,7 +1107,8 @@ unsafe fn release_vector(v: *mut HewVec, deferred: bool) {
     }
 }
 
-/// Remove every element while retaining capacity, returning detached owners.
+/// Remove every element. A private vector retains capacity. A shared one
+/// releases its interest and starts with no allocated slots.
 /// # Safety
 /// `v` is a live, exclusively borrowed vector. The returned cursor is owned.
 #[no_mangle]
@@ -1175,12 +1176,13 @@ pub unsafe extern "C-unwind" fn hew_array_clone(value: *const HewVec) -> *mut He
 // Clone
 // ---------------------------------------------------------------------------
 
-/// Copy one level into a new backing on detach.
-unsafe fn copy_vector(v: *const HewVec, capacity: usize) -> *mut HewVec {
+/// Copy just the retained prefix into a new backing on detach.
+unsafe fn copy_vector(v: *const HewVec, len: usize, capacity: usize) -> *mut HewVec {
     // SAFETY: caller holds an initialized source throughout the copy.
     unsafe {
         let src = &*v;
-        crate::observe::record_collection_detach(src.len, src.elem_size, src.len);
+        debug_assert!(len <= src.len && len <= capacity);
+        crate::observe::record_collection_detach(len, src.elem_size, len);
         let new_v = if src.layout.is_null() {
             let out = hew_vec_new_with_elem_size(
                 #[expect(clippy::cast_possible_wrap, reason = "elem_size is small, fits in i64")]
@@ -1192,13 +1194,16 @@ unsafe fn copy_vector(v: *const HewVec, capacity: usize) -> *mut HewVec {
             out
         } else {
             let layout = &*src.layout;
-            if layout.ownership_kind != HewTypeOwnershipKind::Plain && layout.clone_fn.is_none() {
+            if len != 0
+                && layout.ownership_kind != HewTypeOwnershipKind::Plain
+                && layout.clone_fn.is_none()
+            {
                 abort_owned_thunk_missing("clone");
             }
             hew_vec_new_with_elem_layout(src.layout)
         };
         allocate_exact_capacity(new_v, capacity);
-        if src.len == 0 {
+        if len == 0 {
             return new_v;
         }
         if src.layout.is_null() {
@@ -1206,19 +1211,19 @@ unsafe fn copy_vector(v: *const HewVec, capacity: usize) -> *mut HewVec {
                 retain_string_elements_into(
                     src.data.cast::<*const HewString>(),
                     (*new_v).data.cast::<*mut HewString>(),
-                    src.len,
+                    len,
                 );
             } else {
-                let byte_count = src.len * src.elem_size;
+                let byte_count = len * src.elem_size;
                 core::ptr::copy_nonoverlapping(src.data, (*new_v).data, byte_count);
             }
-            (*new_v).len = src.len;
+            (*new_v).len = len;
             return new_v;
         }
 
         let layout = &*src.layout;
         if let Some(clone_fn) = layout.clone_fn {
-            for i in 0..src.len {
+            for i in 0..len {
                 let src_slot = src.data.add(i * layout.size);
                 let dst_slot = (*new_v).data.add(i * layout.size);
                 core::ptr::copy_nonoverlapping(src_slot, dst_slot, layout.size);
@@ -1235,9 +1240,9 @@ unsafe fn copy_vector(v: *const HewVec, capacity: usize) -> *mut HewVec {
                 (*new_v).len = i + 1;
             }
         } else {
-            let byte_count = src.len * layout.size;
+            let byte_count = len * layout.size;
             core::ptr::copy_nonoverlapping(src.data, (*new_v).data, byte_count);
-            (*new_v).len = src.len;
+            (*new_v).len = len;
         }
         new_v
     }
@@ -1483,10 +1488,31 @@ pub unsafe extern "C" fn hew_vec_truncate_release(
     // SAFETY: no callback runs while slots move out and the live range changes.
     unsafe {
         let old_len = (*v).len;
-        let Some(new_len) = checked_index(new_len, old_len) else {
+        let Some((_, new_len)) = checked_range(0, new_len, old_len) else {
             return ptr::null_mut();
         };
-        let (v, _old) = unique(slot, 0);
+        // A shared empty vector may still have reserved capacity to relinquish.
+        if new_len != 0 && new_len == old_len {
+            return ptr::null_mut();
+        }
+        if !hew_vec_is_unique(v) {
+            if let Some(owner) = crate::owned_value_budget::current_owner().filter(|_| new_len != 0)
+            {
+                if managed::detach_prefix(&owner, slot, new_len, new_len).is_err() {
+                    owner.heap_exceeded();
+                }
+                return ptr::null_mut();
+            }
+            // Empty backing has no managed payload. Retire the old interest
+            // through the normal ledger and yield teardown if we raced the
+            // last other owner. No discarded slot needs a copy or a drop.
+            slot.write(copy_vector(v, new_len, new_len));
+            return if last_vector(v) {
+                HewReleaseCursor::new(vec![ReleaseItem::Vector { vec: v }])
+            } else {
+                ptr::null_mut()
+            };
+        }
         let mut cursors = Vec::new();
         if let Some(layout) = (*v).layout.as_ref() {
             if layout.drop_fn.is_some() || layout.release_start.is_some() {
@@ -3224,7 +3250,10 @@ mod vec_owned_tests {
                         Op::Pop | Op::Remove(_) | Op::Clone => {}
                     }
                     if vector != prior {
-                        expected_tickets += prior_len;
+                        expected_tickets += match op {
+                            Op::Clear | Op::Truncate(_) => model[side].len(),
+                            _ => prior_len,
+                        };
                         vectors[side].0 = vector;
                     }
                     check_owners(&vectors, &model, expected_tickets);

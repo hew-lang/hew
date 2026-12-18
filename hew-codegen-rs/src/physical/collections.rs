@@ -40,21 +40,29 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         self.check_budget_status(status, failure)
     }
 
-    fn make_table_unique(
+    fn clear_table(
         &self,
         slot: PointerValue<'ctx>,
         failure: Option<&PhysicalEdge>,
-    ) -> CodegenResult<()> {
-        let function =
-            runtime_abi::declare(self.ctx, self.llvm, "hew_hashmap_make_unique_managed")?;
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let function = runtime_abi::declare(self.ctx, self.llvm, "hew_hashmap_clear_checked")?;
         let status = self
-            .runtime_call_value(function, &[slot.into()], "table.detach.status")?
+            .value_emitter()
+            .entry_scratch(self.ctx.i32_type().into(), "table.clear.status")?;
+        let cursor = self
+            .runtime_call_value(function, &[slot.into(), status.into()], "table.clear")?
+            .into_pointer_value();
+        let status = self
+            .builder
+            .build_load(self.ctx.i32_type(), status, "table.clear.outcome")
+            .llvm_ctx("check empty table admission")?
             .into_int_value();
         self.check_budget_status(
             status,
             failure
                 .ok_or_else(|| CodegenError::FailClosed("table clear lacks a quota edge".into()))?,
-        )
+        )?;
+        Ok(cursor)
     }
 
     fn vector_buffer_unique(&self, vector: PointerValue<'ctx>) -> CodegenResult<IntValue<'ctx>> {
@@ -597,7 +605,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         self.clear_owned(source(1)?)?;
                     }
                 } else {
-                    self.make_vector_unique(slot, failure()?)?;
                     let function =
                         external_unary_ptr(self.ctx, self.llvm, "hew_vec_clear_release")?;
                     let cursor = self
@@ -1288,11 +1295,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     cursor.expect("map insertion detaches displaced owners")
                 } else {
                     let slot = self.slots[receiver.0 as usize];
-                    self.make_table_unique(slot, failure)?;
-                    let function =
-                        external_unary_ptr(self.ctx, self.llvm, "hew_hashmap_clear_release")?;
-                    self.runtime_call_value(function, &[slot.into()], "map.clear")?
-                        .into_pointer_value()
+                    self.clear_table(slot, failure)?
                 };
                 self.publish_collection(receiver, result)?;
                 release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
@@ -1564,12 +1567,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             PhysicalSetOp::Clear => {
                 let slot = self.slots[receiver.0 as usize];
-                self.make_table_unique(slot, failure)?;
-                let function =
-                    external_unary_ptr(self.ctx, self.llvm, "hew_hashset_clear_release")?;
-                let cursor = self
-                    .runtime_call_value(function, &[slot.into()], "set.clear")?
-                    .into_pointer_value();
+                let cursor = self.clear_table(slot, failure)?;
                 self.publish_collection(receiver, result)?;
                 release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
             }

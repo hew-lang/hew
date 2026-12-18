@@ -1,0 +1,11 @@
+[[case]]
+id = "nested-indexed-affine"
+intent = "A write through an owned vector moves the affine row and restores its sibling ticket, which closes exactly once."
+source = "cases/nested-indexed-affine.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "updated\nticket\n"
+exit = 0

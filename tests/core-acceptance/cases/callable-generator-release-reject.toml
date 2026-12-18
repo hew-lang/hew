@@ -1,0 +1,12 @@
+[[case]]
+id = "callable-generator-release-reject"
+intent = "A deferred action cannot release a waiting producer even when no item is pulled."
+source = "cases/callable-generator-release-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_DEFER_SUSPENDS"
+line = 8
+column = 23

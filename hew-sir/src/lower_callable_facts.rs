@@ -11,6 +11,7 @@ use std::collections::HashSet;
 pub(super) struct CallableFacts<'a> {
     pub(super) checked: &'a TypeCheckOutput,
     pub(super) nonwaiting_applications: std::collections::BTreeSet<(CallableId, OpId, CallableId)>,
+    pub(super) nonwaiting_generators: std::collections::BTreeSet<(CallableId, crate::ValueId)>,
     calls: HashMap<(CallableId, SpanKey), Vec<CallableId>>,
     values: HashMap<(CallableId, DefId), Vec<CallableId>>,
     pub(super) opaque_entries: HashSet<CallableId>,
@@ -99,6 +100,7 @@ impl<'a> CallableFacts<'a> {
             values: HashMap::new(),
             opaque_entries: HashSet::new(),
             nonwaiting_applications: std::collections::BTreeSet::new(),
+            nonwaiting_generators: std::collections::BTreeSet::new(),
             indirect_sites: HashMap::new(),
         }
     }

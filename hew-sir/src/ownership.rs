@@ -568,7 +568,9 @@ pub enum SuspendKind {
     },
     ScopeDeadline,
     Yield,
-    GeneratorNext,
+    GeneratorNext {
+        may_wait: bool,
+    },
     /// Drain owned children through the existing place leaf mask or SSA owner.
     Sleep,
     SleepUntil,

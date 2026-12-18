@@ -310,7 +310,11 @@ impl Checker {
         if stmt_span.end <= span.end {
             self.refuse_discarded_block_value(expr, &ty, span);
         }
-        self.record_discard_cleanup_effect(expr, &ty);
+        // An effect-position place read borrows the existing value. A
+        // produced temporary is owned and released here.
+        if self.expr_place(expr).is_none() {
+            self.record_expression_cleanup_effect(expr, span, &ty);
+        }
         ty
     }
 
@@ -554,9 +558,8 @@ impl Checker {
         let ty = self.synthesize(&iterable.0, &iterable.1);
         let receiver = self.normalize_for_use(&ty);
         let (item_type, kind) = if let Some((yields, _)) = receiver.as_generator() {
-            self.mark_body_suspends("generator iteration");
             let candidates = self.callable_candidates_for_expr(&iterable.0, &iterable.1);
-            self.record_iteration_effect(span, &receiver, candidates);
+            self.record_generator_loop(span, &receiver, candidates);
             (yields.clone(), Kind::Generator)
         } else {
             match &receiver {
@@ -1537,7 +1540,7 @@ impl Checker {
                 if matches!(pattern.0, Pattern::Wildcard) && !borrowed_value {
                     if let Some((value, span)) = value {
                         self.record_value_transfer(value, span);
-                        self.record_owned_cleanup_effect(&val_ty);
+                        self.record_expression_cleanup_effect(value, span, &val_ty);
                     }
                 }
                 if let Some(name) = plain_identifier {

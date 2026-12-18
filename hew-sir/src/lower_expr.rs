@@ -48,6 +48,16 @@ impl Builder<'_, '_> {
         loan_floor: usize,
     ) -> Result<ValueId, SirLoweringError> {
         self.current_site = Some(expr.site);
+        if expr.ty.generator_parts().is_some() {
+            let facts = &mut self.service.callable_facts;
+            let proofs = &facts.checked.suspension_effects.nonwaiting_generators;
+            let key = self.service.module.checked_sites.get(&expr.site);
+            if key.is_some_and(|key| proofs.contains(key)) {
+                facts
+                    .nonwaiting_generators
+                    .insert((self.callable.id, value));
+            }
+        }
         if !self.pending_send_sites.is_empty() {
             self.record_send_operand_at(&expr.span, value);
         }

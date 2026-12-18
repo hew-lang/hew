@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hew_parser::ast::{Expr, Spanned};
+use hew_parser::ast::{Expr, Span, Spanned};
 
 use super::effects::{EffectBody, EffectGraph};
 use super::{Checker, SpanKey, VariantDef};
@@ -157,22 +157,22 @@ impl Checker {
         }
     }
 
-    pub(super) fn record_discard_cleanup_effect(&mut self, expr: &Expr, ty: &Ty) {
-        // An effect-position place read borrows the existing value. A produced
-        // temporary, including a call result, is owned and released here.
-        if self.expr_place(expr).is_none() {
-            self.record_owned_cleanup_effect(ty);
-        }
+    pub(super) fn record_expression_cleanup_effect(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
+        self.record_temporary_cleanup(ty, self.callable_candidates_for_expr(expr, span));
     }
 
     pub(super) fn record_owned_cleanup_effect(&mut self, ty: &Ty) {
+        self.record_temporary_cleanup(ty, super::IndirectCallCandidates::unknown());
+    }
+
+    fn record_temporary_cleanup(&mut self, ty: &Ty, candidates: super::IndirectCallCandidates) {
         self.record_cleanup(CleanupValue {
             ty: ty.clone(),
             absent: Vec::new(),
             owned: None,
             own_close: false,
             static_callable: false,
-            candidates: super::IndirectCallCandidates::unknown(),
+            candidates,
         });
     }
 
@@ -689,10 +689,12 @@ fn cleanup_targets(
                     candidates,
                 });
             }
-            Ty::TraitObject { .. } if whole => effects.push(CleanupTarget::Callable {
-                ty: ty.clone(),
-                candidates,
-            }),
+            Ty::TraitObject { .. } | Ty::Generator { .. } if whole => {
+                effects.push(CleanupTarget::Callable {
+                    ty: ty.clone(),
+                    candidates,
+                })
+            }
             Ty::Var(_) if whole && unknown => effects.push(CleanupTarget::Unknown(ty.clone())),
             Ty::Tuple(fields) => {
                 for (index, ty) in fields.iter().enumerate() {
@@ -726,15 +728,11 @@ fn cleanup_targets(
                     continue;
                 }
                 match head.builtin() {
-                    // Suspension is structural; execution authority follows the producer.
-                    Some(BuiltinType::Generator) if whole && unknown => {
+                    Some(BuiltinType::Generator) if whole => {
                         effects.push(CleanupTarget::Callable {
                             ty: ty.clone(),
                             candidates,
                         });
-                    }
-                    Some(BuiltinType::Generator) if whole => {
-                        effects.push(CleanupTarget::Suspends);
                     }
                     Some(
                         BuiltinType::Task

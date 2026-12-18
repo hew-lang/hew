@@ -964,7 +964,7 @@ impl FunctionLowerer<'_> {
             }),
             SemTerminator::Unreachable => Ok(PhysicalTerminator::Unreachable),
             term @ SemTerminator::Suspend {
-                kind: hew_sir::SuspendKind::Yield | hew_sir::SuspendKind::GeneratorNext,
+                kind: hew_sir::SuspendKind::Yield | hew_sir::SuspendKind::GeneratorNext { .. },
                 ..
             } => self.lower_generator_suspend(term),
             SemTerminator::Suspend {

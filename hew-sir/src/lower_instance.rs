@@ -2233,6 +2233,7 @@ impl<'a> InstanceService<'a> {
         let mut semantic = SemModule {
             c_abi: callable_facts.checked.c_abi.clone(),
             nonwaiting_applications: callable_facts.nonwaiting_applications,
+            nonwaiting_generators: callable_facts.nonwaiting_generators,
             coverage: crate::CoveragePlan::new(),
             structural_display,
             debug,

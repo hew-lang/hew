@@ -1073,6 +1073,8 @@ pub struct SemModule {
     /// Direct applications whose callback dependencies the checker proved
     /// synchronous. The same callee can have other, waiting applications.
     pub nonwaiting_applications: std::collections::BTreeSet<(CallableId, OpId, CallableId)>,
+    /// Generator values with a checker proof that releasing the producer cannot wait.
+    pub nonwaiting_generators: std::collections::BTreeSet<(CallableId, crate::ValueId)>,
     pub c_abi: hew_types::c_abi::SourceCAbi,
     pub coverage: crate::CoveragePlan,
     /// Checked rendering selections and alias-preserving child identities.

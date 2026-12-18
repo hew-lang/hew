@@ -32,6 +32,7 @@ mod entry_exit;
 mod exhaustiveness;
 mod extern_fn;
 mod genblocks;
+mod generator_effects;
 mod generics;
 mod handles;
 mod imports;

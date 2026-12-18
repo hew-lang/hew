@@ -807,7 +807,7 @@ impl LowerCtx<'_> {
                 );
                 let option_ty = Self::resolved_option_ty(elem_ty.clone());
 
-                self.make_expr(
+                let pull = self.make_expr(
                     HirExprKind::GeneratorNext {
                         receiver: Box::new(receiver),
                         yield_ty: elem_ty.clone(),
@@ -815,7 +815,11 @@ impl LowerCtx<'_> {
                     option_ty,
                     IntentKind::Read,
                     iterable.1.clone(),
-                )
+                );
+                // The checker keys this synthetic pull by the loop. The
+                // iterable expression itself only constructs the generator.
+                self.checked_sites.insert(pull.site, self.mk_key(&span));
+                pull
             }
             Kind::Range | Kind::Sequence { .. } | Kind::Diverges => {
                 unreachable!("these loop kinds do not use a cursor")

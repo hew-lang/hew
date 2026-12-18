@@ -479,6 +479,15 @@ impl Builder<'_, '_> {
         expression: &HirExpr,
         receiver: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
+        // Yield resumes the consumer. Only a wait inside the producer can park it.
+        let effects = &self.service.callable_facts.checked.suspension_effects;
+        let may_wait = self
+            .service
+            .module
+            .checked_sites
+            .get(&expression.site)
+            .and_then(|key| effects.calls.get(key))
+            != Some(&hew_types::check::effects::SuspensionEffect::Never);
         let mut loans = Vec::new();
         let generator = self.lower_borrowed_read(receiver, &mut loans)?;
         self.require_unaliased_cursor(generator.value)?;
@@ -497,7 +506,7 @@ impl Builder<'_, '_> {
         let unwind = self.new_block(Vec::new());
         let live = self.owned_live.clone();
         self.set_terminator(SemTerminator::Suspend {
-            kind: SuspendKind::GeneratorNext,
+            kind: SuspendKind::GeneratorNext { may_wait },
             inputs: vec![BoundaryOperand {
                 operand: generator,
                 decision: BoundaryDecision::BorrowMut,

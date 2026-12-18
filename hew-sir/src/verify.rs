@@ -6711,7 +6711,7 @@ fn verify_terminator_shape(
                             && types.get(&input.operand.value) == yielded)
                         && yielded.is_some()
                 }
-                crate::SuspendKind::GeneratorNext => {
+                crate::SuspendKind::GeneratorNext { .. } => {
                     resumes.len() == 1
                         && matches!(inputs.as_slice(), [input]
                         if input.decision == crate::BoundaryDecision::BorrowMut

@@ -1377,6 +1377,7 @@ pub enum PhysicalTerminator {
         unwind: PhysicalEdge,
     },
     GeneratorNext {
+        may_wait: bool,
         generator: ArgumentTransfer,
         result: StorageId,
         normal: PhysicalEdge,

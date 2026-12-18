@@ -2744,7 +2744,9 @@ fn suspend_shape(
         SuspendKind::Timeout => ("Timeout", S::Timeout { detail: Some(None) }),
         SuspendKind::ScopeDeadline => ("ScopeDeadline", S::ScopeDeadline { detail: Some(None) }),
         SuspendKind::Yield => ("Yield", S::Yield { detail: Some(None) }),
-        SuspendKind::GeneratorNext => ("GeneratorNext", S::GeneratorNext { detail: Some(None) }),
+        SuspendKind::GeneratorNext { .. } => {
+            ("GeneratorNext", S::GeneratorNext { detail: Some(None) })
+        }
         SuspendKind::ServiceAcquire { actor, export } => (
             "ServiceAcquire",
             S::ServiceAcquire {

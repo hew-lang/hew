@@ -67,6 +67,9 @@ fn cleanup_parameters(targets: impl IntoIterator<Item = CleanupTarget>) -> Param
                 }
             }
             CleanupTarget::Unknown(ty) => type_parameters(&ty, &mut parameters, Demand::Cleanup),
+            CleanupTarget::Callable { ty, .. } if ty.as_generator().is_some() => {
+                type_parameters(&ty, &mut parameters, Demand::Exact);
+            }
             CleanupTarget::Callable { .. } | CleanupTarget::Suspends => {}
         }
     }
@@ -147,6 +150,11 @@ fn effect_parameters(
         else {
             continue;
         };
+        let demands = parameters.entry(owner.clone()).or_default();
+        if let Some(ty) = graph.generator_pull(site) {
+            values.insert(owner.clone());
+            type_parameters(ty, demands, Demand::Exact);
+        }
         if matches!(
             checker.effect_call_target(site),
             Some(CallTarget::IndirectFunctionValue | CallTarget::StaticTraitMethod { .. })
@@ -162,12 +170,7 @@ fn effect_parameters(
         {
             values.insert(owner.clone());
         }
-        let target = call_parameter_transfer(
-            checker,
-            site,
-            call,
-            parameters.entry(owner.clone()).or_default(),
-        );
+        let target = call_parameter_transfer(checker, site, call, demands);
         if let Some((body, actuals, inherited)) = target {
             users.entry(body).or_default().push(ParameterTransfer {
                 owner: owner.clone(),
@@ -768,6 +771,28 @@ impl<'a> EffectSolver<'a> {
             },
             &mut dependencies,
         );
+        self.may_wait(dependencies)
+    }
+
+    pub(super) fn generator_may_wait(
+        &mut self,
+        candidates: &super::super::IndirectCallCandidates,
+    ) -> bool {
+        let mut dependencies = Dependencies::default();
+        self.generator_dependencies(
+            Some(candidates),
+            Application {
+                types: &Actuals::new(),
+                values: 0,
+                unknown: true,
+            },
+            "generator release",
+            &mut dependencies,
+        );
+        self.may_wait(dependencies)
+    }
+
+    fn may_wait(&mut self, dependencies: Dependencies) -> bool {
         let ids: Vec<_> = dependencies
             .bodies
             .into_iter()
@@ -1056,6 +1081,9 @@ impl<'a> EffectSolver<'a> {
                     witness,
                 );
             }
+            CleanupTarget::Callable { ty, candidates } if ty.as_generator().is_some() => {
+                self.generator_dependencies(Some(&candidates), application, witness, result);
+            }
             CleanupTarget::Callable { ty, candidates } => {
                 if let Ty::Closure { identity, .. } = ty.callable_body() {
                     let mut instance =
@@ -1131,6 +1159,65 @@ impl<'a> EffectSolver<'a> {
             }
             CleanupTarget::Unknown(_) | CleanupTarget::Suspends => {
                 result.suspends(witness);
+            }
+        }
+    }
+
+    /// A pull and an early release both enter the lazy producer. Use the
+    /// constructor's bindings, including callbacks passed through helpers.
+    fn generator_dependencies(
+        &self,
+        candidates: Option<&super::super::IndirectCallCandidates>,
+        application: Application<'_>,
+        witness: &str,
+        result: &mut Dependencies,
+    ) {
+        let Some(candidates) = candidates else {
+            result.suspends(witness);
+            return;
+        };
+        let mut values = self.values.borrow_mut();
+        let context =
+            Checker::origin_type_environment(application.types, application.values, &mut values);
+        let (origins, complete) = self.checker.resolve_callable_values(
+            candidates,
+            context,
+            &mut values,
+            Some(self.graph),
+        );
+        if !complete || origins.is_empty() {
+            result.suspends(witness);
+        }
+        for origin in origins {
+            let mut add = |body: &EffectBody| {
+                let mut instance = Self::instance(
+                    body,
+                    values.types(origin.actuals),
+                    application.unknown,
+                    EffectScope::Full,
+                );
+                instance.values = origin.actuals;
+                result.body(instance, witness);
+            };
+            match origin.candidate {
+                CallableCandidate::Generator(id) => add(&EffectBody::Generator(id)),
+                CallableCandidate::GeneratorBlock(site) => add(&EffectBody::GeneratorBlock(site)),
+                CallableCandidate::GeneratorCall(site) => {
+                    match self
+                        .checker
+                        .expr_types
+                        .get(&site)
+                        .map(|ty| self.checker.normalize_for_use(ty))
+                    {
+                        Some(Ty::Generator { producers, .. }) if !producers.is_empty() => {
+                            for producer in producers {
+                                add(&producer.body);
+                            }
+                        }
+                        _ => result.suspends(witness),
+                    }
+                }
+                _ => result.suspends(witness),
             }
         }
     }
@@ -1258,6 +1345,16 @@ impl<'a> EffectSolver<'a> {
         application: Application<'_>,
         result: &mut Dependencies,
     ) {
+        if self.graph.generator_pull(site).is_some() {
+            let receiver = self
+                .checker
+                .generic_trait_call_arguments
+                .get(site.diagnostic_span())
+                .and_then(|args| args.iter().find(|arg| arg.slot == 0))
+                .map(|arg| &arg.candidates);
+            self.generator_dependencies(receiver, application, &invocation.name, result);
+            return;
+        }
         if let Some(suspends) = site
             .authored_span()
             .and_then(|key| self.graph.submission_effects.get(key))

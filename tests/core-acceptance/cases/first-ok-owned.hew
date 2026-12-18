@@ -1,0 +1,31 @@
+import std.concurrency;
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"closed {self.id}");
+    }
+}
+
+fn first() -> Result<Ticket, Ticket> {
+    println("started first");
+    .Ok(Ticket { id: 1 })
+}
+
+fn other() -> Result<Ticket, Ticket> {
+    println("started second");
+    .Ok(Ticket { id: 2 })
+}
+
+fn main() {
+    // Both producers can publish before the collector resumes on the FIFO driver.
+    let calls: Vec<fn[send, suspends]() -> Result<Ticket, Ticket>> = [first, other];
+    match concurrency.first_ok(calls) {
+        .Ok(value) => println(f"picked {value.id}"),
+        .Err(_) => panic("unexpected failure"),
+    }
+}

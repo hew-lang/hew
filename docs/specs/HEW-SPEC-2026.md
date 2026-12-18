@@ -7530,11 +7530,13 @@ let reply = select {
 ```
 
 A first-to-finish wait lets a fast failure beat a slower success. The standard
-library's `first_ok` waits instead for the first operation that returns `Ok`:
-it starts each operation, cancels and drains the rest once one succeeds, and
-returns the last error only when every operation failed. Its operations are
-callables; they cross into concurrent tasks, so each must be `Send`, which is
-inferred from its captures (§3.8.6).
+library function `std.concurrency.first_ok` starts every operation and waits
+for the first `Ok`. It cancels and drains the remaining operations before
+returning that success. If every operation fails, it returns `Err(errors)`
+with every error in the order the operations failed. An empty vector of
+operations gives `Err([])`. A producer fault propagates through the enclosing
+scope. The callables cross into concurrent tasks, so each must be `Send`,
+which is inferred from its captures (§3.8.6).
 
 Cancellation does not retract work already dispatched to another actor or
 undo an external effect. It waits for producers and consuming cleanup to stop;

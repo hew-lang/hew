@@ -1,0 +1,28 @@
+import std.concurrency;
+import std.stream;
+
+fn main() {
+    scope {
+        let (start, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("start");
+        let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("gate");
+        let calls: Vec<fn[send, suspends]() -> Result<i64, string>> = [
+            move || {
+                started.recv().expect("started");
+                panic("producer fault")
+            },
+            move || {
+                defer println("cleaned");
+                start.send(1).expect("started");
+                gate.recv();
+                Result.Ok(1)
+            },
+        ];
+        let _ = concurrency.first_ok(calls);
+        panic("lost producer fault");
+    } handle failure {
+        match failure {
+            .Fault { message } => println(message),
+            .Deadline { message } => panic(message),
+        }
+    };
+}

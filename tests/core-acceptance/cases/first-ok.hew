@@ -1,0 +1,55 @@
+import std.concurrency;
+import std.stream;
+
+fn main() {
+    let empty: Vec<fn[send, suspends]() -> Result<string, string>> = [];
+    match concurrency.first_ok(empty) {
+        .Ok(_) => panic("empty success"),
+        .Err(errors) => assert(errors.is_empty()),
+    }
+
+    // The second operation has to run before the first can finish.
+    let (release, wait): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("order");
+    let failures: Vec<fn[send, suspends]() -> Result<string, string>> = [
+        move || {
+            wait.recv().expect("first failure");
+            Result.Err("last")
+        },
+        move || {
+            release.send(1).expect("release");
+            Result.Err("first")
+        },
+    ];
+    match concurrency.first_ok(failures) {
+        .Ok(_) => panic("unexpected success"),
+        .Err(errors) => {
+            assert(errors.len() == 2);
+            println(errors[0]);
+            println(errors[1]);
+        }
+    }
+    let (start, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("start");
+    let (fail, failed): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("failure");
+    let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("gate");
+    let calls: Vec<fn[send, suspends]() -> Result<string, string>> = [
+        move || {
+            failed.recv().expect("failure");
+            Result.Ok("winner")
+        },
+        move || {
+            started.recv().expect("started");
+            fail.send(1).expect("failed");
+            Result.Err("ignored")
+        },
+        move || {
+            defer println("cleaned");
+            start.send(1).expect("started");
+            gate.recv();
+            panic("loser resumed")
+        },
+    ];
+    match concurrency.first_ok(calls) {
+        .Ok(value) => println(value),
+        .Err(_) => panic("failure beat success"),
+    }
+}

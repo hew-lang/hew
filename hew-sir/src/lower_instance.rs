@@ -1260,12 +1260,7 @@ impl<'a> InstanceService<'a> {
 
     fn finish_generator_send_obligations(&mut self) {
         for (owner, obligation) in std::mem::take(&mut self.generator_send_obligations) {
-            let GeneratorSendObligation {
-                ty,
-                site,
-                projection,
-                values,
-            } = obligation;
+            let GeneratorSendObligation { ty, site } = obligation;
             let mut pending = vec![ty];
             let mut seen = std::collections::BTreeSet::new();
             let mut producers_list = Vec::new();
@@ -1278,6 +1273,23 @@ impl<'a> InstanceService<'a> {
                     ResolvedTy::Generator { producers, .. } => {
                         if producers.is_empty() {
                             missing_frame = true;
+                        }
+                        for producer in &producers {
+                            use hew_types::value_class::ClassDeclarations;
+                            let Some(frame) =
+                                self.checked_facts.context().generator_frame(&producer.body)
+                            else {
+                                missing_frame = true;
+                                continue;
+                            };
+                            let (params, args): (Vec<_>, Vec<_>) =
+                                producer.arguments.iter().cloned().unzip();
+                            for ty in frame.iter() {
+                                let ty = ty.substitute_type_params(&params, &args);
+                                if matches!(ty, ResolvedTy::Generator { .. }) {
+                                    pending.push(ty);
+                                }
+                            }
                         }
                         producers_list.extend(producers);
                     }
@@ -1324,8 +1336,6 @@ impl<'a> InstanceService<'a> {
                 .push(crate::generator_send::GeneratorSendDemand {
                     owner,
                     site,
-                    values,
-                    projection,
                     producers: producers_list,
                     missing_frame,
                 });
@@ -1696,12 +1706,7 @@ impl<'a> InstanceService<'a> {
         if let Some(id) = self.closures_by_instance.get(&instance) {
             return Ok(*id);
         }
-        let HirExprKind::Closure {
-            captures,
-            escape_kind,
-            ..
-        } = &expression.kind
-        else {
+        let HirExprKind::Closure { captures, .. } = &expression.kind else {
             return Err("closure demand requires a checked literal"
                 .to_string()
                 .into());
@@ -1732,7 +1737,6 @@ impl<'a> InstanceService<'a> {
             generator_type: None,
             generator_send_sites: Vec::new(),
             origin,
-            locally_invoked: *escape_kind == hew_types::ClosureEscapeKind::Local,
             id,
             instance,
             entries: Vec::new(),
@@ -2136,8 +2140,6 @@ impl<'a> InstanceService<'a> {
                     template.unconstrained_parameters = self
                         .callable_facts
                         .unconstrained_parameters(template.id.declaration);
-                    template.send_parameters =
-                        self.callable_facts.send_parameters(template.id.declaration);
                     template
                 })
                 .collect();

@@ -499,7 +499,7 @@ pub enum EffectBody {
 
 /// One possible producer of an inferred generator, with its complete generic
 /// environment. This evidence survives value-preserving annotations and joins;
-/// it does not certify that the producer's suspended frame is transferable.
+/// its instantiated frame determines whether the generator is transferable.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GeneratorProducer<T> {
     pub body: EffectBody,

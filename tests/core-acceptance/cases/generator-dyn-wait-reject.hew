@@ -1,0 +1,10 @@
+gen fn waiting() -> i64 {
+    let task = fork {
+        3
+    };
+    yield await task;
+}
+
+fn main() {
+    let cursor: dyn Iterator<Item = i64> = waiting();
+}

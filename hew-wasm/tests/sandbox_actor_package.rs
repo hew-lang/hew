@@ -1410,6 +1410,23 @@ fn pipelines_preserve_order_and_drain_on_every_exit() {
 }
 
 #[test]
+fn generator_erasure_preserves_pulls_and_cleanup() {
+    for name in [
+        "generator-send-yield",
+        "generator-dyn-iterator",
+        "generator-stream-select",
+    ] {
+        assert_native_manifest(name, hew_compile::SourceSet::in_memory());
+    }
+    assert_native_manifest_options(
+        "generator-dyn-fault",
+        hew_compile::SourceSet::in_memory(),
+        "{}",
+        "panic",
+    );
+}
+
+#[test]
 fn generator_send_local_and_imported_producers_execute() {
     let mut inputs = hew_compile::SourceSet::in_memory();
     inputs.insert(
@@ -1420,9 +1437,11 @@ fn generator_send_local_and_imported_producers_execute() {
 }
 
 #[test]
-fn generator_send_refusals_match_native_source_contracts() {
+fn generator_refusals_match_native_source_contracts() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/core-acceptance");
     for name in [
+        "generator-dyn-wait-reject",
+        "generator-stream-local",
         "generator-send-retained-reject",
         "generator-send-callback-reject",
         "generator-send-reassigned-reject",
@@ -1457,7 +1476,8 @@ fn generator_send_refusals_match_native_source_contracts() {
         let expected = case["expected"]["diagnostics"].as_array().unwrap();
         assert_eq!(errors.len(), expected.len(), "{name}: {errors:?}");
         for (error, expected) in errors.iter().zip(expected) {
-            assert_eq!(error.kind, expected["code"].as_str().unwrap(), "{name}");
+            let (code, _) = hew_types::error::reported_code(&error.kind, &error.message);
+            assert_eq!(code.as_deref(), expected["code"].as_str(), "{name}");
             let line = usize::try_from(expected["line"].as_integer().unwrap()).unwrap();
             let column = usize::try_from(expected["column"].as_integer().unwrap()).unwrap();
             let start = source
@@ -1469,7 +1489,7 @@ fn generator_send_refusals_match_native_source_contracts() {
                 - 1;
             assert_eq!(
                 error.start_offset, start,
-                "{name} attributes the refusal to its source Send call"
+                "{name} attributes the refusal to its source expression"
             );
         }
     }

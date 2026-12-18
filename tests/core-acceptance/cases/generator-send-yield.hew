@@ -1,0 +1,21 @@
+fn require_send<T: Send>(consume _value: T) {}
+
+fn fresh() -> Generator<Rc<i64>, ()> {
+    gen { yield Rc.new(7); yield Rc.new(8); }
+}
+
+fn main() {
+    require_send(fresh());
+    let g: Generator<Rc<i64>, ()> = fresh();
+    assert(g.next().expect("first").get() == 7);
+    require_send(g);
+    let capture = fresh();
+    require_send(gen { yield capture.next().expect("nested"); });
+    require_send(gen {
+        let cursor = fresh();
+        yield Rc.new(0);
+        yield cursor.next().expect("nested");
+    });
+    require_send(gen { yield 1; Rc.new(9) });
+    println("sent");
+}

@@ -1111,7 +1111,7 @@ impl Checker {
         candidates: &IndirectCallCandidates,
         marker: crate::traits::MarkerTrait,
         flows: &HashMap<SpanKey, Vec<CallableArgumentFlow>>,
-        graph: Option<&EffectGraph>,
+        graph: &EffectGraph,
     ) -> (bool, Vec<crate::Ty>) {
         let mut requirements = Vec::new();
         let mut environments = OriginEnvironments::default();
@@ -1144,10 +1144,10 @@ impl Checker {
         seen: &mut HashSet<(SpanKey, usize)>,
         environments: &mut OriginEnvironments,
         requirements: &mut Vec<crate::Ty>,
-        graph: Option<&EffectGraph>,
+        graph: &EffectGraph,
     ) -> bool {
         let ty = self.subst.resolve(ty);
-        if !ty.contains_inferred_generator() && self.type_has_marker(&ty, marker) {
+        if self.type_has_marker(&ty, marker) {
             return true;
         }
         let captures_have_marker =
@@ -1191,75 +1191,22 @@ impl Checker {
                 if generator.as_generator().is_some()
                     && marker == crate::traits::MarkerTrait::Send =>
             {
-                let (origins, complete) =
-                    self.resolve_callable_values(candidates, actuals, environments, graph);
-                complete
-                    && !origins.is_empty()
-                    && origins.iter().all(|origin| {
-                        let source = match &origin.candidate {
-                            CallableCandidate::GeneratorCall(site)
-                            | CallableCandidate::GeneratorBlock(site) => self
-                                .expr_types
-                                .get(site)
-                                .map(|ty| self.normalize_for_use(ty)),
-                            CallableCandidate::Generator(_) => Some(ty.clone()),
-                            _ => None,
-                        };
-                        let Some(crate::Ty::Generator {
-                            yields,
-                            returns,
-                            producers,
-                        }) = source
-                        else {
-                            return false;
-                        };
-                        if producers.is_empty() {
-                            return false;
-                        }
-                        let proven = producers.iter().all(|producer| {
-                            let substitutions = producer.arguments.iter().cloned().collect();
-                            let capture_actuals = Self::origin_type_environment(
-                                &substitutions,
-                                origin.actuals,
-                                environments,
-                            );
-                            self.generator_capture_facts
-                                .get(&producer.body)
-                                .is_some_and(|captures| {
-                                    captures.iter().all(|capture| {
-                                        self.value_marker(
-                                            &capture
-                                                .ty
-                                                .substitute_type_params_parallel(&substitutions),
-                                            &capture.value_candidates,
-                                            marker,
-                                            capture_actuals,
-                                            seen,
-                                            environments,
-                                            requirements,
-                                            graph,
-                                        )
-                                    })
-                                })
-                        });
-                        if proven {
-                            let source = crate::Ty::Generator {
-                                yields,
-                                returns,
-                                producers,
-                            };
-                            if !requirements.contains(&source) {
-                                requirements.push(source);
-                            }
-                        }
-                        proven
-                    })
+                let Some(source) =
+                    self.generator_value_type(generator, candidates, actuals, environments, graph)
+                else {
+                    return false;
+                };
+                let send = self.type_has_marker(&source, marker);
+                if !requirements.contains(&source) {
+                    requirements.push(source);
+                }
+                send
             }
             crate::Ty::Function { .. } | crate::Ty::GenericCallable { .. }
                 if marker != crate::traits::MarkerTrait::Send =>
             {
                 let (origins, complete) =
-                    self.resolve_callable_values(candidates, actuals, environments, graph);
+                    self.resolve_callable_values(candidates, actuals, environments, Some(graph));
                 complete
                     && !origins.is_empty()
                     && origins.iter().all(|origin| match &origin.candidate {
@@ -1700,6 +1647,27 @@ impl Checker {
         }
     }
 
+    fn dynamic_iterator_receiver(&self, site: &SpanKey) -> Option<&IndirectCallCandidates> {
+        let CallTarget::DynamicVtable { method, .. } =
+            self.dyn_trait_method_calls.get(site)?.target
+        else {
+            return None;
+        };
+        if self
+            .lang_items
+            .get(crate::LangItem::IteratorNext.key())?
+            .method_id
+            != Some(method)
+        {
+            return None;
+        }
+        self.generic_trait_call_arguments
+            .get(site)?
+            .iter()
+            .find(|arg| arg.slot == 0)
+            .map(|arg| &arg.candidates)
+    }
+
     fn task_call_origins(
         &self,
         candidate: &CallableCandidate,
@@ -1713,6 +1681,23 @@ impl Checker {
             CallableCandidate::CallWriteback(site) => (site, true),
             _ => return Vec::new(),
         };
+        if receiver_output && projections.last() == Some(&Projection::ErasureBoundary) {
+            if let Some(receiver) = self.dynamic_iterator_receiver(site) {
+                let origins =
+                    Self::task_value_origins(receiver, actuals, projections, environments);
+                // Iterator.next advances a generator in place. Keep the
+                // producer for close. Other mutable implementations may
+                // replace their contents.
+                if origins.iter().all(|origin| {
+                    matches!(&origin.candidate,
+                    CallableCandidate::Erasure { site, .. }
+                    if self.dyn_trait_coercions.get(site).is_some_and(|coercion|
+                        coercion.concrete_type.as_generator().is_some()))
+                }) {
+                    return origins;
+                }
+            }
+        }
         if let Some(pending) = self.pending_callable_arguments.get(site) {
             return self.task_pending_call_origins(
                 site,
@@ -2016,5 +2001,45 @@ impl Checker {
             .or_default()
             .insert(context_key, context);
         Some(context)
+    }
+}
+
+impl Checker {
+    /// Only a closure invoked entirely in its lexical scope has a closed
+    /// set of arguments. A declaration's parameters are symbolic until a
+    /// call binds them in the value graph.
+    pub(super) fn generator_environments(&self) -> OriginEnvironments {
+        let mut environments = Self::value_environments(&HashMap::new());
+        for call in self.pending_callable_arguments.values() {
+            let PendingCallableTarget::Indirect(targets) = &call.callee else {
+                continue;
+            };
+            for target in &targets.known {
+                let CallableCandidate::Closure(site) = target else {
+                    continue;
+                };
+                if !self
+                    .closure_escape_facts
+                    .get(site)
+                    .is_some_and(|fact| fact.kind == super::ClosureEscapeKind::Local)
+                {
+                    continue;
+                }
+                let Some(formals) = self
+                    .callable_formals
+                    .get(&EffectBody::Closure(site.clone()))
+                else {
+                    continue;
+                };
+                for (formal, argument) in formals.iter().zip(&call.arguments) {
+                    environments
+                        .formal_sources
+                        .entry(*formal)
+                        .or_default()
+                        .push(argument.clone());
+                }
+            }
+        }
+        environments
     }
 }

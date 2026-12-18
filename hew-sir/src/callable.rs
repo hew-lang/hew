@@ -104,8 +104,6 @@ pub struct SemClosure {
     pub generator_send_sites: Vec<SourceSite>,
     /// The source location of the generator or closure literal, when authored.
     pub origin: Option<SourceSite>,
-    /// Whether the checker proved that only lexical call sites can invoke this closure.
-    pub locally_invoked: bool,
     pub id: ClosureId,
     pub instance: ClosureInstanceKey,
     pub entries: Vec<SemClosureEntry>,
@@ -614,7 +612,6 @@ mod tests {
                 generator_type: None,
                 generator_send_sites: Vec::new(),
                 origin: None,
-                locally_invoked: false,
                 id: ClosureId(0),
                 instance: ClosureInstanceKey {
                     enclosing: CallableId(0),

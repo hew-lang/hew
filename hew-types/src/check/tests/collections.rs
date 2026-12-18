@@ -4135,3 +4135,21 @@ fn standalone_regex_literal_resolves_pattern_without_exposing_regex_module() {
         "implicit embedded regex registration for `re\"...\"` must not expose bare `regex.new(...)`"
     );
 }
+
+#[test]
+fn generator_send_survives_qualified_constructor_selection() {
+    let source = r"
+        import std.stream;
+        fn main() {
+            let f: fn(consume Generator<i64, ()>) -> Stream<i64> = stream.from_generator;
+            let r = Rc.new(7);
+            let out = f(gen { yield r.get(); });
+            out.close();
+        }";
+    let output = check_source_with_stdlib(source);
+    let [error] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors)
+    };
+    assert_eq!(error.kind, TypeErrorKind::InvalidSend);
+    assert_eq!(&source[error.span.clone()], "stream.from_generator");
+}

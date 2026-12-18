@@ -803,6 +803,7 @@ struct LowerCtx<'checked> {
     /// Checker-resolved expression types, borrowed for the lowering transaction.
     /// Queries apply the current trait-default receiver without rewriting facts.
     resolved_expr_types: &'checked HashMap<SpanKey, ResolvedTy>,
+    generator_views: &'checked HashSet<SpanKey>,
     declaration_type_parameters: &'checked HashMap<
         hew_types::DefId,
         (hew_types::ModuleId, Vec<Span>, Vec<hew_types::ParamHead>),

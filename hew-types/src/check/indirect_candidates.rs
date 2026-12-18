@@ -648,6 +648,25 @@ impl Checker {
         }
     }
 
+    /// A Stream can cross a task boundary. Check the transferred frame
+    /// even if no Send bound is required of the generated item.
+    fn record_generator_erasure(&mut self, site: &SpanKey, args: &[CallArg]) {
+        let [argument] = args else { return };
+        if !matches!(
+            self.selected_callable_target_at(site),
+            Some(CallTarget::Runtime(
+                crate::RuntimeCallFamily::StreamFromGenerator
+            ))
+        ) {
+            return;
+        }
+        let (_, span) = argument.expr();
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        if let Some(ty) = self.expr_types.get(&key).cloned() {
+            self.record_send_obligation(&ty, span, &[super::effects::SendOperand::Transfer]);
+        }
+    }
+
     /// Capture supplied and defaulted actuals after checking selected this
     /// call's exact declaration. Formal IDs may be registered later; the
     /// completed table joins them at the output boundary.
@@ -672,6 +691,7 @@ impl Checker {
         });
         let arguments = self.call_argument_value_sources(args, &key);
         self.record_callback_sites(&key, args);
+        self.record_generator_erasure(&key, args);
         let generator = matches!(
             self.method_call_rewrites.get(&key),
             Some(MethodCallRewrite::GeneratorNext { .. })

@@ -160,15 +160,10 @@ fn lower_physical_with_inventory(
         .iter()
         .map(|callable| {
             let params = callable::call_params_for_target(&target, &callable.signature)?;
-            let has_return_slot = callable.signature.return_ty != ResolvedTy::Never
-                && (callable.signature.return_ty != ResolvedTy::Unit
-                    || module.closures.iter().any(|closure| {
-                        closure
-                            .entries
-                            .iter()
-                            .any(|entry| entry.body == callable.id)
-                            && closure.generator_yield().is_some()
-                    }));
+            let generator = matches!(callable.instance, hew_sir::CallableInstance::Closure(id)
+                if module.closure(id).is_some_and(|closure| closure.generator_yield().is_some()));
+            let has_return_slot =
+                PhysicalCallable::requires_return_slot(&callable.signature.return_ty, generator);
             if has_return_slot {
                 target.row(&callable.signature.return_ty)?;
             }

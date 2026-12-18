@@ -35,12 +35,12 @@ pub enum CloneKind {
 
 /// The `Send` verdict for one type instance.
 ///
-/// Callable types include the checked capture guarantee. Only an inferred
-/// generator still needs a separate frame proof.
+/// Inferred generator types carry the producer identities used to check
+/// their instantiated frames. An erased view has no such evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SendFact {
     Known(bool),
-    /// An inferred generator requires a concrete producer-frame proof.
+    /// An erased view needs the producer proof of the value supplied to it.
     DeferredToGeneratorFacts,
 }
 
@@ -1888,7 +1888,7 @@ impl TypeFactService {
     }
 
     fn send_fact(&self, ty: &ResolvedTy, as_ty: &crate::Ty) -> SendFact {
-        if ty.generator_parts().is_some() {
+        if ty.generator_parts().is_some() && !matches!(ty, ResolvedTy::Generator { .. }) {
             return SendFact::DeferredToGeneratorFacts;
         }
         let components = match ty {
@@ -1979,7 +1979,9 @@ impl TypeFacts {
         partial_ord: bool,
     ) -> Self {
         let send = match ty.callable_body() {
-            ty if ty.generator_parts().is_some() => SendFact::DeferredToGeneratorFacts,
+            ty if ty.generator_parts().is_some() && !matches!(ty, ResolvedTy::Generator { .. }) => {
+                SendFact::DeferredToGeneratorFacts
+            }
             ResolvedTy::Closure { capabilities, .. }
             | ResolvedTy::Function { capabilities, .. } => SendFact::Known(capabilities.send),
             ResolvedTy::TraitObject { traits } => SendFact::Known(traits.iter().any(|bound| {

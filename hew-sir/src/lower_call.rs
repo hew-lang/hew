@@ -867,13 +867,35 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         let dyn_ty = self.ty(&expr.ty);
         let concrete_ty = self.ty(concrete_type);
+        // The generic Iterator implementation takes Generator<Y, R>. Keep
+        // the narrower producer evidence through the ownership check, then
+        // move that handle to the exact receiver view the vtable expects.
+        let boxed_ty = match &concrete_ty {
+            ResolvedTy::Generator {
+                yields, returns, ..
+            } => ResolvedTy::named_builtin(
+                hew_types::BuiltinType::Generator,
+                vec![(**yields).clone(), (**returns).clone()],
+            ),
+            _ => concrete_ty.clone(),
+        };
+        self.service.require_type_facts(&concrete_ty)?;
         let vtable = self.service.request_vtable(
             &expr.ty,
             &dyn_ty,
-            &concrete_ty,
+            &boxed_ty,
             expr.site,
             &self.substitution,
         )?;
+        if boxed_ty.generator_parts().is_some()
+            && self.service.vtables[vtable.0 as usize]
+                .slots
+                .iter()
+                .any(|slot| self.service.callable_facts.iterator_next_method() == Some(slot.method))
+            && !self.service.nonwaiting_generator(value.site)
+        {
+            return Err("erased generator lacks a synchronous pull proof".into());
+        }
         if self.ty(&value.ty) != concrete_ty {
             return Err(format!(
                 "erasure input `{}` differs from the checker's concrete type `{}`",
@@ -903,6 +925,7 @@ impl Builder<'_, '_> {
         let source =
             if OwnKind::of_ty(&concrete_ty, self.service.checked_facts.rows())? == OwnKind::Owned {
                 let source = self.lower_consuming_value(value)?;
+                let source = self.coerce_value(source, &boxed_ty, Provenance::Site(value.site))?;
                 self.owned_live.remove(&source);
                 source
             } else {
@@ -1038,7 +1061,6 @@ impl Builder<'_, '_> {
                 )
                 .map(Some);
         }
-        self.record_send_arguments_at(&expr.span, &lowered_args);
         self.finish_user_call(
             PreparedCallee::Dyn {
                 receiver,
@@ -1350,7 +1372,6 @@ impl Builder<'_, '_> {
             &mut loans,
             prelowered_receiver.map(|value| (0, value)),
         )?;
-        self.record_send_arguments_at(&expr.span, &lowered_args);
         if let Some(actor) = actor {
             if self.callable.kind != SemCallableKind::HewActor(actor) {
                 return Err("actor method is entered only from its own actor's bodies".into());
@@ -1494,7 +1515,6 @@ impl Builder<'_, '_> {
                 self.owned_live.remove(&receiver.operand.value);
             }
         }
-        self.record_send_arguments_at(&expr.span, &lowered_args);
         let task = self.emit_typed(
             Provenance::Site(expr.site),
             &task_ty,
@@ -1653,7 +1673,6 @@ impl Builder<'_, '_> {
                 )
                 .map(Some);
         }
-        self.record_send_arguments_at(&expr.span, &lowered_args);
         self.finish_user_call(
             PreparedCallee::Direct {
                 target: callee.id,
@@ -2889,7 +2908,6 @@ impl Builder<'_, '_> {
             }
         }
 
-        self.record_send_arguments_at(&expr.span, &lowered_args);
         self.current_site = Some(expr.site);
         if semantic_result_ty == Some(ResolvedTy::Never) {
             if !contract.failures.is_empty() {
@@ -3398,7 +3416,6 @@ impl Builder<'_, '_> {
         let id = OpId(self.ops);
         self.ops += 1;
         let normal_target = normal.target;
-        self.record_send_arguments_at(&expr.span, &lowered_args);
         self.set_terminator(SemTerminator::ExternCall {
             id,
             signature: Box::new(signature),

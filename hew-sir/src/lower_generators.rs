@@ -481,13 +481,28 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         // Yield resumes the consumer. Only a wait inside the producer can park it.
         let effects = &self.service.callable_facts.checked.suspension_effects;
-        let may_wait = self
-            .service
-            .module
-            .checked_sites
-            .get(&expression.site)
-            .and_then(|key| effects.calls.get(key))
-            != Some(&hew_types::check::effects::SuspensionEffect::Never);
+        // Direct and generic calls lower the pull at the call site. The
+        // Iterator impl's own pull is its vtable thunk, whose receiver is
+        // checked at each erasure before its producer identity is hidden.
+        let erased_pull = self.function.var_self_receiver.is_some_and(|id| {
+            matches!(&receiver.kind, HirExprKind::BindingRef {
+                resolved: super::ResolvedRef::Binding(binding), ..
+            } if *binding == id)
+        }) && self.service.vtables.iter().any(|table| {
+            table.concrete_ty.generator_parts().is_some()
+                && table.slots.iter().any(|slot| {
+                    slot.callee == self.callable.id
+                        && self.service.callable_facts.iterator_next_method() == Some(slot.method)
+                })
+        });
+        let may_wait = !erased_pull
+            && self
+                .service
+                .module
+                .checked_sites
+                .get(&expression.site)
+                .and_then(|key| effects.calls.get(key))
+                != Some(&hew_types::check::effects::SuspensionEffect::Never);
         let mut loans = Vec::new();
         let generator = self.lower_borrowed_read(receiver, &mut loans)?;
         self.require_unaliased_cursor(generator.value)?;

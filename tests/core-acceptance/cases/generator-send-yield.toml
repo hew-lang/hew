@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-send-yield"
+intent = "A fresh Rc yielded to the consumer does not prevent sending an unstarted or partly consumed factory result."
+source = "cases/generator-send-yield.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "sent\n"
+exit = 0

@@ -303,6 +303,7 @@ enum ObligationSlot {
     /// the trait method and the trait object, as the user wrote them.
     Dyn {
         method: String,
+        generator_next: bool,
         target: String,
         receiver: Ty,
     },
@@ -702,7 +703,7 @@ impl Checker {
             required: crate::traits::MarkerTrait::Send,
             context: "actor send",
             key: SpanKey::in_module(span, self.current_module_idx),
-            send_in_scope: !ty.contains_inferred_generator() && self.type_is_send(&ty),
+            send_in_scope: self.type_is_send(&ty),
             diagnostic_span: Some(error_span.clone()),
             ty,
             candidates: self.callable_candidates_for_expr(expr, span),
@@ -735,7 +736,7 @@ impl Checker {
             required: crate::traits::MarkerTrait::Send,
             context: "fork",
             key,
-            send_in_scope: !ty.contains_inferred_generator() && self.type_is_send(&ty),
+            send_in_scope: self.type_is_send(&ty),
             diagnostic_span: None,
             ty: ty.clone(),
             candidates,
@@ -818,6 +819,11 @@ impl Checker {
                     once: false,
                     key: SpanKey::in_module(span, self.current_module_idx),
                     slot: ObligationSlot::Dyn {
+                        generator_next: receiver.as_generator().is_some()
+                            && self
+                                .lang_items
+                                .get(crate::LangItem::IteratorNext.key())
+                                .is_some_and(|binding| binding.method_id == Some(method)),
                         method: self.defs.display(method).to_string(),
                         target: target.clone(),
                         receiver: receiver.clone(),
@@ -1601,21 +1607,15 @@ impl Checker {
                 candidates,
                 crate::traits::MarkerTrait::Send,
                 flows,
-                Some(graph),
+                graph,
             );
             let proven = |marker| {
-                (!ty.contains_inferred_generator() && self.type_has_marker(&ty, marker))
+                self.type_has_marker(&ty, marker)
                     || if marker == crate::traits::MarkerTrait::Send {
                         *send_in_scope || value_send
                     } else {
-                        self.value_candidates_have_marker(
-                            &ty,
-                            candidates,
-                            marker,
-                            flows,
-                            Some(graph),
-                        )
-                        .0
+                        self.value_candidates_have_marker(&ty, candidates, marker, flows, graph)
+                            .0
                     }
             };
             let is_send = proven(crate::traits::MarkerTrait::Send);
@@ -1732,7 +1732,7 @@ impl Checker {
                 (key.clone(), suspends)
             })
             .collect();
-        let nonwaiting_generators = self
+        let nonwaiting_generators: HashSet<_> = self
             .expression_value_candidates
             .iter()
             .filter(|(key, candidates)| {
@@ -1751,6 +1751,24 @@ impl Checker {
             .map(|obligation| {
                 if memo.is_some() {
                     Vec::new()
+                } else if matches!(
+                    obligation.slot,
+                    ObligationSlot::Dyn {
+                        generator_next: true,
+                        ..
+                    }
+                ) {
+                    // The blanket impl delegates to this particular producer.
+                    // Its abstract receiver alone cannot prove a synchronous pull.
+                    if nonwaiting_generators.contains(&obligation.key) {
+                        Vec::new()
+                    } else {
+                        vec![(
+                            obligation.key.clone(),
+                            obligation.source_module.clone(),
+                            "next()".into(),
+                        )]
+                    }
                 } else {
                     solver.obligation(obligation)
                 }
@@ -1937,6 +1955,9 @@ impl Checker {
                 ObligationSlot::Callable(slot) => format!(
                     "{subject} suspends via `{witness}`; `{slot}` never suspends, write `fn[suspends]`"
                 ),
+                ObligationSlot::Dyn { generator_next: true, target, .. } => format!(
+                    "E_DYN_SLOT_SUSPENDS: the generator can wait, so it cannot fill `Iterator::next` in `{target}`"
+                ),
                 ObligationSlot::Dyn { method, target, .. } => format!(
                     "E_DYN_SLOT_SUSPENDS: {subject} suspends via `{witness}`, so it cannot fill \
                      `{method}` in `{target}`; that trait method never suspends unless it is \
@@ -2000,6 +2021,7 @@ impl Checker {
             }
         }
         self.finish_fork_transfers(&graph, &mut output, flows);
+        self.settle_generator_obligations(&mut output, &graph);
         for site in graph.spawn_moves {
             output.fork_transfers.insert(
                 site,

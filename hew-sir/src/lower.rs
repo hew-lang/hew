@@ -702,7 +702,6 @@ impl<'a> CallableTable<'a> {
                     source_origin,
                     type_params: function.type_params.clone(),
                     unconstrained_parameters: false,
-                    send_parameters: Vec::new(),
                     signature,
                 });
                 continue;
@@ -2476,18 +2475,11 @@ struct Builder<'hir, 'service> {
     /// The fault cleanup rungs this body has emitted. Rungs are blocks, not
     /// lexical state, so control-state snapshots never carry them.
     cleanup_ladder: cleanup::CleanupLadder,
-    /// Checked generator `Send` obligations inside this body, flushed on success.
-    pending_send_obligations: Vec<GeneratorSendObligation>,
-    /// Value obligations at a source site, keyed by argument index from the
-    /// end or `None` for a direct transfer.
-    pending_send_sites: HashMap<(usize, usize, Option<usize>), Vec<usize>>,
 }
 
 struct GeneratorSendObligation {
     ty: ResolvedTy,
     site: crate::SourceSite,
-    projection: Vec<hew_types::check::effects::SendProjection>,
-    values: Vec<ValueId>,
 }
 
 #[path = "lower_aggregate.rs"]

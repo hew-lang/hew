@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-dyn-wait-reject"
+intent = "A producer that joins a task cannot fill Iterator.next, a plain slot."
+source = "cases/generator-dyn-wait-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_DYN_SLOT_SUSPENDS"
+line = 9
+column = 44

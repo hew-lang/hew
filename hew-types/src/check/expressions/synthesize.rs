@@ -2146,7 +2146,7 @@ impl Checker {
         self.expr_type_source_modules
             .insert(key.clone(), self.current_module.clone());
         self.record_expression_owner(&key);
-        self.note_generator_value(ty);
+        self.note_generator_value(ty, &key);
         self.expr_types.insert(key, ty.clone());
         if matches!(
             ty,

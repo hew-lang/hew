@@ -154,6 +154,9 @@ pub struct TraitRegistry {
     ///
     /// The declaration-owned binders used by each structural member set.
     type_params: HashMap<crate::TypeHead, Vec<crate::ParamHead>>,
+    /// Unstarted captures and values resident at a yield, indexed by the
+    /// inferred generator's producer. Class and Send share this frame.
+    pub(crate) generator_frame_types: HashMap<crate::ty::EffectBody, Vec<Ty>>,
 }
 
 /// One interned `(type, marker)` question. Derivation state is indexed by
@@ -862,10 +865,26 @@ impl TraitRegistry {
             // meaningfully answered. Conservatively return `false` — callers
             // that need a marker on a projection must run projection-collapse
             // first.
-            // A producer type alone cannot certify its captured values. The
-            // checker proves each concrete Send use from value provenance and
-            // issues the corresponding retained-frame obligation.
-            Ty::Generator { .. } | Ty::Var(_) | Ty::AssocType { .. } => false,
+            Ty::Var(_) | Ty::AssocType { .. } => false,
+            // Yield and return operands leave the frame. Only the captured
+            // state and values held across a yield travel with the generator.
+            Ty::Generator { producers, .. } => {
+                marker == MarkerTrait::Send
+                    && !producers.is_empty()
+                    && producers.iter().all(|producer| {
+                        self.generator_frame_types
+                            .get(&producer.body)
+                            .is_some_and(|frame| {
+                                let substitutions = producer.arguments.iter().cloned().collect();
+                                frame.iter().all(|ty| {
+                                    visiting.query(
+                                        &ty.substitute_type_params_parallel(&substitutions),
+                                        marker,
+                                    )
+                                })
+                            })
+                    })
+            }
 
             // Checker-expanded object bounds carry marker obligations directly,
             // by predicate identity; a declared trait spelled `Send` is not one.

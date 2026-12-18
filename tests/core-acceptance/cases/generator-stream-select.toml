@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-stream-select"
+intent = "Selecting from a generator stream pulls one value and permits early close."
+source = "cases/generator-stream-select.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "42\n"
+exit = 0

@@ -1,0 +1,7 @@
+import std.stream;
+
+fn main() {
+    let local = Rc.new(7);
+    let source = stream.from_generator(gen { yield local.get(); });
+    source.close();
+}

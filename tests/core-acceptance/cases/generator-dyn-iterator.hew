@@ -1,0 +1,39 @@
+gen fn counter(n: i64) -> i64 {
+    for i in 0..n {
+        yield i;
+    }
+}
+
+fn factory() -> Generator<string, ()> {
+    gen {
+        defer {
+            println("closed");
+        }
+        yield "first";
+        yield "second";
+        yield "third";
+    }
+}
+
+fn partial() {
+    let input = factory();
+    assert(input.next().expect("first item") == "first");
+    var it: dyn Iterator<Item = string> = input;
+    defer {
+        println(it.next().expect("second item"));
+    }
+}
+
+fn main() {
+    let numbers: Vec<dyn Iterator<Item = i64>> = [counter(3), counter(5)];
+    var total = 0;
+    for input in numbers.into_iter() {
+        var cursor = input;
+        while let .Some(n) = cursor.next() {
+            total += n;
+        }
+    }
+    assert(total == 13);
+    println(total);
+    partial();
+}

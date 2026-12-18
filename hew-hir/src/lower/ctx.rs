@@ -118,6 +118,7 @@ impl<'checked> LowerCtx<'checked> {
             numeric_operand_coercions: &tc_output.numeric_operand_coercions,
             extern_method_signatures,
             resolved_expr_types: &tc_output.resolved_expr_types,
+            generator_views: &tc_output.generator_views,
             declaration_type_parameters: &tc_output.declaration_type_parameters,
             resolved_annotation_types: &tc_output.resolved_annotation_types,
             associated_type_schemas: &tc_output.associated_type_schemas,
@@ -308,6 +309,10 @@ impl<'checked> LowerCtx<'checked> {
     /// Ordinary bodies borrow the checker facts without copying their type spines.
     pub(super) fn checked_expr_type(&self, key: &SpanKey) -> Option<Cow<'checked, Ty>> {
         let mut ty = Cow::Borrowed(self.expr_types.get(key)?);
+        if self.generator_views.contains(key) {
+            let (yields, returns) = ty.as_generator()?;
+            ty = Cow::Owned(Ty::generator(yields.clone(), returns.clone()));
+        }
         for receiver in &self.default_receivers {
             ty = Cow::Owned(ty.substitute_type_param(receiver.parameter, &receiver.checker));
         }
@@ -315,9 +320,15 @@ impl<'checked> LowerCtx<'checked> {
     }
 
     pub(super) fn checked_resolved_type(&self, key: &SpanKey) -> Option<Cow<'checked, ResolvedTy>> {
-        self.resolved_expr_types
-            .get(key)
-            .map(|ty| self.bind_receiver(ty))
+        let ty = self.bind_receiver(self.resolved_expr_types.get(key)?);
+        if self.generator_views.contains(key) {
+            let (yields, returns) = ty.generator_parts()?;
+            return Some(Cow::Owned(ResolvedTy::named_builtin(
+                hew_types::BuiltinType::Generator,
+                vec![yields.clone(), returns.clone()],
+            )));
+        }
+        Some(ty)
     }
 
     pub(super) fn checked_annotation_type(

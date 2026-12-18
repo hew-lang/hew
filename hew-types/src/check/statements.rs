@@ -1744,7 +1744,9 @@ impl Checker {
                         self.record_value_transfer(value, span);
                     }
                 }
-                if !val_ty.contains_callable() {
+                // The initializer still has its concrete type before erasure.
+                // Both generator pull effects and the box's owner depend on it.
+                if !val_ty.contains_callable() && !matches!(val_ty, Ty::TraitObject { .. }) {
                     if let Some((_, vs)) = value {
                         self.record_type(vs, &val_ty);
                     }

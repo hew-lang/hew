@@ -133,6 +133,7 @@ fn empty() -> crate::CallableTargets {
     crate::CallableTargets {
         known: Vec::new(),
         may_be_unknown: false,
+        application: None,
     }
 }
 
@@ -167,12 +168,9 @@ impl InstanceService<'_> {
         {
             return;
         }
-        let has_callback = self.callable(target).is_some_and(|callee| {
-            callee.signature.params.iter().any(|param| {
-                matches!(param.ty.callable_body(), hew_types::ResolvedTy::Function { capabilities, .. }
-                    if capabilities.wait == hew_types::CallableWait::Parameter)
-            })
-        });
+        let has_callback = self
+            .callable(target)
+            .is_some_and(|callee| callee.signature.has_transparent_callback());
         if has_callback {
             self.callable_facts
                 .nonwaiting_applications
@@ -236,15 +234,16 @@ impl InstanceService<'_> {
                 let Some(site) = self.callable_facts.indirect_sites.get(&(owner, *id)) else {
                     continue;
                 };
-                let Some(candidates) = self
-                    .callable_facts
-                    .checked
+                let checked = self.callable_facts.checked;
+                let mut targets = checked
                     .indirect_call_candidates
                     .get(site)
-                else {
-                    continue;
-                };
-                let mut targets = self.resolve_candidates(owner, candidates, &[], &mut Vec::new());
+                    .map_or_else(crate::CallableTargets::default, |candidates| {
+                        self.resolve_candidates(owner, candidates, &[], &mut Vec::new())
+                    });
+                if signature.has_transparent_callback() {
+                    targets.application = checked.suspension_effects.calls.get(site).copied();
+                }
                 targets.known.retain(|id| {
                     self.callable(*id).is_some_and(|target| {
                         let receiver = usize::from(matches!(
@@ -418,6 +417,7 @@ impl InstanceService<'_> {
                     |known| crate::CallableTargets {
                         known: known.clone(),
                         may_be_unknown: false,
+                        application: None,
                     },
                 )
             }
@@ -436,6 +436,7 @@ impl InstanceService<'_> {
                     .collect();
                 crate::CallableTargets {
                     may_be_unknown: known.is_empty(),
+                    application: None,
                     known,
                 }
             }

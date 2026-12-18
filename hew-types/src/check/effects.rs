@@ -315,6 +315,8 @@ pub(super) struct EffectGraph {
     pub(super) value_uses: HashMap<SpanKey, crate::DefId>,
     pub(super) argument_sites: HashMap<(SpanKey, usize), SpanKey>,
     constrained: HashMap<TypeBindingId, WaitSite>,
+    /// Closures whose invoked captures must satisfy a non-waiting boundary.
+    pub(super) constrained_closures: HashSet<EffectBody>,
     intrinsic_sites: HashMap<EffectBody, WaitSite>,
     pub(super) spawn_moves: HashSet<SpanKey>,
     pub(super) send_obligations: HashMap<SpanKey, Vec<SendObligation>>,
@@ -1436,12 +1438,68 @@ impl Checker {
         }
     }
 
+    /// A closure filling a non-waiting slot imposes its constraint on
+    /// captured callbacks it invokes. Its own parameters stay transparent.
+    fn constrain_captured_callbacks(&mut self) {
+        for obligation in &self.effect_graph.obligations {
+            if matches!(obligation.body, EffectBody::Closure(_)) {
+                self.effect_graph
+                    .constrained_closures
+                    .insert(obligation.body.clone());
+            }
+        }
+        let mut calls: Vec<_> = self
+            .effect_graph
+            .calls
+            .iter()
+            .filter_map(|(site, call)| {
+                let owner = call.owner.as_ref()?;
+                self.effect_graph
+                    .constrained_closures
+                    .contains(owner)
+                    .then_some((site, call, owner))
+            })
+            .collect();
+        calls.sort_by_key(|(site, _, _)| {
+            let key = site.diagnostic_span();
+            (key.module_idx, key.start)
+        });
+        for (site, call, owner) in calls {
+            let Some(candidates) = site
+                .authored_span()
+                .and_then(|key| self.indirect_call_candidates.get(key))
+            else {
+                continue;
+            };
+            for candidate in &candidates.known {
+                let super::CallableCandidate::Formal(id) = candidate else {
+                    continue;
+                };
+                if !self
+                    .callable_formals
+                    .get(owner)
+                    .is_some_and(|formals| formals.contains(id))
+                {
+                    let key = site.diagnostic_span();
+                    self.effect_graph
+                        .constrained
+                        .entry(*id)
+                        .or_insert_with(|| WaitSite {
+                            span: key.start..key.end,
+                            source_module: call.source_module.clone(),
+                        });
+                }
+            }
+        }
+    }
+
     /// A storage or transfer requirement travels backwards through argument
     /// edges. Each formal enters the worklist once, even in a recursive group.
     fn propagate_callback_constraints(
         &mut self,
         flows: &HashMap<SpanKey, Vec<super::CallableArgumentFlow>>,
     ) {
+        self.constrain_captured_callbacks();
         if self.effect_graph.constrained.is_empty() {
             return;
         }
@@ -1852,7 +1910,7 @@ impl Checker {
                 EffectBody::Declaration(id) => format!("function `{}`", self.defs.path(*id)),
                 EffectBody::Generator(id) => format!("generator `{}`", self.defs.path(*id)),
                 EffectBody::GeneratorBlock(_) => "generator block".to_string(),
-                _ => "closure".to_string(),
+                EffectBody::Closure(_) => "closure".to_string(),
             };
             let message = match &obligation.slot {
                 ObligationSlot::Method(MethodContract::Nowait) => {

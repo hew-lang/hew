@@ -479,6 +479,16 @@ pub struct SemSignature {
 }
 
 impl SemSignature {
+    /// The body can wait for a callback even when a specific application
+    /// has been proved non-waiting by the checker.
+    #[must_use]
+    pub fn has_transparent_callback(&self) -> bool {
+        self.params.iter().any(|param| {
+            matches!(param.ty.callable_body(), ResolvedTy::Function { capabilities, .. }
+                if capabilities.wait == hew_types::CallableWait::Parameter)
+        })
+    }
+
     /// A `var self` method: its first parameter is a receiver its caller sees
     /// again, in the dual return and handed back when it fails. An owning
     /// receiver is consumed and a plain one copied, so both come back whole.

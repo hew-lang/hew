@@ -400,3 +400,21 @@ fn ownership_error_in_a_supervisor_names_the_supervisor() {
         "the refusal must not expose bootstrap symbols or blame main.hew; got:\n{stderr}"
     );
 }
+
+#[test]
+fn captured_callback_error_points_from_argument_to_imported_body() {
+    let fixture = write_fixture(&[
+        ("lib.hew", "pub fn wrap(f: fn[clone]() -> i64) -> fn() -> i64 { move || f() + 1 }\n"),
+        ("main.hew", "import lib.{wrap};\nfn work() -> i64 { sleep(1ms); 2 }\nfn main() { let g = wrap(work); println(g()); }\n"),
+    ]);
+    let output = Command::new(hew_binary())
+        .args(["check", "main.hew"])
+        .current_dir(fixture.path())
+        .output()
+        .expect("hew check must run");
+    assert!(!output.status.success());
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("main.hew:3:26: error"), "{stderr}");
+    assert!(stderr.contains("lib.hew:1:61: note"), "{stderr}");
+    assert!(!stderr.contains("write `fn[suspends]`"), "{stderr}");
+}

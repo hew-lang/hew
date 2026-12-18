@@ -1,0 +1,79 @@
+trait Source {
+    fn read(self) -> i64;
+}
+
+type Local {
+}
+
+impl Source for Local {
+    fn read(self) -> i64 {
+        40
+    }
+}
+
+#[nowait]
+fn total<S: Source>(s: S) -> i64 {
+    s.read()
+}
+
+fn call(f: fn(Local) -> i64) -> i64 {
+    f(Local {})
+}
+
+#[nowait]
+fn identity<T>(x: T) -> T {
+    x
+}
+
+fn wrap(f: fn[clone]() -> i64) -> fn() -> i64 {
+    move || f() + 1
+}
+
+fn store(f: fn[clone]() -> i64) -> Vec<fn() -> i64> {
+    [move || f()]
+}
+
+fn later(f: fn[clone]()) {
+    let g = move || f();
+    defer g();
+}
+
+fn direct(f: fn[clone, send]() -> i64) -> i64 {
+    let t = fork f();
+    await t
+}
+
+fn block(f: fn[clone, send]() -> i64) -> i64 {
+    let t = fork {
+        f()
+    };
+    await t
+}
+
+fn invoke(f: fn(i64) -> i64, x: i64) -> i64 {
+    f(x)
+}
+
+fn inc(x: i64) -> i64 {
+    x + 1
+}
+
+type Handler {
+    run: fn(fn(i64) -> i64, i64) -> i64;
+}
+
+fn main() {
+    assert(call(total) == 40);
+    assert([1, 2].map(identity).len() == 2);
+    let w = wrap(|| 41);
+    assert(w() == 42);
+    let v = store(|| 42);
+    assert(v[0]() == 42);
+    later(|| println("later"));
+    assert(direct(|| 40) == 40);
+    assert(block(|| 41) == 41);
+    let h = Handler { run: invoke };
+    println(h.run(inc, 1));
+    defer println(h.run(inc, 41));
+    println("body");
+}

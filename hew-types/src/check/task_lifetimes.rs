@@ -505,6 +505,50 @@ impl Checker {
             .collect()
     }
 
+    /// Check the implementation of a stored callable independently of
+    /// waits contributed by its transparent arguments. An empty, complete
+    /// source contributes no wait and survives ordinary argument forwarding.
+    pub(super) fn transparent_environment(
+        &self,
+        owner: &EffectBody,
+        actuals: usize,
+        environments: &mut OriginEnvironments,
+    ) -> usize {
+        let Some(formals) = self.callable_formals.get(owner) else {
+            return actuals;
+        };
+        let params = match owner {
+            EffectBody::Declaration(id) => self.fn_sigs.get(id).map(|sig| sig.params.as_slice()),
+            EffectBody::Closure(site) => self
+                .expr_types
+                .get(site)
+                .and_then(crate::Ty::callable_signature)
+                .map(|(_, params, _)| params),
+            _ => None,
+        };
+        let Some(params) = params else { return actuals };
+        let mut bindings = environments.values[actuals].bindings.clone();
+        for (formal, param) in formals.iter().rev().zip(params.iter().rev()) {
+            if param
+                .ty
+                .callable_signature()
+                .is_some_and(|(caps, _, _)| caps.wait == crate::CallableWait::Parameter)
+            {
+                bindings.insert(
+                    *formal,
+                    ActualSource {
+                        candidates: IndirectCallCandidates {
+                            known: Vec::new(),
+                            may_be_unknown: false,
+                        },
+                        actuals: 0,
+                    },
+                );
+            }
+        }
+        environments.intern(bindings, environments.types(actuals).clone(), None)
+    }
+
     pub(super) fn callable_environment(
         &self,
         owner: &EffectBody,

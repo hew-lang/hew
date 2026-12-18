@@ -128,6 +128,28 @@ impl Checker {
         );
     }
 
+    fn record_function_value_application(
+        &mut self,
+        declaration: crate::DefId,
+        parameters: &[crate::ParamHead],
+        arguments: &[Ty],
+        span: &Span,
+    ) {
+        self.record_generic_application(
+            super::types::GenericCallee::Function { declaration },
+            parameters,
+            arguments,
+            span,
+        );
+        self.record_concrete_call_type_args(span, arguments);
+        if !arguments.is_empty() {
+            self.effect_graph.value_uses.insert(
+                super::SpanKey::in_module(span, self.current_module_idx),
+                declaration,
+            );
+        }
+    }
+
     /// Instantiate a declaration used as a value through the same signature,
     /// bound and identity authorities as a direct call. Inference can settle
     /// from the destination type or a later invocation of the local binding.
@@ -200,19 +222,7 @@ impl Checker {
             .collect();
         self.enforce_signature_bounds(&sig, &method_arguments, span);
         arguments.extend(method_arguments);
-        self.record_generic_application(
-            super::types::GenericCallee::Function { declaration },
-            &declaration_params,
-            &arguments,
-            span,
-        );
-        self.record_concrete_call_type_args(span, &arguments);
-        if !arguments.is_empty() {
-            self.effect_graph.value_uses.insert(
-                super::SpanKey::in_module(span, self.current_module_idx),
-                declaration,
-            );
-        }
+        self.record_function_value_application(declaration, &declaration_params, &arguments, span);
         if let Some(operation) = &lifecycle {
             self.actor_delivery_calls.insert(
                 super::SpanKey::in_module(span, self.current_module_idx),

@@ -25,6 +25,7 @@
     reason = "Sink and Source panic only when a walk breaks the event grammar, a compiler defect"
 )]
 
+pub mod contract;
 mod error;
 mod formats;
 mod json;

@@ -7,7 +7,9 @@ use crate::check::{scope::Resolution, MethodCallRewrite};
 use crate::env::TypeBindingId as Local;
 use crate::runtime_call::{MapValueOp, SetValueOp, VecValueOp};
 use crate::{BuiltinType, RuntimeCallFamily as Family, Ty, TypeError};
-use hew_parser::ast::{BinaryOp, Block, CallArg, Expr, Literal, Pattern, Span, Spanned, Stmt};
+use hew_parser::ast::{
+    BinaryOp, Block, CallArg, Expr, Ident, Literal, Pattern, Span, Spanned, Stmt,
+};
 use hew_parser::diagnostic::{Applicability, DiagnosticFix};
 
 pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut Vec<TypeError>) {
@@ -24,26 +26,36 @@ struct Loops<'a> {
 
 impl NodeVisitor for Loops<'_> {
     fn visit_stmt(&mut self, stmt: &Stmt, _: &Span) {
-        let body = match stmt {
-            Stmt::For { iterable, body, .. } if can_repeat(&iterable.0) => body,
+        let (body, label) = match stmt {
+            Stmt::For {
+                iterable,
+                body,
+                label,
+                ..
+            } if range_len(&iterable.0).is_none_or(|n| n > 1) => (body, label),
             Stmt::While { condition, .. }
                 if matches!(condition.0, Expr::Literal(Literal::Bool(false))) =>
             {
                 return
             }
-            Stmt::While { body, .. } | Stmt::WhileLet { body, .. } | Stmt::Loop { body, .. } => {
-                body
-            }
+            Stmt::While { body, label, .. }
+            | Stmt::WhileLet { body, label, .. }
+            | Stmt::Loop { body, label } => (body, label),
             _ => return,
         };
         let mut flow = Flow {
             ctx: self.ctx,
-            hits: Vec::new(),
+            loops: vec![LoopEdges::new(*label)],
         };
-        if let Some(end) = flow.block(body, Vec::new()) {
-            flow.backedge(&end);
-        }
-        for hit in flow.hits {
+        let end = flow.block(body, Vec::new());
+        let Some(paths) = join(end, flow.loops[0].continues.take()) else {
+            return;
+        };
+        let mut emitted = std::collections::HashSet::new();
+        for hit in paths {
+            if !hit.observed || !emitted.insert(hit.start.clone()) {
+                continue;
+            }
             let (message, help) = if hit.key.is_some() {
                 ("changing a copy and inserting it back detaches the map value on every iteration",
                  "write through the indexed map entry when the old value is not needed")
@@ -64,7 +76,7 @@ impl NodeVisitor for Loops<'_> {
     }
 }
 
-fn can_repeat(expr: &Expr) -> bool {
+fn range_len(expr: &Expr) -> Option<i128> {
     if let Some((left, op, right)) = expr.as_binary_pair() {
         if let (
             Expr::Literal(Literal::Integer { value: lo, .. }),
@@ -72,13 +84,13 @@ fn can_repeat(expr: &Expr) -> bool {
         ) = (&left.0, &right.0)
         {
             return match op {
-                BinaryOp::Range => *hi > lo.saturating_add(1),
-                BinaryOp::RangeInclusive => hi > lo,
-                _ => true,
+                BinaryOp::Range => Some(hi.saturating_sub(*lo).max(0)),
+                BinaryOp::RangeInclusive => Some(hi.saturating_add(1).saturating_sub(*lo).max(0)),
+                _ => None,
             };
         }
     }
-    true
+    None
 }
 
 #[derive(Clone, PartialEq)]
@@ -100,12 +112,28 @@ struct Snapshot {
 
 struct Flow<'a> {
     ctx: &'a LintCtx<'a>,
-    hits: Vec<Snapshot>,
+    loops: Vec<LoopEdges>,
 }
 
 // None means there is no path to the next statement. An empty set of
 // snapshots is a reachable path on which a new snapshot can be created.
 type State = Option<Vec<Snapshot>>;
+
+struct LoopEdges {
+    label: Option<Ident>,
+    breaks: State,
+    continues: State,
+}
+
+impl LoopEdges {
+    fn new(label: Option<Ident>) -> Self {
+        Self {
+            label,
+            breaks: None,
+            continues: None,
+        }
+    }
+}
 
 fn join(left: State, right: State) -> State {
     match (left, right) {
@@ -207,11 +235,21 @@ impl Flow<'_> {
         })
     }
 
-    fn backedge(&mut self, state: &[Snapshot]) {
-        for hit in state.iter().filter(|s| s.observed) {
-            if !self.hits.iter().any(|old| old.start == hit.start) {
-                self.hits.push(hit.clone());
+    /// Replacing the binding usually kills the alias. An append or a call
+    /// forwarding that binding into the replacement can write its backing.
+    fn updates(&self, id: Local, value: &Spanned<Expr>) -> bool {
+        let passed = |arg: &CallArg| self.local(&arg.expr().1) == Some(id);
+        match &value.0 {
+            Expr::Call { args, .. } => args.iter().any(passed),
+            Expr::MethodCall { receiver, args, .. } => {
+                self.local(&receiver.1) == Some(id) || args.iter().any(passed)
             }
+            Expr::Binary { first, steps } => {
+                self.ctx.resolved_type_at(&value.1) == Some(Ty::String)
+                    && self.local(&first.1) == Some(id)
+                    && steps.first().is_some_and(|step| step.op == BinaryOp::Add)
+            }
+            _ => false,
         }
     }
 
@@ -219,15 +257,85 @@ impl Flow<'_> {
         hew_parser::stack::ensure_sufficient_stack(|| self.block_inner(block, state))
     }
 
+    /// The inner loop can alter an outer snapshot even when its own body
+    /// never repeats. Only exits that reach the outer loop carry that state.
+    fn nested(&mut self, stmt: &Stmt, mut state: Vec<Snapshot>) -> State {
+        let (body, label, may_skip, may_finish) = match stmt {
+            Stmt::For {
+                body,
+                label,
+                iterable,
+                ..
+            } => {
+                self.read(iterable, &mut state);
+                let len = range_len(&iterable.0);
+                if len == Some(0) {
+                    return Some(state);
+                }
+                (body, label, len.is_none(), true)
+            }
+            Stmt::While {
+                body,
+                label,
+                condition,
+                ..
+            } => {
+                self.read(condition, &mut state);
+                if matches!(condition.0, Expr::Literal(Literal::Bool(false))) {
+                    return Some(state);
+                }
+                let conditional = !matches!(condition.0, Expr::Literal(Literal::Bool(true)));
+                (body, label, conditional, conditional)
+            }
+            Stmt::WhileLet {
+                body,
+                label,
+                conditions,
+            } => {
+                for item in conditions {
+                    self.read(item.expr(), &mut state);
+                }
+                (body, label, true, true)
+            }
+            Stmt::Loop { body, label } => (body, label, false, false),
+            _ => unreachable!("nested loop statement"),
+        };
+        let skipped = may_skip.then(|| state.clone());
+        self.loops.push(LoopEdges::new(*label));
+        let end = self.block(body, state);
+        let edges = self.loops.pop().expect("nested loop");
+        let mut exits = edges.breaks;
+        if may_finish {
+            exits = join(exits, join(end, edges.continues));
+        }
+        join(skipped, exits)
+    }
+
     fn block_inner(&mut self, block: &Block, mut state: Vec<Snapshot>) -> State {
         for (i, (stmt, span)) in block.stmts.iter().enumerate() {
             match stmt {
-                Stmt::Break { .. } | Stmt::Return(_) => return None,
-                Stmt::Continue { label } => {
-                    if label.is_none() {
-                        self.backedge(&state);
+                Stmt::Return(_) => return None,
+                Stmt::Break { label } | Stmt::Continue { label } => {
+                    if let Some(target) = self
+                        .loops
+                        .iter_mut()
+                        .rev()
+                        .find(|l| label.is_none() || *label == l.label)
+                    {
+                        let exit = if matches!(stmt, Stmt::Break { .. }) {
+                            &mut target.breaks
+                        } else {
+                            &mut target.continues
+                        };
+                        *exit = join(exit.take(), Some(state));
                     }
                     return None;
+                }
+                Stmt::For { .. }
+                | Stmt::While { .. }
+                | Stmt::WhileLet { .. }
+                | Stmt::Loop { .. } => {
+                    state = self.nested(stmt, state)?;
                 }
                 Stmt::If {
                     condition,
@@ -249,19 +357,29 @@ impl Flow<'_> {
                     if let Some(value) = value {
                         state = self.expression(value, state, None)?;
                     }
-                    if let Some(snapshot) = self.snapshot(stmt, span) {
-                        state.push(snapshot);
+                    // The visitor analyses snapshots born in nested loops
+                    // separately against their own backedges.
+                    if self.loops.len() == 1 {
+                        if let Some(snapshot) = self.snapshot(stmt, span) {
+                            state.push(snapshot);
+                        }
                     }
                 }
                 Stmt::Assign { target, op, value } => {
-                    self.read(value, &mut state);
-                    if let Expr::Index { object, .. } = &target.0 {
+                    state = self.expression(value, state, None)?;
+                    if let Expr::Index { object, index } = &target.0 {
+                        if op.is_none() {
+                            self.reinsert(
+                                Some((block, i)),
+                                self.local(&object.1),
+                                index,
+                                value,
+                                &mut state,
+                            );
+                        }
                         Self::write(self.root(object), &mut state);
                     } else if let Some(id) = self.local(&target.1) {
-                        let append = self.ctx.resolved_type_at(&value.1) == Some(Ty::String)
-                            && matches!(&value.0, Expr::Binary { first, steps }
-                                if self.local(&first.1) == Some(id) && steps.first().is_some_and(|step| step.op == BinaryOp::Add));
-                        let update = op.is_some() || append;
+                        let update = op.is_some() || self.updates(id, value);
                         if update {
                             Self::write(Some(id), &mut state);
                         }
@@ -333,8 +451,21 @@ impl Flow<'_> {
         if let Expr::MethodCall { receiver, args, .. } = &expr.0 {
             let family = self.family(&expr.1);
             let target = self.local(&receiver.1);
-            if family == Some(Family::Map(MapValueOp::Insert)) {
-                self.reinsert(site, target, args, &mut state);
+            match (family, args.as_slice()) {
+                (
+                    Some(Family::Map(MapValueOp::Insert)),
+                    [CallArg::Positional(key), CallArg::Positional(value)],
+                ) => {
+                    self.reinsert(site, target, key, value, &mut state);
+                }
+                (Some(Family::Map(MapValueOp::Remove)), [arg]) => {
+                    if let Some(key) = self.key(arg.expr()) {
+                        state.retain(|s| {
+                            s.observed || Some(s.root) != target || s.key.as_ref() != Some(&key)
+                        });
+                    }
+                }
+                _ => {}
             }
             // Clearing a shared collection drops its interest in the old
             // backing and starts empty. No elements are detached.
@@ -382,12 +513,10 @@ impl Flow<'_> {
         &self,
         site: Option<(&Block, usize)>,
         target: Option<Local>,
-        args: &[CallArg],
+        key: &Spanned<Expr>,
+        value: &Spanned<Expr>,
         state: &mut Vec<Snapshot>,
     ) {
-        let [CallArg::Positional(key), CallArg::Positional(value)] = args else {
-            return;
-        };
         let Some(key) = self.key(key) else { return };
         state.retain_mut(|s| {
             if s.observed || Some(s.root) != target || s.key.as_ref() != Some(&key) {

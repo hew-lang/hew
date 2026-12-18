@@ -754,47 +754,27 @@ impl Checker {
             }
             _ => resolved,
         };
-        if let Some((_, child_ty)) = resolved.as_supervisor_pool() {
-            let kind = match method {
-                "len" => crate::check::types::PoolAccessorKind::Len,
-                "get" => crate::check::types::PoolAccessorKind::Get,
-                _ => {
-                    self.report_error(
-                        TypeErrorKind::UndefinedMethod,
-                        span,
-                        format!(
-                            "supervisor pool has no method `{method}`; supported methods are \
-                             `get(i)` and `len()`"
-                        ),
-                    );
-                    for arg in args {
-                        let (expr, sp) = arg.expr();
-                        self.synthesize(expr, sp);
-                    }
-                    return Ty::Error;
+        if let Ty::Named {
+            head: crate::TypeHead::Builtin(builtin),
+            args: types,
+        } = &resolved
+        {
+            let operation = match (builtin, method, types.as_slice()) {
+                (BuiltinType::Children, "len", [_]) => Some((crate::ChildrenOp::Len, Ty::I64)),
+                (BuiltinType::StartKeys, "retry", [member]) => {
+                    self.mark_expr_moved(&receiver.0, &receiver.1);
+                    self.mark_body_suspends("supervised member retry");
+                    Some((crate::ChildrenOp::Retry, Ty::start_result(member.clone())))
                 }
+                _ => None,
             };
-            self.pool_accessor_sites.insert(
-                SpanKey::in_module(span, self.current_module_idx),
-                crate::check::types::PoolAccessor { kind },
-            );
-            return match kind {
-                crate::check::types::PoolAccessorKind::Len => {
-                    self.check_arity(args, 0, "pool `len`", span);
-                    Ty::I64
-                }
-                crate::check::types::PoolAccessorKind::Get => {
-                    self.check_arity(args, 1, "pool `get`", span);
-                    if let Some(arg) = args.first() {
-                        let (expr, sp) = arg.expr();
-                        self.check_numeric_index(expr, sp);
-                    }
-                    Ty::option(child_ty.clone())
-                }
-                crate::check::types::PoolAccessorKind::Index => {
-                    unreachable!("index access does not enter method checking")
-                }
-            };
+            if let Some((operation, result)) = operation {
+                self.check_arity(args, 0, method, span);
+                self.children_sites
+                    .insert(SpanKey::in_module(span, self.current_module_idx), operation);
+                self.record_construct_call(span);
+                return result;
+            }
         }
         self.reject_wasm_native_method(&resolved, method, span);
         // Structural clone admission is member-wise for tuples and built-in

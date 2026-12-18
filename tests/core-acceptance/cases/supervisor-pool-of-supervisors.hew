@@ -9,8 +9,8 @@ supervisor Inner {
 }
 
 supervisor Outer {
-    strategy: simple_one_for_one;
-    pool p: Inner count: 2;
+    strategy: one_for_one;
+    children p: Inner {} count: 2;
 }
 
 fn main() {

@@ -2,14 +2,13 @@
 //
 // This program sweeps six value-flow positions (inline, parameter, return,
 // record field, Vec element, and closure capture) across four role states
-// (live, restarting, restart-budget-exhausted, and permanently stopped).
+// (live, restarting, restart-budget-exhausted, and permanently ended).
 // Every cell performs an ask. Each shape also performs a tell, whose proof is
 // reaching the final sentinel without a process fault.
 //
-// A temporary static-pool member is separately left dead and exercised through
-// a stale value, the index accessor, and the Option-returning get accessor. The
-// final root-supervisor budget failure intentionally makes the process exit 1;
-// the harness asserts that clean failure class plus the sentinel line.
+// A temporary member stays dead after a new member takes its place.
+// Exhausting the root supervisor's budget ends the process with exit 1.
+// The harness checks that status and the final sentinel line.
 import std.restart;
 
 actor Worker {
@@ -36,7 +35,7 @@ supervisor LivePool {
 supervisor RestartPool {
     strategy: one_for_one;
     intensity: 20 within 60s;
-    // A crash leaves the role restarting until the pool stops.
+    // A crash leaves the role restarting until the supervisor stops.
     backoff: restart.exponential(initial: 60s);
 
     child worker: Worker { value: 7 };
@@ -56,11 +55,11 @@ supervisor StopPool {
     child worker: Worker { value: 7 } restart: temporary;
 }
 
-supervisor StaticPool {
-    strategy: simple_one_for_one;
+supervisor TemporarySet {
+    strategy: one_for_one;
     intensity: 2 within 60s;
 
-    pool workers: Worker { value: 7 } count: 1 restart: temporary;
+    children workers: Worker max: 1;
 }
 
 type Holder {
@@ -89,33 +88,10 @@ fn tell_through(child: Worker) {
     let _ = child.note();
 }
 
-fn wait_for_live(child: Worker) -> bool {
-    var attempts = 0;
-    while attempts < 1000 {
-        if expect_live(child) {
-            return true;
-        }
-        sleep(10ms);
-        attempts = attempts + 1;
-    }
-    false
-}
-
-fn wait_for_unavailable(child: Worker) -> bool {
-    var attempts = 0;
-    while attempts < 1000 {
-        if expect_unavailable(child) {
-            return true;
-        }
-        sleep(5ms);
-        attempts = attempts + 1;
-    }
-    false
-}
-
 fn crash_and_wait_for_restart(child: Worker) -> bool {
     let _ = child.crash_me();
-    wait_for_live(child)
+    restarted(child);
+    expect_live(child)
 }
 
 fn main() {
@@ -150,7 +126,7 @@ fn main() {
     let restart_sup = spawn RestartPool;
     let restarting = restart_sup.worker;
     let _ = restarting.crash_me();
-    ok = ok && wait_for_unavailable(restarting);
+    ok = ok && expect_unavailable(restarting);
     let restarting_inline = match restart_sup.worker.work() {
         .Ok(_) => false,
         .Err(_) => true,
@@ -173,56 +149,43 @@ fn main() {
     let _ = restarting_holder.child.note();
     let _ = restarting_vec[0].note();
     let _ = restarting_capture().note();
-    // A temporary child that exits normally is permanently stopped without
+    // A temporary child that exits normally is permanently ended without
     // consuming or exceeding a restart budget.
     let stop_sup = spawn StopPool;
-    let stopped = stop_sup.worker;
-    let _ = stopped.stop_me();
-    ok = ok && wait_for_unavailable(stopped);
+    let ended = stop_sup.worker;
+    let _ = ended.stop_me();
+    stopped(ended);
     let stopped_inline = match stop_sup.worker.work() {
         .Ok(_) => false,
         .Err(_) => true,
     };
     ok = ok && stopped_inline;
-    ok = ok && expect_unavailable(stopped);
-    let stopped_returned = pass_through(stopped);
+    ok = ok && expect_unavailable(ended);
+    let stopped_returned = pass_through(ended);
     ok = ok && expect_unavailable(stopped_returned);
-    let stopped_holder = Holder { child: stopped };
+    let stopped_holder = Holder { child: ended };
     ok = ok && expect_unavailable(stopped_holder.child);
     var stopped_vec: Vec<Worker> = Vec.new();
-    stopped_vec.push(stopped);
+    stopped_vec.push(ended);
     ok = ok && expect_unavailable(stopped_vec[0]);
-    let stopped_capture = || stopped;
+    let stopped_capture = || ended;
     let stopped_captured = stopped_capture();
     ok = ok && expect_unavailable(stopped_captured);
     let _ = stop_sup.worker.note();
-    tell_through(stopped);
-    let _ = pass_through(stopped).note();
+    tell_through(ended);
+    let _ = pass_through(ended).note();
     let _ = stopped_holder.child.note();
     let _ = stopped_vec[0].note();
     let _ = stopped_capture().note();
-    // Pool access must create the same stable descriptor even when its member
-    // is terminally dead. Cover a stale value, direct index, and get().
-    let pool_sup = spawn StaticPool;
-    let stale_pool_member = pool_sup.workers[0];
-    let _ = stale_pool_member.crash_me();
-    ok = ok && wait_for_unavailable(stale_pool_member);
-    ok = ok && expect_unavailable(stale_pool_member);
-    let pool_inline = match pool_sup.workers[0].work() {
-        .Ok(_) => false,
-        .Err(_) => true,
-    };
-    ok = ok && pool_inline;
-    let pool_get = match pool_sup.workers.get(0) {
-        .Some(member) => {
-            let _ = member.note();
-            expect_unavailable(member)
-        }
-        .None => false,
-    };
-    ok = ok && pool_get;
-    let _ = stale_pool_member.note();
-    let _ = pool_sup.workers[0].note();
+    let farm = spawn TemporarySet;
+    let stale = spawn farm.workers { value: 7 }.expect("first worker");
+    let _ = stale.crash_me();
+    stopped(stale);
+    ok = ok && farm.workers.len() == 0;
+    let fresh = spawn farm.workers { value: 7 }.expect("second worker");
+    ok = ok && expect_unavailable(pass_through(stale));
+    ok = ok && expect_live(fresh);
+    tell_through(stale);
     // Two successful restarts consume the budget. The third crash leaves the
     // static slot terminally dead. It comes last: a top-level supervisor that
     // spends its budget asks the program to stop.
@@ -231,7 +194,7 @@ fn main() {
     ok = ok && crash_and_wait_for_restart(exhausted);
     ok = ok && crash_and_wait_for_restart(exhausted);
     let _ = exhausted.crash_me();
-    ok = ok && wait_for_unavailable(exhausted);
+    restarted(exhausted);
     let exhausted_inline = match budget_sup.worker.work() {
         .Ok(_) => false,
         .Err(_) => true,

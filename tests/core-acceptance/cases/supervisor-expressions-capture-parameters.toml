@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-expressions-capture-parameters"
-intent = "A closure that captures the supervisor's parameters may appear in a child argument, a backoff policy, a stop bound and a pool count; each is evaluated as the supervisor needs it, an owned capture included."
+intent = "Closures in child arguments, backoff policies, stop bounds and initial member counts capture supervisor parameters, including owned values."
 source = "cases/supervisor-expressions-capture-parameters.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

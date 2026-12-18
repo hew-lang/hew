@@ -1,6 +1,6 @@
 [[case]]
 id = "imported-private-supervisor-children"
-intent = "An imported module spawns its own private supervisor and reads the pool's children."
+intent = "An imported module starts a member under its private supervisor and calls the member."
 source = "fixtures/imported-private-supervisor-children/main.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

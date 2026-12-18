@@ -466,8 +466,10 @@ impl<'a> InstanceService<'a> {
                     continue;
                 }
             }
-            // Pool arguments describe roles, not independently stored values.
-            if ty.is_builtin(hew_types::BuiltinType::SupervisorPool) {
+            // Children and sealed key arguments describe roles, not independently stored values.
+            if ty.is_builtin(hew_types::BuiltinType::Children)
+                || ty.is_builtin(hew_types::BuiltinType::StartKeys)
+            {
                 continue;
             }
             if super::actor::declaration(self.module, &ty).is_none()
@@ -1465,7 +1467,8 @@ impl<'a> InstanceService<'a> {
             | CallableInstance::Closure(_)
             | CallableInstance::EntryAdapter
             | CallableInstance::SupervisorChild { .. }
-            | CallableInstance::SupervisorPoolCount { .. }
+            | CallableInstance::SupervisorSize { .. }
+            | CallableInstance::SupervisorMember { .. }
             | CallableInstance::SupervisorBackoff { .. }
             | CallableInstance::SupervisorStopBound { .. }
             | CallableInstance::ActorConstruction { .. } => {

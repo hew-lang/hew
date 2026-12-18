@@ -800,11 +800,8 @@ fn count_idents_in_item(item: &Item, counts: &mut HashMap<String, usize>) {
                 count_idents_in_expr(&backoff.0, counts);
             }
             for child in &s.children {
-                for (_field_name, arg) in &child.args {
+                for arg in child.expressions() {
                     count_idents_in_expr(&arg.0, counts);
-                }
-                if let Some(backoff) = &child.backoff {
-                    count_idents_in_expr(&backoff.0, counts);
                 }
             }
         }

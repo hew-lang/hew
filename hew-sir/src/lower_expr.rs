@@ -77,19 +77,9 @@ impl Builder<'_, '_> {
         binding_use: OwnedBindingUse,
     ) -> Result<ValueId, SirLoweringError> {
         self.current_site = Some(expr.site);
-        // A supervisor pool accessor is decided by the checker, not by the
-        // expression shape: `sup.pool[i]` and `sup.pool.get(i)` are an ordinary
-        // index and call until this site table says otherwise.
-        if let Some(kind) = self
-            .service
-            .module
-            .pool_accessor_sites
-            .get(&expr.site)
-            .map(|accessor| accessor.kind)
-        {
-            return self.lower_pool_accessor(expr, kind);
-        }
         match &expr.kind {
+            HirExprKind::ChildrenOperation { operation, receiver } => self.lower_children_operation(expr, *operation, receiver),
+            HirExprKind::StartMember { owner, child, args, slots } => self.lower_member_start(expr, owner, *child, args, slots),
             HirExprKind::ContextReader { reader } => {
                 let family = match reader {
                     hew_types::ExecutionContextReader::ActorId => {

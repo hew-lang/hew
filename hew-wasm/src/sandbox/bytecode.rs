@@ -1062,8 +1062,22 @@ pub enum ActorOperation {
     SupervisorSpawn { supervisor: u32 },
     #[serde(rename = "supervisor_child")]
     SupervisorChild { supervisor: u32, child: u32 },
-    #[serde(rename = "supervisor_pool_view")]
-    SupervisorPoolView { supervisor: u32, child: u32 },
+    #[serde(rename = "supervisor_children")]
+    SupervisorChildren { supervisor: u32, child: u32 },
+    #[serde(rename = "supervisor_start")]
+    SupervisorStart {
+        supervisor: u32,
+        child: u32,
+        spawn: u32,
+    },
+    #[serde(rename = "supervisor_replay")]
+    SupervisorReplay {
+        supervisor: u32,
+        child: u32,
+        spawn: u32,
+    },
+    #[serde(rename = "retry_start")]
+    RetryStart {},
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

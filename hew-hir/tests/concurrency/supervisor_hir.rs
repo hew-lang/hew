@@ -1,9 +1,4 @@
-//! Tests for HIR supervisor declaration lowering, specifically the slot-index
-//! assignment pass introduced in Phase 2.0.c.
-//!
-//! Slot indices must match the runtime layout: static children index into
-//! `HewSupervisor.children[]`, pool children index into `pool_slots[]`. The
-//! two spaces are disjoint (both start at 0).
+//! HIR preserves supervisor declaration order and key bindings.
 
 use hew_hir::{HirItem, HirSupervisorChild, HirSupervisorDecl};
 
@@ -60,59 +55,57 @@ supervisor App {
     let log = find_child(sup, "log");
     let db = find_child(sup, "db");
 
-    assert!(!cache.is_pool);
+    assert!(!cache.is_set);
     assert_eq!(cache.slot_index, 0, "first static child is slot 0");
-    assert!(!log.is_pool);
+    assert!(!log.is_set);
     assert_eq!(log.slot_index, 1, "second static child is slot 1");
-    assert!(!db.is_pool);
+    assert!(!db.is_set);
     assert_eq!(db.slot_index, 2, "third static child is slot 2");
 }
 
-/// Pool-only supervisor: the pool child gets index 0 in the pool space.
+/// Set-only supervisor: the set child gets index 0 in the set space.
 #[test]
-fn pool_child_gets_pool_slot_index_zero() {
+fn set_child_gets_set_slot_index_zero() {
     let output = lower(
         r"actor Worker {
     receive fn ping() {}
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
-    pool worker: Worker count: 2;
+    children worker: Worker {} count: 2;
 }
 ",
     );
     let sup = find_supervisor(&output, "Pool");
     let worker = find_child(sup, "worker");
 
-    assert!(worker.is_pool);
-    assert_eq!(worker.slot_index, 0, "pool child slot index is 0");
+    assert!(worker.is_set);
+    assert_eq!(worker.slot_index, 0, "set child slot index is 0");
 }
 
-/// A `pool worker: Worker count: 3` declaration lowers the arity clause into
-/// `pool_count` (the pool size) and leaves `init_args` (the per-member init
+/// A `children worker: Worker {} count: 3` declaration lowers the arity clause into
+/// `count` (the set size) and leaves `init_args` (the per-member init
 /// template) untouched. The discriminator carries the count expr so the
 /// checker and codegen can read it (verify-ast-carries-discriminator).
 #[test]
-fn pool_count_clause_lowers_into_pool_count() {
+fn count_clause_lowers_into_count() {
     let output = lower(
         r"actor Worker {
     receive fn ping() {}
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
-    pool worker: Worker count: 3;
+    children worker: Worker {} count: 3;
 }
 ",
     );
     let sup = find_supervisor(&output, "Pool");
     let worker = find_child(sup, "worker");
 
-    assert!(worker.is_pool);
+    assert!(worker.is_set);
     assert!(
-        worker.pool_count.is_some(),
-        "pool count expr must be carried in pool_count"
+        worker.count.is_some(),
+        "set count expr must be carried in count"
     );
     assert!(
         !worker.init_args.iter().any(|(name, _)| name == "count"),
@@ -120,10 +113,10 @@ supervisor Pool {
     );
 }
 
-/// A pool with `count:` plus a per-member init arg keeps the init arg in
-/// `init_args` while the count goes to `pool_count`.
+/// A set with `count:` plus a per-member init arg keeps the init arg in
+/// `init_args` while the count goes to `count`.
 #[test]
-fn pool_count_and_member_init_arg_are_separated() {
+fn count_and_member_init_arg_are_separated() {
     let output = lower(
         r"actor Worker {
     var id: i64;
@@ -131,15 +124,14 @@ fn pool_count_and_member_init_arg_are_separated() {
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
-    pool worker: Worker { id: 7 } count: 4;
+    children worker: Worker { id: 7 } count: 4;
 }
 ",
     );
     let sup = find_supervisor(&output, "Pool");
     let worker = find_child(sup, "worker");
 
-    assert!(worker.pool_count.is_some(), "count → pool_count");
+    assert!(worker.count.is_some(), "count → count");
     assert_eq!(
         worker.init_args.len(),
         1,
@@ -150,7 +142,7 @@ supervisor Pool {
 
 /// An actor field named `count` is an ordinary init field: arity lives in the
 /// child's clause namespace, so the parenthesised list never reserves the
-/// name. Here a static child sets `count: 0` as state, and a pool of the same
+/// name. Here a static child sets `count: 0` as state, and a set of the same
 /// actor would too.
 #[test]
 fn static_child_keeps_count_as_init_field() {
@@ -168,11 +160,8 @@ supervisor App {
     let sup = find_supervisor(&output, "App");
     let counter = find_child(sup, "counter");
 
-    assert!(!counter.is_pool);
-    assert!(
-        counter.pool_count.is_none(),
-        "static child has no pool_count"
-    );
+    assert!(!counter.is_set);
+    assert!(counter.count.is_none(), "static child has no count");
     assert_eq!(
         counter.init_args.len(),
         1,
@@ -181,10 +170,8 @@ supervisor App {
     assert_eq!(counter.init_args[0].0, "count");
 }
 
-/// Mixed supervisor: static and pool indices are disjoint -- both start at 0
-/// in their own space.
 #[test]
-fn static_and_pool_indices_are_disjoint() {
+fn mixed_children_share_declaration_indices() {
     let output = lower(
         r"actor Cache {
     receive fn query() {}
@@ -196,7 +183,7 @@ actor Worker {
 
 supervisor App {
     child cache: Cache;
-    pool worker: Worker;
+    children worker: Worker;
 }
 ",
     );
@@ -204,14 +191,11 @@ supervisor App {
     let cache = find_child(sup, "cache");
     let worker = find_child(sup, "worker");
 
-    assert!(!cache.is_pool);
+    assert!(!cache.is_set);
     assert_eq!(cache.slot_index, 0, "static child starts at 0");
 
-    assert!(worker.is_pool);
-    assert_eq!(
-        worker.slot_index, 0,
-        "pool child also starts at 0 (disjoint space)"
-    );
+    assert!(worker.is_set);
+    assert_eq!(worker.slot_index, 1,);
 }
 
 #[test]

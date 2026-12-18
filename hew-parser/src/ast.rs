@@ -556,6 +556,9 @@ pub enum Expr {
         /// Written argument labels, in `args` order.
         #[serde(skip)]
         arg_labels: Vec<FieldLabel>,
+        /// Empty keys delimit a member start from a trailing method call.
+        #[serde(default)]
+        empty_keys: bool,
     },
     SpawnLambdaActor {
         is_move: bool,
@@ -2192,9 +2195,14 @@ pub enum SupervisorStrategy {
     OneForOne,
     OneForAll,
     RestForOne,
-    /// Dynamic pool strategy: children spawned and terminated at runtime.
-    /// Use with `pool name: Type` declarations.
-    SimpleOneForOne,
+}
+
+/// A child declaration occupies one position regardless of its member count.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChildKind {
+    #[default]
+    Static,
+    Set,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2221,10 +2229,8 @@ pub struct ChildSpec {
     /// so this is layout only: the formatter reprints them in this order.
     #[serde(skip)]
     pub clause_order: Vec<ChildClause>,
-    /// True when declared with `pool name: Type` instead of `child name: Type`.
-    /// Indicates a dynamic pool (`simple_one_for_one` strategy child).
     #[serde(default)]
-    pub is_pool: bool,
+    pub kind: ChildKind,
     /// Per-child bound on its stop hook, written `stop: <duration>` or
     /// `stop: none`. Without the clause the hook may take as long as it needs,
     /// as with `stop: none`.
@@ -2234,19 +2240,48 @@ pub struct ChildSpec {
     /// Replaces the supervisor's `backoff:` for this child; `None` inherits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backoff: Option<Spanned<Expr>>,
-    /// Pool arity, written as the per-child clause `count: <expr>` after the
-    /// key braces (`pool ws: Worker { value: 7 } count: 2;`). Arity
-    /// lives in the child's clause namespace, never among the keys,
-    /// so an actor that declares a field named `count` pools like any other.
-    /// Required on a `pool` child (`hew-types` reports
-    /// `E_SUPERVISOR_POOL_COUNT_MISSING` when it is absent) and refused by the
-    /// parser on a `child` declaration.
+    /// A count distinguishes a set's initial template (including `{}`) from
+    /// an empty set with no template. Neither size clause is an actor key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<Spanned<Expr>>,
-    /// From the `child`/`pool` keyword through the clause's terminating
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<Spanned<Expr>>,
+    /// From the `child`/`children` keyword through the clause's terminating
     /// `;`/`,`, so a diagnostic about the whole child can point at it.
     #[serde(default)]
     pub span: Span,
+}
+
+impl ChildSpec {
+    /// Visit the actor keys and each expression-valued suffix clause.
+    pub fn expressions(&self) -> impl Iterator<Item = &Spanned<Expr>> {
+        self.args
+            .iter()
+            .map(|(_, value)| value)
+            .chain(self.stop.as_ref().map(StopBound::expr))
+            .chain(self.backoff.as_ref())
+            .chain(self.count.as_ref())
+            .chain(self.max.as_ref())
+    }
+
+    /// The same traversal for macro expansion and name binding.
+    pub fn expressions_mut(&mut self) -> impl Iterator<Item = &mut Spanned<Expr>> {
+        self.args
+            .iter_mut()
+            .map(|(_, value)| value)
+            .chain(self.stop.as_mut().map(StopBound::expr_mut))
+            .chain(self.backoff.as_mut())
+            .chain(self.count.as_mut())
+            .chain(self.max.as_mut())
+    }
+
+    /// A singleton defaults to permanent, a children set to temporary.
+    #[must_use]
+    pub fn is_temporary(&self) -> bool {
+        self.restart.map_or(self.kind == ChildKind::Set, |restart| {
+            restart == RestartPolicy::Temporary
+        })
+    }
 }
 
 /// A supervised child's `stop:` bound.
@@ -2283,6 +2318,7 @@ impl StopBound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildClause {
     Count,
+    Max,
     Restart,
     Backoff,
     Stop,

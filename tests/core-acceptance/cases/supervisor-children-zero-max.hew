@@ -1,0 +1,16 @@
+actor Worker {
+}
+
+supervisor Jobs(limit: i64) {
+    children workers: Worker max: limit;
+}
+
+fn main() {
+    defer {
+        println("caller cleaned");
+    }
+    let jobs = spawn Jobs { limit: 0 };
+    println("unexpected start");
+    stop(jobs);
+    stopped(jobs);
+}

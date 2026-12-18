@@ -1,0 +1,15 @@
+[[case]]
+id = "supervisor-children-transient-reclaim"
+intent = "After warm-up, 1,024 transient members retiring one at a time leave less than eight bytes per member behind."
+source = "cases/supervisor-children-transient-reclaim.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.env]
+HEW_OBSERVE = "1"
+
+[case.expected]
+stdout = "0\n"
+exit = 0

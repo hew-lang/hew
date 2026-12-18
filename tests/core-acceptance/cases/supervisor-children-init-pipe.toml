@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-init-pipe"
+intent = "A producer that faults in init leaves its queued item and faults the pipe on both a supervised member start and an ordinary spawn."
+source = "cases/supervisor-children-init-pipe.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "supervised init fault\nqueued 42\npipe fault\nordinary init fault\nqueued 42\npipe fault\n"
+exit = 1

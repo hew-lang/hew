@@ -882,14 +882,12 @@ pub enum SupervisorErrorKind {
     /// `E_SUPERVISOR_CHILD_NOT_SUPERVISABLE`: a child type resolves to a
     /// declaration that is neither an actor nor a nested supervisor.
     ChildNotSupervisable,
-    /// `E_SUPERVISOR_POOL_COUNT_MISSING`: a `pool` child omits the required
-    /// `count:` argument.
-    PoolCountMissing,
-    /// `E_SUPERVISOR_POOL_COUNT_TYPE`: a pool child's `count:` is not an integer.
-    PoolCountType,
-    /// `E_SUPERVISOR_POOL_COUNT_NON_POSITIVE`: a pool child's compile-time
-    /// `count:` is zero or negative.
-    PoolCountNonPositive,
+    /// The set's member keys cannot be replayed.
+    SetAffineKey,
+    /// A size expression has a non-integer type.
+    SetSizeType,
+    /// A size is invalid or the initial count exceeds the set limit.
+    SetSizeRange,
     /// `E_SUPERVISOR_INTENSITY_RESTARTS`: a negative or out-of-range
     /// `intensity:` restart budget.
     IntensityRestarts,
@@ -900,18 +898,14 @@ pub enum SupervisorErrorKind {
     SelfSupervision,
     /// `E_SUPERVISOR_CYCLE`: the supervisor child graph contains a cycle.
     SupervisionCycle,
-    /// `E_SUPERVISOR_POOL_OF_SUPERVISORS`: a `pool` child names a supervisor
-    /// rather than an actor.
-    PoolOfSupervisors,
+    /// A children set names a supervisor.
+    SetOfSupervisors,
     /// A restart delay configuration must use the ordinary stdlib policy value.
     BackoffType,
     /// A `restart: temporary` child declares `backoff:`, which it never uses.
     TemporaryBackoff,
     /// `E_SUPERVISOR_DUPLICATE_CHILD`: two children share a name.
     DuplicateChild,
-    /// `E_SUPERVISOR_STRATEGY_POOL_MISMATCH`: `pool` children and the chosen
-    /// strategy are incompatible.
-    StrategyPoolMismatch,
     /// `E_SUPERVISOR_WIRED_TO_UNKNOWN_SIBLING`: a `wired_to` value names a child
     /// that is not declared in this supervisor.
     WiredToUnknownSibling,
@@ -931,18 +925,17 @@ impl SupervisorErrorKind {
     pub const ALL: &'static [Self] = &[
         Self::UnknownChildActor,
         Self::ChildNotSupervisable,
-        Self::PoolCountMissing,
-        Self::PoolCountType,
-        Self::PoolCountNonPositive,
+        Self::SetAffineKey,
+        Self::SetSizeType,
+        Self::SetSizeRange,
         Self::IntensityRestarts,
         Self::IntensityWindow,
         Self::SelfSupervision,
         Self::SupervisionCycle,
-        Self::PoolOfSupervisors,
+        Self::SetOfSupervisors,
         Self::BackoffType,
         Self::TemporaryBackoff,
         Self::DuplicateChild,
-        Self::StrategyPoolMismatch,
         Self::WiredToUnknownSibling,
         Self::WiredToTypeMismatch,
         Self::WiredCycle,
@@ -956,18 +949,17 @@ impl SupervisorErrorKind {
         match self {
             Self::UnknownChildActor => "E_SUPERVISOR_UNKNOWN_CHILD_ACTOR",
             Self::ChildNotSupervisable => "E_SUPERVISOR_CHILD_NOT_SUPERVISABLE",
-            Self::PoolCountMissing => "E_SUPERVISOR_POOL_COUNT_MISSING",
-            Self::PoolCountType => "E_SUPERVISOR_POOL_COUNT_TYPE",
-            Self::PoolCountNonPositive => "E_SUPERVISOR_POOL_COUNT_NON_POSITIVE",
+            Self::SetAffineKey => "E_SUPERVISOR_SET_AFFINE_KEY",
+            Self::SetSizeType => "E_SUPERVISOR_SET_SIZE_TYPE",
+            Self::SetSizeRange => "E_SUPERVISOR_SET_SIZE_RANGE",
             Self::IntensityRestarts => "E_SUPERVISOR_INTENSITY_RESTARTS",
             Self::IntensityWindow => "E_SUPERVISOR_INTENSITY_WINDOW",
             Self::SelfSupervision => "E_SUPERVISOR_SELF_SUPERVISION",
             Self::SupervisionCycle => "E_SUPERVISOR_CYCLE",
-            Self::PoolOfSupervisors => "E_SUPERVISOR_POOL_OF_SUPERVISORS",
+            Self::SetOfSupervisors => "E_SUPERVISOR_SET_OF_SUPERVISORS",
             Self::BackoffType => "E_SUPERVISOR_BACKOFF_TYPE",
             Self::TemporaryBackoff => "E_SUPERVISOR_TEMPORARY_BACKOFF",
             Self::DuplicateChild => "E_SUPERVISOR_DUPLICATE_CHILD",
-            Self::StrategyPoolMismatch => "E_SUPERVISOR_STRATEGY_POOL_MISMATCH",
             Self::WiredToUnknownSibling => "E_SUPERVISOR_WIRED_TO_UNKNOWN_SIBLING",
             Self::WiredToTypeMismatch => "E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH",
             Self::WiredCycle => "E_SUPERVISOR_WIRED_CYCLE",
@@ -985,11 +977,9 @@ impl SupervisorErrorKind {
             Self::ChildNotSupervisable => {
                 "Supervisor child type is neither an actor nor a nested supervisor."
             }
-            Self::PoolCountMissing => "Supervisor `pool` child omits the required `count:` argument.",
-            Self::PoolCountType => "Supervisor `pool` child `count:` expression is not an integer.",
-            Self::PoolCountNonPositive => {
-                "Supervisor `pool` child compile-time `count:` is zero or negative."
-            }
+            Self::SetAffineKey => "A restartable children set requires copyable keys.",
+            Self::SetSizeType => "A children set's `count:` and `max:` must be integers.",
+            Self::SetSizeRange => "Children set sizes must be between 1 and 2147483647, with `count` at most `max` when both are given.",
             Self::IntensityRestarts => {
                 "Supervisor `intensity:` restart budget is negative or out of range."
             }
@@ -998,8 +988,8 @@ impl SupervisorErrorKind {
             }
             Self::SelfSupervision => "A supervisor declares itself as a child.",
             Self::SupervisionCycle => "The supervisor child graph contains a cycle.",
-            Self::PoolOfSupervisors => {
-                "Supervisor `pool` child names a supervisor instead of an actor."
+            Self::SetOfSupervisors => {
+                "A children set names a supervisor instead of an actor."
             }
             Self::BackoffType => {
                 "Supervisor restart `backoff:` value does not have the standard-library backoff policy type."
@@ -1008,9 +998,6 @@ impl SupervisorErrorKind {
                 "Supervisor `restart: temporary` child declares `backoff:`, which is never used."
             }
             Self::DuplicateChild => "Two supervisor children declare the same name.",
-            Self::StrategyPoolMismatch => {
-                "Supervisor `pool` children are incompatible with the chosen restart strategy."
-            }
             Self::WiredToUnknownSibling => {
                 "Supervisor `wired_to` clause names a sibling child not declared in this supervisor."
             }

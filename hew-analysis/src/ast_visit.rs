@@ -346,11 +346,8 @@ impl<'src, 'ast, V: AstVisitor<'ast>> AstWalker<'src, 'ast, V> {
                     self.walk_expr(&backoff.0, &backoff.1, Some(body_info));
                 }
                 for child in &supervisor.children {
-                    for (_field_name, arg) in &child.args {
+                    for arg in child.expressions() {
                         self.walk_expr(&arg.0, &arg.1, Some(body_info));
-                    }
-                    if let Some(backoff) = &child.backoff {
-                        self.walk_expr(&backoff.0, &backoff.1, Some(body_info));
                     }
                 }
                 self.pop_scope();
@@ -427,11 +424,8 @@ impl<'src, 'ast, V: AstVisitor<'ast>> AstWalker<'src, 'ast, V> {
                     self.walk_expr(&backoff.0, &backoff.1, Some(body_info));
                 }
                 for child in &supervisor.children {
-                    for (_field_name, arg) in &child.args {
+                    for arg in child.expressions() {
                         self.walk_expr(&arg.0, &arg.1, Some(body_info));
-                    }
-                    if let Some(backoff) = &child.backoff {
-                        self.walk_expr(&backoff.0, &backoff.1, Some(body_info));
                     }
                 }
                 self.pop_scope();

@@ -1,6 +1,6 @@
 // An actor's identity is its place in the program's spawn order, natively and
 // in the sandbox: nothing the runtime frees or reuses shows in it. Supervisors,
-// pool members, replacements and refused spawns each take their own number.
+// set members, replacements and refused spawns each take their own number.
 
 actor Server {
     #[intercept]
@@ -59,9 +59,9 @@ supervisor Outer {
 }
 
 supervisor Fleet {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 5 within 60s;
-    pool workers: Client count: 3;
+    children workers: Client;
 }
 
 fn call(label: string, server: Server) {
@@ -101,7 +101,10 @@ fn main() {
     stop(outer);
     stopped(outer);
     let fleet = spawn Fleet;
-    fleet.workers.get(1).expect("member").go(server).expect("member");
+    let first_member = spawn fleet.workers {}.expect("first");
+    let _ = spawn fleet.workers {}.expect("second");
+    let _ = spawn fleet.workers {}.expect("third");
+    first_member.go(server).expect("member");
     call("after the pool", server);
     stop(fleet);
     stopped(fleet);

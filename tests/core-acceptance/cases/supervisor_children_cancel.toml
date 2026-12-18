@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor_children_cancel"
+intent = "A blocked init reserves the last place without publishing a member. Cancelling the caller rolls back the reservation and a refused start can retry."
+source = "../vertical-slice/accept/supervisor_children_cancel.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "0\n0\n7\n"
+exit = 0

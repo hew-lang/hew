@@ -49,18 +49,18 @@ fn main() {}
     );
 }
 
-/// A `simple_one_for_one` supervisor with a single pool child is valid.
+/// A children set can start with a fixed initial template.
 #[test]
-fn simple_one_for_one_with_pool_accepted() {
+fn initial_children_accepted() {
     let output = typecheck(
         r"actor Worker {
 }
 
 supervisor WorkerPool {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 10 within 60s;
 
-    pool worker: Worker count: 3;
+    children worker: Worker {} count: 3 restart: permanent;
 }
 
 fn main() {}
@@ -73,7 +73,7 @@ fn main() {}
         .collect();
     assert!(
         supervisor_errors.is_empty(),
-        "simple_one_for_one + pool should be valid: {supervisor_errors:#?}"
+        "children should be valid: {supervisor_errors:#?}"
     );
 }
 
@@ -114,20 +114,20 @@ fn main() {
     );
 }
 
-/// `restarted` on a whole pool is rejected: a pool names many slots, so it
+/// `restarted` on a whole set is rejected: a set names many slots, so it
 /// has no single restart signal.
 #[test]
-fn restarted_on_whole_pool_rejected() {
+fn restarted_on_whole_set_rejected() {
     let output = typecheck(
         r"actor Worker {
     receive fn ping() {}
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 10 within 60s;
 
-    pool worker: Worker count: 3;
+    children worker: Worker {} count: 3 restart: permanent;
 }
 
 fn main() {
@@ -142,44 +142,36 @@ fn main() {
     });
     assert!(
         rejected,
-        "`restarted` on a whole pool must be rejected; \
+        "`restarted` on a whole set must be rejected; \
          got: {:#?}",
         output.errors
     );
 }
 
-/// `restarted(sup.pool[i])` on one pool member type-checks: each member
+/// `restarted(worker)` on one set member type-checks: each member
 /// occupies its own supervised slot, so it has its own restart signal.
 #[test]
-fn restarted_on_pool_member_accepted() {
+fn restarted_on_set_member_accepted() {
     let output = typecheck(
-        r"actor Worker {
+        r#"actor Worker {
     receive fn ping() {}
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 10 within 60s;
 
-    pool worker: Worker count: 3;
+    children worker: Worker {} count: 3 restart: permanent;
 }
 
 fn main() {
     let sup = spawn Pool;
-    let worker: Worker = sup.worker[0];
+    let worker: Worker = spawn sup.worker {}.expect("start");
     restarted(worker);
 }
-",
+"#,
     );
-    let relevant: Vec<_> = output
-        .errors
-        .iter()
-        .filter(|e| e.message.contains("restarted"))
-        .collect();
-    assert!(
-        relevant.is_empty(),
-        "`restarted(sup.worker[0])` must type-check cleanly: {relevant:#?}"
-    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }
 
 /// `restarted` rejects a scalar operand: lifecycle observation needs an actor.
@@ -306,64 +298,20 @@ fn main() {}
     );
 }
 
-// ── Reject: simple_one_for_one + child decl ───────────────────────────────────
-
-/// `simple_one_for_one` strategy with child decls (not pool) is rejected.
 #[test]
-fn simple_one_for_one_with_child_decl_rejected() {
-    let output = typecheck(
-        r"actor Worker {
-}
-
-actor Helper {
-}
-
-supervisor BadPool {
-    strategy: simple_one_for_one;
-
-    child helper: Helper;
-    pool worker: Worker count: 3;
-}
-
-fn main() {}
-",
-    );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.message.contains("E_SUPERVISOR_STRATEGY_POOL_MISMATCH")),
-        "simple_one_for_one with child decl should fail: {:#?}",
-        output.errors
-    );
-}
-
-// ── Reject: one_for_one + pool decl ──────────────────────────────────────────
-
-/// A non-simple_one_for_one strategy with a pool child is rejected.
-#[test]
-fn one_for_one_with_pool_decl_rejected() {
-    let output = typecheck(
-        r"actor Worker {
-}
-
-supervisor StaticApp {
-    strategy: one_for_one;
-
-    pool worker: Worker count: 3;
-}
-
-fn main() {}
-",
-    );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.message.contains("E_SUPERVISOR_STRATEGY_POOL_MISMATCH")),
-        "one_for_one with pool decl should fail: {:#?}",
-        output.errors
-    );
+fn all_strategies_accept_mixed_declarations() {
+    for strategy in ["one_for_one", "one_for_all", "rest_for_one"] {
+        let output = typecheck(&format!(
+            "actor Worker {{}}
+            supervisor Team {{
+                strategy: {strategy};
+                children empty: Worker;
+                child leader: Worker;
+                children fixed: Worker {{}} count: 3 restart: permanent;
+            }}"
+        ));
+        assert!(output.errors.is_empty(), "{strategy}: {:#?}", output.errors);
+    }
 }
 
 // ── Reject: duplicate child names ─────────────────────────────────────────────

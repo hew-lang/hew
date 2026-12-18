@@ -33,9 +33,10 @@ pub enum BuiltinType {
     Weak,
     Stream,
     Sink,
-    /// `SupervisorPool<S, T>` — compiler-produced view of pool `T` owned by
-    /// supervisor `S`. Runtime representation is `{ actor handle, i64 pool_key }`.
-    SupervisorPool,
+    /// `Children<A>` retains the supervisor and its set declaration.
+    Children,
+    /// A sealed, single-use set start returned on refusal.
+    StartKeys,
     /// The handle of a declared actor: `Ty::Named { name: "Orders", args, builtin:
     /// Some(ActorHandle) }` is the type written `Orders` in source. An actor is
     /// the type of its handle, so the actor's own name and type arguments
@@ -226,7 +227,8 @@ builtin_types! {
     Weak => "Weak",
     Stream => "Stream",
     Sink => "Sink",
-    SupervisorPool => "SupervisorPool",
+    Children => "Children",
+    StartKeys => "StartKeys",
     ActorHandle => "ActorHandle",
     NodeId => "NodeId",
     Location => "Location",
@@ -414,6 +416,7 @@ impl BuiltinType {
                 | Self::ActorFn
                 | Self::BoxedActor
                 | Self::MonitorRef
+                | Self::StartKeys
         )
     }
 
@@ -429,9 +432,10 @@ impl BuiltinType {
             | Self::CancellationToken
             | Self::MonitorRef
             // The runtime marker differs from the value-class decision for actor
-            // handles and for the pool view that carries one.
+            // handles and for the children set that carries one.
             | Self::ActorHandle
-            | Self::SupervisorPool => BuiltinTypeMarker::Resource,
+            | Self::Children
+            | Self::StartKeys => BuiltinTypeMarker::Resource,
             Self::NodeId
             | Self::Location
             | Self::MonitorId
@@ -557,11 +561,12 @@ impl BuiltinType {
             | Self::Stream
             | Self::Sink
             | Self::ActorState
+            | Self::Children
+            | Self::StartKeys
             | Self::MachineState => 1,
             Self::Result
             | Self::HashMap
             | Self::HashMapIter
-            | Self::SupervisorPool
             | Self::ActorFn => 2,
             Self::JsonValue
             | Self::YamlValue
@@ -729,7 +734,7 @@ impl BuiltinType {
     /// True when the builtin's complete value ABI is one opaque pointer word.
     ///
     /// This is codegen representation authority, not an ownership or source-
-    /// level handle classification. `Location` and `SupervisorPool<S, T>`
+    /// level handle classification. `Location` and `Children<A>`
     /// are inline aggregates. Consumers must use this
     /// discriminator instead of presentation names so renamed builtin spellings
     /// retain their ABI and same-spelling user nominals cannot acquire it.
@@ -746,6 +751,7 @@ impl BuiltinType {
                 | Self::Sink
                 | Self::ActorHandle
                 | Self::ActorFn
+                | Self::StartKeys
                 | Self::Generator
         )
     }
@@ -1046,6 +1052,7 @@ mod tests {
             BuiltinType::ActorHandle,
             BuiltinType::ActorFn,
             BuiltinType::Generator,
+            BuiltinType::StartKeys,
         ];
 
         for info in builtin_types() {

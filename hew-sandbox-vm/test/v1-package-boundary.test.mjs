@@ -142,6 +142,41 @@ test("codec string payloads and their references are checked at load", async () 
   }
 });
 
+test("a set start requires a set declaration, constructor and failure roles", async () => {
+  const supervisor = JSON.parse(
+    fs.readFileSync(
+      new URL(
+        "../fixtures/19-supervisor-restart/bytecode.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  for (const mutate of [
+    (pkg) => {
+      pkg.supervisors[0].strategy = "simple_one_for_one";
+    },
+    (pkg) => {
+      delete pkg.supervisors[0].children[0].set_limit;
+    },
+    (pkg, start) => {
+      start.operation.spawn = pkg.functions.length;
+    },
+    (pkg, start) => {
+      delete pkg.variants[start.error_shape].runtime_tags.StartErrorFaulted;
+    },
+  ]) {
+    const pkg = structuredClone(supervisor);
+    const start = pkg.functions
+      .flatMap((fn) => fn.blocks)
+      .map((block) => block.term)
+      .find((term) => term.operation?.op === "supervisor_start");
+    assert.ok(start);
+    mutate(pkg, start);
+    await rejected(pkg);
+  }
+});
+
 test("negative supervisor stop deadlines reject before construction or host effects", async () => {
   const pkg = JSON.parse(
     fs.readFileSync(

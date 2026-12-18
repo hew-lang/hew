@@ -1,0 +1,28 @@
+actor Job {
+    init(bad: bool) {
+        if bad {
+            panic("refused init");
+        }
+    }
+    receive fn ready() -> bool {
+        true
+    }
+}
+
+supervisor Jobs {
+    children job: Job max: 1;
+}
+
+fn main() {
+    let jobs = spawn Jobs;
+    let attempt = spawn jobs.job { bad: true };
+    match attempt {
+        .Err(.Faulted(_)) => println("faulted"),
+        _ => panic("expected init fault"),
+    }
+    println(jobs.job.len());
+    let a = spawn jobs.job { bad: false }.expect("next start");
+    println(a.ready().expect("ready"));
+    stop(jobs);
+    stopped(jobs);
+}

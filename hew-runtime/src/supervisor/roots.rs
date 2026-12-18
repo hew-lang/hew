@@ -45,8 +45,8 @@ fn guest_supervisor_work(backoffs: bool) -> bool {
     use crate::util::MutexExt;
 
     unsafe fn pending(supervisor: *mut HewSupervisor, backoffs: bool) -> bool {
-        // SAFETY: the caller retains either the roots lock or the parent's
-        // roster. The guest runs no user code during this tree observation.
+        // SAFETY: the caller retains the roots lock or a live child pin.
+        // The guest runs no user code during this tree observation.
         let Some(supervisor) = (unsafe { supervisor.as_ref() }) else {
             return false;
         };
@@ -60,9 +60,13 @@ fn guest_supervisor_work(backoffs: bool) -> bool {
                 .retiring_children
                 .iter()
                 .any(|child| !child.is_finished())
-            || roster.child_supervisors.iter().any(|child| {
-                // SAFETY: this roster retains the nested supervisor.
-                unsafe { pending(*child, backoffs) }
+            || roster.child_supervisor_tokens.iter().any(|&token| {
+                // A nested stop can free the child before the parent handles
+                // its notification. Only a pin proves the incarnation live.
+                crate::lifetime::local_handles::pin_current_supervisor(token).is_some_and(|pin| {
+                    // SAFETY: the pin spans the recursive observation.
+                    unsafe { pending(pin.supervisor(), backoffs) }
+                })
             })
     }
 

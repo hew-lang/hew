@@ -928,8 +928,8 @@ fn fmt_machine_and_supervisor_syntax_roundtrip() {
         "supervisor Pool {\n    strategy: one_for_one;\n    intensity: 5 within 30s;\n\n    child worker: Worker { id: 1 };\n}\n",
         "supervisor Pool {\n    intensity: 5 within 30s;\n\n    child w: Worker { id: 1 };\n}\n",
         "supervisor ServiceStack {\n    strategy: rest_for_one;\n    intensity: 5 within 60s;\n\n    child db: Database { connections: 4 } restart: permanent stop: 10s;\n    child api: ApiHandler { port: 8080 } restart: transient stop: 0s wired_to: { backend: db };\n}\n",
-        "supervisor ConnectionPool {\n    strategy: simple_one_for_one;\n    intensity: 20 within 60s;\n\n    pool handler: ApiHandler { port: 8080 };\n}\n",
-        "supervisor Pool {\n    strategy: simple_one_for_one;\n    intensity: 5 within 60s;\n\n    pool workers: Worker { value: 7 } count: 3;\n}\n",
+        "supervisor ConnectionPool {\n    strategy: one_for_one;\n    intensity: 20 within 60s;\n\n    children handler: ApiHandler max: 5;\n    children fixed: ApiHandler {} max: 6 count: 4;\n}\n",
+        "supervisor Pool {\n    strategy: one_for_one;\n    intensity: 5 within 60s;\n\n    children workers: Worker { value: 7 } count: 3;\n}\n",
     ]);
 
     let formatted = roundtrip("machine Delivery{events{Send;Completion;}state Ready;state Running{initial state Waiting;final state Paid;on Send:Waiting=>Paid;}final state Finished;on Completion:Ready=>Running;on completion:Running=>Finished;always:Ready=>Finished when false;default{state}}");
@@ -1142,4 +1142,12 @@ fn fmt_keeps_range_patterns_as_written() {
     let source = "fn f(n: i64, c: char) -> i64 {\n    match (n, c) {\n        (-10..=-1, 'a'..='z') => 0,\n        (0..10, _) => 1,\n        _ => 2,\n    }\n}\n";
     assert_eq!(roundtrip(source), source);
     assert_eq!(roundtrip_no_comments(source), source);
+}
+
+#[test]
+fn match_children_start_roundtrip() {
+    for keys in ["{}", "{ id }", "{ id: 1 }"] {
+        roundtrip(&format!("fn inspect(s: Team) {{ match spawn s.jobs {keys} {{ .Err(.Full(keys)) => {{}}, _ => {{}}, }} }}"));
+    }
+    roundtrip(r#"fn inspect(s: Team) { let a = spawn s.jobs {}.expect("start"); }"#);
 }

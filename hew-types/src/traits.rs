@@ -564,10 +564,19 @@ impl TraitRegistry {
                     | MarkerTrait::Resource
             ),
 
-            // Local actor references are immutable identities, not resources:
-            // Send + Sync + Copy + Clone + Debug.
+            // Sealed keys retain the original sendable arguments and move
+            // once on retry. The keys have no copy or clone operation.
             Ty::Named {
-                head: crate::TypeHead::Actor(_),
+                head: crate::TypeHead::Builtin(BuiltinType::StartKeys),
+                ..
+            } => matches!(
+                marker,
+                MarkerTrait::Send | MarkerTrait::Resource | MarkerTrait::Drop
+            ),
+
+            // Local actor and children set handles share an immutable identity.
+            Ty::Named {
+                head: crate::TypeHead::Actor(_) | crate::TypeHead::Builtin(BuiltinType::Children),
                 ..
             } => matches!(
                 marker,

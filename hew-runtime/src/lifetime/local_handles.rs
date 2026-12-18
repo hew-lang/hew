@@ -1,6 +1,6 @@
 //! Stable identities for process-local actor and supervisor handles.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::Cell;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -135,7 +135,7 @@ struct SupervisorIdentity {
     refs: usize,
     /// Roles rooted here, minted while the route was open. Retirement
     /// reclaims those no reference names.
-    roles: Vec<HewLocalPidId>,
+    roles: FxHashSet<HewLocalPidId>,
     /// The incarnation's completion, kept with the identity so `stopped`
     /// still reads how the tree ended once its control is reclaimed.
     completion: Arc<crate::actor_native::NativeActorCompletion>,
@@ -154,6 +154,9 @@ struct SupervisorRole {
     root: HewLocalPidId,
     owner: HewLocalPidId,
     slot: u32,
+    /// A held member whose slot has been recycled is no longer canonical.
+    /// Its token names this terminal observation until the last release.
+    ended: Option<crate::monitor::TerminalMonitorReason>,
     /// Handle values naming this role, plus the nested roles it owns.
     refs: usize,
 }
@@ -208,6 +211,7 @@ impl LocalHandleState {
                 root,
                 owner,
                 slot,
+                ended: None,
                 refs: 1,
             },
         );
@@ -217,7 +221,7 @@ impl LocalHandleState {
         self.retain(owner);
         if !retired {
             if let Some(identity) = self.supervisors.get_mut(&root) {
-                identity.roles.push(token);
+                identity.roles.insert(token);
             }
         }
         Some(token)
@@ -239,7 +243,7 @@ impl LocalHandleState {
 
     /// Release one reference to a supervisor or role identity, reclaiming
     /// each identity in the owner chain whose last reference this was and
-    /// whose root has retired. Returns whether `token` named one.
+    /// whose root or member has retired. Returns whether `token` named one.
     fn release(&mut self, token: HewLocalPidId) -> bool {
         let known =
             self.supervisor_roles.contains_key(&token) || self.supervisors.contains_key(&token);
@@ -251,7 +255,7 @@ impl LocalHandleState {
                     .checked_sub(1)
                     .expect("unowned supervisor role release");
                 let (refs, root) = (role.refs, role.root);
-                if refs == 0 && self.supervisors[&root].retired {
+                if refs == 0 && (role.ended.is_some() || self.supervisors[&root].retired) {
                     next = self.reclaim_role(token);
                 }
             } else if let Some(identity) = self.supervisors.get_mut(&token) {
@@ -270,9 +274,34 @@ impl LocalHandleState {
     /// Remove an unreferenced role and return the owner whose reference it held.
     fn reclaim_role(&mut self, token: HewLocalPidId) -> Option<HewLocalPidId> {
         let role = self.supervisor_roles.remove(&token)?;
+        if role.ended.is_none() {
+            self.supervisor_role_tokens
+                .remove(&(role.owner, role.slot, role.kind));
+        }
+        Some(role.owner)
+    }
+
+    /// The old token must stop being canonical before the slot gets its
+    /// next generation. Keep a tombstone only while a handle names it.
+    fn retire_member_role(
+        &mut self,
+        token: HewLocalPidId,
+        ended: crate::monitor::TerminalMonitorReason,
+    ) {
+        let Some(role) = self.supervisor_roles.get_mut(&token) else {
+            return;
+        };
+        role.ended = Some(ended);
         self.supervisor_role_tokens
             .remove(&(role.owner, role.slot, role.kind));
-        Some(role.owner)
+        if let Some(root) = self.supervisors.get_mut(&role.root) {
+            root.roles.remove(&token);
+        }
+        if role.refs == 0 {
+            if let Some(owner) = self.reclaim_role(token) {
+                self.release(owner);
+            }
+        }
     }
 
     /// Close a supervisor's direct route and reclaim what no reference names.
@@ -884,7 +913,7 @@ impl LocalHandles {
                         retired: false,
                         book,
                         refs: 0,
-                        roles: Vec::new(),
+                        roles: FxHashSet::default(),
                         completion: Arc::clone(&control.completion),
                     });
                 }
@@ -957,11 +986,15 @@ impl LocalHandles {
         &self,
         runtime_id: RuntimeId,
         token: HewLocalPidId,
-    ) -> Option<(HewLocalPidId, u32, SupervisorRoleKind)> {
+    ) -> Option<(HewLocalPidId, crate::supervisor::Slot)> {
         self.state.access(|state| {
             let role = state.supervisor_roles.get(&token)?;
             state.supervisor_in(runtime_id, role.root)?;
-            Some((role.owner, role.slot, role.kind))
+            let slot = crate::supervisor::Slot::new(
+                role.slot,
+                role.kind == SupervisorRoleKind::Supervisor,
+            );
+            Some((role.owner, slot.through(token)))
         })
     }
 
@@ -1386,9 +1419,28 @@ pub(crate) fn current_supervisor_role_owner(
         .unwrap_or(HewLocalPidId::INVALID)
 }
 
+pub(crate) fn retire_current_member_role(
+    token: HewLocalPidId,
+    ended: crate::monitor::TerminalMonitorReason,
+) {
+    if let Some(handles) = current_handles() {
+        handles
+            .state
+            .access(|state| state.retire_member_role(token, ended));
+    }
+}
+
+pub(crate) fn retired_member_end(
+    token: HewLocalPidId,
+) -> Option<crate::monitor::TerminalMonitorReason> {
+    current_handles()?
+        .state
+        .access(|state| state.supervisor_roles.get(&token)?.ended)
+}
+
 pub(crate) fn current_actor_role_owner_slot(
     token: HewLocalPidId,
-) -> Option<(HewLocalPidId, u32, SupervisorRoleKind)> {
+) -> Option<(HewLocalPidId, crate::supervisor::Slot)> {
     let handles = current_handles()?;
     let runtime_id = current_runtime_id()?;
     handles.actor_role_owner_slot(runtime_id, token)
@@ -1398,8 +1450,8 @@ pub(crate) fn current_actor_role_owner_slot(
 /// Parsing a token never allocates a handle or confers actor authority.
 pub(crate) fn carried_role(raw: u64) -> Option<HewLocalPidId> {
     let token = HewLocalPidId(usize::try_from(raw).ok()?);
-    let (_, _, kind) = current_actor_role_owner_slot(token)?;
-    (kind == SupervisorRoleKind::Actor).then_some(token)
+    let (_, slot) = current_actor_role_owner_slot(token)?;
+    (!slot.nested).then_some(token)
 }
 
 /// The original stable control owns a role path, including nested roles.
@@ -1535,8 +1587,8 @@ pub(crate) fn resolve_current_observed_target(token: HewLocalPidId) -> Option<Ob
     if let Some(target) = resolve_current_observation_actor(token) {
         return Some(ObservedActorTarget::Actor(target));
     }
-    let (_, _, kind) = current_actor_role_owner_slot(token)?;
-    if kind != SupervisorRoleKind::Actor {
+    let (_, slot) = current_actor_role_owner_slot(token)?;
+    if slot.nested {
         return None;
     }
     // An empty role names the child that last held it only while that child

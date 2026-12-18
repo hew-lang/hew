@@ -1,0 +1,36 @@
+actor Worker {
+    var value: i64;
+    receive fn bump() -> i64 {
+        value += 1;
+        value
+    }
+
+    receive fn crash() {
+        panic("test crash");
+    }
+}
+
+supervisor Farm {
+    strategy: rest_for_one;
+    children before: Worker restart: permanent;
+    child leader: Worker { value: 0 };
+    children after: Worker restart: permanent;
+}
+
+fn main() {
+    let farm = spawn Farm;
+    let later = spawn farm.after { value: 10 }.expect("later sibling");
+    let earlier = spawn farm.before { value: 20 }.expect("earlier sibling");
+    println(earlier.bump().expect("earlier"));
+    println(later.bump().expect("later"));
+    let _ = earlier.crash();
+    restarted(earlier);
+    println(earlier.bump().expect("restarted"));
+    println(later.bump().expect("untouched"));
+    let _ = farm.leader.crash();
+    restarted(later);
+    println(earlier.bump().expect("before leader"));
+    println(later.bump().expect("after leader"));
+    stop(farm);
+    stopped(farm);
+}

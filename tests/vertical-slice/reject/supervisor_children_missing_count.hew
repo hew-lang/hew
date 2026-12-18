@@ -1,0 +1,13 @@
+actor Worker {
+    let value: i64;
+    receive fn id() -> i64 {
+        value
+    }
+}
+
+supervisor Farm {
+    strategy: one_for_one;
+    children workers: Worker { value: 7 };
+}
+
+fn main() {}

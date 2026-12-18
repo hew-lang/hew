@@ -1,0 +1,61 @@
+actor Worker {
+    let value: i64;
+    receive fn id() -> i64 {
+        value
+    }
+}
+
+supervisor Farm {
+    strategy: one_for_one;
+    children workers: Worker max: 1;
+}
+
+actor Cleaner {
+    let farm: Farm;
+    #[on(stop)]
+    fn report() {
+        check_stopping(farm);
+    }
+}
+
+supervisor Outer {
+    child farm: Farm;
+    children cleanup: Cleaner;
+}
+
+fn main() {
+    let farm = spawn Farm;
+    let first = spawn farm.workers { value: 7 }.expect("first worker");
+    let attempt = spawn farm.workers { value: 13 };
+    match attempt {
+        .Err(.Full(keys)) => {
+            stop(first);
+            stopped(first);
+            let next = keys.retry().expect("vacated slot");
+            println(next.id().expect("replayed worker"));
+        }
+        _ => panic("expected a capacity refusal"),
+    }
+    stop(farm);
+    stopped(farm);
+    check_stopping(farm);
+
+    // The nested supervisor is still alive during the later sibling's hook.
+    let outer = spawn Outer;
+    let _ = spawn outer.cleanup { farm: outer.farm }.expect("cleaner");
+    stop(outer);
+    stopped(outer);
+}
+
+fn check_stopping(farm: Farm) {
+    let late = spawn farm.workers { value: 21 };
+    match late {
+        .Err(.Stopping(.Some(keys))) => {
+            match keys.retry() {
+                .Err(.Stopping(_)) => println("stopping"),
+                _ => panic("a closing tree accepted a retry"),
+            }
+        }
+        _ => panic("a closing tree accepted a start"),
+    }
+}

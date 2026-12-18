@@ -306,36 +306,156 @@ supervisor App(config: AppConfig) {
 }
 
 #[test]
-fn supervisor_pool_count_missing_is_rejected() {
-    let output = check_source(
-        r"actor Worker {
-    receive fn ping() {}
+fn supervisor_set_sizes_enforce_count_and_max() {
+    for (sizes, valid) in [
+        ("{} count: 1025", true),
+        ("{} count: 2147483647", true),
+        ("{} count: 2147483648", false),
+        ("{} count: 0", false),
+        ("{} count: -1", false),
+        ("{} count: 2 max: 1", false),
+        ("{} max: 2147483647 count: 2147483647", true),
+        ("max: 2147483648", false),
+        ("max: 0", false),
+        ("max: -1", false),
+    ] {
+        let output = check_source(&format!(
+            "actor Worker {{}} supervisor App {{ children workers: Worker {sizes}; }}"
+        ));
+        assert_eq!(
+            output.errors.is_empty(),
+            valid,
+            "{sizes}: {:?}",
+            output.errors
+        );
+    }
 }
 
-supervisor App {
-    strategy: simple_one_for_one;
-    pool workers: Worker;
+#[test]
+fn supervisor_set_rejects_affine_keys_only_for_replay() {
+    for (restart, valid) in [
+        ("", true),
+        ("restart: temporary", true),
+        ("restart: permanent", false),
+        ("restart: transient", false),
+    ] {
+        for field in ["let token: Guard;", "init(token: Guard) {}"] {
+            let output = check_source(&format!(
+                "
+                #[resource] type Guard {{ id: i64; }}
+                impl Guard {{ fn close(consume self) {{}} }}
+                actor Worker {{ {field} }}
+                supervisor App {{ children workers: Worker {restart}; }}"
+            ));
+            assert_eq!(
+                output.errors.is_empty(),
+                valid,
+                "{restart}: {:?}",
+                output.errors
+            );
+            if !valid {
+                assert!(output
+                    .errors
+                    .iter()
+                    .any(|error| error.kind.as_kind_str() == "E_SUPERVISOR_SET_AFFINE_KEY"));
+            }
+        }
+    }
 }
-",
-    );
+
+#[test]
+fn supervisor_children_are_local_and_not_indexable() {
+    for ty in [
+        "Children<i64>",
+        "Children<App>",
+        "Children",
+        "StartKeys<i64>",
+    ] {
+        let output = check_source(&format!(
+            "actor Worker {{}} supervisor App {{ children workers: Worker; }}
+            fn inspect(value: {ty}) {{}}"
+        ));
+        assert!(!output.errors.is_empty(), "{ty}");
+    }
+    for operation in [
+        "s.workers[0]",
+        "s.workers.get(0)",
+        "restarted(s.workers)",
+        "stopped(s.workers)",
+        "stop(s.workers)",
+        "terminate(s.workers)",
+        "link(s.workers)",
+    ] {
+        let output = check_source(&format!(
+            "actor Worker {{}} supervisor App {{ children workers: Worker; }}
+            fn inspect(s: App) {{ let _ = {operation}; }}"
+        ));
+        assert!(!output.errors.is_empty(), "{operation}");
+    }
+    let output =
+        check_source("actor Worker {} #[wire] type MessageBody { workers: Children<Worker> @1; }");
     assert!(
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("E_SUPERVISOR_POOL_COUNT_MISSING")),
-        "a pool child without `count:` must be rejected; errors: {:#?}",
+            .any(|error| error.message.contains("E_NOT_SERIALIZABLE")),
+        "{:?}",
         output.errors
     );
 }
 
 #[test]
-fn supervisor_pool_count_checks_evaluated_constants() {
+fn supervisor_children_wiring_binds_the_exact_set_and_member_keys() {
+    let output = check_source(
+        r#"actor Worker<T> { let id: T; }
+        actor Consumer { init(workers: Children<Worker<i64>>, label: string) {} }
+        supervisor App {
+            child first: Consumer { label: "primary" } wired_to: { workers };
+            children others: Consumer wired_to: { workers };
+            children workers: Worker<i64>;
+        }
+        fn inspect(s: App) {
+            let _ = spawn s.others { label: "extra" };
+            let _ = spawn s.workers { id: 1 };
+        }"#,
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
+fn supervisor_children_refused_keys_are_consumed_by_retry() {
+    let output = check_source(
+        r"actor Job {}
+        supervisor App { children jobs: Job; }
+        fn inspect(s: App) {
+            let result = spawn s.jobs {};
+            match result {
+                .Err(.Stopping(.Some(keys))) => {
+                    let _ = keys.retry();
+                    let _ = keys.retry();
+                }
+                _ => {}
+            }
+        }",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.message.contains("moved") || error.message.contains("consumed")),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn supervisor_set_count_checks_evaluated_constants() {
     let check_count = |count: &str| {
         check_source(&format!(
             "actor Worker {{}}
              supervisor App {{
-                 strategy: simple_one_for_one;
-                 pool workers: Worker count: {count};
+                 strategy: one_for_all;
+                 children workers: Worker {{}} count: {count};
              }}
              const ZERO: i64 = 0;
              const OFFSET: i64 = TWO - 2;
@@ -352,7 +472,7 @@ fn supervisor_pool_count_checks_evaluated_constants() {
     assert_eq!(
         constant.errors[0].kind,
         TypeErrorKind::SupervisorError {
-            subkind: SupervisorErrorKind::PoolCountNonPositive,
+            subkind: SupervisorErrorKind::SetSizeRange,
         }
     );
     assert_eq!(constant.errors[0].kind, literal.errors[0].kind);
@@ -368,15 +488,15 @@ fn supervisor_pool_count_checks_evaluated_constants() {
 }
 
 #[test]
-fn supervisor_pool_count_negative_literal_is_rejected() {
+fn supervisor_set_count_negative_literal_is_rejected() {
     let output = check_source(
         r"actor Worker {
     receive fn ping() {}
 }
 
 supervisor App {
-    strategy: simple_one_for_one;
-    pool workers: Worker count: -3;
+    strategy: one_for_all;
+    children workers: Worker {} count: -3;
 }
 ",
     );
@@ -384,22 +504,22 @@ supervisor App {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("E_SUPERVISOR_POOL_COUNT_NON_POSITIVE")),
-        "a negative `count:` pool must be rejected; errors: {:#?}",
+            .any(|e| e.message.contains("E_SUPERVISOR_SET_SIZE_RANGE")),
+        "a negative `count:` set must be rejected; errors: {:#?}",
         output.errors
     );
 }
 
 #[test]
-fn supervisor_pool_count_positive_literal_is_accepted() {
+fn supervisor_set_count_positive_literal_is_accepted() {
     let output = check_source(
         r"actor Worker {
     receive fn ping() {}
 }
 
 supervisor App {
-    strategy: simple_one_for_one;
-    pool workers: Worker count: 5;
+    strategy: one_for_all;
+    children workers: Worker {} count: 5;
 }
 ",
     );
@@ -407,22 +527,22 @@ supervisor App {
         !output
             .errors
             .iter()
-            .any(|e| e.message.contains("E_SUPERVISOR_POOL_COUNT")),
-        "a positive `count:` pool must be accepted; errors: {:#?}",
+            .any(|e| e.message.contains("E_SUPERVISOR_SET_SIZE")),
+        "a positive `count:` set must be accepted; errors: {:#?}",
         output.errors
     );
 }
 
 #[test]
-fn supervisor_pool_count_string_literal_is_rejected() {
+fn supervisor_set_count_string_literal_is_rejected() {
     let output = check_source(
         r#"actor Worker {
     receive fn ping() {}
 }
 
 supervisor App {
-    strategy: simple_one_for_one;
-    pool workers: Worker count: "five";
+    strategy: one_for_all;
+    children workers: Worker {} count: "five";
 }
 "#,
     );
@@ -430,18 +550,14 @@ supervisor App {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("E_SUPERVISOR_POOL_COUNT_TYPE")),
+            .any(|e| e.message.contains("E_SUPERVISOR_SET_SIZE_TYPE")),
         "a non-integer `count:` must be rejected; errors: {:#?}",
         output.errors
     );
 }
 
 #[test]
-fn supervisor_pool_count_dynamic_config_is_accepted() {
-    // A dynamic count (`config.workers`) is accepted by the type-checker (the
-    // expr resolves through the config record layout) but codegen currently
-    // rejects it with CodegenError::FailClosed — the dynamic 0..N bootstrap
-    // loop is not yet emitted. This test only covers the type-checker accept.
+fn supervisor_set_count_dynamic_config_is_accepted() {
     let output = check_source(
         r"type AppConfig {
     workers: i64;
@@ -452,8 +568,8 @@ actor Worker {
 }
 
 supervisor App(config: AppConfig) {
-    strategy: simple_one_for_one;
-    pool workers: Worker count: config.workers;
+    strategy: one_for_all;
+    children workers: Worker {} count: config.workers;
 }
 ",
     );
@@ -461,7 +577,7 @@ supervisor App(config: AppConfig) {
         !output
             .errors
             .iter()
-            .any(|e| e.message.contains("E_SUPERVISOR_POOL_COUNT")),
+            .any(|e| e.message.contains("E_SUPERVISOR_SET_SIZE")),
         "a dynamic config-derived `count:` must be accepted; errors: {:#?}",
         output.errors
     );
@@ -886,15 +1002,15 @@ fn supervisor_restart_budget_publishes_defaults_and_parsed_whole_seconds() {
 }
 
 #[test]
-fn supervisor_pool_of_supervisors_rejected() {
+fn supervisor_set_of_supervisors_rejected() {
     let output = check_source(
         "actor Worker { receive fn ping() -> i64 { 1 } }\n\
          supervisor Inner {\n\
              child w: Worker;\n\
          }\n\
          supervisor Outer {\n\
-             strategy: simple_one_for_one;\n\
-             pool p: Inner count: 2;\n\
+             strategy: one_for_all;\n\
+             children p: Inner;\n\
          }\n\
          fn main() { let _s = spawn Outer; }\n",
     );
@@ -902,11 +1018,11 @@ fn supervisor_pool_of_supervisors_rejected() {
         output.errors.iter().any(|e| matches!(
             e.kind,
             TypeErrorKind::SupervisorError {
-                subkind: SupervisorErrorKind::PoolOfSupervisors
+                subkind: SupervisorErrorKind::SetOfSupervisors
             }
         ) && e.kind.as_kind_str()
-            == "E_SUPERVISOR_POOL_OF_SUPERVISORS"),
-        "pool of supervisors must emit SupervisorPoolOfSupervisors: {:#?}",
+            == "E_SUPERVISOR_SET_OF_SUPERVISORS"),
+        "set of supervisors must emit SupervisorSetOfSupervisors: {:#?}",
         output.errors
     );
 }

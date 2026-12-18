@@ -200,7 +200,7 @@ impl Tables {
             | DestroyAction::StringRelease
             | DestroyAction::BytesRelease
             | DestroyAction::ActorRelease
-            | DestroyAction::PoolRelease
+            | DestroyAction::StartKeysRelease | DestroyAction::ChildrenRelease
             // A weak handle owns no payload; dropping one only decrements.
             | DestroyAction::WeakRelease => Effects::default(),
             DestroyAction::Callable | DestroyAction::TraitObject => Effects {

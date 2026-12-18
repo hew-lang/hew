@@ -24,8 +24,8 @@ fn main() {}
 
 ## How to fix
 
-Give each child its own name. For several identical workers, use a `pool` under
-a `simple_one_for_one` supervisor.
+Give each child its own name. To start several workers under one name,
+use a `children` set with a key template and a `count:` clause.
 
 ```hew
 actor Worker {

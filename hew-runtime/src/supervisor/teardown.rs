@@ -122,7 +122,7 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
     }
     // A pending group restart will never run. Its stopped incarnations stay
     // with the roster until teardown frees them; its records settle now.
-    let (records, construction_events) = {
+    let (records, construction_events, starts) = {
         // SAFETY: callers keep `sup` live; no roster reference is held here.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
         let records = roster
@@ -130,8 +130,13 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
             .as_mut()
             .map(|group| std::mem::take(&mut group.failures))
             .unwrap_or_default();
-        (records, std::mem::take(&mut roster.construction_events))
+        (
+            records,
+            std::mem::take(&mut roster.construction_events),
+            Arc::clone(&roster.starts),
+        )
     };
+    starts.finish();
     for event in construction_events {
         crate::exit_status::settle_supervised_fault(event.record(), FaultRuling::Unrecovered);
     }
@@ -153,6 +158,7 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
 ///
 /// LOCK ORDER: the roster guard is released before the wake acquires the epoch.
 pub(crate) fn mark_child_spec_spent(sup: *mut HewSupervisor, identity: u64) {
+    let mut replay = None;
     {
         // SAFETY: callers keep `sup` live; the guard serializes this scoped
         // spec mutation with restart publication and dynamic removal.
@@ -166,6 +172,7 @@ pub(crate) fn mark_child_spec_spent(sup: *mut HewSupervisor, identity: u64) {
             .position(|candidate| candidate.identity == identity)
         {
             roster.child_specs[index].spent = true;
+            replay = roster.retire_member(index);
             book.write(
                 role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)),
                 declined,
@@ -184,6 +191,7 @@ pub(crate) fn mark_child_spec_spent(sup: *mut HewSupervisor, identity: u64) {
             );
         }
     }
+    drop(replay);
     wake_restart_waiters(sup);
 }
 
@@ -630,7 +638,10 @@ impl SupervisorTeardown {
                 }
                 // SAFETY: the child's completion has finished all state
                 // release; the runtime frees it once its last holder lets go.
-                unsafe { actor::release_ended_actor(stop.child()) };
+                unsafe {
+                    (*self.sup).book.finish_member_stop(index);
+                    actor::release_ended_actor(stop.child());
+                }
                 Move::To(Stage::Children)
             }
             Stage::Retiring => {
@@ -750,7 +761,7 @@ impl SupervisorTeardown {
                 ));
             }
         }
-        super::restart_policy::stop_order(&mut children, &roster.native_startup_order, |entry| {
+        super::restart_policy::stop_order(&mut children, &roster.native_startup_order(), |entry| {
             entry.0
         });
         // The next one to release is popped from the end.
@@ -847,6 +858,7 @@ impl SupervisorTeardown {
         // SAFETY: teardown ownership was claimed once for this supervisor, the
         // self actor is no longer dispatching, and every child is released.
         let mut s = unsafe { Box::from_raw(self.sup) }; // ALLOCATOR-PAIRING: GlobalAlloc
+        s.book.finish_sets();
         if !s.self_actor.is_null() {
             // SAFETY: self_actor was stopped and waited for; it is no longer
             // dispatching. Its state is this allocation, so it is detached
@@ -859,24 +871,13 @@ impl SupervisorTeardown {
             s.self_actor = ptr::null_mut();
         }
 
-        let (pools, config_buf, config_drop_fn) = {
+        let (config_buf, config_drop_fn) = {
             let mut roster = s.roster.lock_or_recover();
-            let pools = std::mem::take(&mut roster.pool_slots);
             let config_buf = std::mem::replace(&mut roster.config_buf, ptr::null_mut());
             let config_drop_fn = roster.config_drop_fn.take();
             roster.config_size = 0;
-            (pools, config_buf, config_drop_fn)
+            (config_buf, config_drop_fn)
         };
-
-        // Free pool slots. Each pool was Box-allocated by
-        // hew_supervisor_pool_add_slot; pool_specs Drop impl handles name
-        // deallocation.
-        for pool in pools {
-            if !pool.is_null() {
-                // SAFETY: pool was created by Box::into_raw in hew_supervisor_pool_add_slot.
-                unsafe { drop(Box::from_raw(pool)) }; // ALLOCATOR-PAIRING: GlobalAlloc
-            }
-        }
 
         // Free the construction-time config buffer (the init-closure restart
         // model's dynamic-data source). Freed EXACTLY ONCE here: every child
@@ -1103,7 +1104,8 @@ pub(super) fn fail_restart_snapshot(
     let Some(spec) = child_specs.get_mut(index) else {
         return;
     };
-    if spec.identity != spec_identity
+    if spec.spent
+        || spec.identity != spec_identity
         || spec.revision != spec_revision
         || !Arc::ptr_eq(&spec.state_template, template)
     {
@@ -1137,7 +1139,8 @@ pub(super) fn publish_restart_snapshot(
     let Some(spec) = child_specs.get_mut(index) else {
         return false;
     };
-    if spec.identity != spec_identity
+    if spec.spent
+        || spec.identity != spec_identity
         || spec.revision != spec_revision
         || !Arc::ptr_eq(&spec.state_template, template)
     {

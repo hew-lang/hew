@@ -1,0 +1,44 @@
+actor W {
+    let id: i64;
+    receive fn ping() -> i64 {
+        id
+    }
+    #[on(stop)]
+    fn bye() {
+        println(f"W{id} stop");
+    }
+}
+
+actor Boss {
+    var ws: Option<Children<W>> = .None;
+    var w: Option<W> = .None;
+    init(workers: Children<W>) {
+        ws = .Some(workers);
+    }
+    receive fn adopt(m: W) {
+        w = .Some(m);
+    }
+    #[on(stop)]
+    fn bye() {
+        let z = ws.expect("ws").len();
+        let p = w.expect("w").ping().expect("member still answers");
+        println(f"boss stop: len {z}, member answered {p}");
+    }
+}
+
+supervisor S {
+    strategy: one_for_one;
+    children ws: W;
+    child boss: Boss wired_to: { workers: ws };
+}
+
+fn main() {
+    let s = spawn S;
+    let m = spawn s.ws { id: 5 }.expect("m");
+    s.boss.adopt(m).expect("adopt");
+    println(s.ws.len());
+    let workers = s.ws;
+    stop(s);
+    stopped(s);
+    println(workers.len());
+}

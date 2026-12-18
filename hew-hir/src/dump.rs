@@ -490,6 +490,22 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
                 dump_expr(defs, out, arg, indent + 4);
             }
         }
+        HirExprKind::ChildrenOperation {
+            operation,
+            receiver,
+        } => {
+            writeln!(out, "{pad}  children {operation:?}").expect("write to string");
+            dump_expr(defs, out, receiver, indent + 4);
+        }
+        HirExprKind::StartMember {
+            owner, child, args, ..
+        } => {
+            writeln!(out, "{pad}  start member #{child}").expect("write to string");
+            dump_expr(defs, out, owner, indent + 4);
+            for (_, arg) in args {
+                dump_expr(defs, out, arg, indent + 4);
+            }
+        }
         HirExprKind::Spawn {
             actor_name, args, ..
         } => {

@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor_children_stop_order"
+intent = "A set stops in its declaration position, newest member first."
+source = "../vertical-slice/accept/supervisor_children_stop_order.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "3\nlast\ntwo\none\ninitial\nfirst\n"
+exit = 0

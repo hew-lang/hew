@@ -7,18 +7,18 @@
 // `pub(crate)` so each area submodule picks them up through `use super::*`.
 pub(crate) use crate::ast::{
     ActorDecl, ActorInit, ArrayElement, AssocTypeBinding, Attribute, AttributeArg, BinaryOp,
-    BinaryStep, Block, CallArg, ChildClause, ChildSpec, CompositeGroup, CompoundAssignOp,
-    ConditionItem, ConstDecl, ConstParam, ConstParamTy, ContextVariantExpr, ContextVariantPattern,
-    ContextVariantRecord, ElseBlock, Expr, ExternBlock, ExternFnDecl, FieldDecl, FieldLabel,
-    FnDecl, Ident, ImplDecl, ImplTypeAlias, ImportDecl, ImportName, ImportSpec, IntRadix,
-    Intensity, Item, LambdaParam, Literal, MachineDecl, MachineEvent, MachineRegion, MachineState,
-    MachineTransition, MachineTransitionBodyForm, MachineTrigger, MatchArm, NamingCase,
-    NominalPatternPayload, OverflowFallback, OverflowPolicy, Param, Path, Pattern, PatternField,
-    Program, QualifiedAssocPath, ReceiveFnDecl, RecordDecl, RecordKind, ResourceMarker,
-    RestartPolicy, SelectArm, Span, Spanned, Stmt, StopBound, StringPart, SupervisorDecl,
-    SupervisorStrategy, TimeoutClause, TraitBound, TraitDecl, TraitItem, TraitMethod,
-    TypeAliasDecl, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, TypeParam, UnaryOp, VariantDecl,
-    VariantKind, Visibility, WhereClause, WherePredicate, WireFieldMeta, WireMetadata,
+    BinaryStep, Block, CallArg, ChildClause, ChildKind, ChildSpec, CompositeGroup,
+    CompoundAssignOp, ConditionItem, ConstDecl, ConstParam, ConstParamTy, ContextVariantExpr,
+    ContextVariantPattern, ContextVariantRecord, ElseBlock, Expr, ExternBlock, ExternFnDecl,
+    FieldDecl, FieldLabel, FnDecl, Ident, ImplDecl, ImplTypeAlias, ImportDecl, ImportName,
+    ImportSpec, IntRadix, Intensity, Item, LambdaParam, Literal, MachineDecl, MachineEvent,
+    MachineRegion, MachineState, MachineTransition, MachineTransitionBodyForm, MachineTrigger,
+    MatchArm, NamingCase, NominalPatternPayload, OverflowFallback, OverflowPolicy, Param, Path,
+    Pattern, PatternField, Program, QualifiedAssocPath, ReceiveFnDecl, RecordDecl, RecordKind,
+    ResourceMarker, RestartPolicy, SelectArm, Span, Spanned, Stmt, StopBound, StringPart,
+    SupervisorDecl, SupervisorStrategy, TimeoutClause, TraitBound, TraitDecl, TraitItem,
+    TraitMethod, TypeAliasDecl, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, TypeParam, UnaryOp,
+    VariantDecl, VariantKind, Visibility, WhereClause, WherePredicate, WireFieldMeta, WireMetadata,
     WireReserved,
 };
 pub(crate) use hew_lexer::{sym, LexError, Token};
@@ -1050,6 +1050,8 @@ pub enum ParseDiagnosticKind {
     LegacySpawnArgs,
     /// `child c: A(k: v)`: supervisor child keys are written in braces.
     LegacyChildArgs,
+    SupervisorPoolRetired,
+    SupervisorSetTemplate,
     /// `on E { a, b }:`: a transition head binds event fields in braces.
     LegacyEventHead,
     /// `spawn A {}`: an empty key list is written without braces.
@@ -1120,6 +1122,8 @@ impl ParseDiagnosticKind {
             Self::LegacyRaceBraces => "E_RACE_LEGACY_BRACES",
             Self::LegacySpawnArgs => "E_SPAWN_PAREN_ARGS",
             Self::LegacyChildArgs => "E_CHILD_PAREN_ARGS",
+            Self::SupervisorPoolRetired => "E_SUPERVISOR_POOL_RETIRED",
+            Self::SupervisorSetTemplate => "E_SUPERVISOR_SET_TEMPLATE",
             Self::LegacyEventHead => "E_EVENT_HEAD_PARENS",
             Self::EmptyKeyBraces => "E_EMPTY_KEY_BRACES",
             Self::SpawnBase => "E_SPAWN_BASE",
@@ -1187,6 +1191,8 @@ impl ParseDiagnosticKind {
             Self::LegacySpawnArgs => {
                 "`spawn` arguments used parentheses; write `spawn A { k: v }` with braces."
             }
+            Self::SupervisorPoolRetired => "The `pool` declaration and `simple_one_for_one` strategy are retired. Use `children` under an ordinary restart strategy.",
+            Self::SupervisorSetTemplate => "A `children` declaration requires a key template and `count:` together, or neither.",
             Self::LegacyChildArgs => {
                 "Supervisor `child` arguments used parentheses; write `child c: A { k: v }` with braces."
             }
@@ -1243,6 +1249,8 @@ impl ParseDiagnosticKind {
             Self::LegacyRaceBraces,
             Self::LegacySpawnArgs,
             Self::LegacyChildArgs,
+            Self::SupervisorPoolRetired,
+            Self::SupervisorSetTemplate,
             Self::LegacyEventHead,
             Self::EmptyKeyBraces,
             Self::SpawnBase,

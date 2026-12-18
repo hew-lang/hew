@@ -10,12 +10,12 @@ actor Worker {
 supervisor WorkerTree {
     strategy: one_for_one;
     intensity: 3 within 60s;
-    child worker: Worker;
+    children workers: Worker restart: permanent;
 }
 
 fn main() {
     let tree = spawn WorkerTree;
-    let worker = tree.worker;
+    let worker = spawn tree.workers {}.expect("start worker");
     let _ = worker.fail();
     restarted(worker);
     println(worker.work().expect("fresh incarnation"));

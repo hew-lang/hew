@@ -378,6 +378,8 @@ pub(super) fn semantic_callables(
                 | hew_sir::SemTerminator::ActorCall {
                     operation:
                         hew_sir::ActorOperation::SupervisorSpawn(_)
+                        | hew_sir::ActorOperation::SupervisorStart { .. }
+                        | hew_sir::ActorOperation::RetryStart { .. }
                         | hew_sir::ActorOperation::Submit { .. }
                         | hew_sir::ActorOperation::AwaitStopped(..)
                         | hew_sir::ActorOperation::LocalObservation {
@@ -642,6 +644,8 @@ pub(super) fn terminator_dependencies(
         | PhysicalTerminator::ActorCall {
             operation:
                 hew_sir::ActorOperation::SupervisorSpawn(_)
+                | hew_sir::ActorOperation::SupervisorStart { .. }
+                | hew_sir::ActorOperation::RetryStart { .. }
                 | hew_sir::ActorOperation::Submit { .. }
                 | hew_sir::ActorOperation::AwaitStopped(..)
                 | hew_sir::ActorOperation::LocalObservation {

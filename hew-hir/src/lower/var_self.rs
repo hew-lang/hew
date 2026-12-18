@@ -465,6 +465,15 @@ impl LowerCtx<'_> {
                     self.wrap_var_self_explicit_expr_returns(value, receiver, abi_return_ty);
                 }
             }
+            HirExprKind::ChildrenOperation { receiver: x, .. } => {
+                self.wrap_var_self_explicit_expr_returns(x, receiver, abi_return_ty);
+            }
+            HirExprKind::StartMember { owner: x, args, .. } => {
+                self.wrap_var_self_explicit_expr_returns(x, receiver, abi_return_ty);
+                for (_, x) in args {
+                    self.wrap_var_self_explicit_expr_returns(x, receiver, abi_return_ty);
+                }
+            }
             HirExprKind::Spawn { args, .. } => {
                 for (_, arg) in args {
                     self.wrap_var_self_explicit_expr_returns(arg, receiver, abi_return_ty);

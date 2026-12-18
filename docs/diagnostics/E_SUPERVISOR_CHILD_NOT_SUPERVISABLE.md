@@ -2,8 +2,8 @@
 
 A supervisor child names a type that is neither an actor nor a supervisor.
 
-A supervisor starts, watches and restarts its children, so each `child` or
-`pool` entry must name an actor or another supervisor.
+A `child` can name an actor or another supervisor. A `children` set can
+contain only actors.
 
 ## Example
 

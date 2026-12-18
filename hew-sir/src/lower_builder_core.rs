@@ -444,7 +444,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             (
                 CallableInstance::Monomorphic
                 | CallableInstance::SupervisorChild { .. }
-                | CallableInstance::SupervisorPoolCount { .. }
+                | CallableInstance::SupervisorSize { .. }
+                | CallableInstance::SupervisorMember { .. }
                 | CallableInstance::SupervisorBackoff { .. }
                 | CallableInstance::SupervisorStopBound { .. }
                 | CallableInstance::ActorConstruction { .. },

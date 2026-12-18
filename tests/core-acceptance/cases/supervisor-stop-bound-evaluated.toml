@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-stop-bound-evaluated"
-intent = "A child's `stop:` bound may be a constant, a call or arithmetic over the supervisor's parameters, evaluated once at construction in declaration order after the delay policies and before a pool's count; a bound already passed acts as `0s`."
+intent = "Each stop bound is evaluated once in declaration order after the delay policies and before the set's count. A bound that has already passed acts as `0s`."
 source = "cases/supervisor-stop-bound-evaluated.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

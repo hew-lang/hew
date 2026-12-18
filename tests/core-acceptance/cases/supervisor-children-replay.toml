@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-replay"
+intent = "Initial member keys are evaluated once each and replayed on group restart."
+source = "cases/supervisor-children-replay.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "evaluated\nevaluated\n2\n2\n"
+exit = 0

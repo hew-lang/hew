@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-unbounded"
+intent = "An unbounded set starts 1,025 initial members, retires them on group restart and accepts 1,025 individual starts before shutdown."
+source = "cases/supervisor-children-unbounded.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "1025\n0\n1024\n1025\n0\n"
+exit = 0

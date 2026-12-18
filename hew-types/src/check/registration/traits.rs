@@ -67,11 +67,7 @@ impl Checker {
                 is_indirect: false,
             },
         );
-        // Partition children by kind in source order. Slot index for each
-        // child is its 0-based position within its own partition, matching
-        // the runtime layout (children[] for static, pool_slots[] for pool).
-        let mut statics = Vec::new();
-        let mut pools = Vec::new();
+        let mut children = Vec::new();
         for c in &sd.children {
             let type_args = c
                 .type_args
@@ -96,17 +92,27 @@ impl Checker {
             } else {
                 Ty::Error
             };
-            let entry = (c.name.to_string(), Ty::actor_handle_of(&actor_ty));
-            if c.is_pool {
-                pools.push(entry);
-            } else {
-                statics.push(entry);
-            }
+            let wiring = c
+                .wired_to
+                .iter()
+                .flatten()
+                .filter_map(|(key, sibling)| {
+                    let index = sd
+                        .children
+                        .iter()
+                        .position(|child| child.name.name.as_str() == sibling)?;
+                    Some((key.clone(), index))
+                })
+                .collect();
+            children.push(crate::check::types::SupervisorChild {
+                kind: c.kind,
+                name: c.name.to_string(),
+                ty: Ty::actor_handle_of(&actor_ty),
+                wiring,
+            });
         }
-        self.supervisor_children.insert(
-            identity.to_string(),
-            crate::check::types::SupervisorChildren { statics, pools },
-        );
+        self.supervisor_children
+            .insert(identity.to_string(), children);
         self.actor_spawn_args.insert(
             identity.to_string(),
             sd.params

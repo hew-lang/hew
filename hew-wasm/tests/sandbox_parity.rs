@@ -1280,8 +1280,8 @@ fn crash_reports_match_native() {
             "crash-report-names-supervised-role",
             "tests/core-acceptance/cases/crash-report-names-supervised-role.hew",
             &[
-                "hew:   in actor Member#2 handler Member.fail",
-                "hew:   supervised as Team#3/members[1]",
+                "hew:   in actor Member#3 handler Member.fail",
+                "hew:   supervised as Team#2/members[1]",
                 "hew:   in actor Maker#4 handler Maker.make",
                 "hew:   supervised as Crew#6/maker",
                 "hew:   in actor Closer#5",

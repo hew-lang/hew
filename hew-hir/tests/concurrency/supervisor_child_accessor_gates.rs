@@ -47,23 +47,18 @@ fn get_worker(app: App) -> Worker {
 }
 
 #[test]
-fn pool_field_access_lowers_as_first_class_view() {
+fn children_field_access_lowers_as_first_class_handle() {
     let output = lower(
         r"actor Worker {
     receive fn ping() {}
 }
 
 supervisor Pool {
-    strategy: simple_one_for_one;
-    pool workers: Worker count: 2;
+    children workers: Worker {} count: 2;
 }
 
 fn inspect(sup: Pool) -> i64 {
-    let workers = sup.workers;
-    let first = workers[0];
-    let maybe = workers.get(1);
-    let _ = first;
-    let _ = maybe;
+    let workers: Children<Worker> = sup.workers;
     workers.len()
 }
 ",

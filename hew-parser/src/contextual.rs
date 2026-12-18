@@ -64,6 +64,12 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         description: "Overflow policy: block sender",
     },
     ContextualWord {
+        word: "children",
+        callable_qualifier: false,
+        position: ContextualPosition::Structural,
+        description: "Supervisor children set declaration",
+    },
+    ContextualWord {
         word: "clone",
         callable_qualifier: true,
         position: ContextualPosition::Anywhere,
@@ -91,7 +97,7 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         word: "count",
         callable_qualifier: false,
         position: ContextualPosition::Structural,
-        description: "Supervisor pool arity clause (pool ws: Worker { .. } count: N)",
+        description: "Initial size of a children set (children ws: Worker { .. } count: N)",
     },
     ContextualWord {
         word: "default",
@@ -220,6 +226,12 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         description: "Actor mailbox configuration block",
     },
     ContextualWord {
+        word: "max",
+        callable_qualifier: false,
+        position: ContextualPosition::Structural,
+        description: "Maximum number of members of a children set",
+    },
+    ContextualWord {
         word: "method",
         callable_qualifier: false,
         position: ContextualPosition::Structural,
@@ -242,12 +254,6 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         callable_qualifier: false,
         position: ContextualPosition::Anywhere,
         description: "Machine parallel-state declaration modifier (contextual before state).",
-    },
-    ContextualWord {
-        word: "pool",
-        callable_qualifier: false,
-        position: ContextualPosition::Structural,
-        description: "Supervisor child-pool declaration marker (contextual inside a supervisor body)",
     },
     ContextualWord {
         word: "private",

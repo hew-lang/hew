@@ -2225,7 +2225,7 @@ fn verify_callable_table<'a>(
                 if module
                     .supervisor(*supervisor)
                     .and_then(|supervisor| supervisor.children.get(*child as usize))
-                    .is_none_or(|declared| declared.spawn != callable.id)
+                    .is_none_or(|declared| declared.spawn != Some(callable.id))
                 {
                     diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
                         callable: callable.id,
@@ -2234,15 +2234,44 @@ fn verify_callable_table<'a>(
                     }));
                 }
             }
-            CallableInstance::SupervisorPoolCount { supervisor, child } => {
-                if module
-                    .supervisor(*supervisor)
-                    .and_then(|supervisor| supervisor.children.get(*child as usize))
-                    .is_none_or(|declared| declared.pool_count != Some(callable.id))
+            CallableInstance::SupervisorMember {
+                supervisor,
+                child,
+                enclosing,
+                ..
+            } => {
+                if module.callable(*enclosing).is_none()
+                    || !module
+                        .supervisor(*supervisor)
+                        .and_then(|s| s.children.get(*child as usize))
+                        .is_some_and(|c| c.is_set)
                 {
                     diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
                         callable: callable.id,
-                        reason: "pool count body is not its declaration's checked count".into(),
+                        reason: "member constructor lacks its set declaration or enclosing body"
+                            .into(),
+                    }));
+                }
+            }
+            CallableInstance::SupervisorSize {
+                supervisor,
+                child,
+                maximum,
+            } => {
+                if module
+                    .supervisor(*supervisor)
+                    .and_then(|supervisor| supervisor.children.get(*child as usize))
+                    .is_none_or(|declared| {
+                        (if *maximum {
+                            declared.max
+                        } else {
+                            declared.count
+                        }) != Some(callable.id)
+                    })
+                {
+                    diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
+                        callable: callable.id,
+                        reason: "set size body differs from its declaration".into(),
                     }));
                 }
             }
@@ -3586,6 +3615,8 @@ fn is_supported_call_value(module: &SemModule, ty: &ResolvedTy) -> bool {
         || crate::stream_element(ty).is_some()
         || crate::sink_element(ty).is_some()
         || ty.is_builtin(hew_types::BuiltinType::ActorCall)
+        || ty.is_builtin(hew_types::BuiltinType::Children)
+        || ty.is_builtin(hew_types::BuiltinType::StartKeys)
         || module.actors.iter().any(|actor| actor.admits_target(ty))
         || module
             .supervisors
@@ -6013,7 +6044,7 @@ fn verify_terminator_shape(
                     |id| {
                         context
                             .callable(id)
-                            .map(|callable| callable.signature.clone())
+                            .map(|callable| (&callable.instance, callable.signature.clone()))
                     },
                 )?;
                 if args.len() != signature.params.len()

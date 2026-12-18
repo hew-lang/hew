@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor_children_retry"
+intent = "A full set returns its keys for retry. Starts and retries are refused throughout a closing tree."
+source = "../vertical-slice/accept/supervisor_children_retry.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "13\nstopping\nstopping\n"
+exit = 0

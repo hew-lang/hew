@@ -216,7 +216,8 @@ pub(crate) fn builtin_named_kind(kind: BuiltinType) -> Option<BuiltinNamedType> 
         | BuiltinType::HashMapIter
         | BuiltinType::Task
         | BuiltinType::ActorCall
-        | BuiltinType::SupervisorPool
+        | BuiltinType::Children
+        | BuiltinType::StartKeys
         | BuiltinType::Generator
         | BuiltinType::Range
         | BuiltinType::Rc

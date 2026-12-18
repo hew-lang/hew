@@ -36,14 +36,6 @@ impl Builder<'_, '_> {
         let mut chain = Vec::new();
         let mut current = expr;
         loop {
-            if self
-                .service
-                .module
-                .pool_accessor_sites
-                .contains_key(&current.site)
-            {
-                break;
-            }
             let (family, args, order) = match &current.kind {
                 HirExprKind::Call {
                     target,

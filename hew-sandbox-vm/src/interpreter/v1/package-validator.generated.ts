@@ -446,7 +446,7 @@ const schema19 = {
               minimum: 0,
               type: "integer",
             },
-            op: { const: "supervisor_pool_view", type: "string" },
+            op: { const: "supervisor_children", type: "string" },
             supervisor: {
               format: "uint32",
               maximum: 4294967295,
@@ -455,6 +455,61 @@ const schema19 = {
             },
           },
           required: ["op", "supervisor", "child"],
+          type: "object",
+        },
+        {
+          properties: {
+            child: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            op: { const: "supervisor_start", type: "string" },
+            spawn: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            supervisor: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+          },
+          required: ["op", "supervisor", "child", "spawn"],
+          type: "object",
+        },
+        {
+          properties: {
+            child: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            op: { const: "supervisor_replay", type: "string" },
+            spawn: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            supervisor: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+          },
+          required: ["op", "supervisor", "child", "spawn"],
+          type: "object",
+        },
+        {
+          properties: { op: { const: "retry_start", type: "string" } },
+          required: ["op"],
           type: "object",
         },
       ],
@@ -3287,12 +3342,7 @@ const schema19 = {
       type: "string",
     },
     RestartStrategy: {
-      enum: [
-        "one_for_one",
-        "one_for_all",
-        "rest_for_one",
-        "simple_one_for_one",
-      ],
+      enum: ["one_for_one", "one_for_all", "rest_for_one"],
       type: "string",
     },
     RuntimeFamilyEntry: {
@@ -4724,19 +4774,7 @@ const schema19 = {
         {
           properties: {
             detail: { type: "null" },
-            family: { const: "SupervisorPoolChildGet" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "LocalPidSupervisorPoolChildRefGet" },
-          },
-        },
-        {
-          properties: {
-            detail: { type: "null" },
-            family: { const: "SupervisorPoolLen" },
+            family: { const: "ChildrenLen" },
           },
         },
         {
@@ -4750,13 +4788,6 @@ const schema19 = {
           properties: {
             detail: { $ref: "#/$defs/ArrayValueOp" },
             family: { const: "Array" },
-          },
-          required: ["detail"],
-        },
-        {
-          properties: {
-            detail: { $ref: "#/$defs/SupervisorPoolOp" },
-            family: { const: "SupervisorPool" },
           },
           required: ["detail"],
         },
@@ -4835,6 +4866,7 @@ const schema19 = {
       enum: ["Peer", "Export", "Receive", "ClosePeer", "CloseExport"],
       type: "string",
     },
+    SetLimit: { enum: ["bounded", "unbounded"], type: "string" },
     SetValueOp: {
       description:
         "Ordinary set operations using the same element and receiver type templates.",
@@ -5120,7 +5152,6 @@ const schema19 = {
           items: { format: "uint", minimum: 0, type: "integer" },
           type: "array",
         },
-        is_pool: { type: "boolean" },
         name: { type: "string" },
         restart: { $ref: "#/$defs/RestartPolicy" },
         role: {
@@ -5128,11 +5159,18 @@ const schema19 = {
           description:
             'The role this child plays, as `{"actor": id}` or `{"supervisor": id}`.',
         },
+        set_limit: {
+          anyOf: [{ $ref: "#/$defs/SetLimit" }, { type: "null" }],
+          description:
+            "Absent for a singleton. A bounded set supplies its maximum at construction.",
+        },
         spawn: {
+          description:
+            "Absent for an empty set without an initial key template.",
           format: "uint32",
           maximum: 4294967295,
           minimum: 0,
-          type: "integer",
+          type: ["integer", "null"],
         },
         stop_bound: {
           description:
@@ -5146,29 +5184,8 @@ const schema19 = {
           type: ["integer", "null"],
         },
       },
-      required: ["name", "role", "restart", "spawn"],
+      required: ["name", "role", "restart"],
       type: "object",
-    },
-    SupervisorPoolOp: {
-      oneOf: [
-        {
-          const: "Len",
-          description: "The evaluated construction-time member count.",
-          type: "string",
-        },
-        {
-          const: "Member",
-          description:
-            "`pool[i]` — the member's role, trapping outside the declared members\nexactly as `Vec[i]` does.",
-          type: "string",
-        },
-        {
-          const: "Get",
-          description:
-            "`pool.get(i)` — the member's role, or `None` outside them.",
-          type: "string",
-        },
-      ],
     },
     SuspensionKind: {
       enum: [
@@ -6502,6 +6519,24 @@ const schema19 = {
               type: "integer",
             },
             SendErrorWriteTimedOut: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            StartErrorFaulted: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            StartErrorFull: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            StartErrorStopping: {
               format: "uint32",
               maximum: 4294967295,
               minimum: 0,
@@ -30900,7 +30935,7 @@ const schema61 = {
           minimum: 0,
           type: "integer",
         },
-        op: { const: "supervisor_pool_view", type: "string" },
+        op: { const: "supervisor_children", type: "string" },
         supervisor: {
           format: "uint32",
           maximum: 4294967295,
@@ -30909,6 +30944,61 @@ const schema61 = {
         },
       },
       required: ["op", "supervisor", "child"],
+      type: "object",
+    },
+    {
+      properties: {
+        child: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+        op: { const: "supervisor_start", type: "string" },
+        spawn: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+        supervisor: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+      },
+      required: ["op", "supervisor", "child", "spawn"],
+      type: "object",
+    },
+    {
+      properties: {
+        child: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+        op: { const: "supervisor_replay", type: "string" },
+        spawn: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+        supervisor: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+      },
+      required: ["op", "supervisor", "child", "spawn"],
+      type: "object",
+    },
+    {
+      properties: { op: { const: "retry_start", type: "string" } },
+      required: ["op"],
       type: "object",
     },
   ],
@@ -34730,7 +34820,7 @@ function validate192(
                                           }
                                           errors++;
                                         }
-                                        if ("supervisor_pool_view" !== data40) {
+                                        if ("supervisor_children" !== data40) {
                                           const err143 = {
                                             instancePath: instancePath + "/op",
                                             schemaPath:
@@ -34738,7 +34828,7 @@ function validate192(
                                             keyword: "const",
                                             params: {
                                               allowedValue:
-                                                "supervisor_pool_view",
+                                                "supervisor_children",
                                             },
                                             message:
                                               "must be equal to constant",
@@ -34877,6 +34967,876 @@ function validate192(
                                     props0.supervisor = true;
                                   }
                                 }
+                                const _errs133 = errors;
+                                if (errors === _errs133) {
+                                  if (
+                                    data &&
+                                    typeof data == "object" &&
+                                    !Array.isArray(data)
+                                  ) {
+                                    let missing24;
+                                    if (
+                                      (data.op === undefined &&
+                                        (missing24 = "op")) ||
+                                      (data.supervisor === undefined &&
+                                        (missing24 = "supervisor")) ||
+                                      (data.child === undefined &&
+                                        (missing24 = "child")) ||
+                                      (data.spawn === undefined &&
+                                        (missing24 = "spawn"))
+                                    ) {
+                                      const err148 = {
+                                        instancePath,
+                                        schemaPath: "#/oneOf/16/required",
+                                        keyword: "required",
+                                        params: { missingProperty: missing24 },
+                                        message:
+                                          "must have required property '" +
+                                          missing24 +
+                                          "'",
+                                      };
+                                      if (vErrors === null) {
+                                        vErrors = [err148];
+                                      } else {
+                                        vErrors.push(err148);
+                                      }
+                                      errors++;
+                                    } else {
+                                      if (data.child !== undefined) {
+                                        let data42 = data.child;
+                                        const _errs135 = errors;
+                                        if (
+                                          !(
+                                            typeof data42 == "number" &&
+                                            !(data42 % 1) &&
+                                            !isNaN(data42) &&
+                                            isFinite(data42)
+                                          )
+                                        ) {
+                                          const err149 = {
+                                            instancePath:
+                                              instancePath + "/child",
+                                            schemaPath:
+                                              "#/oneOf/16/properties/child/type",
+                                            keyword: "type",
+                                            params: { type: "integer" },
+                                            message: "must be integer",
+                                          };
+                                          if (vErrors === null) {
+                                            vErrors = [err149];
+                                          } else {
+                                            vErrors.push(err149);
+                                          }
+                                          errors++;
+                                        }
+                                        if (errors === _errs135) {
+                                          if (
+                                            typeof data42 == "number" &&
+                                            isFinite(data42)
+                                          ) {
+                                            if (
+                                              data42 > 4294967295 ||
+                                              isNaN(data42)
+                                            ) {
+                                              const err150 = {
+                                                instancePath:
+                                                  instancePath + "/child",
+                                                schemaPath:
+                                                  "#/oneOf/16/properties/child/maximum",
+                                                keyword: "maximum",
+                                                params: {
+                                                  comparison: "<=",
+                                                  limit: 4294967295,
+                                                },
+                                                message:
+                                                  "must be <= 4294967295",
+                                              };
+                                              if (vErrors === null) {
+                                                vErrors = [err150];
+                                              } else {
+                                                vErrors.push(err150);
+                                              }
+                                              errors++;
+                                            } else {
+                                              if (data42 < 0 || isNaN(data42)) {
+                                                const err151 = {
+                                                  instancePath:
+                                                    instancePath + "/child",
+                                                  schemaPath:
+                                                    "#/oneOf/16/properties/child/minimum",
+                                                  keyword: "minimum",
+                                                  params: {
+                                                    comparison: ">=",
+                                                    limit: 0,
+                                                  },
+                                                  message: "must be >= 0",
+                                                };
+                                                if (vErrors === null) {
+                                                  vErrors = [err151];
+                                                } else {
+                                                  vErrors.push(err151);
+                                                }
+                                                errors++;
+                                              }
+                                            }
+                                          }
+                                        }
+                                        var valid29 = _errs135 === errors;
+                                      } else {
+                                        var valid29 = true;
+                                      }
+                                      if (valid29) {
+                                        if (data.op !== undefined) {
+                                          let data43 = data.op;
+                                          const _errs137 = errors;
+                                          if (typeof data43 !== "string") {
+                                            const err152 = {
+                                              instancePath:
+                                                instancePath + "/op",
+                                              schemaPath:
+                                                "#/oneOf/16/properties/op/type",
+                                              keyword: "type",
+                                              params: { type: "string" },
+                                              message: "must be string",
+                                            };
+                                            if (vErrors === null) {
+                                              vErrors = [err152];
+                                            } else {
+                                              vErrors.push(err152);
+                                            }
+                                            errors++;
+                                          }
+                                          if ("supervisor_start" !== data43) {
+                                            const err153 = {
+                                              instancePath:
+                                                instancePath + "/op",
+                                              schemaPath:
+                                                "#/oneOf/16/properties/op/const",
+                                              keyword: "const",
+                                              params: {
+                                                allowedValue:
+                                                  "supervisor_start",
+                                              },
+                                              message:
+                                                "must be equal to constant",
+                                            };
+                                            if (vErrors === null) {
+                                              vErrors = [err153];
+                                            } else {
+                                              vErrors.push(err153);
+                                            }
+                                            errors++;
+                                          }
+                                          var valid29 = _errs137 === errors;
+                                        } else {
+                                          var valid29 = true;
+                                        }
+                                        if (valid29) {
+                                          if (data.spawn !== undefined) {
+                                            let data44 = data.spawn;
+                                            const _errs139 = errors;
+                                            if (
+                                              !(
+                                                typeof data44 == "number" &&
+                                                !(data44 % 1) &&
+                                                !isNaN(data44) &&
+                                                isFinite(data44)
+                                              )
+                                            ) {
+                                              const err154 = {
+                                                instancePath:
+                                                  instancePath + "/spawn",
+                                                schemaPath:
+                                                  "#/oneOf/16/properties/spawn/type",
+                                                keyword: "type",
+                                                params: { type: "integer" },
+                                                message: "must be integer",
+                                              };
+                                              if (vErrors === null) {
+                                                vErrors = [err154];
+                                              } else {
+                                                vErrors.push(err154);
+                                              }
+                                              errors++;
+                                            }
+                                            if (errors === _errs139) {
+                                              if (
+                                                typeof data44 == "number" &&
+                                                isFinite(data44)
+                                              ) {
+                                                if (
+                                                  data44 > 4294967295 ||
+                                                  isNaN(data44)
+                                                ) {
+                                                  const err155 = {
+                                                    instancePath:
+                                                      instancePath + "/spawn",
+                                                    schemaPath:
+                                                      "#/oneOf/16/properties/spawn/maximum",
+                                                    keyword: "maximum",
+                                                    params: {
+                                                      comparison: "<=",
+                                                      limit: 4294967295,
+                                                    },
+                                                    message:
+                                                      "must be <= 4294967295",
+                                                  };
+                                                  if (vErrors === null) {
+                                                    vErrors = [err155];
+                                                  } else {
+                                                    vErrors.push(err155);
+                                                  }
+                                                  errors++;
+                                                } else {
+                                                  if (
+                                                    data44 < 0 ||
+                                                    isNaN(data44)
+                                                  ) {
+                                                    const err156 = {
+                                                      instancePath:
+                                                        instancePath + "/spawn",
+                                                      schemaPath:
+                                                        "#/oneOf/16/properties/spawn/minimum",
+                                                      keyword: "minimum",
+                                                      params: {
+                                                        comparison: ">=",
+                                                        limit: 0,
+                                                      },
+                                                      message: "must be >= 0",
+                                                    };
+                                                    if (vErrors === null) {
+                                                      vErrors = [err156];
+                                                    } else {
+                                                      vErrors.push(err156);
+                                                    }
+                                                    errors++;
+                                                  }
+                                                }
+                                              }
+                                            }
+                                            var valid29 = _errs139 === errors;
+                                          } else {
+                                            var valid29 = true;
+                                          }
+                                          if (valid29) {
+                                            if (data.supervisor !== undefined) {
+                                              let data45 = data.supervisor;
+                                              const _errs141 = errors;
+                                              if (
+                                                !(
+                                                  typeof data45 == "number" &&
+                                                  !(data45 % 1) &&
+                                                  !isNaN(data45) &&
+                                                  isFinite(data45)
+                                                )
+                                              ) {
+                                                const err157 = {
+                                                  instancePath:
+                                                    instancePath +
+                                                    "/supervisor",
+                                                  schemaPath:
+                                                    "#/oneOf/16/properties/supervisor/type",
+                                                  keyword: "type",
+                                                  params: { type: "integer" },
+                                                  message: "must be integer",
+                                                };
+                                                if (vErrors === null) {
+                                                  vErrors = [err157];
+                                                } else {
+                                                  vErrors.push(err157);
+                                                }
+                                                errors++;
+                                              }
+                                              if (errors === _errs141) {
+                                                if (
+                                                  typeof data45 == "number" &&
+                                                  isFinite(data45)
+                                                ) {
+                                                  if (
+                                                    data45 > 4294967295 ||
+                                                    isNaN(data45)
+                                                  ) {
+                                                    const err158 = {
+                                                      instancePath:
+                                                        instancePath +
+                                                        "/supervisor",
+                                                      schemaPath:
+                                                        "#/oneOf/16/properties/supervisor/maximum",
+                                                      keyword: "maximum",
+                                                      params: {
+                                                        comparison: "<=",
+                                                        limit: 4294967295,
+                                                      },
+                                                      message:
+                                                        "must be <= 4294967295",
+                                                    };
+                                                    if (vErrors === null) {
+                                                      vErrors = [err158];
+                                                    } else {
+                                                      vErrors.push(err158);
+                                                    }
+                                                    errors++;
+                                                  } else {
+                                                    if (
+                                                      data45 < 0 ||
+                                                      isNaN(data45)
+                                                    ) {
+                                                      const err159 = {
+                                                        instancePath:
+                                                          instancePath +
+                                                          "/supervisor",
+                                                        schemaPath:
+                                                          "#/oneOf/16/properties/supervisor/minimum",
+                                                        keyword: "minimum",
+                                                        params: {
+                                                          comparison: ">=",
+                                                          limit: 0,
+                                                        },
+                                                        message: "must be >= 0",
+                                                      };
+                                                      if (vErrors === null) {
+                                                        vErrors = [err159];
+                                                      } else {
+                                                        vErrors.push(err159);
+                                                      }
+                                                      errors++;
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                              var valid29 = _errs141 === errors;
+                                            } else {
+                                              var valid29 = true;
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  } else {
+                                    const err160 = {
+                                      instancePath,
+                                      schemaPath: "#/oneOf/16/type",
+                                      keyword: "type",
+                                      params: { type: "object" },
+                                      message: "must be object",
+                                    };
+                                    if (vErrors === null) {
+                                      vErrors = [err160];
+                                    } else {
+                                      vErrors.push(err160);
+                                    }
+                                    errors++;
+                                  }
+                                }
+                                var _valid0 = _errs133 === errors;
+                                if (_valid0 && valid0) {
+                                  valid0 = false;
+                                  passing0 = [passing0, 16];
+                                } else {
+                                  if (_valid0) {
+                                    valid0 = true;
+                                    passing0 = 16;
+                                    if (props0 !== true) {
+                                      props0 = props0 || {};
+                                      props0.child = true;
+                                      props0.op = true;
+                                      props0.spawn = true;
+                                      props0.supervisor = true;
+                                    }
+                                  }
+                                  const _errs143 = errors;
+                                  if (errors === _errs143) {
+                                    if (
+                                      data &&
+                                      typeof data == "object" &&
+                                      !Array.isArray(data)
+                                    ) {
+                                      let missing25;
+                                      if (
+                                        (data.op === undefined &&
+                                          (missing25 = "op")) ||
+                                        (data.supervisor === undefined &&
+                                          (missing25 = "supervisor")) ||
+                                        (data.child === undefined &&
+                                          (missing25 = "child")) ||
+                                        (data.spawn === undefined &&
+                                          (missing25 = "spawn"))
+                                      ) {
+                                        const err161 = {
+                                          instancePath,
+                                          schemaPath: "#/oneOf/17/required",
+                                          keyword: "required",
+                                          params: {
+                                            missingProperty: missing25,
+                                          },
+                                          message:
+                                            "must have required property '" +
+                                            missing25 +
+                                            "'",
+                                        };
+                                        if (vErrors === null) {
+                                          vErrors = [err161];
+                                        } else {
+                                          vErrors.push(err161);
+                                        }
+                                        errors++;
+                                      } else {
+                                        if (data.child !== undefined) {
+                                          let data46 = data.child;
+                                          const _errs145 = errors;
+                                          if (
+                                            !(
+                                              typeof data46 == "number" &&
+                                              !(data46 % 1) &&
+                                              !isNaN(data46) &&
+                                              isFinite(data46)
+                                            )
+                                          ) {
+                                            const err162 = {
+                                              instancePath:
+                                                instancePath + "/child",
+                                              schemaPath:
+                                                "#/oneOf/17/properties/child/type",
+                                              keyword: "type",
+                                              params: { type: "integer" },
+                                              message: "must be integer",
+                                            };
+                                            if (vErrors === null) {
+                                              vErrors = [err162];
+                                            } else {
+                                              vErrors.push(err162);
+                                            }
+                                            errors++;
+                                          }
+                                          if (errors === _errs145) {
+                                            if (
+                                              typeof data46 == "number" &&
+                                              isFinite(data46)
+                                            ) {
+                                              if (
+                                                data46 > 4294967295 ||
+                                                isNaN(data46)
+                                              ) {
+                                                const err163 = {
+                                                  instancePath:
+                                                    instancePath + "/child",
+                                                  schemaPath:
+                                                    "#/oneOf/17/properties/child/maximum",
+                                                  keyword: "maximum",
+                                                  params: {
+                                                    comparison: "<=",
+                                                    limit: 4294967295,
+                                                  },
+                                                  message:
+                                                    "must be <= 4294967295",
+                                                };
+                                                if (vErrors === null) {
+                                                  vErrors = [err163];
+                                                } else {
+                                                  vErrors.push(err163);
+                                                }
+                                                errors++;
+                                              } else {
+                                                if (
+                                                  data46 < 0 ||
+                                                  isNaN(data46)
+                                                ) {
+                                                  const err164 = {
+                                                    instancePath:
+                                                      instancePath + "/child",
+                                                    schemaPath:
+                                                      "#/oneOf/17/properties/child/minimum",
+                                                    keyword: "minimum",
+                                                    params: {
+                                                      comparison: ">=",
+                                                      limit: 0,
+                                                    },
+                                                    message: "must be >= 0",
+                                                  };
+                                                  if (vErrors === null) {
+                                                    vErrors = [err164];
+                                                  } else {
+                                                    vErrors.push(err164);
+                                                  }
+                                                  errors++;
+                                                }
+                                              }
+                                            }
+                                          }
+                                          var valid30 = _errs145 === errors;
+                                        } else {
+                                          var valid30 = true;
+                                        }
+                                        if (valid30) {
+                                          if (data.op !== undefined) {
+                                            let data47 = data.op;
+                                            const _errs147 = errors;
+                                            if (typeof data47 !== "string") {
+                                              const err165 = {
+                                                instancePath:
+                                                  instancePath + "/op",
+                                                schemaPath:
+                                                  "#/oneOf/17/properties/op/type",
+                                                keyword: "type",
+                                                params: { type: "string" },
+                                                message: "must be string",
+                                              };
+                                              if (vErrors === null) {
+                                                vErrors = [err165];
+                                              } else {
+                                                vErrors.push(err165);
+                                              }
+                                              errors++;
+                                            }
+                                            if (
+                                              "supervisor_replay" !== data47
+                                            ) {
+                                              const err166 = {
+                                                instancePath:
+                                                  instancePath + "/op",
+                                                schemaPath:
+                                                  "#/oneOf/17/properties/op/const",
+                                                keyword: "const",
+                                                params: {
+                                                  allowedValue:
+                                                    "supervisor_replay",
+                                                },
+                                                message:
+                                                  "must be equal to constant",
+                                              };
+                                              if (vErrors === null) {
+                                                vErrors = [err166];
+                                              } else {
+                                                vErrors.push(err166);
+                                              }
+                                              errors++;
+                                            }
+                                            var valid30 = _errs147 === errors;
+                                          } else {
+                                            var valid30 = true;
+                                          }
+                                          if (valid30) {
+                                            if (data.spawn !== undefined) {
+                                              let data48 = data.spawn;
+                                              const _errs149 = errors;
+                                              if (
+                                                !(
+                                                  typeof data48 == "number" &&
+                                                  !(data48 % 1) &&
+                                                  !isNaN(data48) &&
+                                                  isFinite(data48)
+                                                )
+                                              ) {
+                                                const err167 = {
+                                                  instancePath:
+                                                    instancePath + "/spawn",
+                                                  schemaPath:
+                                                    "#/oneOf/17/properties/spawn/type",
+                                                  keyword: "type",
+                                                  params: { type: "integer" },
+                                                  message: "must be integer",
+                                                };
+                                                if (vErrors === null) {
+                                                  vErrors = [err167];
+                                                } else {
+                                                  vErrors.push(err167);
+                                                }
+                                                errors++;
+                                              }
+                                              if (errors === _errs149) {
+                                                if (
+                                                  typeof data48 == "number" &&
+                                                  isFinite(data48)
+                                                ) {
+                                                  if (
+                                                    data48 > 4294967295 ||
+                                                    isNaN(data48)
+                                                  ) {
+                                                    const err168 = {
+                                                      instancePath:
+                                                        instancePath + "/spawn",
+                                                      schemaPath:
+                                                        "#/oneOf/17/properties/spawn/maximum",
+                                                      keyword: "maximum",
+                                                      params: {
+                                                        comparison: "<=",
+                                                        limit: 4294967295,
+                                                      },
+                                                      message:
+                                                        "must be <= 4294967295",
+                                                    };
+                                                    if (vErrors === null) {
+                                                      vErrors = [err168];
+                                                    } else {
+                                                      vErrors.push(err168);
+                                                    }
+                                                    errors++;
+                                                  } else {
+                                                    if (
+                                                      data48 < 0 ||
+                                                      isNaN(data48)
+                                                    ) {
+                                                      const err169 = {
+                                                        instancePath:
+                                                          instancePath +
+                                                          "/spawn",
+                                                        schemaPath:
+                                                          "#/oneOf/17/properties/spawn/minimum",
+                                                        keyword: "minimum",
+                                                        params: {
+                                                          comparison: ">=",
+                                                          limit: 0,
+                                                        },
+                                                        message: "must be >= 0",
+                                                      };
+                                                      if (vErrors === null) {
+                                                        vErrors = [err169];
+                                                      } else {
+                                                        vErrors.push(err169);
+                                                      }
+                                                      errors++;
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                              var valid30 = _errs149 === errors;
+                                            } else {
+                                              var valid30 = true;
+                                            }
+                                            if (valid30) {
+                                              if (
+                                                data.supervisor !== undefined
+                                              ) {
+                                                let data49 = data.supervisor;
+                                                const _errs151 = errors;
+                                                if (
+                                                  !(
+                                                    typeof data49 == "number" &&
+                                                    !(data49 % 1) &&
+                                                    !isNaN(data49) &&
+                                                    isFinite(data49)
+                                                  )
+                                                ) {
+                                                  const err170 = {
+                                                    instancePath:
+                                                      instancePath +
+                                                      "/supervisor",
+                                                    schemaPath:
+                                                      "#/oneOf/17/properties/supervisor/type",
+                                                    keyword: "type",
+                                                    params: { type: "integer" },
+                                                    message: "must be integer",
+                                                  };
+                                                  if (vErrors === null) {
+                                                    vErrors = [err170];
+                                                  } else {
+                                                    vErrors.push(err170);
+                                                  }
+                                                  errors++;
+                                                }
+                                                if (errors === _errs151) {
+                                                  if (
+                                                    typeof data49 == "number" &&
+                                                    isFinite(data49)
+                                                  ) {
+                                                    if (
+                                                      data49 > 4294967295 ||
+                                                      isNaN(data49)
+                                                    ) {
+                                                      const err171 = {
+                                                        instancePath:
+                                                          instancePath +
+                                                          "/supervisor",
+                                                        schemaPath:
+                                                          "#/oneOf/17/properties/supervisor/maximum",
+                                                        keyword: "maximum",
+                                                        params: {
+                                                          comparison: "<=",
+                                                          limit: 4294967295,
+                                                        },
+                                                        message:
+                                                          "must be <= 4294967295",
+                                                      };
+                                                      if (vErrors === null) {
+                                                        vErrors = [err171];
+                                                      } else {
+                                                        vErrors.push(err171);
+                                                      }
+                                                      errors++;
+                                                    } else {
+                                                      if (
+                                                        data49 < 0 ||
+                                                        isNaN(data49)
+                                                      ) {
+                                                        const err172 = {
+                                                          instancePath:
+                                                            instancePath +
+                                                            "/supervisor",
+                                                          schemaPath:
+                                                            "#/oneOf/17/properties/supervisor/minimum",
+                                                          keyword: "minimum",
+                                                          params: {
+                                                            comparison: ">=",
+                                                            limit: 0,
+                                                          },
+                                                          message:
+                                                            "must be >= 0",
+                                                        };
+                                                        if (vErrors === null) {
+                                                          vErrors = [err172];
+                                                        } else {
+                                                          vErrors.push(err172);
+                                                        }
+                                                        errors++;
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                                var valid30 =
+                                                  _errs151 === errors;
+                                              } else {
+                                                var valid30 = true;
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    } else {
+                                      const err173 = {
+                                        instancePath,
+                                        schemaPath: "#/oneOf/17/type",
+                                        keyword: "type",
+                                        params: { type: "object" },
+                                        message: "must be object",
+                                      };
+                                      if (vErrors === null) {
+                                        vErrors = [err173];
+                                      } else {
+                                        vErrors.push(err173);
+                                      }
+                                      errors++;
+                                    }
+                                  }
+                                  var _valid0 = _errs143 === errors;
+                                  if (_valid0 && valid0) {
+                                    valid0 = false;
+                                    passing0 = [passing0, 17];
+                                  } else {
+                                    if (_valid0) {
+                                      valid0 = true;
+                                      passing0 = 17;
+                                      if (props0 !== true) {
+                                        props0 = props0 || {};
+                                        props0.child = true;
+                                        props0.op = true;
+                                        props0.spawn = true;
+                                        props0.supervisor = true;
+                                      }
+                                    }
+                                    const _errs153 = errors;
+                                    if (errors === _errs153) {
+                                      if (
+                                        data &&
+                                        typeof data == "object" &&
+                                        !Array.isArray(data)
+                                      ) {
+                                        let missing26;
+                                        if (
+                                          data.op === undefined &&
+                                          (missing26 = "op")
+                                        ) {
+                                          const err174 = {
+                                            instancePath,
+                                            schemaPath: "#/oneOf/18/required",
+                                            keyword: "required",
+                                            params: {
+                                              missingProperty: missing26,
+                                            },
+                                            message:
+                                              "must have required property '" +
+                                              missing26 +
+                                              "'",
+                                          };
+                                          if (vErrors === null) {
+                                            vErrors = [err174];
+                                          } else {
+                                            vErrors.push(err174);
+                                          }
+                                          errors++;
+                                        } else {
+                                          if (data.op !== undefined) {
+                                            let data50 = data.op;
+                                            if (typeof data50 !== "string") {
+                                              const err175 = {
+                                                instancePath:
+                                                  instancePath + "/op",
+                                                schemaPath:
+                                                  "#/oneOf/18/properties/op/type",
+                                                keyword: "type",
+                                                params: { type: "string" },
+                                                message: "must be string",
+                                              };
+                                              if (vErrors === null) {
+                                                vErrors = [err175];
+                                              } else {
+                                                vErrors.push(err175);
+                                              }
+                                              errors++;
+                                            }
+                                            if ("retry_start" !== data50) {
+                                              const err176 = {
+                                                instancePath:
+                                                  instancePath + "/op",
+                                                schemaPath:
+                                                  "#/oneOf/18/properties/op/const",
+                                                keyword: "const",
+                                                params: {
+                                                  allowedValue: "retry_start",
+                                                },
+                                                message:
+                                                  "must be equal to constant",
+                                              };
+                                              if (vErrors === null) {
+                                                vErrors = [err176];
+                                              } else {
+                                                vErrors.push(err176);
+                                              }
+                                              errors++;
+                                            }
+                                          }
+                                        }
+                                      } else {
+                                        const err177 = {
+                                          instancePath,
+                                          schemaPath: "#/oneOf/18/type",
+                                          keyword: "type",
+                                          params: { type: "object" },
+                                          message: "must be object",
+                                        };
+                                        if (vErrors === null) {
+                                          vErrors = [err177];
+                                        } else {
+                                          vErrors.push(err177);
+                                        }
+                                        errors++;
+                                      }
+                                    }
+                                    var _valid0 = _errs153 === errors;
+                                    if (_valid0 && valid0) {
+                                      valid0 = false;
+                                      passing0 = [passing0, 18];
+                                    } else {
+                                      if (_valid0) {
+                                        valid0 = true;
+                                        passing0 = 18;
+                                        if (props0 !== true) {
+                                          props0 = props0 || {};
+                                          props0.op = true;
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
                               }
                             }
                           }
@@ -34893,7 +35853,7 @@ function validate192(
     }
   }
   if (!valid0) {
-    const err148 = {
+    const err178 = {
       instancePath,
       schemaPath: "#/oneOf",
       keyword: "oneOf",
@@ -34901,9 +35861,9 @@ function validate192(
       message: "must match exactly one schema in oneOf",
     };
     if (vErrors === null) {
-      vErrors = [err148];
+      vErrors = [err178];
     } else {
-      vErrors.push(err148);
+      vErrors.push(err178);
     }
     errors++;
     validate192.errors = vErrors;
@@ -58701,19 +59661,7 @@ const schema88 = {
     {
       properties: {
         detail: { type: "null" },
-        family: { const: "SupervisorPoolChildGet" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "LocalPidSupervisorPoolChildRefGet" },
-      },
-    },
-    {
-      properties: {
-        detail: { type: "null" },
-        family: { const: "SupervisorPoolLen" },
+        family: { const: "ChildrenLen" },
       },
     },
     {
@@ -58727,13 +59675,6 @@ const schema88 = {
       properties: {
         detail: { $ref: "#/$defs/ArrayValueOp" },
         family: { const: "Array" },
-      },
-      required: ["detail"],
-    },
-    {
-      properties: {
-        detail: { $ref: "#/$defs/SupervisorPoolOp" },
-        family: { const: "SupervisorPool" },
       },
       required: ["detail"],
     },
@@ -60580,196 +61521,6 @@ function validate305(
 }
 validate305.evaluated = { dynamicProps: false, dynamicItems: false };
 const schema102 = {
-  oneOf: [
-    {
-      const: "Len",
-      description: "The evaluated construction-time member count.",
-      type: "string",
-    },
-    {
-      const: "Member",
-      description:
-        "`pool[i]` — the member's role, trapping outside the declared members\nexactly as `Vec[i]` does.",
-      type: "string",
-    },
-    {
-      const: "Get",
-      description: "`pool.get(i)` — the member's role, or `None` outside them.",
-      type: "string",
-    },
-  ],
-};
-function validate307(
-  data,
-  {
-    instancePath = "",
-    parentData,
-    parentDataProperty,
-    rootData = data,
-    dynamicAnchors = {},
-  } = {},
-) {
-  let vErrors = null;
-  let errors = 0;
-  const evaluated0 = validate307.evaluated;
-  if (evaluated0.dynamicProps) {
-    evaluated0.props = undefined;
-  }
-  if (evaluated0.dynamicItems) {
-    evaluated0.items = undefined;
-  }
-  const _errs0 = errors;
-  let valid0 = false;
-  let passing0 = null;
-  const _errs1 = errors;
-  if (typeof data !== "string") {
-    const err0 = {
-      instancePath,
-      schemaPath: "#/oneOf/0/type",
-      keyword: "type",
-      params: { type: "string" },
-      message: "must be string",
-    };
-    if (vErrors === null) {
-      vErrors = [err0];
-    } else {
-      vErrors.push(err0);
-    }
-    errors++;
-  }
-  if ("Len" !== data) {
-    const err1 = {
-      instancePath,
-      schemaPath: "#/oneOf/0/const",
-      keyword: "const",
-      params: { allowedValue: "Len" },
-      message: "must be equal to constant",
-    };
-    if (vErrors === null) {
-      vErrors = [err1];
-    } else {
-      vErrors.push(err1);
-    }
-    errors++;
-  }
-  var _valid0 = _errs1 === errors;
-  if (_valid0) {
-    valid0 = true;
-    passing0 = 0;
-  }
-  const _errs3 = errors;
-  if (typeof data !== "string") {
-    const err2 = {
-      instancePath,
-      schemaPath: "#/oneOf/1/type",
-      keyword: "type",
-      params: { type: "string" },
-      message: "must be string",
-    };
-    if (vErrors === null) {
-      vErrors = [err2];
-    } else {
-      vErrors.push(err2);
-    }
-    errors++;
-  }
-  if ("Member" !== data) {
-    const err3 = {
-      instancePath,
-      schemaPath: "#/oneOf/1/const",
-      keyword: "const",
-      params: { allowedValue: "Member" },
-      message: "must be equal to constant",
-    };
-    if (vErrors === null) {
-      vErrors = [err3];
-    } else {
-      vErrors.push(err3);
-    }
-    errors++;
-  }
-  var _valid0 = _errs3 === errors;
-  if (_valid0 && valid0) {
-    valid0 = false;
-    passing0 = [passing0, 1];
-  } else {
-    if (_valid0) {
-      valid0 = true;
-      passing0 = 1;
-    }
-    const _errs5 = errors;
-    if (typeof data !== "string") {
-      const err4 = {
-        instancePath,
-        schemaPath: "#/oneOf/2/type",
-        keyword: "type",
-        params: { type: "string" },
-        message: "must be string",
-      };
-      if (vErrors === null) {
-        vErrors = [err4];
-      } else {
-        vErrors.push(err4);
-      }
-      errors++;
-    }
-    if ("Get" !== data) {
-      const err5 = {
-        instancePath,
-        schemaPath: "#/oneOf/2/const",
-        keyword: "const",
-        params: { allowedValue: "Get" },
-        message: "must be equal to constant",
-      };
-      if (vErrors === null) {
-        vErrors = [err5];
-      } else {
-        vErrors.push(err5);
-      }
-      errors++;
-    }
-    var _valid0 = _errs5 === errors;
-    if (_valid0 && valid0) {
-      valid0 = false;
-      passing0 = [passing0, 2];
-    } else {
-      if (_valid0) {
-        valid0 = true;
-        passing0 = 2;
-      }
-    }
-  }
-  if (!valid0) {
-    const err6 = {
-      instancePath,
-      schemaPath: "#/oneOf",
-      keyword: "oneOf",
-      params: { passingSchemas: passing0 },
-      message: "must match exactly one schema in oneOf",
-    };
-    if (vErrors === null) {
-      vErrors = [err6];
-    } else {
-      vErrors.push(err6);
-    }
-    errors++;
-    validate307.errors = vErrors;
-    return false;
-  } else {
-    errors = _errs0;
-    if (vErrors !== null) {
-      if (_errs0) {
-        vErrors.length = _errs0;
-      } else {
-        vErrors = null;
-      }
-    }
-  }
-  validate307.errors = vErrors;
-  return errors === 0;
-}
-validate307.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema103 = {
   description:
     "Ordinary map operations with independently owned keys and values.",
   oneOf: [
@@ -60828,7 +61579,7 @@ const schema103 = {
     },
   ],
 };
-function validate309(
+function validate307(
   data,
   {
     instancePath = "",
@@ -60840,7 +61591,7 @@ function validate309(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate309.evaluated;
+  const evaluated0 = validate307.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -60886,7 +61637,7 @@ function validate309(
       instancePath,
       schemaPath: "#/oneOf/0/enum",
       keyword: "enum",
-      params: { allowedValues: schema103.oneOf[0].enum },
+      params: { allowedValues: schema102.oneOf[0].enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -61161,7 +61912,7 @@ function validate309(
       vErrors.push(err14);
     }
     errors++;
-    validate309.errors = vErrors;
+    validate307.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -61173,11 +61924,11 @@ function validate309(
       }
     }
   }
-  validate309.errors = vErrors;
+  validate307.errors = vErrors;
   return errors === 0;
 }
-validate309.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema104 = {
+validate307.evaluated = { dynamicProps: false, dynamicItems: false };
+const schema103 = {
   description:
     "Ordinary set operations using the same element and receiver type templates.",
   enum: [
@@ -61192,7 +61943,7 @@ const schema104 = {
   ],
   type: "string",
 };
-function validate311(
+function validate309(
   data,
   {
     instancePath = "",
@@ -61204,7 +61955,7 @@ function validate311(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate311.evaluated;
+  const evaluated0 = validate309.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -61212,7 +61963,7 @@ function validate311(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate311.errors = [
+    validate309.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -61235,21 +61986,21 @@ function validate311(
       data === "Elements"
     )
   ) {
-    validate311.errors = [
+    validate309.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema104.enum },
+        params: { allowedValues: schema103.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate311.errors = vErrors;
+  validate309.errors = vErrors;
   return errors === 0;
 }
-validate311.evaluated = { dynamicProps: false, dynamicItems: false };
+validate309.evaluated = { dynamicProps: false, dynamicItems: false };
 function validate277(
   data,
   {
@@ -71495,7 +72246,7 @@ function validate277(
                       }
                     }
                   }
-                } else if (tag0 === "SupervisorPoolChildGet") {
+                } else if (tag0 === "ChildrenLen") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     if (data.detail !== undefined) {
                       const _errs942 = errors;
@@ -71518,15 +72269,13 @@ function validate277(
                     if (valid472) {
                       if (data.family !== undefined) {
                         const _errs944 = errors;
-                        if ("SupervisorPoolChildGet" !== data.family) {
+                        if ("ChildrenLen" !== data.family) {
                           validate277.errors = [
                             {
                               instancePath: instancePath + "/family",
                               schemaPath: "#/oneOf/232/properties/family/const",
                               keyword: "const",
-                              params: {
-                                allowedValue: "SupervisorPoolChildGet",
-                              },
+                              params: { allowedValue: "ChildrenLen" },
                               message: "must be equal to constant",
                             },
                           ];
@@ -71538,93 +72287,6 @@ function validate277(
                       }
                     }
                   }
-                } else if (tag0 === "LocalPidSupervisorPoolChildRefGet") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs946 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/233/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid474 = _errs946 === errors;
-                    } else {
-                      var valid474 = true;
-                    }
-                    if (valid474) {
-                      if (data.family !== undefined) {
-                        const _errs948 = errors;
-                        if (
-                          "LocalPidSupervisorPoolChildRefGet" !== data.family
-                        ) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/233/properties/family/const",
-                              keyword: "const",
-                              params: {
-                                allowedValue:
-                                  "LocalPidSupervisorPoolChildRefGet",
-                              },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid474 = _errs948 === errors;
-                      } else {
-                        var valid474 = true;
-                      }
-                    }
-                  }
-                } else if (tag0 === "SupervisorPoolLen") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    if (data.detail !== undefined) {
-                      const _errs950 = errors;
-                      if (data.detail !== null) {
-                        validate277.errors = [
-                          {
-                            instancePath: instancePath + "/detail",
-                            schemaPath: "#/oneOf/234/properties/detail/type",
-                            keyword: "type",
-                            params: { type: "null" },
-                            message: "must be null",
-                          },
-                        ];
-                        return false;
-                      }
-                      var valid476 = _errs950 === errors;
-                    } else {
-                      var valid476 = true;
-                    }
-                    if (valid476) {
-                      if (data.family !== undefined) {
-                        const _errs952 = errors;
-                        if ("SupervisorPoolLen" !== data.family) {
-                          validate277.errors = [
-                            {
-                              instancePath: instancePath + "/family",
-                              schemaPath: "#/oneOf/234/properties/family/const",
-                              keyword: "const",
-                              params: { allowedValue: "SupervisorPoolLen" },
-                              message: "must be equal to constant",
-                            },
-                          ];
-                          return false;
-                        }
-                        var valid476 = _errs952 === errors;
-                      } else {
-                        var valid476 = true;
-                      }
-                    }
-                  }
                 } else if (tag0 === "Vector") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing16;
@@ -71632,7 +72294,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/235/required",
+                          schemaPath: "#/oneOf/233/required",
                           keyword: "required",
                           params: { missingProperty: missing16 },
                           message:
@@ -71642,7 +72304,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs954 = errors;
+                        const _errs946 = errors;
                         if (
                           !validate303(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71658,19 +72320,19 @@ function validate277(
                               : vErrors.concat(validate303.errors);
                           errors = vErrors.length;
                         }
-                        var valid478 = _errs954 === errors;
+                        var valid474 = _errs946 === errors;
                       } else {
-                        var valid478 = true;
+                        var valid474 = true;
                       }
-                      if (valid478) {
+                      if (valid474) {
                         if (data.family !== undefined) {
-                          const _errs955 = errors;
+                          const _errs947 = errors;
                           if ("Vector" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/235/properties/family/const",
+                                  "#/oneOf/233/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Vector" },
                                 message: "must be equal to constant",
@@ -71678,9 +72340,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid478 = _errs955 === errors;
+                          var valid474 = _errs947 === errors;
                         } else {
-                          var valid478 = true;
+                          var valid474 = true;
                         }
                       }
                     }
@@ -71692,7 +72354,7 @@ function validate277(
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/236/required",
+                          schemaPath: "#/oneOf/234/required",
                           keyword: "required",
                           params: { missingProperty: missing17 },
                           message:
@@ -71702,7 +72364,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs957 = errors;
+                        const _errs949 = errors;
                         if (
                           !validate305(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71718,19 +72380,19 @@ function validate277(
                               : vErrors.concat(validate305.errors);
                           errors = vErrors.length;
                         }
-                        var valid480 = _errs957 === errors;
+                        var valid476 = _errs949 === errors;
                       } else {
-                        var valid480 = true;
+                        var valid476 = true;
                       }
-                      if (valid480) {
+                      if (valid476) {
                         if (data.family !== undefined) {
-                          const _errs958 = errors;
+                          const _errs950 = errors;
                           if ("Array" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/236/properties/family/const",
+                                  "#/oneOf/234/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Array" },
                                 message: "must be equal to constant",
@@ -71738,21 +72400,21 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid480 = _errs958 === errors;
+                          var valid476 = _errs950 === errors;
                         } else {
-                          var valid480 = true;
+                          var valid476 = true;
                         }
                       }
                     }
                   }
-                } else if (tag0 === "SupervisorPool") {
+                } else if (tag0 === "Map") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing18;
                     if (data.detail === undefined && (missing18 = "detail")) {
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/237/required",
+                          schemaPath: "#/oneOf/235/required",
                           keyword: "required",
                           params: { missingProperty: missing18 },
                           message:
@@ -71762,7 +72424,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs960 = errors;
+                        const _errs952 = errors;
                         if (
                           !validate307(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71778,41 +72440,41 @@ function validate277(
                               : vErrors.concat(validate307.errors);
                           errors = vErrors.length;
                         }
-                        var valid482 = _errs960 === errors;
+                        var valid478 = _errs952 === errors;
                       } else {
-                        var valid482 = true;
+                        var valid478 = true;
                       }
-                      if (valid482) {
+                      if (valid478) {
                         if (data.family !== undefined) {
-                          const _errs961 = errors;
-                          if ("SupervisorPool" !== data.family) {
+                          const _errs953 = errors;
+                          if ("Map" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/237/properties/family/const",
+                                  "#/oneOf/235/properties/family/const",
                                 keyword: "const",
-                                params: { allowedValue: "SupervisorPool" },
+                                params: { allowedValue: "Map" },
                                 message: "must be equal to constant",
                               },
                             ];
                             return false;
                           }
-                          var valid482 = _errs961 === errors;
+                          var valid478 = _errs953 === errors;
                         } else {
-                          var valid482 = true;
+                          var valid478 = true;
                         }
                       }
                     }
                   }
-                } else if (tag0 === "Map") {
+                } else if (tag0 === "Set") {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing19;
                     if (data.detail === undefined && (missing19 = "detail")) {
                       validate277.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/238/required",
+                          schemaPath: "#/oneOf/236/required",
                           keyword: "required",
                           params: { missingProperty: missing19 },
                           message:
@@ -71822,7 +72484,7 @@ function validate277(
                       return false;
                     } else {
                       if (data.detail !== undefined) {
-                        const _errs963 = errors;
+                        const _errs955 = errors;
                         if (
                           !validate309(data.detail, {
                             instancePath: instancePath + "/detail",
@@ -71838,79 +72500,19 @@ function validate277(
                               : vErrors.concat(validate309.errors);
                           errors = vErrors.length;
                         }
-                        var valid484 = _errs963 === errors;
+                        var valid480 = _errs955 === errors;
                       } else {
-                        var valid484 = true;
+                        var valid480 = true;
                       }
-                      if (valid484) {
+                      if (valid480) {
                         if (data.family !== undefined) {
-                          const _errs964 = errors;
-                          if ("Map" !== data.family) {
-                            validate277.errors = [
-                              {
-                                instancePath: instancePath + "/family",
-                                schemaPath:
-                                  "#/oneOf/238/properties/family/const",
-                                keyword: "const",
-                                params: { allowedValue: "Map" },
-                                message: "must be equal to constant",
-                              },
-                            ];
-                            return false;
-                          }
-                          var valid484 = _errs964 === errors;
-                        } else {
-                          var valid484 = true;
-                        }
-                      }
-                    }
-                  }
-                } else if (tag0 === "Set") {
-                  if (data && typeof data == "object" && !Array.isArray(data)) {
-                    let missing20;
-                    if (data.detail === undefined && (missing20 = "detail")) {
-                      validate277.errors = [
-                        {
-                          instancePath,
-                          schemaPath: "#/oneOf/239/required",
-                          keyword: "required",
-                          params: { missingProperty: missing20 },
-                          message:
-                            "must have required property '" + missing20 + "'",
-                        },
-                      ];
-                      return false;
-                    } else {
-                      if (data.detail !== undefined) {
-                        const _errs966 = errors;
-                        if (
-                          !validate311(data.detail, {
-                            instancePath: instancePath + "/detail",
-                            parentData: data,
-                            parentDataProperty: "detail",
-                            rootData,
-                            dynamicAnchors,
-                          })
-                        ) {
-                          vErrors =
-                            vErrors === null
-                              ? validate311.errors
-                              : vErrors.concat(validate311.errors);
-                          errors = vErrors.length;
-                        }
-                        var valid486 = _errs966 === errors;
-                      } else {
-                        var valid486 = true;
-                      }
-                      if (valid486) {
-                        if (data.family !== undefined) {
-                          const _errs967 = errors;
+                          const _errs956 = errors;
                           if ("Set" !== data.family) {
                             validate277.errors = [
                               {
                                 instancePath: instancePath + "/family",
                                 schemaPath:
-                                  "#/oneOf/239/properties/family/const",
+                                  "#/oneOf/236/properties/family/const",
                                 keyword: "const",
                                 params: { allowedValue: "Set" },
                                 message: "must be equal to constant",
@@ -71918,9 +72520,9 @@ function validate277(
                             ];
                             return false;
                           }
-                          var valid486 = _errs967 === errors;
+                          var valid480 = _errs956 === errors;
                         } else {
-                          var valid486 = true;
+                          var valid480 = true;
                         }
                       }
                     }
@@ -71978,7 +72580,73 @@ validate277.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema105 = { enum: ["hew.sandbox.bytecode.v1"], type: "string" };
+const schema104 = { enum: ["hew.sandbox.bytecode.v1"], type: "string" };
+function validate312(
+  data,
+  {
+    instancePath = "",
+    parentData,
+    parentDataProperty,
+    rootData = data,
+    dynamicAnchors = {},
+  } = {},
+) {
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate312.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (typeof data !== "string") {
+    validate312.errors = [
+      {
+        instancePath,
+        schemaPath: "#/type",
+        keyword: "type",
+        params: { type: "string" },
+        message: "must be string",
+      },
+    ];
+    return false;
+  }
+  if (!(data === "hew.sandbox.bytecode.v1")) {
+    validate312.errors = [
+      {
+        instancePath,
+        schemaPath: "#/enum",
+        keyword: "enum",
+        params: { allowedValues: schema104.enum },
+        message: "must be equal to one of the allowed values",
+      },
+    ];
+    return false;
+  }
+  validate312.errors = vErrors;
+  return errors === 0;
+}
+validate312.evaluated = { dynamicProps: false, dynamicItems: false };
+const schema105 = {
+  properties: {
+    column: {
+      format: "uint32",
+      maximum: 4294967295,
+      minimum: 0,
+      type: "integer",
+    },
+    file: { type: "string" },
+    line: {
+      format: "uint32",
+      maximum: 4294967295,
+      minimum: 0,
+      type: "integer",
+    },
+  },
+  required: ["file", "line", "column"],
+  type: "object",
+};
 function validate314(
   data,
   {
@@ -71998,72 +72666,6 @@ function validate314(
   if (evaluated0.dynamicItems) {
     evaluated0.items = undefined;
   }
-  if (typeof data !== "string") {
-    validate314.errors = [
-      {
-        instancePath,
-        schemaPath: "#/type",
-        keyword: "type",
-        params: { type: "string" },
-        message: "must be string",
-      },
-    ];
-    return false;
-  }
-  if (!(data === "hew.sandbox.bytecode.v1")) {
-    validate314.errors = [
-      {
-        instancePath,
-        schemaPath: "#/enum",
-        keyword: "enum",
-        params: { allowedValues: schema105.enum },
-        message: "must be equal to one of the allowed values",
-      },
-    ];
-    return false;
-  }
-  validate314.errors = vErrors;
-  return errors === 0;
-}
-validate314.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema106 = {
-  properties: {
-    column: {
-      format: "uint32",
-      maximum: 4294967295,
-      minimum: 0,
-      type: "integer",
-    },
-    file: { type: "string" },
-    line: {
-      format: "uint32",
-      maximum: 4294967295,
-      minimum: 0,
-      type: "integer",
-    },
-  },
-  required: ["file", "line", "column"],
-  type: "object",
-};
-function validate316(
-  data,
-  {
-    instancePath = "",
-    parentData,
-    parentDataProperty,
-    rootData = data,
-    dynamicAnchors = {},
-  } = {},
-) {
-  let vErrors = null;
-  let errors = 0;
-  const evaluated0 = validate316.evaluated;
-  if (evaluated0.dynamicProps) {
-    evaluated0.props = undefined;
-  }
-  if (evaluated0.dynamicItems) {
-    evaluated0.items = undefined;
-  }
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
@@ -72072,7 +72674,7 @@ function validate316(
         (data.line === undefined && (missing0 = "line")) ||
         (data.column === undefined && (missing0 = "column"))
       ) {
-        validate316.errors = [
+        validate314.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -72094,7 +72696,7 @@ function validate316(
               isFinite(data0)
             )
           ) {
-            validate316.errors = [
+            validate314.errors = [
               {
                 instancePath: instancePath + "/column",
                 schemaPath: "#/properties/column/type",
@@ -72108,7 +72710,7 @@ function validate316(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate316.errors = [
+                validate314.errors = [
                   {
                     instancePath: instancePath + "/column",
                     schemaPath: "#/properties/column/maximum",
@@ -72120,7 +72722,7 @@ function validate316(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate316.errors = [
+                  validate314.errors = [
                     {
                       instancePath: instancePath + "/column",
                       schemaPath: "#/properties/column/minimum",
@@ -72142,7 +72744,7 @@ function validate316(
           if (data.file !== undefined) {
             const _errs3 = errors;
             if (typeof data.file !== "string") {
-              validate316.errors = [
+              validate314.errors = [
                 {
                   instancePath: instancePath + "/file",
                   schemaPath: "#/properties/file/type",
@@ -72169,7 +72771,7 @@ function validate316(
                   isFinite(data2)
                 )
               ) {
-                validate316.errors = [
+                validate314.errors = [
                   {
                     instancePath: instancePath + "/line",
                     schemaPath: "#/properties/line/type",
@@ -72183,7 +72785,7 @@ function validate316(
               if (errors === _errs5) {
                 if (typeof data2 == "number" && isFinite(data2)) {
                   if (data2 > 4294967295 || isNaN(data2)) {
-                    validate316.errors = [
+                    validate314.errors = [
                       {
                         instancePath: instancePath + "/line",
                         schemaPath: "#/properties/line/maximum",
@@ -72195,7 +72797,7 @@ function validate316(
                     return false;
                   } else {
                     if (data2 < 0 || isNaN(data2)) {
-                      validate316.errors = [
+                      validate314.errors = [
                         {
                           instancePath: instancePath + "/line",
                           schemaPath: "#/properties/line/minimum",
@@ -72217,7 +72819,7 @@ function validate316(
         }
       }
     } else {
-      validate316.errors = [
+      validate314.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -72229,15 +72831,15 @@ function validate316(
       return false;
     }
   }
-  validate316.errors = vErrors;
+  validate314.errors = vErrors;
   return errors === 0;
 }
-validate316.evaluated = {
+validate314.evaluated = {
   props: { column: true, file: true, line: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema107 = {
+const schema106 = {
   oneOf: [
     {
       properties: { kind: { const: "scalar", type: "string" } },
@@ -72337,7 +72939,7 @@ const schema107 = {
     },
   ],
 };
-const schema108 = {
+const schema107 = {
   properties: {
     name: { type: "string" },
     recipe: {
@@ -72350,7 +72952,7 @@ const schema108 = {
   required: ["name", "recipe"],
   type: "object",
 };
-function validate319(
+function validate317(
   data,
   {
     instancePath = "",
@@ -72362,7 +72964,7 @@ function validate319(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate319.evaluated;
+  const evaluated0 = validate317.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -72376,7 +72978,7 @@ function validate319(
         (data.name === undefined && (missing0 = "name")) ||
         (data.recipe === undefined && (missing0 = "recipe"))
       ) {
-        validate319.errors = [
+        validate317.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -72390,7 +72992,7 @@ function validate319(
         if (data.name !== undefined) {
           const _errs1 = errors;
           if (typeof data.name !== "string") {
-            validate319.errors = [
+            validate317.errors = [
               {
                 instancePath: instancePath + "/name",
                 schemaPath: "#/properties/name/type",
@@ -72417,7 +73019,7 @@ function validate319(
                 isFinite(data1)
               )
             ) {
-              validate319.errors = [
+              validate317.errors = [
                 {
                   instancePath: instancePath + "/recipe",
                   schemaPath: "#/properties/recipe/type",
@@ -72431,7 +73033,7 @@ function validate319(
             if (errors === _errs3) {
               if (typeof data1 == "number" && isFinite(data1)) {
                 if (data1 > 4294967295 || isNaN(data1)) {
-                  validate319.errors = [
+                  validate317.errors = [
                     {
                       instancePath: instancePath + "/recipe",
                       schemaPath: "#/properties/recipe/maximum",
@@ -72443,7 +73045,7 @@ function validate319(
                   return false;
                 } else {
                   if (data1 < 0 || isNaN(data1)) {
-                    validate319.errors = [
+                    validate317.errors = [
                       {
                         instancePath: instancePath + "/recipe",
                         schemaPath: "#/properties/recipe/minimum",
@@ -72464,7 +73066,7 @@ function validate319(
         }
       }
     } else {
-      validate319.errors = [
+      validate317.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -72476,15 +73078,15 @@ function validate319(
       return false;
     }
   }
-  validate319.errors = vErrors;
+  validate317.errors = vErrors;
   return errors === 0;
 }
-validate319.evaluated = {
+validate317.evaluated = {
   props: { name: true, recipe: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema109 = {
+const schema108 = {
   properties: {
     fields: { items: { $ref: "#/$defs/StructuralField" }, type: "array" },
     kind: { $ref: "#/$defs/StructuralCaseKind" },
@@ -72493,54 +73095,7 @@ const schema109 = {
   required: ["name", "kind", "fields"],
   type: "object",
 };
-const schema110 = { enum: ["unit", "tuple", "struct"], type: "string" };
-function validate323(
-  data,
-  {
-    instancePath = "",
-    parentData,
-    parentDataProperty,
-    rootData = data,
-    dynamicAnchors = {},
-  } = {},
-) {
-  let vErrors = null;
-  let errors = 0;
-  const evaluated0 = validate323.evaluated;
-  if (evaluated0.dynamicProps) {
-    evaluated0.props = undefined;
-  }
-  if (evaluated0.dynamicItems) {
-    evaluated0.items = undefined;
-  }
-  if (typeof data !== "string") {
-    validate323.errors = [
-      {
-        instancePath,
-        schemaPath: "#/type",
-        keyword: "type",
-        params: { type: "string" },
-        message: "must be string",
-      },
-    ];
-    return false;
-  }
-  if (!(data === "unit" || data === "tuple" || data === "struct")) {
-    validate323.errors = [
-      {
-        instancePath,
-        schemaPath: "#/enum",
-        keyword: "enum",
-        params: { allowedValues: schema110.enum },
-        message: "must be equal to one of the allowed values",
-      },
-    ];
-    return false;
-  }
-  validate323.errors = vErrors;
-  return errors === 0;
-}
-validate323.evaluated = { dynamicProps: false, dynamicItems: false };
+const schema109 = { enum: ["unit", "tuple", "struct"], type: "string" };
 function validate321(
   data,
   {
@@ -72560,6 +73115,53 @@ function validate321(
   if (evaluated0.dynamicItems) {
     evaluated0.items = undefined;
   }
+  if (typeof data !== "string") {
+    validate321.errors = [
+      {
+        instancePath,
+        schemaPath: "#/type",
+        keyword: "type",
+        params: { type: "string" },
+        message: "must be string",
+      },
+    ];
+    return false;
+  }
+  if (!(data === "unit" || data === "tuple" || data === "struct")) {
+    validate321.errors = [
+      {
+        instancePath,
+        schemaPath: "#/enum",
+        keyword: "enum",
+        params: { allowedValues: schema109.enum },
+        message: "must be equal to one of the allowed values",
+      },
+    ];
+    return false;
+  }
+  validate321.errors = vErrors;
+  return errors === 0;
+}
+validate321.evaluated = { dynamicProps: false, dynamicItems: false };
+function validate319(
+  data,
+  {
+    instancePath = "",
+    parentData,
+    parentDataProperty,
+    rootData = data,
+    dynamicAnchors = {},
+  } = {},
+) {
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate319.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
@@ -72568,7 +73170,7 @@ function validate321(
         (data.kind === undefined && (missing0 = "kind")) ||
         (data.fields === undefined && (missing0 = "fields"))
       ) {
-        validate321.errors = [
+        validate319.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -72589,7 +73191,7 @@ function validate321(
               for (let i0 = 0; i0 < len0; i0++) {
                 const _errs3 = errors;
                 if (
-                  !validate319(data0[i0], {
+                  !validate317(data0[i0], {
                     instancePath: instancePath + "/fields/" + i0,
                     parentData: data0,
                     parentDataProperty: i0,
@@ -72599,8 +73201,8 @@ function validate321(
                 ) {
                   vErrors =
                     vErrors === null
-                      ? validate319.errors
-                      : vErrors.concat(validate319.errors);
+                      ? validate317.errors
+                      : vErrors.concat(validate317.errors);
                   errors = vErrors.length;
                 }
                 var valid1 = _errs3 === errors;
@@ -72609,7 +73211,7 @@ function validate321(
                 }
               }
             } else {
-              validate321.errors = [
+              validate319.errors = [
                 {
                   instancePath: instancePath + "/fields",
                   schemaPath: "#/properties/fields/type",
@@ -72629,7 +73231,7 @@ function validate321(
           if (data.kind !== undefined) {
             const _errs4 = errors;
             if (
-              !validate323(data.kind, {
+              !validate321(data.kind, {
                 instancePath: instancePath + "/kind",
                 parentData: data,
                 parentDataProperty: "kind",
@@ -72639,8 +73241,8 @@ function validate321(
             ) {
               vErrors =
                 vErrors === null
-                  ? validate323.errors
-                  : vErrors.concat(validate323.errors);
+                  ? validate321.errors
+                  : vErrors.concat(validate321.errors);
               errors = vErrors.length;
             }
             var valid0 = _errs4 === errors;
@@ -72651,7 +73253,7 @@ function validate321(
             if (data.name !== undefined) {
               const _errs5 = errors;
               if (typeof data.name !== "string") {
-                validate321.errors = [
+                validate319.errors = [
                   {
                     instancePath: instancePath + "/name",
                     schemaPath: "#/properties/name/type",
@@ -72670,7 +73272,7 @@ function validate321(
         }
       }
     } else {
-      validate321.errors = [
+      validate319.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -72682,15 +73284,15 @@ function validate321(
       return false;
     }
   }
-  validate321.errors = vErrors;
+  validate319.errors = vErrors;
   return errors === 0;
 }
-validate321.evaluated = {
+validate319.evaluated = {
   props: { fields: true, kind: true, name: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-function validate318(
+function validate316(
   data,
   {
     instancePath = "",
@@ -72702,7 +73304,7 @@ function validate318(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate318.evaluated;
+  const evaluated0 = validate316.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -73745,7 +74347,7 @@ function validate318(
                           for (let i3 = 0; i3 < len3; i3++) {
                             const _errs49 = errors;
                             if (
-                              !validate319(data15[i3], {
+                              !validate317(data15[i3], {
                                 instancePath: instancePath + "/fields/" + i3,
                                 parentData: data15,
                                 parentDataProperty: i3,
@@ -73755,8 +74357,8 @@ function validate318(
                             ) {
                               vErrors =
                                 vErrors === null
-                                  ? validate319.errors
-                                  : vErrors.concat(validate319.errors);
+                                  ? validate317.errors
+                                  : vErrors.concat(validate317.errors);
                               errors = vErrors.length;
                             }
                             var valid12 = _errs49 === errors;
@@ -73911,7 +74513,7 @@ function validate318(
                             for (let i4 = 0; i4 < len4; i4++) {
                               const _errs58 = errors;
                               if (
-                                !validate321(data19[i4], {
+                                !validate319(data19[i4], {
                                   instancePath: instancePath + "/cases/" + i4,
                                   parentData: data19,
                                   parentDataProperty: i4,
@@ -73921,8 +74523,8 @@ function validate318(
                               ) {
                                 vErrors =
                                   vErrors === null
-                                    ? validate321.errors
-                                    : vErrors.concat(validate321.errors);
+                                    ? validate319.errors
+                                    : vErrors.concat(validate319.errors);
                                 errors = vErrors.length;
                               }
                               var valid14 = _errs58 === errors;
@@ -74042,7 +74644,7 @@ function validate318(
       vErrors.push(err55);
     }
     errors++;
-    validate318.errors = vErrors;
+    validate316.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -74054,12 +74656,12 @@ function validate318(
       }
     }
   }
-  validate318.errors = vErrors;
+  validate316.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate318.evaluated = { dynamicProps: true, dynamicItems: false };
-const schema111 = {
+validate316.evaluated = { dynamicProps: true, dynamicItems: false };
+const schema110 = {
   description:
     "One demanded supervisor: its restart policy and the children it starts.",
   properties: {
@@ -74087,7 +74689,7 @@ const schema111 = {
   required: ["id", "strategy", "max_restarts", "window_secs", "children"],
   type: "object",
 };
-const schema112 = {
+const schema111 = {
   properties: {
     backoff: {
       description:
@@ -74098,7 +74700,6 @@ const schema112 = {
       items: { format: "uint", minimum: 0, type: "integer" },
       type: "array",
     },
-    is_pool: { type: "boolean" },
     name: { type: "string" },
     restart: { $ref: "#/$defs/RestartPolicy" },
     role: {
@@ -74106,11 +74707,17 @@ const schema112 = {
       description:
         'The role this child plays, as `{"actor": id}` or `{"supervisor": id}`.',
     },
+    set_limit: {
+      anyOf: [{ $ref: "#/$defs/SetLimit" }, { type: "null" }],
+      description:
+        "Absent for a singleton. A bounded set supplies its maximum at construction.",
+    },
     spawn: {
+      description: "Absent for an empty set without an initial key template.",
       format: "uint32",
       maximum: 4294967295,
       minimum: 0,
-      type: "integer",
+      type: ["integer", "null"],
     },
     stop_bound: {
       description:
@@ -74124,14 +74731,14 @@ const schema112 = {
       type: ["integer", "null"],
     },
   },
-  required: ["name", "role", "restart", "spawn"],
+  required: ["name", "role", "restart"],
   type: "object",
 };
-const schema113 = {
+const schema112 = {
   enum: ["permanent", "transient", "temporary"],
   type: "string",
 };
-function validate329(
+function validate327(
   data,
   {
     instancePath = "",
@@ -74143,7 +74750,7 @@ function validate329(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate329.evaluated;
+  const evaluated0 = validate327.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -74151,7 +74758,7 @@ function validate329(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate329.errors = [
+    validate327.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -74163,22 +74770,22 @@ function validate329(
     return false;
   }
   if (!(data === "permanent" || data === "transient" || data === "temporary")) {
-    validate329.errors = [
+    validate327.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema113.enum },
+        params: { allowedValues: schema112.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate329.errors = vErrors;
+  validate327.errors = vErrors;
   return errors === 0;
 }
-validate329.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema114 = {
+validate327.evaluated = { dynamicProps: false, dynamicItems: false };
+const schema113 = {
   oneOf: [
     {
       additionalProperties: false,
@@ -74208,7 +74815,7 @@ const schema114 = {
     },
   ],
 };
-function validate331(
+function validate329(
   data,
   {
     instancePath = "",
@@ -74220,7 +74827,7 @@ function validate331(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate331.evaluated;
+  const evaluated0 = validate329.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -74499,7 +75106,7 @@ function validate331(
       vErrors.push(err12);
     }
     errors++;
-    validate331.errors = vErrors;
+    validate329.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -74511,12 +75118,13 @@ function validate331(
       }
     }
   }
-  validate331.errors = vErrors;
+  validate329.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate331.evaluated = { dynamicProps: true, dynamicItems: false };
-function validate328(
+validate329.evaluated = { dynamicProps: true, dynamicItems: false };
+const schema114 = { enum: ["bounded", "unbounded"], type: "string" };
+function validate331(
   data,
   {
     instancePath = "",
@@ -74528,7 +75136,54 @@ function validate328(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate328.evaluated;
+  const evaluated0 = validate331.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (typeof data !== "string") {
+    validate331.errors = [
+      {
+        instancePath,
+        schemaPath: "#/type",
+        keyword: "type",
+        params: { type: "string" },
+        message: "must be string",
+      },
+    ];
+    return false;
+  }
+  if (!(data === "bounded" || data === "unbounded")) {
+    validate331.errors = [
+      {
+        instancePath,
+        schemaPath: "#/enum",
+        keyword: "enum",
+        params: { allowedValues: schema114.enum },
+        message: "must be equal to one of the allowed values",
+      },
+    ];
+    return false;
+  }
+  validate331.errors = vErrors;
+  return errors === 0;
+}
+validate331.evaluated = { dynamicProps: false, dynamicItems: false };
+function validate326(
+  data,
+  {
+    instancePath = "",
+    parentData,
+    parentDataProperty,
+    rootData = data,
+    dynamicAnchors = {},
+  } = {},
+) {
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate326.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -74541,10 +75196,9 @@ function validate328(
       if (
         (data.name === undefined && (missing0 = "name")) ||
         (data.role === undefined && (missing0 = "role")) ||
-        (data.restart === undefined && (missing0 = "restart")) ||
-        (data.spawn === undefined && (missing0 = "spawn"))
+        (data.restart === undefined && (missing0 = "restart"))
       ) {
-        validate328.errors = [
+        validate326.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -74558,7 +75212,7 @@ function validate328(
         if (data.backoff !== undefined) {
           const _errs1 = errors;
           if (typeof data.backoff !== "boolean") {
-            validate328.errors = [
+            validate326.errors = [
               {
                 instancePath: instancePath + "/backoff",
                 schemaPath: "#/properties/backoff/type",
@@ -74592,7 +75246,7 @@ function validate328(
                       isFinite(data2)
                     )
                   ) {
-                    validate328.errors = [
+                    validate326.errors = [
                       {
                         instancePath: instancePath + "/dependencies/" + i0,
                         schemaPath: "#/properties/dependencies/items/type",
@@ -74606,7 +75260,7 @@ function validate328(
                   if (errors === _errs5) {
                     if (typeof data2 == "number" && isFinite(data2)) {
                       if (data2 < 0 || isNaN(data2)) {
-                        validate328.errors = [
+                        validate326.errors = [
                           {
                             instancePath: instancePath + "/dependencies/" + i0,
                             schemaPath:
@@ -74626,7 +75280,7 @@ function validate328(
                   }
                 }
               } else {
-                validate328.errors = [
+                validate326.errors = [
                   {
                     instancePath: instancePath + "/dependencies",
                     schemaPath: "#/properties/dependencies/type",
@@ -74643,16 +75297,16 @@ function validate328(
             var valid0 = true;
           }
           if (valid0) {
-            if (data.is_pool !== undefined) {
+            if (data.name !== undefined) {
               const _errs7 = errors;
-              if (typeof data.is_pool !== "boolean") {
-                validate328.errors = [
+              if (typeof data.name !== "string") {
+                validate326.errors = [
                   {
-                    instancePath: instancePath + "/is_pool",
-                    schemaPath: "#/properties/is_pool/type",
+                    instancePath: instancePath + "/name",
+                    schemaPath: "#/properties/name/type",
                     keyword: "type",
-                    params: { type: "boolean" },
-                    message: "must be boolean",
+                    params: { type: "string" },
+                    message: "must be string",
                   },
                 ];
                 return false;
@@ -74662,32 +75316,35 @@ function validate328(
               var valid0 = true;
             }
             if (valid0) {
-              if (data.name !== undefined) {
+              if (data.restart !== undefined) {
                 const _errs9 = errors;
-                if (typeof data.name !== "string") {
-                  validate328.errors = [
-                    {
-                      instancePath: instancePath + "/name",
-                      schemaPath: "#/properties/name/type",
-                      keyword: "type",
-                      params: { type: "string" },
-                      message: "must be string",
-                    },
-                  ];
-                  return false;
+                if (
+                  !validate327(data.restart, {
+                    instancePath: instancePath + "/restart",
+                    parentData: data,
+                    parentDataProperty: "restart",
+                    rootData,
+                    dynamicAnchors,
+                  })
+                ) {
+                  vErrors =
+                    vErrors === null
+                      ? validate327.errors
+                      : vErrors.concat(validate327.errors);
+                  errors = vErrors.length;
                 }
                 var valid0 = _errs9 === errors;
               } else {
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.restart !== undefined) {
-                  const _errs11 = errors;
+                if (data.role !== undefined) {
+                  const _errs10 = errors;
                   if (
-                    !validate329(data.restart, {
-                      instancePath: instancePath + "/restart",
+                    !validate329(data.role, {
+                      instancePath: instancePath + "/role",
                       parentData: data,
-                      parentDataProperty: "restart",
+                      parentDataProperty: "role",
                       rootData,
                       dynamicAnchors,
                     })
@@ -74698,18 +75355,22 @@ function validate328(
                         : vErrors.concat(validate329.errors);
                     errors = vErrors.length;
                   }
-                  var valid0 = _errs11 === errors;
+                  var valid0 = _errs10 === errors;
                 } else {
                   var valid0 = true;
                 }
                 if (valid0) {
-                  if (data.role !== undefined) {
+                  if (data.set_limit !== undefined) {
+                    let data6 = data.set_limit;
+                    const _errs11 = errors;
                     const _errs12 = errors;
+                    let valid2 = false;
+                    const _errs13 = errors;
                     if (
-                      !validate331(data.role, {
-                        instancePath: instancePath + "/role",
+                      !validate331(data6, {
+                        instancePath: instancePath + "/set_limit",
                         parentData: data,
-                        parentDataProperty: "role",
+                        parentDataProperty: "set_limit",
                         rootData,
                         dynamicAnchors,
                       })
@@ -74720,37 +75381,84 @@ function validate328(
                           : vErrors.concat(validate331.errors);
                       errors = vErrors.length;
                     }
-                    var valid0 = _errs12 === errors;
+                    var _valid0 = _errs13 === errors;
+                    valid2 = valid2 || _valid0;
+                    const _errs14 = errors;
+                    if (data6 !== null) {
+                      const err0 = {
+                        instancePath: instancePath + "/set_limit",
+                        schemaPath: "#/properties/set_limit/anyOf/1/type",
+                        keyword: "type",
+                        params: { type: "null" },
+                        message: "must be null",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err0];
+                      } else {
+                        vErrors.push(err0);
+                      }
+                      errors++;
+                    }
+                    var _valid0 = _errs14 === errors;
+                    valid2 = valid2 || _valid0;
+                    if (!valid2) {
+                      const err1 = {
+                        instancePath: instancePath + "/set_limit",
+                        schemaPath: "#/properties/set_limit/anyOf",
+                        keyword: "anyOf",
+                        params: {},
+                        message: "must match a schema in anyOf",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err1];
+                      } else {
+                        vErrors.push(err1);
+                      }
+                      errors++;
+                      validate326.errors = vErrors;
+                      return false;
+                    } else {
+                      errors = _errs12;
+                      if (vErrors !== null) {
+                        if (_errs12) {
+                          vErrors.length = _errs12;
+                        } else {
+                          vErrors = null;
+                        }
+                      }
+                    }
+                    var valid0 = _errs11 === errors;
                   } else {
                     var valid0 = true;
                   }
                   if (valid0) {
                     if (data.spawn !== undefined) {
                       let data7 = data.spawn;
-                      const _errs13 = errors;
+                      const _errs16 = errors;
                       if (
                         !(
                           typeof data7 == "number" &&
                           !(data7 % 1) &&
                           !isNaN(data7) &&
                           isFinite(data7)
-                        )
+                        ) &&
+                        data7 !== null
                       ) {
-                        validate328.errors = [
+                        validate326.errors = [
                           {
                             instancePath: instancePath + "/spawn",
                             schemaPath: "#/properties/spawn/type",
                             keyword: "type",
-                            params: { type: "integer" },
-                            message: "must be integer",
+                            params: { type: schema111.properties.spawn.type },
+                            message: "must be integer,null",
                           },
                         ];
                         return false;
                       }
-                      if (errors === _errs13) {
+                      if (errors === _errs16) {
                         if (typeof data7 == "number" && isFinite(data7)) {
                           if (data7 > 4294967295 || isNaN(data7)) {
-                            validate328.errors = [
+                            validate326.errors = [
                               {
                                 instancePath: instancePath + "/spawn",
                                 schemaPath: "#/properties/spawn/maximum",
@@ -74762,7 +75470,7 @@ function validate328(
                             return false;
                           } else {
                             if (data7 < 0 || isNaN(data7)) {
-                              validate328.errors = [
+                              validate326.errors = [
                                 {
                                   instancePath: instancePath + "/spawn",
                                   schemaPath: "#/properties/spawn/minimum",
@@ -74776,15 +75484,15 @@ function validate328(
                           }
                         }
                       }
-                      var valid0 = _errs13 === errors;
+                      var valid0 = _errs16 === errors;
                     } else {
                       var valid0 = true;
                     }
                     if (valid0) {
                       if (data.stop_bound !== undefined) {
-                        const _errs15 = errors;
+                        const _errs18 = errors;
                         if (typeof data.stop_bound !== "boolean") {
-                          validate328.errors = [
+                          validate326.errors = [
                             {
                               instancePath: instancePath + "/stop_bound",
                               schemaPath: "#/properties/stop_bound/type",
@@ -74795,14 +75503,14 @@ function validate328(
                           ];
                           return false;
                         }
-                        var valid0 = _errs15 === errors;
+                        var valid0 = _errs18 === errors;
                       } else {
                         var valid0 = true;
                       }
                       if (valid0) {
                         if (data.stop_ns !== undefined) {
                           let data9 = data.stop_ns;
-                          const _errs17 = errors;
+                          const _errs20 = errors;
                           if (
                             !(
                               typeof data9 == "number" &&
@@ -74812,23 +75520,23 @@ function validate328(
                             ) &&
                             data9 !== null
                           ) {
-                            validate328.errors = [
+                            validate326.errors = [
                               {
                                 instancePath: instancePath + "/stop_ns",
                                 schemaPath: "#/properties/stop_ns/type",
                                 keyword: "type",
                                 params: {
-                                  type: schema112.properties.stop_ns.type,
+                                  type: schema111.properties.stop_ns.type,
                                 },
                                 message: "must be integer,null",
                               },
                             ];
                             return false;
                           }
-                          if (errors === _errs17) {
+                          if (errors === _errs20) {
                             if (typeof data9 == "number" && isFinite(data9)) {
                               if (data9 > 9223372036854776000 || isNaN(data9)) {
-                                validate328.errors = [
+                                validate326.errors = [
                                   {
                                     instancePath: instancePath + "/stop_ns",
                                     schemaPath: "#/properties/stop_ns/maximum",
@@ -74843,7 +75551,7 @@ function validate328(
                                 return false;
                               } else {
                                 if (data9 < 0 || isNaN(data9)) {
-                                  validate328.errors = [
+                                  validate326.errors = [
                                     {
                                       instancePath: instancePath + "/stop_ns",
                                       schemaPath:
@@ -74858,7 +75566,7 @@ function validate328(
                               }
                             }
                           }
-                          var valid0 = _errs17 === errors;
+                          var valid0 = _errs20 === errors;
                         } else {
                           var valid0 = true;
                         }
@@ -74872,7 +75580,7 @@ function validate328(
         }
       }
     } else {
-      validate328.errors = [
+      validate326.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -74884,17 +75592,17 @@ function validate328(
       return false;
     }
   }
-  validate328.errors = vErrors;
+  validate326.errors = vErrors;
   return errors === 0;
 }
-validate328.evaluated = {
+validate326.evaluated = {
   props: {
     backoff: true,
     dependencies: true,
-    is_pool: true,
     name: true,
     restart: true,
     role: true,
+    set_limit: true,
     spawn: true,
     stop_bound: true,
     stop_ns: true,
@@ -74903,7 +75611,7 @@ validate328.evaluated = {
   dynamicItems: false,
 };
 const schema115 = {
-  enum: ["one_for_one", "one_for_all", "rest_for_one", "simple_one_for_one"],
+  enum: ["one_for_one", "one_for_all", "rest_for_one"],
   type: "string",
 };
 function validate334(
@@ -74941,8 +75649,7 @@ function validate334(
     !(
       data === "one_for_one" ||
       data === "one_for_all" ||
-      data === "rest_for_one" ||
-      data === "simple_one_for_one"
+      data === "rest_for_one"
     )
   ) {
     validate334.errors = [
@@ -74960,7 +75667,7 @@ function validate334(
   return errors === 0;
 }
 validate334.evaluated = { dynamicProps: false, dynamicItems: false };
-function validate327(
+function validate325(
   data,
   {
     instancePath = "",
@@ -74972,7 +75679,7 @@ function validate327(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate327.evaluated;
+  const evaluated0 = validate325.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -74989,7 +75696,7 @@ function validate327(
         (data.window_secs === undefined && (missing0 = "window_secs")) ||
         (data.children === undefined && (missing0 = "children"))
       ) {
-        validate327.errors = [
+        validate325.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -75010,7 +75717,7 @@ function validate327(
               for (let i0 = 0; i0 < len0; i0++) {
                 const _errs3 = errors;
                 if (
-                  !validate328(data0[i0], {
+                  !validate326(data0[i0], {
                     instancePath: instancePath + "/children/" + i0,
                     parentData: data0,
                     parentDataProperty: i0,
@@ -75020,8 +75727,8 @@ function validate327(
                 ) {
                   vErrors =
                     vErrors === null
-                      ? validate328.errors
-                      : vErrors.concat(validate328.errors);
+                      ? validate326.errors
+                      : vErrors.concat(validate326.errors);
                   errors = vErrors.length;
                 }
                 var valid1 = _errs3 === errors;
@@ -75030,7 +75737,7 @@ function validate327(
                 }
               }
             } else {
-              validate327.errors = [
+              validate325.errors = [
                 {
                   instancePath: instancePath + "/children",
                   schemaPath: "#/properties/children/type",
@@ -75058,7 +75765,7 @@ function validate327(
                 isFinite(data2)
               )
             ) {
-              validate327.errors = [
+              validate325.errors = [
                 {
                   instancePath: instancePath + "/id",
                   schemaPath: "#/properties/id/type",
@@ -75072,7 +75779,7 @@ function validate327(
             if (errors === _errs4) {
               if (typeof data2 == "number" && isFinite(data2)) {
                 if (data2 > 4294967295 || isNaN(data2)) {
-                  validate327.errors = [
+                  validate325.errors = [
                     {
                       instancePath: instancePath + "/id",
                       schemaPath: "#/properties/id/maximum",
@@ -75084,7 +75791,7 @@ function validate327(
                   return false;
                 } else {
                   if (data2 < 0 || isNaN(data2)) {
-                    validate327.errors = [
+                    validate325.errors = [
                       {
                         instancePath: instancePath + "/id",
                         schemaPath: "#/properties/id/minimum",
@@ -75114,7 +75821,7 @@ function validate327(
                   isFinite(data3)
                 )
               ) {
-                validate327.errors = [
+                validate325.errors = [
                   {
                     instancePath: instancePath + "/max_restarts",
                     schemaPath: "#/properties/max_restarts/type",
@@ -75128,7 +75835,7 @@ function validate327(
               if (errors === _errs6) {
                 if (typeof data3 == "number" && isFinite(data3)) {
                   if (data3 > 4294967295 || isNaN(data3)) {
-                    validate327.errors = [
+                    validate325.errors = [
                       {
                         instancePath: instancePath + "/max_restarts",
                         schemaPath: "#/properties/max_restarts/maximum",
@@ -75140,7 +75847,7 @@ function validate327(
                     return false;
                   } else {
                     if (data3 < 0 || isNaN(data3)) {
-                      validate327.errors = [
+                      validate325.errors = [
                         {
                           instancePath: instancePath + "/max_restarts",
                           schemaPath: "#/properties/max_restarts/minimum",
@@ -75163,12 +75870,12 @@ function validate327(
                 let data4 = data.name;
                 const _errs8 = errors;
                 if (typeof data4 !== "string" && data4 !== null) {
-                  validate327.errors = [
+                  validate325.errors = [
                     {
                       instancePath: instancePath + "/name",
                       schemaPath: "#/properties/name/type",
                       keyword: "type",
-                      params: { type: schema111.properties.name.type },
+                      params: { type: schema110.properties.name.type },
                       message: "must be string,null",
                     },
                   ];
@@ -75197,7 +75904,7 @@ function validate327(
                             isFinite(data6)
                           )
                         ) {
-                          validate327.errors = [
+                          validate325.errors = [
                             {
                               instancePath:
                                 instancePath + "/startup_order/" + i1,
@@ -75213,7 +75920,7 @@ function validate327(
                         if (errors === _errs12) {
                           if (typeof data6 == "number" && isFinite(data6)) {
                             if (data6 < 0 || isNaN(data6)) {
-                              validate327.errors = [
+                              validate325.errors = [
                                 {
                                   instancePath:
                                     instancePath + "/startup_order/" + i1,
@@ -75234,7 +75941,7 @@ function validate327(
                         }
                       }
                     } else {
-                      validate327.errors = [
+                      validate325.errors = [
                         {
                           instancePath: instancePath + "/startup_order",
                           schemaPath: "#/properties/startup_order/type",
@@ -75284,7 +75991,7 @@ function validate327(
                           isFinite(data8)
                         )
                       ) {
-                        validate327.errors = [
+                        validate325.errors = [
                           {
                             instancePath: instancePath + "/window_secs",
                             schemaPath: "#/properties/window_secs/type",
@@ -75298,7 +76005,7 @@ function validate327(
                       if (errors === _errs15) {
                         if (typeof data8 == "number" && isFinite(data8)) {
                           if (data8 > 4294967295 || isNaN(data8)) {
-                            validate327.errors = [
+                            validate325.errors = [
                               {
                                 instancePath: instancePath + "/window_secs",
                                 schemaPath: "#/properties/window_secs/maximum",
@@ -75310,7 +76017,7 @@ function validate327(
                             return false;
                           } else {
                             if (data8 < 0 || isNaN(data8)) {
-                              validate327.errors = [
+                              validate325.errors = [
                                 {
                                   instancePath: instancePath + "/window_secs",
                                   schemaPath:
@@ -75337,7 +76044,7 @@ function validate327(
         }
       }
     } else {
-      validate327.errors = [
+      validate325.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -75349,10 +76056,10 @@ function validate327(
       return false;
     }
   }
-  validate327.errors = vErrors;
+  validate325.errors = vErrors;
   return errors === 0;
 }
-validate327.evaluated = {
+validate325.evaluated = {
   props: {
     children: true,
     id: true,
@@ -76774,6 +77481,24 @@ const schema121 = {
           type: "integer",
         },
         SendErrorWriteTimedOut: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+        StartErrorFaulted: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+        StartErrorFull: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+        StartErrorStopping: {
           format: "uint32",
           maximum: 4294967295,
           minimum: 0,
@@ -83465,6 +84190,384 @@ function validate348(
                                                                                                                                       } else {
                                                                                                                                         var valid2 = true;
                                                                                                                                       }
+                                                                                                                                      if (
+                                                                                                                                        valid2
+                                                                                                                                      ) {
+                                                                                                                                        if (
+                                                                                                                                          data4.StartErrorFaulted !==
+                                                                                                                                          undefined
+                                                                                                                                        ) {
+                                                                                                                                          let data62 =
+                                                                                                                                            data4.StartErrorFaulted;
+                                                                                                                                          const _errs125 =
+                                                                                                                                            errors;
+                                                                                                                                          if (
+                                                                                                                                            !(
+                                                                                                                                              typeof data62 ==
+                                                                                                                                                "number" &&
+                                                                                                                                              !(
+                                                                                                                                                data62 %
+                                                                                                                                                1
+                                                                                                                                              ) &&
+                                                                                                                                              !isNaN(
+                                                                                                                                                data62,
+                                                                                                                                              ) &&
+                                                                                                                                              isFinite(
+                                                                                                                                                data62,
+                                                                                                                                              )
+                                                                                                                                            )
+                                                                                                                                          ) {
+                                                                                                                                            validate348.errors =
+                                                                                                                                              [
+                                                                                                                                                {
+                                                                                                                                                  instancePath:
+                                                                                                                                                    instancePath +
+                                                                                                                                                    "/runtime_tags/StartErrorFaulted",
+                                                                                                                                                  schemaPath:
+                                                                                                                                                    "#/properties/runtime_tags/properties/StartErrorFaulted/type",
+                                                                                                                                                  keyword:
+                                                                                                                                                    "type",
+                                                                                                                                                  params:
+                                                                                                                                                    {
+                                                                                                                                                      type: "integer",
+                                                                                                                                                    },
+                                                                                                                                                  message:
+                                                                                                                                                    "must be integer",
+                                                                                                                                                },
+                                                                                                                                              ];
+                                                                                                                                            return false;
+                                                                                                                                          }
+                                                                                                                                          if (
+                                                                                                                                            errors ===
+                                                                                                                                            _errs125
+                                                                                                                                          ) {
+                                                                                                                                            if (
+                                                                                                                                              typeof data62 ==
+                                                                                                                                                "number" &&
+                                                                                                                                              isFinite(
+                                                                                                                                                data62,
+                                                                                                                                              )
+                                                                                                                                            ) {
+                                                                                                                                              if (
+                                                                                                                                                data62 >
+                                                                                                                                                  4294967295 ||
+                                                                                                                                                isNaN(
+                                                                                                                                                  data62,
+                                                                                                                                                )
+                                                                                                                                              ) {
+                                                                                                                                                validate348.errors =
+                                                                                                                                                  [
+                                                                                                                                                    {
+                                                                                                                                                      instancePath:
+                                                                                                                                                        instancePath +
+                                                                                                                                                        "/runtime_tags/StartErrorFaulted",
+                                                                                                                                                      schemaPath:
+                                                                                                                                                        "#/properties/runtime_tags/properties/StartErrorFaulted/maximum",
+                                                                                                                                                      keyword:
+                                                                                                                                                        "maximum",
+                                                                                                                                                      params:
+                                                                                                                                                        {
+                                                                                                                                                          comparison:
+                                                                                                                                                            "<=",
+                                                                                                                                                          limit: 4294967295,
+                                                                                                                                                        },
+                                                                                                                                                      message:
+                                                                                                                                                        "must be <= 4294967295",
+                                                                                                                                                    },
+                                                                                                                                                  ];
+                                                                                                                                                return false;
+                                                                                                                                              } else {
+                                                                                                                                                if (
+                                                                                                                                                  data62 <
+                                                                                                                                                    0 ||
+                                                                                                                                                  isNaN(
+                                                                                                                                                    data62,
+                                                                                                                                                  )
+                                                                                                                                                ) {
+                                                                                                                                                  validate348.errors =
+                                                                                                                                                    [
+                                                                                                                                                      {
+                                                                                                                                                        instancePath:
+                                                                                                                                                          instancePath +
+                                                                                                                                                          "/runtime_tags/StartErrorFaulted",
+                                                                                                                                                        schemaPath:
+                                                                                                                                                          "#/properties/runtime_tags/properties/StartErrorFaulted/minimum",
+                                                                                                                                                        keyword:
+                                                                                                                                                          "minimum",
+                                                                                                                                                        params:
+                                                                                                                                                          {
+                                                                                                                                                            comparison:
+                                                                                                                                                              ">=",
+                                                                                                                                                            limit: 0,
+                                                                                                                                                          },
+                                                                                                                                                        message:
+                                                                                                                                                          "must be >= 0",
+                                                                                                                                                      },
+                                                                                                                                                    ];
+                                                                                                                                                  return false;
+                                                                                                                                                }
+                                                                                                                                              }
+                                                                                                                                            }
+                                                                                                                                          }
+                                                                                                                                          var valid2 =
+                                                                                                                                            _errs125 ===
+                                                                                                                                            errors;
+                                                                                                                                        } else {
+                                                                                                                                          var valid2 = true;
+                                                                                                                                        }
+                                                                                                                                        if (
+                                                                                                                                          valid2
+                                                                                                                                        ) {
+                                                                                                                                          if (
+                                                                                                                                            data4.StartErrorFull !==
+                                                                                                                                            undefined
+                                                                                                                                          ) {
+                                                                                                                                            let data63 =
+                                                                                                                                              data4.StartErrorFull;
+                                                                                                                                            const _errs127 =
+                                                                                                                                              errors;
+                                                                                                                                            if (
+                                                                                                                                              !(
+                                                                                                                                                typeof data63 ==
+                                                                                                                                                  "number" &&
+                                                                                                                                                !(
+                                                                                                                                                  data63 %
+                                                                                                                                                  1
+                                                                                                                                                ) &&
+                                                                                                                                                !isNaN(
+                                                                                                                                                  data63,
+                                                                                                                                                ) &&
+                                                                                                                                                isFinite(
+                                                                                                                                                  data63,
+                                                                                                                                                )
+                                                                                                                                              )
+                                                                                                                                            ) {
+                                                                                                                                              validate348.errors =
+                                                                                                                                                [
+                                                                                                                                                  {
+                                                                                                                                                    instancePath:
+                                                                                                                                                      instancePath +
+                                                                                                                                                      "/runtime_tags/StartErrorFull",
+                                                                                                                                                    schemaPath:
+                                                                                                                                                      "#/properties/runtime_tags/properties/StartErrorFull/type",
+                                                                                                                                                    keyword:
+                                                                                                                                                      "type",
+                                                                                                                                                    params:
+                                                                                                                                                      {
+                                                                                                                                                        type: "integer",
+                                                                                                                                                      },
+                                                                                                                                                    message:
+                                                                                                                                                      "must be integer",
+                                                                                                                                                  },
+                                                                                                                                                ];
+                                                                                                                                              return false;
+                                                                                                                                            }
+                                                                                                                                            if (
+                                                                                                                                              errors ===
+                                                                                                                                              _errs127
+                                                                                                                                            ) {
+                                                                                                                                              if (
+                                                                                                                                                typeof data63 ==
+                                                                                                                                                  "number" &&
+                                                                                                                                                isFinite(
+                                                                                                                                                  data63,
+                                                                                                                                                )
+                                                                                                                                              ) {
+                                                                                                                                                if (
+                                                                                                                                                  data63 >
+                                                                                                                                                    4294967295 ||
+                                                                                                                                                  isNaN(
+                                                                                                                                                    data63,
+                                                                                                                                                  )
+                                                                                                                                                ) {
+                                                                                                                                                  validate348.errors =
+                                                                                                                                                    [
+                                                                                                                                                      {
+                                                                                                                                                        instancePath:
+                                                                                                                                                          instancePath +
+                                                                                                                                                          "/runtime_tags/StartErrorFull",
+                                                                                                                                                        schemaPath:
+                                                                                                                                                          "#/properties/runtime_tags/properties/StartErrorFull/maximum",
+                                                                                                                                                        keyword:
+                                                                                                                                                          "maximum",
+                                                                                                                                                        params:
+                                                                                                                                                          {
+                                                                                                                                                            comparison:
+                                                                                                                                                              "<=",
+                                                                                                                                                            limit: 4294967295,
+                                                                                                                                                          },
+                                                                                                                                                        message:
+                                                                                                                                                          "must be <= 4294967295",
+                                                                                                                                                      },
+                                                                                                                                                    ];
+                                                                                                                                                  return false;
+                                                                                                                                                } else {
+                                                                                                                                                  if (
+                                                                                                                                                    data63 <
+                                                                                                                                                      0 ||
+                                                                                                                                                    isNaN(
+                                                                                                                                                      data63,
+                                                                                                                                                    )
+                                                                                                                                                  ) {
+                                                                                                                                                    validate348.errors =
+                                                                                                                                                      [
+                                                                                                                                                        {
+                                                                                                                                                          instancePath:
+                                                                                                                                                            instancePath +
+                                                                                                                                                            "/runtime_tags/StartErrorFull",
+                                                                                                                                                          schemaPath:
+                                                                                                                                                            "#/properties/runtime_tags/properties/StartErrorFull/minimum",
+                                                                                                                                                          keyword:
+                                                                                                                                                            "minimum",
+                                                                                                                                                          params:
+                                                                                                                                                            {
+                                                                                                                                                              comparison:
+                                                                                                                                                                ">=",
+                                                                                                                                                              limit: 0,
+                                                                                                                                                            },
+                                                                                                                                                          message:
+                                                                                                                                                            "must be >= 0",
+                                                                                                                                                        },
+                                                                                                                                                      ];
+                                                                                                                                                    return false;
+                                                                                                                                                  }
+                                                                                                                                                }
+                                                                                                                                              }
+                                                                                                                                            }
+                                                                                                                                            var valid2 =
+                                                                                                                                              _errs127 ===
+                                                                                                                                              errors;
+                                                                                                                                          } else {
+                                                                                                                                            var valid2 = true;
+                                                                                                                                          }
+                                                                                                                                          if (
+                                                                                                                                            valid2
+                                                                                                                                          ) {
+                                                                                                                                            if (
+                                                                                                                                              data4.StartErrorStopping !==
+                                                                                                                                              undefined
+                                                                                                                                            ) {
+                                                                                                                                              let data64 =
+                                                                                                                                                data4.StartErrorStopping;
+                                                                                                                                              const _errs129 =
+                                                                                                                                                errors;
+                                                                                                                                              if (
+                                                                                                                                                !(
+                                                                                                                                                  typeof data64 ==
+                                                                                                                                                    "number" &&
+                                                                                                                                                  !(
+                                                                                                                                                    data64 %
+                                                                                                                                                    1
+                                                                                                                                                  ) &&
+                                                                                                                                                  !isNaN(
+                                                                                                                                                    data64,
+                                                                                                                                                  ) &&
+                                                                                                                                                  isFinite(
+                                                                                                                                                    data64,
+                                                                                                                                                  )
+                                                                                                                                                )
+                                                                                                                                              ) {
+                                                                                                                                                validate348.errors =
+                                                                                                                                                  [
+                                                                                                                                                    {
+                                                                                                                                                      instancePath:
+                                                                                                                                                        instancePath +
+                                                                                                                                                        "/runtime_tags/StartErrorStopping",
+                                                                                                                                                      schemaPath:
+                                                                                                                                                        "#/properties/runtime_tags/properties/StartErrorStopping/type",
+                                                                                                                                                      keyword:
+                                                                                                                                                        "type",
+                                                                                                                                                      params:
+                                                                                                                                                        {
+                                                                                                                                                          type: "integer",
+                                                                                                                                                        },
+                                                                                                                                                      message:
+                                                                                                                                                        "must be integer",
+                                                                                                                                                    },
+                                                                                                                                                  ];
+                                                                                                                                                return false;
+                                                                                                                                              }
+                                                                                                                                              if (
+                                                                                                                                                errors ===
+                                                                                                                                                _errs129
+                                                                                                                                              ) {
+                                                                                                                                                if (
+                                                                                                                                                  typeof data64 ==
+                                                                                                                                                    "number" &&
+                                                                                                                                                  isFinite(
+                                                                                                                                                    data64,
+                                                                                                                                                  )
+                                                                                                                                                ) {
+                                                                                                                                                  if (
+                                                                                                                                                    data64 >
+                                                                                                                                                      4294967295 ||
+                                                                                                                                                    isNaN(
+                                                                                                                                                      data64,
+                                                                                                                                                    )
+                                                                                                                                                  ) {
+                                                                                                                                                    validate348.errors =
+                                                                                                                                                      [
+                                                                                                                                                        {
+                                                                                                                                                          instancePath:
+                                                                                                                                                            instancePath +
+                                                                                                                                                            "/runtime_tags/StartErrorStopping",
+                                                                                                                                                          schemaPath:
+                                                                                                                                                            "#/properties/runtime_tags/properties/StartErrorStopping/maximum",
+                                                                                                                                                          keyword:
+                                                                                                                                                            "maximum",
+                                                                                                                                                          params:
+                                                                                                                                                            {
+                                                                                                                                                              comparison:
+                                                                                                                                                                "<=",
+                                                                                                                                                              limit: 4294967295,
+                                                                                                                                                            },
+                                                                                                                                                          message:
+                                                                                                                                                            "must be <= 4294967295",
+                                                                                                                                                        },
+                                                                                                                                                      ];
+                                                                                                                                                    return false;
+                                                                                                                                                  } else {
+                                                                                                                                                    if (
+                                                                                                                                                      data64 <
+                                                                                                                                                        0 ||
+                                                                                                                                                      isNaN(
+                                                                                                                                                        data64,
+                                                                                                                                                      )
+                                                                                                                                                    ) {
+                                                                                                                                                      validate348.errors =
+                                                                                                                                                        [
+                                                                                                                                                          {
+                                                                                                                                                            instancePath:
+                                                                                                                                                              instancePath +
+                                                                                                                                                              "/runtime_tags/StartErrorStopping",
+                                                                                                                                                            schemaPath:
+                                                                                                                                                              "#/properties/runtime_tags/properties/StartErrorStopping/minimum",
+                                                                                                                                                            keyword:
+                                                                                                                                                              "minimum",
+                                                                                                                                                            params:
+                                                                                                                                                              {
+                                                                                                                                                                comparison:
+                                                                                                                                                                  ">=",
+                                                                                                                                                                limit: 0,
+                                                                                                                                                              },
+                                                                                                                                                            message:
+                                                                                                                                                              "must be >= 0",
+                                                                                                                                                          },
+                                                                                                                                                        ];
+                                                                                                                                                      return false;
+                                                                                                                                                    }
+                                                                                                                                                  }
+                                                                                                                                                }
+                                                                                                                                              }
+                                                                                                                                              var valid2 =
+                                                                                                                                                _errs129 ===
+                                                                                                                                                errors;
+                                                                                                                                            } else {
+                                                                                                                                              var valid2 = true;
+                                                                                                                                            }
+                                                                                                                                          }
+                                                                                                                                        }
+                                                                                                                                      }
                                                                                                                                     }
                                                                                                                                   }
                                                                                                                                 }
@@ -84888,7 +85991,7 @@ function validate52(
                                         if (data.schema_version !== undefined) {
                                           const _errs56 = errors;
                                           if (
-                                            !validate314(data.schema_version, {
+                                            !validate312(data.schema_version, {
                                               instancePath:
                                                 instancePath +
                                                 "/schema_version",
@@ -84901,9 +86004,9 @@ function validate52(
                                           ) {
                                             vErrors =
                                               vErrors === null
-                                                ? validate314.errors
+                                                ? validate312.errors
                                                 : vErrors.concat(
-                                                    validate314.errors,
+                                                    validate312.errors,
                                                   );
                                             errors = vErrors.length;
                                           }
@@ -84926,7 +86029,7 @@ function validate52(
                                                 ) {
                                                   const _errs59 = errors;
                                                   if (
-                                                    !validate316(data29[i12], {
+                                                    !validate314(data29[i12], {
                                                       instancePath:
                                                         instancePath +
                                                         "/source_sites/" +
@@ -84939,9 +86042,9 @@ function validate52(
                                                   ) {
                                                     vErrors =
                                                       vErrors === null
-                                                        ? validate316.errors
+                                                        ? validate314.errors
                                                         : vErrors.concat(
-                                                            validate316.errors,
+                                                            validate314.errors,
                                                           );
                                                     errors = vErrors.length;
                                                   }
@@ -85052,7 +86155,7 @@ function validate52(
                                                     ) {
                                                       const _errs66 = errors;
                                                       if (
-                                                        !validate318(
+                                                        !validate316(
                                                           data33[i14],
                                                           {
                                                             instancePath:
@@ -85069,9 +86172,9 @@ function validate52(
                                                       ) {
                                                         vErrors =
                                                           vErrors === null
-                                                            ? validate318.errors
+                                                            ? validate316.errors
                                                             : vErrors.concat(
-                                                                validate318.errors,
+                                                                validate316.errors,
                                                               );
                                                         errors = vErrors.length;
                                                       }
@@ -85122,7 +86225,7 @@ function validate52(
                                                       ) {
                                                         const _errs69 = errors;
                                                         if (
-                                                          !validate327(
+                                                          !validate325(
                                                             data35[i15],
                                                             {
                                                               instancePath:
@@ -85140,9 +86243,9 @@ function validate52(
                                                         ) {
                                                           vErrors =
                                                             vErrors === null
-                                                              ? validate327.errors
+                                                              ? validate325.errors
                                                               : vErrors.concat(
-                                                                  validate327.errors,
+                                                                  validate325.errors,
                                                                 );
                                                           errors =
                                                             vErrors.length;

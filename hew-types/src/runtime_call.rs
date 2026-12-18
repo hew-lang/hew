@@ -12,9 +12,6 @@
 mod array;
 pub use array::ArrayValueOp;
 
-mod supervisor_pool;
-pub use supervisor_pool::SupervisorPoolOp;
-
 mod service;
 pub use service::{ServiceHandleKind, ServiceOp};
 

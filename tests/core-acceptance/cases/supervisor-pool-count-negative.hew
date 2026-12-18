@@ -10,16 +10,20 @@ fn child_value() -> i64 {
 
 actor Worker {
     var value: i64;
-    receive fn read() -> i64 { value }
+    receive fn read() -> i64 {
+        value
+    }
 }
 
 supervisor Farm(size: i64, label: string) {
-    strategy: simple_one_for_one;
-    pool workers: Worker { value: child_value() } count: count_members(size, label);
+    strategy: one_for_one;
+    children workers: Worker { value: child_value() } count: count_members(size, label);
 }
 
 fn main() {
-    defer { println("caller cleaned"); }
+    defer {
+        println("caller cleaned");
+    }
     let farm = spawn Farm { size: -1, label: "count evaluated" };
     stop(farm);
     stopped(farm);

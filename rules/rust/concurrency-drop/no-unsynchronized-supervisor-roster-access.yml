@@ -38,8 +38,8 @@ rule:
               - pattern: $S.child_specs
               - pattern: $S.child_count
               - pattern: $S.child_supervisors
-              - pattern: $S.pool_slots
-              - pattern: $S.pool_specs
+              - pattern: $S.declarations
+              - pattern: $S.starts
             stopBy: end
         - precedes:
             any:
@@ -67,8 +67,8 @@ rule:
                 - pattern: $G.child_specs
                 - pattern: $G.child_count
                 - pattern: $G.child_supervisors
-                - pattern: $G.pool_slots
-                - pattern: $G.pool_specs
+                - pattern: $G.declarations
+                - pattern: $G.starts
               stopBy: end
             stopBy: end
         - not:

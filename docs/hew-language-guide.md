@@ -2500,6 +2500,70 @@ or permanently gone. The retained role handle resolves the current incarnation
 after a restart, and the replacement starts from the child declaration and
 configuration.
 
+### Starting supervised members
+
+Declare a `children` set to start actors under a supervisor as work arrives.
+A set starts empty. To start several members at construction, give it both
+a key template and a count. Use `{}` for a template with no keys.
+
+```hew
+actor Job {
+    let id: i64;
+    receive fn read() -> i64 { id }
+}
+
+supervisor Jobs {
+    children workers: Job { id: 0 } count: 4 restart: permanent;
+    children active: Job max: 1;
+}
+
+fn main() {
+    let jobs = spawn Jobs;
+    let first = spawn jobs.active { id: 1 }.expect("first job");
+    let attempt = spawn jobs.active { id: 2 };
+    match attempt {
+        .Err(.Full(keys)) => {
+            stop(first);
+            stopped(first);
+            let second = keys.retry().expect("start after stop");
+            println(second.read().expect("read"));
+        },
+        _ => panic("expected a full set"),
+    }
+    stop(jobs);
+    stopped(jobs);
+}
+```
+
+Keep the actor handle returned by a successful start. The set is a local
+`Children<Job>` handle that can be wired to a sibling. It has no index or
+`get` operation. Its `len()` changes as members join and leave. Without
+`max:`, only the supervisor's available memory limits membership. Explicit
+sizes range from 1 to 2,147,483,647. If you specify both `count:` and
+`max:`, the initial count must fit the maximum.
+
+When there are no keys to supply, you can write `spawn farm.jobs {}`.
+For a direct actor spawn, omit empty braces and write `spawn Job`.
+
+A start returns `Result<Job, StartError>`. If the set is full, `Full(keys)`
+returns the supplied keys in a sealed value. If the supervisor starts
+stopping before the member joins, even during `init`, the result is
+`Stopping(.Some(keys))` while the keys can still be replayed. This includes
+starts refused before construction and starts of restartable members.
+Once a temporary member takes its keys, shutdown gives `Stopping(.None)`.
+Calling `keys.retry()` consumes the sealed value. Dropping it releases
+the keys. A fault in the member's own `init` gives `Faulted(info)` and
+frees the slot. A sink held by that member faults its pipe after any
+queued values drain.
+
+Set members default to `temporary`. A temporary handle names one incarnation.
+A `permanent` or `transient` handle follows replacements, so all its keys must
+support copying. Stopping or terminating a transient member retires it.
+A member fault affects only that member and spends from the shared budget.
+For a singleton fault, each set occupies one declaration position. A group
+restart stops all members of the selected sets in reverse start order and
+brings back only the members whose policy calls for a restart.
+
 ### Restart delays
 
 Import `std.restart` and select an exponential delay on the supervisor:

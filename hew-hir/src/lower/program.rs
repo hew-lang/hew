@@ -2001,7 +2001,6 @@ pub fn lower_program(
 
     let call_site_type_args = ctx.call_site_type_args;
     let supervisor_child_slots = ctx.supervisor_child_slots;
-    let pool_accessor_sites = ctx.pool_accessor_sites;
 
     // Records named by `#[extern_symbol]` methods (collected during impl
     // lowering) and by `extern` block signatures.
@@ -2083,7 +2082,6 @@ pub fn lower_program(
         type_classes: ctx.type_classes,
         call_site_type_args,
         supervisor_child_slots,
-        pool_accessor_sites,
         regex_literals: ctx.regex_literals,
         defs: Arc::clone(&ctx.defs),
     };

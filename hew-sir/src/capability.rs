@@ -225,7 +225,8 @@ pub(crate) fn verify_value_capability(
         | CallableInstance::Closure(_)
         | CallableInstance::EntryAdapter
         | CallableInstance::SupervisorChild { .. }
-        | CallableInstance::SupervisorPoolCount { .. }
+        | CallableInstance::SupervisorSize { .. }
+        | CallableInstance::SupervisorMember { .. }
         | CallableInstance::SupervisorBackoff { .. }
         | CallableInstance::SupervisorStopBound { .. }
         | CallableInstance::ActorConstruction { .. } => false,

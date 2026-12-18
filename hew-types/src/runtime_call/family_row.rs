@@ -8,7 +8,7 @@
 use super::descriptors::*;
 use super::family::RuntimeCallFamily;
 use super::value_kinds::*;
-use super::{declared, ArrayValueOp, FileReadOp, SupervisorPoolOp};
+use super::{declared, ArrayValueOp, FileReadOp};
 use crate::BuiltinType;
 
 /// Failures of an element read or replacement through the physical vector
@@ -95,18 +95,20 @@ impl RuntimeCallFamily {
                 },
                 physical: RuntimePhysicalForm::Direct,
             },
-            Self::SupervisorPool(op) => RuntimeOpRow {
+            Self::ChildrenLen => RuntimeOpRow {
                 authority: RuntimeAuthority::Service,
-                symbol: op.symbol(),
-                contract: Some(op.contract()),
+                symbol: "supervisor.children.len",
+                contract: Some(runtime_semantic_contract(
+                    &[A {
+                        ty: K::Receiver(BuiltinType::Children),
+                        effect: E::Borrow,
+                    }],
+                    R::BitCopy(K::I64),
+                    &[],
+                )),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
-                // Only `get` builds an `Option<T>` descriptor; the
-                // trapping and awaiting forms hand back the member itself.
-                physical: match op {
-                    SupervisorPoolOp::Get => RuntimePhysicalForm::VariantResult,
-                    SupervisorPoolOp::Len | SupervisorPoolOp::Member => RuntimePhysicalForm::Direct,
-                },
+                physical: RuntimePhysicalForm::Direct,
                 c_return: RuntimeCReturn::Storage,
             },
             Self::ActorDemonitor => RuntimeOpRow {
@@ -7506,33 +7508,6 @@ impl RuntimeCallFamily {
             Self::SupervisorNestedGet => RuntimeOpRow {
                 authority: RuntimeAuthority::Service,
                 symbol: "hew_supervisor_nested_get",
-                contract: None,
-                staging: RuntimeStaging::Declared,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::NotAnAction,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::SupervisorPoolChildGet => RuntimeOpRow {
-                authority: RuntimeAuthority::Service,
-                symbol: "hew_supervisor_pool_child_get",
-                contract: None,
-                staging: RuntimeStaging::Declared,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::NotAnAction,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::LocalPidSupervisorPoolChildRefGet => RuntimeOpRow {
-                authority: RuntimeAuthority::Service,
-                symbol: "hew_local_pid_supervisor_pool_child_ref_get",
-                contract: None,
-                staging: RuntimeStaging::Declared,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::NotAnAction,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::SupervisorPoolLen => RuntimeOpRow {
-                authority: RuntimeAuthority::Service,
-                symbol: "hew_supervisor_pool_len",
                 contract: None,
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,

@@ -1,0 +1,41 @@
+import std.observe;
+
+actor Job {
+    let id: i64;
+
+    receive fn read() -> i64 {
+        id
+    }
+}
+
+supervisor Jobs {
+    children jobs: Job max: 1 restart: transient;
+}
+
+fn churn(owner: Jobs, n: i64) {
+    for i in 0..n {
+        let job = spawn owner.jobs { id: i }.expect("vacant slot");
+        terminate(job);
+        stopped(job);
+    }
+}
+
+fn counter(name: string) -> i64 {
+    observe.read(name).expect("heap counters enabled")
+}
+
+fn main() {
+    let owner = spawn Jobs;
+    // Fill allocator caches before measuring one repeatedly reused slot.
+    churn(owner, 128);
+    let before = counter("heap.allocated_total");
+    let released = counter("heap.freed_total");
+    churn(owner, 1024);
+    let allocated = counter("heap.allocated_total") - before;
+    let freed = counter("heap.freed_total") - released;
+    assert(allocated >= 8 * 1024);
+    assert(allocated - freed < 8 * 1024);
+    println(owner.jobs.len());
+    stop(owner);
+    stopped(owner);
+}

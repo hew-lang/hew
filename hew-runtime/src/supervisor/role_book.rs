@@ -66,6 +66,9 @@ impl Occupant {
 /// One declared role.
 #[derive(Debug)]
 pub(crate) struct RoleState {
+    /// A set member's role token is its generation across restarts. An
+    /// unpublished member or one held by direct handles has no role yet.
+    member: Option<HewLocalPidId>,
     ruling: Ruling,
     /// Whether the restart kind brings the role back after an end of each
     /// kind: `[stopped, terminated, crashed]`. Fixed at declaration.
@@ -102,6 +105,7 @@ pub(crate) struct RoleState {
 impl RoleState {
     pub(crate) fn new(returns_after: [bool; 3]) -> Self {
         Self {
+            member: None,
             ruling: Ruling::Live,
             returns_after,
             occupant: None,
@@ -116,6 +120,11 @@ impl RoleState {
             stop_ns: -1,
             stop: None,
         }
+    }
+
+    pub(super) fn for_member(mut self) -> Self {
+        self.member = Some(HewLocalPidId::INVALID);
+        self
     }
 
     /// The role with its child's declared `stop:` bound.
@@ -527,27 +536,50 @@ fn settle_at_delay(state: &mut RoleState, cause: EndCause) -> bool {
 pub(crate) struct Slot {
     pub(crate) index: u32,
     pub(crate) nested: bool,
+    /// Only handle-based access carries a generation. Internal supervisor
+    /// events already address the current occupant by incarnation.
+    generation: HewLocalPidId,
 }
 
 impl Slot {
     pub(crate) const fn actor(index: u32) -> Self {
-        Self {
-            index,
-            nested: false,
-        }
+        Self::new(index, false)
     }
 
     pub(crate) const fn nested(index: u32) -> Self {
+        Self::new(index, true)
+    }
+
+    pub(crate) const fn new(index: u32, nested: bool) -> Self {
         Self {
             index,
-            nested: true,
+            nested,
+            generation: HewLocalPidId::INVALID,
         }
+    }
+
+    pub(crate) const fn through(mut self, token: HewLocalPidId) -> Self {
+        self.generation = token;
+        self
+    }
+
+    pub(crate) fn retired_end(self) -> Option<crate::monitor::TerminalMonitorReason> {
+        crate::lifetime::local_handles::retired_member_end(self.generation)
+    }
+
+    fn matches(self, state: &RoleState) -> bool {
+        self.generation == HewLocalPidId::INVALID
+            || state.member.is_none_or(|member| member == self.generation)
     }
 }
 
 #[derive(Default, Debug)]
 pub(crate) struct Roles {
     actors: Vec<RoleState>,
+    /// Published set members indexed by actor slot. The book outlives start
+    /// admission, so a sibling can still observe membership during teardown.
+    membership: Vec<Option<usize>>,
+    member_counts: Vec<i64>,
     nested: Vec<RoleState>,
     /// The owner, a top-level supervisor whose stop waits for a crash's
     /// restart to settle (spec 5.3): the write that settles it signals the
@@ -556,13 +588,21 @@ pub(crate) struct Roles {
 }
 
 impl Roles {
+    fn unpublish_member(&mut self, index: usize) {
+        if let Some(set) = self.membership.get_mut(index).and_then(Option::take) {
+            self.member_counts[set] -= 1;
+        }
+    }
+
     pub(crate) fn get(&self, slot: Slot) -> Option<&RoleState> {
         let roles = if slot.nested {
             &self.nested
         } else {
             &self.actors
         };
-        roles.get(slot.index as usize)
+        roles
+            .get(slot.index as usize)
+            .filter(|state| slot.matches(state))
     }
 
     /// Whether a crash's restart is still settling for any role: a role
@@ -581,7 +621,9 @@ impl Roles {
         } else {
             &mut self.actors
         };
-        roles.get_mut(slot.index as usize)
+        roles
+            .get_mut(slot.index as usize)
+            .filter(|state| slot.matches(state))
     }
 }
 
@@ -623,11 +665,44 @@ pub(crate) struct RoleBook {
     pub(super) end: Arc<TreeEnd>,
     /// Role observers, woken once after every write.
     wakers: crate::wake::ReadinessRegistrations,
-    /// A pool supervisor's extent, which its member roles keep answering by.
-    pool: OnceLock<usize>,
+    /// Stable declaration-to-slot projection, retained after the owner stops.
+    pub(super) declarations: OnceLock<Vec<Option<u32>>>,
 }
 
 impl RoleBook {
+    /// Publish only an adopted member. Restarting the same role retains its
+    /// place until a terminal ruling or the end of its supervisor's stop.
+    pub(super) fn publish_member(&self, index: usize, set: usize) {
+        let mut roles = self.roles.lock_or_recover();
+        if matches!(roles.actors[index].own(), Ruling::Gone(_)) {
+            return;
+        }
+        if index >= roles.membership.len() {
+            roles.membership.resize(index + 1, None);
+        }
+        if set >= roles.member_counts.len() {
+            roles.member_counts.resize(set + 1, 0);
+        }
+        debug_assert!(roles.membership[index].is_none());
+        roles.membership[index] = Some(set);
+        roles.member_counts[set] += 1;
+    }
+
+    pub(super) fn member_count(&self, set: usize) -> i64 {
+        self.read(|roles| roles.member_counts.get(set).copied().unwrap_or(0))
+    }
+
+    pub(super) fn finish_member_stop(&self, index: usize) {
+        self.roles.lock_or_recover().unpublish_member(index);
+    }
+
+    /// A role waiting for a restart may have no occupant to stop individually.
+    pub(super) fn finish_sets(&self) {
+        let mut roles = self.roles.lock_or_recover();
+        roles.membership.clear();
+        roles.member_counts.clear();
+    }
+
     /// Declare one more role and return its index.
     pub(crate) fn declare(&self, nested: bool, state: RoleState) -> u32 {
         let mut roles = self.roles.lock_or_recover();
@@ -638,6 +713,29 @@ impl RoleBook {
         };
         list.push(RoleState { nested, ..state });
         u32::try_from(list.len() - 1).unwrap_or(u32::MAX)
+    }
+
+    /// Bind a stable handle to this member before returning it to the caller.
+    pub(super) fn bind_member(&self, index: usize, token: HewLocalPidId) {
+        self.roles.lock_or_recover().actors[index].member = Some(token);
+    }
+
+    /// Recycle a spent slot. An outstanding handle retains only its terminal
+    /// observation, never the replacement's role, completion or control.
+    pub(super) fn replace_member(&self, index: usize, state: RoleState) {
+        let mut roles = self.roles.lock_or_recover();
+        roles.unpublish_member(index);
+        let old = &roles.actors[index];
+        if let Some(token) = old.member.filter(|token| *token != HewLocalPidId::INVALID) {
+            let ended = old
+                .latest
+                .as_ref()
+                .and_then(|target| target.completion.end())
+                .or(old.ended)
+                .unwrap_or_else(crate::monitor::TerminalMonitorReason::stopped);
+            crate::lifetime::local_handles::retire_current_member_role(token, ended);
+        }
+        roles.actors[index] = state;
     }
 
     /// Remove actor role `index`, moving the last role into its place, as the
@@ -672,6 +770,13 @@ impl RoleBook {
                 effects
             })
             .unwrap_or_default();
+        if !slot.nested
+            && roles
+                .get(slot)
+                .is_some_and(|state| matches!(state.own(), Ruling::Gone(_)))
+        {
+            roles.unpublish_member(slot.index as usize);
+        }
         let settled_stop = roles
             .held_stop
             .filter(|_| !roles.restarting())
@@ -747,14 +852,6 @@ impl RoleBook {
 
     pub(crate) fn register<T: crate::wake::WakeTarget + 'static>(&self, waker: &Arc<T>) {
         self.wakers.register(waker);
-    }
-
-    pub(crate) fn set_pool_extent(&self, extent: usize) {
-        let _ = self.pool.set(extent);
-    }
-
-    pub(crate) fn pool_extent(&self) -> Option<usize> {
-        self.pool.get().copied()
     }
 }
 

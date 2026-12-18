@@ -4,7 +4,7 @@ fn main() {
     let doubler = start();
     println(doubler.work(5).expect("doubler"));
     let pool = spawn Pool;
-    println(pool.workers[1].work(5).expect("tripler"));
+    println(spawn pool.workers {}.expect("member").work(5).expect("tripler"));
     stop(pool);
     stopped(pool);
 }

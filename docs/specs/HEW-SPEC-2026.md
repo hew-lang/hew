@@ -8253,12 +8253,21 @@ fn main() {
   sibling through `wired_to`. It is local to its node and is not a `#[wire]`
   value.
 - `spawn sup.set_name { <keys> }` — starts one member, moving its keys in, and
-  returns `Result<A, StartError>`. `StartError` is `Full` when the set is at
-  its `max:`, `Stopping` once the supervisor has begun to stop, and
-  `Faulted(CrashInfo)` when the member faults in `init`; a member's `init`
-  fault fails only that start, not the caller's turn. A refused start hands
-  the moved-in keys back in the error, as a rejected call hands back its
-  request (§2.1.1), so no resource is lost to a refusal.
+  returns `Result<A, StartError>`. A set start accepts empty braces when
+  there are no keys to supply, as in `spawn sup.jobs {}`. This is an
+  exception to §2. Direct actor construction still uses `spawn E` and
+  rejects `spawn E {}` with `E_EMPTY_KEY_BRACES`.
+  - `Full(keys)` means the set is at its `max:`.
+  - `Stopping` means the supervisor began stopping before the start
+    committed, including while the member was in `init`. It carries
+    `.Some(keys)` before the constructor takes the keys or when the set
+    retains them for replay (`permanent` or `transient`). It carries
+    `.None` once a `temporary` member has taken its keys.
+  - `Faulted(CrashInfo)` reports a fault in the member's own `init`. It
+    fails only that start. Supervisor shutdown is not an `init` fault.
+
+  Returned keys are sealed in a `StartKeys<A>` value. Calling `keys.retry()`
+  consumes it to try the same start again. Dropping it releases the keys.
 - `restarted(sup.child_name)` / `restarted(member)` — resume
   once that one role is live again after a crash, or is permanently gone,
   returning `()`: the role's ruling is `Live` or `Gone` (§5.10.1). The retained `Actor` keeps its role identity. A whole set names many roles and has no single
@@ -12578,7 +12587,6 @@ A row is removed when the toolchain enforces its rule.
 | A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
 | Ambient deadlines for standard-library I/O; per-call `timeout:` only shortens; `deadline_remaining()` | [§4.5.1](#451-deadlines) | I/O does not draw on the caller's deadline, standard I/O calls take no `timeout:` argument, `deadline_remaining` is undefined, and the HTTP client's `set_timeout` sets one process-wide timeout. |
 | `race` is retired; the standard library provides `first_ok` | [§4.11.2](#4112-first-success-first_ok) | `race [...]` is accepted, and `first_ok` does not exist. |
-| Children sets replace `pool` and `simple_one_for_one` | [§5.1](#51-supervisor-declaration), [§5.3](#53-restart-strategies), [§5.6](#56-spawning-and-accessing-supervised-children) | `children` is a parse error. Fixed pools are `pool` declarations under `simple_one_for_one`, which they require, and no supervised set can be started while the program runs. |
 | Mailboxes are bounded by default; `mailbox unbounded` is written; queued messages and parked callers are both bounded | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are unbounded. |
 | A sender may only tighten admission; `.Reject` is the one sender policy; the standard library provides `shed` | [§6.2](#62-admission-and-overflow-policies) | `on_full: .Wait` and `on_full: .DropNewest` are accepted, `.Wait` overrides a declared `overflow fail`, and `shed` does not exist. |
 | A transport read failure is a typed error | [§6.4.4](#644-failure-disclosure-normative), [§6.4.7](#647-sockets) | A socket or file read failure traps the reading actor. |

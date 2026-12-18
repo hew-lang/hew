@@ -287,14 +287,10 @@ pub(crate) unsafe fn bind_checked_invocation(
 /// Observe a latched terminal request while the current strict turn computes.
 /// Cleanup invocations keep their independent cancellation ancestry.
 pub(crate) fn poll_turn_stop() {
-    let context = crate::execution_context::current_context();
-    if context.is_null() {
-        return;
-    }
-    // SAFETY: an installed actor execution context owns its live activation.
-    let actor = unsafe { (*context).actor };
-    // SAFETY: the installed context pins this optional actor until dispatch ends.
-    let Some(actor) = (unsafe { actor.as_ref() }) else {
+    // A supervised start installs its own carrier while the caller's turn
+    // waits in init. Observe the same actor that registered the wait, even
+    // inside that carrier. A task still owns its independent cancellation.
+    let Some(actor) = crate::turn_wait::turn_actor() else {
         return;
     };
     // SAFETY: this is the activation owner, which pins the mailbox.

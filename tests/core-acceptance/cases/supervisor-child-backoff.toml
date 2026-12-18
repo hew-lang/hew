@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-child-backoff"
-intent = "A child's backoff clause replaces its supervisor's restart delay: an overriding child keeps its own exponent, restart.immediate() restarts at once, an inheriting sibling keeps the supervisor's policy, each resets after its own healthy window, and pool members carry their declaration's policy. Policies evaluate once, supervisor first, then children in declaration order."
+intent = "Each role follows its own backoff or inherits the supervisor's delay. Immediate restarts, independent member delays and resets after a healthy window follow the virtual clock. Policies evaluate once in declaration order after the supervisor's policy."
 source = "cases/supervisor-child-backoff.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 10

@@ -499,7 +499,8 @@ impl Checker {
                 type_args,
                 args,
                 arg_labels,
-            } => self.check_spawn(target, type_args, args, arg_labels, span),
+                empty_keys,
+            } => self.check_spawn(target, type_args, args, arg_labels, *empty_keys, span),
 
             // Lambda (synthesize mode — no expected type)
             Expr::Lambda {
@@ -1859,23 +1860,13 @@ impl Checker {
         }
 
         let resolved_obj = self.subst.resolve(&obj_ty);
-        if let Some((_, child_ty)) = resolved_obj.as_supervisor_pool() {
-            self.check_numeric_index(&index.0, &index.1);
-            if writes {
-                self.report_error(
-                    TypeErrorKind::InvalidOperation,
-                    span,
-                    "supervisor pool members cannot be assigned through indexed access".to_string(),
-                );
-                return Ty::Error;
-            }
-            self.pool_accessor_sites.insert(
-                SpanKey::in_module(span, self.current_module_idx),
-                crate::check::types::PoolAccessor {
-                    kind: crate::check::types::PoolAccessorKind::Index,
-                },
+        if resolved_obj.named_builtin() == Some(BuiltinType::Children) {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                span,
+                "a children set has no index; start a member with `spawn supervisor.name { ... }` to get its handle".into(),
             );
-            return child_ty.clone();
+            return Ty::Error;
         }
         if let Some(index_trait) = self.lang_trait(crate::LangItem::Index) {
             if let Ty::TraitObject { traits } = &resolved_obj {

@@ -551,14 +551,11 @@ pub fn primitive_layout(
         location if location.is_builtin(BuiltinType::Location) => {
             Ok(c_records::location::RECORD.layout(scalars)?.layout)
         }
-        // A pool view addresses its members the same way a role addresses one
-        // child: the owning supervisor and the first of the pool's consecutive
-        // slots, with the immutable extent evaluated at construction.
-        pool if pool.is_builtin(BuiltinType::SupervisorPool) => scalars.struct_layout(vec![
+        handle if handle.is_builtin(BuiltinType::Children) => scalars.struct_layout(vec![
             scalars.integer_layout(pointer_bits)?,
             scalars.integer_layout(32)?,
-            scalars.integer_layout(64)?,
         ]),
+        keys if keys.is_builtin(BuiltinType::StartKeys) => Ok(scalars.pointer_layout()),
         // A strong handle is the payload pointer and a weak handle the
         // allocation header pointer; both are one machine pointer.
         shared if hew_types::runtime_call::shared_handle_payload(shared).is_some() => {

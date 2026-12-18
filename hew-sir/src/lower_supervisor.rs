@@ -75,9 +75,6 @@ impl InstanceService<'_> {
             None | Some(hew_hir::HirSupervisorStrategy::OneForOne) => SemRestartStrategy::OneForOne,
             Some(hew_hir::HirSupervisorStrategy::OneForAll) => SemRestartStrategy::OneForAll,
             Some(hew_hir::HirSupervisorStrategy::RestForOne) => SemRestartStrategy::RestForOne,
-            Some(hew_hir::HirSupervisorStrategy::SimpleOneForOne) => {
-                SemRestartStrategy::SimpleOneForOne
-            }
         };
         let max_restarts = source.max_restarts;
         let window_secs = source.window_secs;
@@ -150,14 +147,37 @@ impl InstanceService<'_> {
                 .into());
             };
             let restart = match child.restart_policy {
+                None if child.is_set => SemRestartPolicy::Temporary,
                 None | Some(hew_hir::HirRestartPolicy::Permanent) => SemRestartPolicy::Permanent,
                 Some(hew_hir::HirRestartPolicy::Transient) => SemRestartPolicy::Transient,
                 Some(hew_hir::HirRestartPolicy::Temporary) => SemRestartPolicy::Temporary,
             };
-            let spawn =
-                self.register_child_spawn(id, index, &source, child, handle, &substitution)?;
-            // Any other bound is evaluated once at construction, like a pool
-            // count or a delay policy.
+            let spawn = if !child.is_set || child.count.is_some() {
+                Some(self.register_child_spawn(id, index, &source, child, handle, &substitution)?)
+            } else {
+                None
+            };
+            let mut size = |expr: &Option<HirExpr>, maximum| {
+                expr.as_ref()
+                    .map(|expr| {
+                        self.register_supervisor_expression(
+                            id,
+                            &source,
+                            expr.clone(),
+                            CallableInstance::SupervisorSize {
+                                supervisor: id,
+                                child: u32::try_from(index)
+                                    .map_err(|_| SirLoweringError::from("set index exceeds u32"))?,
+                                maximum,
+                            },
+                            &format!("child_{index}_{}", if maximum { "max" } else { "count" }),
+                            &substitution,
+                        )
+                    })
+                    .transpose()
+            };
+            let count = size(&child.count, false)?;
+            let max = size(&child.max, true)?;
             let stop_deadline = match &child.stop {
                 None => SemStopDeadline::Unbounded,
                 Some(HirExpr {
@@ -190,26 +210,9 @@ impl InstanceService<'_> {
                 role,
                 restart,
                 stop_deadline,
-                pool_count: if child.is_pool {
-                    let count = child.pool_count.as_ref().ok_or_else(|| {
-                        SirLoweringError::from(format!("pool `{}` declares no count", child.name))
-                    })?;
-                    Some(self.register_supervisor_expression(
-                        id,
-                        &source,
-                        count.clone(),
-                        CallableInstance::SupervisorPoolCount {
-                            supervisor: id,
-                            child: u32::try_from(index).map_err(|_| {
-                                SirLoweringError::from("pool declaration index exceeds u32")
-                            })?,
-                        },
-                        &format!("pool_{index}_count"),
-                        &substitution,
-                    )?)
-                } else {
-                    None
-                },
+                is_set: child.is_set,
+                count,
+                max,
                 backoff: child
                     .backoff
                     .as_ref()
@@ -283,7 +286,7 @@ impl InstanceService<'_> {
         )
     }
 
-    fn register_supervisor_expression(
+    pub(super) fn register_supervisor_expression(
         &mut self,
         supervisor: SupervisorId,
         source: &hew_hir::HirSupervisorDecl,
@@ -305,7 +308,11 @@ impl InstanceService<'_> {
             declaration: source.bootstrap_declaration,
             name: format!("{}::{suffix}", source.name),
             type_params: Vec::new(),
-            params: if matches!(instance, CallableInstance::SupervisorChild { .. }) {
+            params: if matches!(
+                instance,
+                CallableInstance::SupervisorChild { .. }
+                    | CallableInstance::SupervisorMember { .. }
+            ) {
                 std::iter::once(source.owner.clone())
                     .chain(source.params.iter().cloned())
                     .collect()
@@ -328,18 +335,26 @@ impl InstanceService<'_> {
             intrinsic_id: None,
         };
         let mut params = Vec::new();
-        if matches!(instance, CallableInstance::SupervisorChild { .. }) {
+        if matches!(
+            instance,
+            CallableInstance::SupervisorChild { .. } | CallableInstance::SupervisorMember { .. }
+        ) {
             params.push(SemAbiParam {
                 ty: substitution.apply(&source.owner.ty),
                 passing: SemParamPassing::Consume,
                 caller_visible_projection: false,
             });
         }
-        for ty in &self.supervisors[supervisor.0 as usize].config {
+        let temporary = matches!(&instance, CallableInstance::SupervisorMember {child,..} if self.supervisors[supervisor.0 as usize].children[*child as usize].restart == SemRestartPolicy::Temporary);
+        for param in &source.params {
+            let ty = &substitution.apply(&param.ty);
+            self.require_type_facts(ty)?;
             let owned = OwnKind::of_ty(ty, self.checked_facts.rows())? == OwnKind::Owned;
             params.push(SemAbiParam {
                 ty: ty.clone(),
-                passing: if owned {
+                passing: if owned && temporary {
+                    SemParamPassing::Consume
+                } else if owned {
                     SemParamPassing::Borrow
                 } else {
                     SemParamPassing::ReadOnly
@@ -374,43 +389,18 @@ impl InstanceService<'_> {
 }
 
 impl Builder<'_, '_> {
-    /// `sup.child`: a declared child resolved through its supervisor on every
-    /// use. `sup.pool` instead produces the pool's view.
     pub(super) fn lower_supervisor_child(
         &mut self,
         expression: &HirExpr,
         object: &HirExpr,
         slot: &hew_types::ChildSlot,
     ) -> Result<ValueId, SirLoweringError> {
-        if slot.kind == hew_types::ChildKind::Pool {
-            return self.lower_supervisor_pool_view(expression, object, slot);
-        }
-        self.lower_supervisor_role(expression, object, slot)
-    }
-
-    fn lower_supervisor_role(
-        &mut self,
-        expression: &HirExpr,
-        object: &HirExpr,
-        slot: &hew_types::ChildSlot,
-    ) -> Result<ValueId, SirLoweringError> {
         let supervisor = self.service.require_supervisor(&self.ty(&object.ty))?;
-        let child = declaration(self.service.module, &self.ty(&object.ty))
-            .ok_or(SirLoweringError::from(
-                "supervisor lookup lacks its declaration",
-            ))?
-            .children
-            .iter()
-            .enumerate()
-            .filter(|(_, child)| child.is_pool == (slot.kind == hew_types::ChildKind::Pool))
-            .nth(slot.index as usize)
-            .map(|(index, _)| index)
-            .ok_or(SirLoweringError::from(
-                "supervisor child lookup names no declared child",
-            ))?;
-        let child = u32::try_from(child)
-            .map_err(|_| SirLoweringError::from("supervisor child count exceeds u32"))?;
-        let operation = ActorOperation::SupervisorChild { supervisor, child };
+        let child = slot.index;
+        let operation = match slot.kind {
+            hew_types::ChildKind::Static => ActorOperation::SupervisorChild { supervisor, child },
+            hew_types::ChildKind::Set => ActorOperation::SupervisorChildren { supervisor, child },
+        };
         let signature = self.actor_signature(&operation)?;
         if signature.return_ty != self.ty(&expression.ty) {
             return Err("supervisor child lookup differs from its checked handle".into());
@@ -422,45 +412,6 @@ impl Builder<'_, '_> {
         }
         self.emit_actor_call(operation, signature, vec![handle])?
             .ok_or_else(|| SirLoweringError::from("supervisor child lookup has no result"))
-    }
-
-    /// `sup.pool`: the pool's view — its supervisor and the first of the
-    /// pool's consecutive member slots. Every accessor works from that view
-    /// and the declared member count.
-    fn lower_supervisor_pool_view(
-        &mut self,
-        expression: &HirExpr,
-        object: &HirExpr,
-        slot: &hew_types::ChildSlot,
-    ) -> Result<ValueId, SirLoweringError> {
-        let supervisor = self.service.require_supervisor(&self.ty(&object.ty))?;
-        let child = declaration(self.service.module, &self.ty(&object.ty))
-            .ok_or(SirLoweringError::from(
-                "supervisor lookup lacks its declaration",
-            ))?
-            .children
-            .iter()
-            .enumerate()
-            .filter(|(_, child)| child.is_pool == (slot.kind == hew_types::ChildKind::Pool))
-            .nth(slot.index as usize)
-            .map(|(index, _)| index)
-            .ok_or(SirLoweringError::from(
-                "supervisor pool lookup names no declared child",
-            ))?;
-        let child = u32::try_from(child)
-            .map_err(|_| SirLoweringError::from("supervisor child count exceeds u32"))?;
-        let operation = ActorOperation::SupervisorPoolView { supervisor, child };
-        let signature = self.actor_signature(&operation)?;
-        if signature.return_ty != self.ty(&expression.ty) {
-            return Err("supervisor pool lookup differs from its checked view".into());
-        }
-        let handle =
-            lower_initial_value_transfer(self, object, "supervisor handle", OwnedBindingUse::Copy)?;
-        if !self.is_open() {
-            return Err("supervisor handle evaluation diverged".into());
-        }
-        self.emit_actor_call(operation, signature, vec![handle])?
-            .ok_or_else(|| SirLoweringError::from("supervisor pool lookup has no result"))
     }
 
     pub(super) fn lower_supervisor_configuration(
@@ -522,7 +473,7 @@ impl Builder<'_, '_> {
         .ok_or_else(|| SirLoweringError::from("supervisor configuration returned no value"))
     }
 
-    pub(super) fn lower_supervisor_pool_count(
+    pub(super) fn lower_supervisor_size(
         &mut self,
         expression: &HirExpr,
         count: CallableId,
@@ -530,7 +481,7 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         let value = self.lower_supervisor_configuration(expression, count, config)?;
         if !self.value_ty(value).is_some_and(|ty| ty.is_integer()) {
-            return Err("pool count returned no integer".into());
+            return Err("set size returned no integer".into());
         }
         // Widen signed counts and preserve all unsigned bits. Values above
         // i64::MAX become negative and fail the runtime's positive i32 range.
@@ -548,37 +499,147 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// Pool accessors consume the constructed view's member extent.
-    pub(super) fn lower_pool_accessor(
+    pub(super) fn lower_children_operation(
         &mut self,
         expression: &HirExpr,
-        kind: hew_types::PoolAccessorKind,
+        operation: hew_types::ChildrenOp,
+        receiver: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
-        let (receiver, index) = match &expression.kind {
-            HirExprKind::Index { container, index } => (container.as_ref(), Some(index.as_ref())),
-            HirExprKind::Call { args, .. } => match args.as_slice() {
-                [receiver] => (receiver, None),
-                [receiver, index] => (receiver, Some(index)),
-                _ => return Err("pool accessor requires its view and optional index".into()),
-            },
-            _ => return Err("pool accessor has no view".into()),
-        };
-        let operation = match kind {
-            hew_types::PoolAccessorKind::Len => hew_types::runtime_call::SupervisorPoolOp::Len,
-            hew_types::PoolAccessorKind::Index => hew_types::runtime_call::SupervisorPoolOp::Member,
-            hew_types::PoolAccessorKind::Get => hew_types::runtime_call::SupervisorPoolOp::Get,
-        };
-        let mut args = vec![receiver];
-        if let Some(index) = index {
-            args.push(index);
+        match operation {
+            hew_types::ChildrenOp::Len => self.lower_runtime_operation_with(
+                expression,
+                hew_types::RuntimeCallFamily::ChildrenLen,
+                (&[receiver], &[]),
+                true,
+                &[],
+            )?,
+            hew_types::ChildrenOp::Retry => {
+                let result = self.ty(&expression.ty);
+                self.service.require_type_facts(&result)?;
+                let operation = ActorOperation::RetryStart {
+                    keys: self.ty(&receiver.ty),
+                    result,
+                };
+                let signature = self.actor_signature(&operation)?;
+                let keys = lower_initial_value_transfer(
+                    self,
+                    receiver,
+                    "retry start",
+                    OwnedBindingUse::Move,
+                )?;
+                self.emit_actor_call(operation, signature, vec![keys])?
+            }
         }
-        self.lower_runtime_operation_with(
-            expression,
-            hew_types::RuntimeCallFamily::SupervisorPool(operation),
-            (&args, &[]),
-            true,
-            &[],
-        )?
-        .ok_or_else(|| SirLoweringError::from("pool accessor produces no value"))
+        .ok_or_else(|| SirLoweringError::from("children operation has no result"))
+    }
+
+    /// Evaluate explicit keys once in source order. Only the adapter evaluates
+    /// defaults and projects wired siblings, after the runtime admits the start.
+    pub(super) fn lower_member_start(
+        &mut self,
+        expression: &HirExpr,
+        owner: &HirExpr,
+        child: u32,
+        args: &[(String, HirExpr)],
+        slots: &[hew_hir::node::HirSpawnSlot],
+    ) -> Result<ValueId, SirLoweringError> {
+        use hew_hir::node::HirSpawnSlot;
+        let owner_ty = self.ty(&owner.ty);
+        let supervisor = self.service.require_supervisor(&owner_ty)?;
+        let mut source = declaration(self.service.module, &owner_ty)
+            .ok_or(SirLoweringError::from("start lost its supervisor"))?
+            .clone();
+        let decl = &source.children[child as usize];
+        let result = self.ty(&expression.ty);
+        self.service.require_type_facts(&result)?;
+        let descriptor = &self.service.supervisors[supervisor.0 as usize];
+        let member = descriptor
+            .child_handle_ty(
+                child as usize,
+                &self.service.actors,
+                &self.service.supervisors,
+            )
+            .map_err(SirLoweringError::from)?;
+        let temporary = descriptor.children[child as usize].restart == SemRestartPolicy::Temporary;
+        let defaults = slots
+            .iter()
+            .filter(|s| matches!(s, HirSpawnSlot::ArgumentDefault(_)))
+            .count();
+        let (written, providers) = args.split_at(args.len() - defaults);
+        let mut operands = vec![lower_initial_value_transfer(
+            self,
+            owner,
+            "supervisor handle",
+            OwnedBindingUse::Copy,
+        )?];
+        let mut arguments = written.to_vec();
+        source.params.clear();
+        for (index, (_, arg)) in written.iter().enumerate() {
+            let value =
+                lower_initial_value_transfer(self, arg, "member start key", OwnedBindingUse::Copy)?;
+            if !self.is_open() {
+                return Ok(value);
+            }
+            operands.push(value);
+            source
+                .params
+                .push(self.constructor_parameter(index, arg, temporary)?);
+        }
+        arguments.extend(
+            decl.wiring
+                .iter()
+                .map(|(index, _)| decl.init_args[*index].clone()),
+        );
+        arguments.extend_from_slice(providers);
+        let mut slots = slots.to_vec();
+        for slot in &mut slots {
+            if let HirSpawnSlot::ArgumentDefault(index) = slot {
+                *index += decl.wiring.len();
+            }
+        }
+        let spawn = HirExpr {
+            node: source.node,
+            site: decl.site,
+            ty: member.clone(),
+            span: expression.span.clone(),
+            intent: IntentKind::Consume,
+            kind: HirExprKind::Spawn {
+                actor_name: member.to_string(),
+                args: arguments,
+                slots,
+            },
+        };
+        let spawn = self.bound_actor_spawn(&spawn, &source.params);
+        let keys = source.params.iter().map(|p| p.ty.clone()).collect();
+        let instance = CallableInstance::SupervisorMember {
+            supervisor,
+            child,
+            enclosing: self.callable.id,
+            site: expression.node,
+        };
+        let substitution = TypeSubstitution {
+            params: source.type_params.clone(),
+            args: crate::actor::local_actor_instance(&owner_ty)
+                .ok_or(SirLoweringError::from("missing supervisor instance"))?
+                .args,
+        };
+        let spawn = self.service.register_supervisor_expression(
+            supervisor,
+            &source,
+            spawn,
+            instance,
+            &format!("member_{}_{}", self.callable.id.0, expression.node.0),
+            &substitution,
+        )?;
+        let operation = ActorOperation::SupervisorStart {
+            supervisor,
+            child,
+            spawn,
+            keys,
+            result,
+        };
+        let signature = self.actor_signature(&operation)?;
+        self.emit_actor_call(operation, signature, operands)?
+            .ok_or_else(|| SirLoweringError::from("member start has no result"))
     }
 }

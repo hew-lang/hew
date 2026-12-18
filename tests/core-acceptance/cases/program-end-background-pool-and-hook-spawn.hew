@@ -1,5 +1,5 @@
-// Every instance of a #[background] type is background: pool members as
-// well, and an actor a foreground stop hook starts. The sleeping pool
+// Every instance of a #[background] type is background: set members as
+// well, and an actor a foreground stop hook starts. The sleeping set
 // members do not hold the program open, the spinner the hook starts is
 // terminated as well, and no background stop hook runs.
 #[background]
@@ -29,8 +29,8 @@ actor Spinner {
 }
 
 supervisor Fleet {
-    strategy: simple_one_for_one;
-    pool watchers: Watcher count: 2;
+    strategy: one_for_one;
+    children watchers: Watcher;
 }
 
 actor Closer {
@@ -44,8 +44,8 @@ actor Closer {
 
 fn main() {
     let fleet = spawn Fleet;
-    let _ = mailbox(fleet.watchers.get(0).expect("member")).watch();
-    let _ = mailbox(fleet.watchers.get(1).expect("member")).watch();
+    let _ = mailbox(spawn fleet.watchers {}.expect("member")).watch();
+    let _ = mailbox(spawn fleet.watchers {}.expect("member")).watch();
     let closer = spawn Closer;
     let _ = closer;
     println("main done");

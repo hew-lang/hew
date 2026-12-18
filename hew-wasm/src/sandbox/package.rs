@@ -320,7 +320,6 @@ pub enum RestartStrategy {
     OneForOne,
     OneForAll,
     RestForOne,
-    SimpleOneForOne,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
@@ -398,6 +397,13 @@ pub struct Supervisor {
     pub startup_order: Vec<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SetLimit {
+    Bounded,
+    Unbounded,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct SupervisorChild {
     pub name: String,
@@ -411,8 +417,10 @@ pub struct SupervisorChild {
     #[ts(type = "number | null")]
     #[schemars(range(max = i64::MAX))]
     pub stop_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_pool: bool,
+    /// Absent for a singleton. A bounded set supplies its maximum at construction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub set_limit: Option<SetLimit>,
     /// Construction transfers this child's effective restart delay as an
     /// `(initial, maximum)` argument pair after the config, in declaration order.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -422,7 +430,9 @@ pub struct SupervisorChild {
     /// negative bound has already passed and acts as `0s`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_bound: bool,
-    pub spawn: u32,
+    /// Absent for an empty set without an initial key template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
@@ -606,6 +616,9 @@ pub enum RuntimeVariantRole {
     OptionNone,
     ResultOk,
     ResultErr,
+    StartErrorFull,
+    StartErrorStopping,
+    StartErrorFaulted,
     ActorErrorRejected,
     ActorErrorFailed,
     ActorErrorTrapped,

@@ -1,0 +1,27 @@
+fn key() -> i64 {
+    println("evaluated");
+    5
+}
+
+actor Worker {
+    let id: i64;
+    receive fn fail() {
+        panic("group");
+    }
+}
+
+supervisor Farm {
+    strategy: one_for_all;
+    child leader: Worker { id: 0 };
+    children fixed: Worker { id: key() } count: 2 restart: permanent;
+}
+
+fn main() {
+    let farm = spawn Farm;
+    println(farm.fixed.len());
+    let _ = farm.leader.fail();
+    restarted(farm.leader);
+    println(farm.fixed.len());
+    stop(farm);
+    stopped(farm);
+}

@@ -225,8 +225,8 @@ impl LowerCtx<'_> {
     /// Whether an expression is a re-readable *place* — an identifier, or a
     /// field/sequence-index projection rooted in a place.
     ///
-    /// Slices (`xs[a..b]`), `HashMap` indexing (`m[k]`), supervisor pool
-    /// indexing and `Index::at` trait/dyn rewrites produce fresh values rather
+    /// Slices (`xs[a..b]`), `HashMap` indexing (`m[k]`),
+    /// and `Index::at` trait/dyn rewrites produce fresh values rather
     /// than borrowing a slot, so they are excluded and evaluated once into a
     /// temp by callers instead.
     pub(super) fn for_in_iterable_is_place(&self, expr: &Spanned<Expr>) -> bool {
@@ -244,7 +244,6 @@ impl LowerCtx<'_> {
                 let key = self.mk_key(&expr.1);
                 if self.method_call_rewrites.contains_key(&key)
                     || self.dyn_trait_method_calls.contains_key(&key)
-                    || self.pool_accessor_sites_checker.contains_key(&key)
                 {
                     return false;
                 }

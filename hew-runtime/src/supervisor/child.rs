@@ -479,6 +479,8 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
         message_drop_fn: sp.message_drop_fn,
         sys_dispatch: sp.sys_dispatch,
         native_spawn: None,
+        member: None,
+        replay: None,
         backoff: RestartBackoff::default(),
         circuit_breaker: CircuitBreakerState::default(),
         cycle_capable: sp.cycle_capable,
@@ -598,26 +600,16 @@ pub unsafe extern "C" fn hew_supervisor_remove_child(
         debug_assert_eq!(s.children.len(), s.child_specs.len());
         debug_assert_eq!(s.child_count, s.children.len());
 
-        let previous_last = s.child_count - 1;
+        if !s.declarations.is_empty() {
+            // A declared supervisor owns stable slots. Only the C roster
+            // admits swap-removal by index.
+            return -1;
+        }
         let child = s.children.swap_remove(idx);
         let removed_spec = s.child_specs.swap_remove(idx);
         // SAFETY: the caller keeps `sup` live; the book follows the roster.
         unsafe { &(*sup).book }.swap_remove_actor(u32::try_from(idx).unwrap_or(u32::MAX));
         s.child_count -= 1;
-
-        // Static-backed pool membership names child roster indices. Apply the
-        // same swap-remove mapping atomically: remove the retired membership,
-        // then retarget references to the former last child to its new slot.
-        for pool_spec in &mut s.pool_specs {
-            pool_spec.static_members.retain(|member| *member != idx);
-            if idx != previous_last {
-                for member in &mut pool_spec.static_members {
-                    if *member == previous_last {
-                        *member = idx;
-                    }
-                }
-            }
-        }
 
         if idx < s.child_count {
             let swapped = s.children[idx];

@@ -1,6 +1,6 @@
 use hew_parser::ast::{
-    condition_exprs_mut, Block, Expr, Ident, Item, MatchArm, Span, Spanned, Stmt, StopBound,
-    StringPart, TraitItem,
+    condition_exprs_mut, Block, Expr, Ident, Item, MatchArm, Span, Spanned, Stmt, StringPart,
+    TraitItem,
 };
 use hew_parser::macro_syntax::{ExpansionId, ExpansionMap, Origin};
 
@@ -258,16 +258,7 @@ impl<'a> Control<'a> {
                     self.expr(value)?;
                 }
                 for child in &mut supervisor.children {
-                    for (_, value) in &mut child.args {
-                        self.expr(value)?;
-                    }
-                    if let Some(value) = child.stop.as_mut().map(StopBound::expr_mut) {
-                        self.expr(value)?;
-                    }
-                    if let Some(value) = &mut child.backoff {
-                        self.expr(value)?;
-                    }
-                    if let Some(value) = &mut child.count {
+                    for value in child.expressions_mut() {
                         self.expr(value)?;
                     }
                 }

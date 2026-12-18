@@ -397,7 +397,7 @@ stateDiagram-v2
         STRATEGY_ONE_FOR_ONE (0) — restart failed child only
         STRATEGY_ONE_FOR_ALL (1) — restart all children
         STRATEGY_REST_FOR_ONE (2) — restart failed + later children
-        STRATEGY_SIMPLE_ONE_FOR_ONE (3) — dynamic child pool from one template
+        A set member fault restarts only that member under every strategy.
 
         Backoff: none unless declared (immediate restart)
     end note

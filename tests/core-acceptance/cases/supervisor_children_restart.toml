@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor_children_restart"
+intent = "A member fault restarts only that member. A singleton fault under rest_for_one takes sets in declaration order."
+source = "../vertical-slice/accept/supervisor_children_restart.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "21\n11\n21\n12\n22\n11\n"
+exit = 0

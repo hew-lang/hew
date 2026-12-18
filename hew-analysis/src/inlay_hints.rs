@@ -282,11 +282,8 @@ fn collect_inlay_hints_from_item(
                 collect_inlay_hints_from_expr(source, &backoff.0, tc, index, hints);
             }
             for child in &s.children {
-                for (_field_name, arg) in &child.args {
+                for arg in child.expressions() {
                     collect_inlay_hints_from_expr(source, &arg.0, tc, index, hints);
-                }
-                if let Some(backoff) = &child.backoff {
-                    collect_inlay_hints_from_expr(source, &backoff.0, tc, index, hints);
                 }
             }
         }
@@ -936,7 +933,7 @@ mod tests {
             stack_hints: Vec::new(),
             actor_handler_state_guards: HashMap::new(),
             supervisor_child_slots: HashMap::new(),
-            pool_accessor_sites: HashMap::new(),
+            children_sites: HashMap::new(),
             dyn_trait_coercions: HashMap::new(),
             error_conversions: HashMap::new(),
             dyn_trait_method_calls: HashMap::new(),

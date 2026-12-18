@@ -1,0 +1,21 @@
+actor Ticker {
+    let count: i64;
+    let max: i64;
+
+    #[on(start)]
+    fn report() {
+        println(f"{count} {max}");
+    }
+}
+
+supervisor Farm {
+    strategy: one_for_one;
+    children tickers: Ticker { count: 9, max: 4 } count: 2 max: 3 restart: permanent;
+}
+
+fn main() {
+    let farm = spawn Farm;
+    println(farm.tickers.len());
+    stop(farm);
+    stopped(farm);
+}

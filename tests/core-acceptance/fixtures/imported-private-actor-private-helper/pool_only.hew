@@ -2,7 +2,7 @@ import lib.{Pool};
 
 fn main() {
     let pool = spawn Pool;
-    println(pool.workers[0].work(2).expect("tripler"));
+    println(spawn pool.workers {}.expect("member").work(2).expect("tripler"));
     stop(pool);
     stopped(pool);
 }

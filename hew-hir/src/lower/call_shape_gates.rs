@@ -112,13 +112,6 @@ pub(super) fn build_callable_set(items: &[HirItem]) -> CallShapeTargets {
             _ => {}
         }
     }
-    // Static-pool accessor symbols: the HIR pool-method intercept lowers
-    // `sup.pool.get(i)` / `.len()` to a `Call` naming these runtime symbols so
-    // the call-shape gate accepts them; MIR routes by site (`pool_accessor_sites`)
-    // and emits the pool ABI. `sup.pool[i]` lowers as an `Index` and never hits
-    // this gate.
-    set.insert("hew_supervisor_pool_child_get".to_string());
-    set.insert("hew_supervisor_pool_len".to_string());
     CallShapeTargets {
         names: set,
         declarations,
@@ -342,6 +335,15 @@ fn scan_expr_for_call_shape_inner(
         | HirExprKind::ArrayLiteral { elements } => {
             for elem in elements {
                 scan_expr_for_call_shape(elem, callable, diagnostics);
+            }
+        }
+        HirExprKind::ChildrenOperation { receiver: x, .. } => {
+            scan_expr_for_call_shape(x, callable, diagnostics);
+        }
+        HirExprKind::StartMember { owner: x, args, .. } => {
+            scan_expr_for_call_shape(x, callable, diagnostics);
+            for (_, x) in args {
+                scan_expr_for_call_shape(x, callable, diagnostics);
             }
         }
         HirExprKind::Spawn { args, .. } => {

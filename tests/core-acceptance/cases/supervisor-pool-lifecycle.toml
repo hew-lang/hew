@@ -1,11 +1,11 @@
 [[case]]
 id = "supervisor-pool-lifecycle"
-intent = "A construction-time count expression reads owned config once to construct four fungible members, reports the extent even after shutdown, refuses an out-of-range `get`, and restarts one crashed member on its own slot: the replacement re-runs its init template including owned state, `await_restart` on that member resolves it Live, and the other three keep the mutation they were given."
+intent = "The evaluated maximum bounds live membership. One failed member replays its owned keys while its neighbours keep their state. A retained set is empty after shutdown."
 source = "cases/supervisor-pool-lifecycle.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "pool-member\n4\nno member 4\n4\n4\n4\n4\n1\n3\n11\n4\n4\n4\nstopped\n4\n"
+stdout = "pool-member\n4\nfull\n4\n4\n4\n4\n1\n3\n11\n4\n4\n4\nstopped\n0\n"
 exit = 0

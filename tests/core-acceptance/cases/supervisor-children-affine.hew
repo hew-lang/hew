@@ -1,0 +1,46 @@
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(f"closed {self.id}");
+    }
+}
+
+actor Worker {
+    let lease: Lease;
+    receive fn id() -> i64 {
+        lease.id
+    }
+}
+
+supervisor Farm {
+    children jobs: Worker max: 1;
+}
+
+fn main() {
+    let farm = spawn Farm;
+    let a = spawn farm.jobs { lease: Lease { id: 1 } }.expect("first");
+    let attempt = spawn farm.jobs { lease: Lease { id: 2 } };
+    match attempt {
+        .Err(.Full(keys)) => {
+            println("full");
+            stop(a);
+            stopped(a);
+            let b = keys.retry().expect("retry");
+            println(b.id().expect("key"));
+            stop(b);
+            stopped(b);
+        }
+        _ => panic("expected refusal"),
+    }
+    stop(farm);
+    stopped(farm);
+    let final_start = spawn farm.jobs { lease: Lease { id: 3 } };
+    match final_start {
+        .Err(.Stopping(_)) => println("stopping"),
+        _ => panic("expected stopping"),
+    }
+}

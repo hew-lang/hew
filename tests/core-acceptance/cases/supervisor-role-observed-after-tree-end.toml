@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-role-observed-after-tree-end"
-intent = "A monitor or link on a supervised role made after or while its tree is terminated or stopped hears the same end as one made before: Terminated or Stopped with no linked exit, or the crash a temporary child left the role with; a pool member is observed the same way."
+intent = "A monitor or link created during or after shutdown observes the same terminal outcome as an earlier one, including a temporary child's crash and the final state of a set member."
 source = "cases/supervisor-role-observed-after-tree-end.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

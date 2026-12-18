@@ -1,0 +1,70 @@
+import std.stream;
+
+actor Gate {
+    let signal: Sink<i64>;
+    let wait: Stream<i64>;
+    receive fn block() {
+        signal.send(1).expect("announce");
+        let _ = wait.recv();
+    }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        let _ = gate.block();
+    }
+}
+
+supervisor Farm {
+    strategy: one_for_one;
+    children workers: Worker;
+    children stable: Worker restart: transient;
+}
+
+actor Starter {
+    let farm: Farm;
+    receive fn start_job(gate: Gate, replay: bool) -> string {
+        let attempt = if replay {
+            spawn farm.stable { gate }
+        } else {
+            spawn farm.workers { gate }
+        };
+        match attempt {
+            .Ok(_) => "started",
+            .Err(.Stopping(.None)) => "consumed",
+            .Err(.Stopping(.Some(keys))) => {
+                match keys.retry() {
+                    .Err(.Stopping(.Some(_))) => "replayable",
+                    _ => panic("lost the replay keys"),
+                }
+            }
+            .Err(.Full(_)) => "full",
+            .Err(.Faulted(info)) => f"faulted: {info.message}",
+        }
+    }
+}
+
+fn check(replay: bool) {
+    let (signal, ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("init");
+    let (release, wait): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let gate = spawn Gate { signal, wait };
+    let farm = spawn Farm;
+    let starter = spawn Starter { farm };
+    let pending = fork starter.start_job(gate, replay);
+    ready.recv().expect("entered init");
+    stop(farm);
+    release.send(1).expect("release");
+    stopped(farm);
+    println((await pending).expect("starter"));
+    assert(farm.workers.len() == 0);
+    assert(farm.stable.len() == 0);
+    stop(starter);
+    stopped(starter);
+    stop(gate);
+    stopped(gate);
+}
+
+fn main() {
+    check(false);
+    check(true);
+}

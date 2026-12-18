@@ -190,7 +190,7 @@ change, and keep the old behaviour as a mutation the rule rejects.
   writes and roster updates are modelled as atomic with the step that makes
   them.
 - **Not modelled:** restart backoff and delayed restarts,
-  `simple_one_for_one` pools, circuit breakers, `stop:` bounds and kill
+  children sets, circuit breakers, `stop:` bounds and kill
   escalation, link and monitor delivery, timers beyond an abstract tick, and
   more than two levels of supervision.
 - **Bounds:** at most 3 crashes, 3 faults in `init`, 2 role stops, 1 constructor

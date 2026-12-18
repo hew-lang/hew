@@ -1,0 +1,61 @@
+import std.stream;
+
+actor Gate {
+    let signal: Sink<i64>;
+    let wait: Stream<i64>;
+
+    receive fn block() {
+        signal.send(1).expect("announce");
+        wait.recv().expect("release");
+    }
+}
+
+actor Worker {
+    init(gate: Gate, blocked: bool) {
+        if blocked {
+            gate.block().expect("wait");
+        }
+    }
+    receive fn check() -> i64 {
+        7
+    }
+}
+
+supervisor Farm {
+    strategy: one_for_one;
+    children workers: Worker max: 1;
+}
+
+actor Starter {
+    let farm: Farm;
+    receive fn start_job(gate: Gate) {
+        let _ = spawn farm.workers { gate, blocked: true };
+    }
+}
+
+fn main() {
+    let (signal, ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("init");
+    let (release, wait): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let gate = spawn Gate { signal, wait };
+    let farm = spawn Farm;
+    let starter = spawn Starter { farm };
+    mailbox(starter).start_job(gate).expect("start");
+    ready.recv().expect("entered init");
+    println(farm.workers.len());
+    let attempt = spawn farm.workers { gate, blocked: false };
+    match attempt {
+        .Err(.Full(keys)) => {
+            terminate(starter);
+            stopped(starter);
+            println(farm.workers.len());
+            let active = keys.retry().expect("retry");
+            println(active.check().expect("active"));
+        }
+        _ => panic("init did not reserve capacity"),
+    }
+    release.send(1).expect("release");
+    stop(farm);
+    stopped(farm);
+    stop(gate);
+    stopped(gate);
+}

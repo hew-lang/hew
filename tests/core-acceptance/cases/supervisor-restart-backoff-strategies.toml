@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-restart-backoff-strategies"
-intent = "Restart backoff retains strategy-specific replacement, pool independence and nested role identity."
+intent = "Restart backoff retains strategy-specific replacement, independent member restarts and nested role identity."
 source = "cases/supervisor-restart-backoff-strategies.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 10

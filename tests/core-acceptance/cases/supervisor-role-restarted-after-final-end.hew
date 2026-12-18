@@ -1,6 +1,6 @@
 // `restarted` on a role that is not coming back returns at its ruling, and
 // `stopped` then waits for the ending occupant's stop hook, for a stopped
-// transient child, a terminated temporary child and a stopped transient pool
+// transient child, a terminated temporary child and a stopped transient set
 // member.
 actor Worker {
     receive fn get() -> i64 {
@@ -19,8 +19,8 @@ supervisor App {
 }
 
 supervisor Crew {
-    strategy: simple_one_for_one;
-    pool members: Worker count: 2 restart: transient;
+    strategy: one_for_one;
+    children members: Worker {} count: 1 restart: transient;
 }
 
 fn main() {
@@ -38,7 +38,7 @@ fn main() {
     stopped(t);
     println(f"terminated temporary gone: {t_gone}");
     let crew = spawn Crew;
-    let m = crew.members[0];
+    let m = spawn crew.members {}.expect("member");
     stop(m);
     restarted(m);
     let m_gone = m.get().is_err();

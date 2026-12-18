@@ -575,9 +575,12 @@ pub mod native_child_spec {
         ("name", FieldKind::Pointer),
         ("stop_ns", FieldKind::I64),
         ("startup_rank", FieldKind::I32),
+        ("unbounded", FieldKind::I32),
         ("dispatch", FieldKind::Pointer),
         ("backoff_initial_ns", FieldKind::I64),
         ("backoff_maximum_ns", FieldKind::I64),
+        ("initial_count", FieldKind::I64),
+        ("member_max", FieldKind::I64),
     ]);
 
     /// Index of `restart_policy`.
@@ -592,12 +595,18 @@ pub mod native_child_spec {
     pub const STOP_NS: u32 = 4;
     /// Index of `startup_rank`.
     pub const STARTUP_RANK: u32 = 5;
+    /// Index of `unbounded`.
+    pub const UNBOUNDED: u32 = 6;
     /// Index of `dispatch`.
-    pub const DISPATCH: u32 = 6;
+    pub const DISPATCH: u32 = 7;
     /// Index of `backoff_initial_ns`.
-    pub const BACKOFF_INITIAL_NS: u32 = 7;
+    pub const BACKOFF_INITIAL_NS: u32 = 8;
     /// Index of `backoff_maximum_ns`.
-    pub const BACKOFF_MAXIMUM_NS: u32 = 8;
+    pub const BACKOFF_MAXIMUM_NS: u32 = 9;
+    /// Index of `initial_count`.
+    pub const INITIAL_COUNT: u32 = 10;
+    /// Index of `member_max`.
+    pub const MEMBER_MAX: u32 = 11;
 }
 
 /// Runtime `HewNativeCrashContext` record.

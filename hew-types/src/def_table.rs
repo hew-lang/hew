@@ -423,6 +423,7 @@ impl Predicate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KnownDecl {
     ActorError,
+    StartError,
     Never,
     ActorMailbox,
     ActorPolicy,
@@ -477,8 +478,9 @@ pub enum KnownDecl {
 }
 
 impl KnownDecl {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 53] = [
         Self::ActorError,
+        Self::StartError,
         Self::Never,
         Self::ActorMailbox,
         Self::ActorPolicy,
@@ -538,6 +540,7 @@ impl KnownDecl {
         match self {
             Self::SourceLocation => "std.builtins.SourceLocation",
             Self::ActorError => "std.builtins.ActorError",
+            Self::StartError => "std.builtins.StartError",
             Self::Never => "std.builtins.Never",
             Self::ActorMailbox => "std.builtins.ActorMailbox",
             Self::ActorTimerMailbox => "std.builtins.ActorTimerMailbox",

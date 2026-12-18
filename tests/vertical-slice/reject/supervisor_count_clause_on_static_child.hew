@@ -1,4 +1,4 @@
-// `count:` is a pool clause. A `child` declaration is one actor, so it has no
+// `count:` is a children set clause. A `child` declaration is one actor, so it has no
 // arity to declare and the clause is refused rather than ignored (#3253).
 
 actor Worker {

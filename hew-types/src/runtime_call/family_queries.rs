@@ -248,11 +248,9 @@ impl RuntimeCallFamily {
     /// publishes no contract.
     const fn collection_semantic_contract(self) -> Option<RuntimeSemanticContract> {
         match self {
-            Self::Array(_)
-            | Self::SupervisorPool(_)
-            | Self::Vector(_)
-            | Self::Map(_)
-            | Self::Set(_) => self.row().contract,
+            Self::Array(_) | Self::ChildrenLen | Self::Vector(_) | Self::Map(_) | Self::Set(_) => {
+                self.row().contract
+            }
             _ => None,
         }
     }
@@ -439,8 +437,6 @@ impl RuntimeCallFamily {
                     | RuntimeValueKind::Receiver(_)
                     | RuntimeValueKind::FixedArray
                     | RuntimeValueKind::ArrayElement
-                    | RuntimeValueKind::PoolView
-                    | RuntimeValueKind::PoolMember
                     | RuntimeValueKind::PipeHalf(_)
                     | RuntimeValueKind::PipeHalfResult(_)
                     | RuntimeValueKind::PipePairResult
@@ -578,9 +574,7 @@ impl RuntimeCallFamily {
             | F::FileRead(_)
             | F::Tcp(_)
             | F::Array(_)
-            // The pool member barrier blocks its calling thread; SIR refuses
-            // it inside an actor, so no accessor suspends.
-            | F::SupervisorPool(_)
+            | F::ChildrenLen
             | F::Vector(_)
             | F::Map(_)
             | F::Set(_)
@@ -803,9 +797,6 @@ impl RuntimeCallFamily {
             | F::SupervisorChildGet
             | F::LocalPidSupervisorChildGet
             | F::SupervisorNestedGet
-            | F::SupervisorPoolChildGet
-            | F::LocalPidSupervisorPoolChildRefGet
-            | F::SupervisorPoolLen
             | F::SupervisorStop
             | F::TlsAttachLocal
             | F::WebSocketAttachLocal

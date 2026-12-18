@@ -413,18 +413,24 @@ pub fn actor_signature(
                 .callables
                 .iter()
                 .find(|callable| callable.id == id)
-                .map(|callable| hew_sir::SemSignature {
-                    failure_domain: callable.failure_domain,
-                    params: callable
-                        .params
-                        .iter()
-                        .map(|param| hew_sir::SemAbiParam {
-                            ty: param.ty.clone(),
-                            passing: param.passing,
-                            caller_visible_projection: param.passing == SemParamPassing::BorrowMut,
-                        })
-                        .collect(),
-                    return_ty: callable.return_ty.clone(),
+                .map(|callable| {
+                    (
+                        &callable.instance,
+                        hew_sir::SemSignature {
+                            failure_domain: callable.failure_domain,
+                            params: callable
+                                .params
+                                .iter()
+                                .map(|param| hew_sir::SemAbiParam {
+                                    ty: param.ty.clone(),
+                                    passing: param.passing,
+                                    caller_visible_projection: param.passing
+                                        == SemParamPassing::BorrowMut,
+                                })
+                                .collect(),
+                            return_ty: callable.return_ty.clone(),
+                        },
+                    )
                 })
         })
         .map_err(PhysicalError::new)
@@ -435,6 +441,21 @@ pub(crate) fn actor_value_recipes(
     ids: &PhysicalGlueIds,
 ) -> Result<BTreeMap<ResolvedTy, PhysicalValueRecipe>, PhysicalError> {
     let mut types = Vec::new();
+    for callable in &module.callables {
+        if matches!(
+            callable.instance,
+            hew_sir::CallableInstance::SupervisorMember { .. }
+        ) {
+            types.extend(
+                callable
+                    .signature
+                    .params
+                    .iter()
+                    .skip(1)
+                    .map(|p| p.ty.clone()),
+            );
+        }
+    }
     for supervisor in &module.supervisors {
         types.extend(supervisor.config.iter().cloned());
     }

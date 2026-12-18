@@ -16,7 +16,6 @@ use crate::exit_status::{FaultRecord, FaultRuling};
 use crate::internal::types::{HewActorState, HewDispatchFn, HewLifecycleFn, HewSysDispatchFn};
 use crate::mailbox;
 use crate::mailbox_header::HewSysMsg;
-use crate::pool::{HewActorPool, PoolStrategy};
 use crate::set_last_error;
 use crate::timer_wheel::{
     hew_timer_wheel_remove, hew_timer_wheel_schedule_handle, HewTimerEntry, HewTimerWheel,
@@ -40,7 +39,6 @@ fn supervisor_strategy_name(strategy: c_int) -> &'static str {
         STRATEGY_ONE_FOR_ONE => "one_for_one",
         STRATEGY_ONE_FOR_ALL => "one_for_all",
         STRATEGY_REST_FOR_ONE => "rest_for_one",
-        STRATEGY_SIMPLE_ONE_FOR_ONE => "simple_one_for_one",
         _ => "unknown",
     }
 }
@@ -120,7 +118,7 @@ fn append_supervisor_rows(
     // Snapshot display data and exact nested pins under this node's roster,
     // then release it before recursive descent. No code ever holds two roster
     // mutexes, so parent/child traversal cannot invert another lifecycle path.
-    let (child_rows, nested, pool_rows) = {
+    let (child_rows, nested) = {
         // SAFETY: the caller retains the exact root or nested supervisor pin.
         let roster = unsafe { &(*sup).roster }.lock_or_recover();
         let child_rows = roster
@@ -128,6 +126,10 @@ fn append_supervisor_rows(
             .iter()
             .take(roster.child_count)
             .enumerate()
+            .filter(|(index, _)| {
+                let spec = &roster.child_specs[*index];
+                !(spec.spent && spec.member.is_some())
+            })
             .map(|(index, child)| {
                 let spec = &roster.child_specs[index];
                 let name = child_name(spec.name, &format!("child[{index}]"));
@@ -167,41 +169,13 @@ fn append_supervisor_rows(
                 (pin.supervisor() == child).then_some((child, pin))
             })
             .collect::<Vec<_>>();
-        let pool_rows = roster
-            .pool_slots
-            .iter()
-            .enumerate()
-            .map(|(i, pool)| {
-                let spec = &roster.pool_specs[i];
-                let name = child_name(spec.name, &format!("pool[{i}]"));
-                // SAFETY: the pool is Box-owned and cannot be removed while
-                // this roster guard is held.
-                let member_count = unsafe { crate::pool::hew_pool_size(*pool) };
-                SupervisorRow {
-                    depth: depth + 1,
-                    label: format!("  {name} (members: {member_count})"),
-                    state: "Pool".to_owned(),
-                    details: Some(SupervisorDetails {
-                        producer_instance_id: crate::tracing::producer_instance_id(),
-                        kind: "pool".to_owned(),
-                        actor: None,
-                        owner: owner.clone(),
-                        role: (!spec.name.is_null()).then_some(name),
-                        strategy: strategy.to_owned(),
-                        restarts: None,
-                        pool_members: Some(member_count as u64),
-                    }),
-                }
-            })
-            .collect::<Vec<_>>();
-        (child_rows, nested, pool_rows)
+        (child_rows, nested)
     };
 
     rows.extend(child_rows);
     for (child_sup, _pin) in nested {
         append_supervisor_rows(rows, child_sup, depth + 1);
     }
-    rows.extend(pool_rows);
 }
 
 #[cfg(feature = "profiler")]
@@ -252,6 +226,10 @@ fn append_restart_rows(rows: &mut Vec<(String, String, u64)>, sup: *mut HewSuper
             .iter()
             .take(roster.child_count)
             .enumerate()
+            .filter(|(index, _)| {
+                let spec = &roster.child_specs[*index];
+                !(spec.spent && spec.member.is_some())
+            })
             .map(|(index, _child)| {
                 let spec = &roster.child_specs[index];
                 let name = child_name(spec.name, &format!("child[{index}]"));
@@ -303,7 +281,7 @@ pub fn restarts_by_child_snapshot() -> Vec<(String, String, u64)> {
 }
 
 // ---------------------------------------------------------------------------
-// Child lookup result types (shared by static and pool ABI)
+// Child lookup result types
 // ---------------------------------------------------------------------------
 
 /// Reasons for non-`Live` slot results returned by child-lookup ABI functions.
@@ -325,11 +303,11 @@ pub enum ChildSlotReason {
     BudgetExhausted = 4,
     /// Supervisor is shut down (`cancelled || running == 0`).
     SupervisorShutdown = 5,
-    /// Key out of range or pool slot unknown; codegen bug → fail-closed.
+    /// Key out of range; codegen bug → fail-closed.
     UnknownSlot = 6,
 }
 
-/// Result of a typed child-slot or pool-slot lookup.
+/// Result of a typed child-slot lookup.
 ///
 /// C ABI tagged struct passed by value (`tag + reason + 6-byte pad + handle`;
 /// 16 bytes on 64-bit targets, 12 bytes on 32-bit targets).
@@ -356,12 +334,6 @@ pub struct ChildLookupResult {
     /// Reserved alignment padding (callers treat as 0).
     pub _pad: [u8; 6],
     /// When `tag = 0`: the live `*mut HewActor`.
-    ///
-    /// For pool-slot lookups (`hew_supervisor_pool_child_get`), this field
-    /// carries the actor PID (u64) encoded as a pointer-width integer. Use
-    /// `hew_pid_resolve` (when available) or `hew_actor_send_by_pid` to
-    /// route messages to pool members without dereferencing the value as a
-    /// pointer.
     ///
     /// For stable-role lookups (`hew_local_pid_supervisor_child_get`), this
     /// field carries the current child incarnation's `HewLocalPidId` encoded as
@@ -425,58 +397,6 @@ impl ChildLookupResult {
 unsafe impl Send for ChildLookupResult {}
 
 // ---------------------------------------------------------------------------
-// Pool slot substrate
-// ---------------------------------------------------------------------------
-
-/// Internal specification for a pool declared in a supervisor surface.
-///
-/// Parallel to `InternalChildSpec` for static children, but tracks
-/// pool-specific attributes: routing strategy, capacity, and name.
-struct InternalPoolSpec {
-    /// Human-readable pool name (C string, heap-allocated via `cstr_strdup`).
-    name: *mut c_char,
-    /// Routing strategy recorded for diagnostics; the live strategy is owned
-    /// by the parallel `HewActorPool` in `pool_slots`.
-    #[expect(
-        dead_code,
-        reason = "strategy is in HewActorPool; recorded here for diagnostics only"
-    )]
-    strategy: PoolStrategy,
-    /// Soft cap on pool members (0 = unlimited).
-    max_members: usize,
-    /// Static-child indices backing this pool's members, in member order.
-    ///
-    /// A STATIC pool (`pool name: Type count: N`) registers its N members as
-    /// ordinary static children in `HewSupervisor.children[]` and records each
-    /// member's static-child index here via
-    /// [`hew_supervisor_pool_member_add_static`]. The accessor
-    /// (`hew_supervisor_pool_child_get`) resolves member `i` through
-    /// `children[static_members[i]]` — the LIVE slot — so a restarted member is
-    /// re-resolved automatically (the restart machinery re-fills the static
-    /// slot; no stale PID is cached in the pool).
-    ///
-    /// Empty for a DYNAMIC pool whose members are PIDs added via
-    /// [`hew_supervisor_pool_member_add`] (the `hew_pool` PID-set path). The two
-    /// are mutually exclusive: `pool_child_get` reads `static_members` when it is
-    /// non-empty, else falls back to the PID set.
-    static_members: Vec<usize>,
-}
-
-impl Drop for InternalPoolSpec {
-    fn drop(&mut self) {
-        if !self.name.is_null() {
-            // SAFETY: name was allocated with libc::strdup.
-            unsafe { crate::mem::buf_free(self.name.cast::<c_void>()) }; // ALLOCATOR-PAIRING: GlobalAlloc
-            self.name = ptr::null_mut();
-        }
-    }
-}
-
-// SAFETY: `name` is a heap-allocated C string owned exclusively by this spec.
-// The supervisor serializes all access; no concurrent &-refs occur.
-unsafe impl Send for InternalPoolSpec {}
-
-// ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
@@ -485,9 +405,7 @@ const SUP_INITIAL_CAPACITY: usize = 16;
 
 mod restart_history;
 mod restart_policy;
-pub use restart_policy::{
-    STRATEGY_ONE_FOR_ALL, STRATEGY_ONE_FOR_ONE, STRATEGY_REST_FOR_ONE, STRATEGY_SIMPLE_ONE_FOR_ONE,
-};
+pub use restart_policy::{STRATEGY_ONE_FOR_ALL, STRATEGY_ONE_FOR_ONE, STRATEGY_REST_FOR_ONE};
 
 /// Restart policies. `pub` for the same reason as the strategy constants:
 /// codegen names them when emitting `HewChildSpec.restart_policy` from a
@@ -1309,7 +1227,7 @@ pub(crate) struct SupervisorChildSpec {
     backoff: RestartBackoff,
 }
 
-/// All mutable child, nested-supervisor, pool, restart-budget, and child-config
+/// All mutable child, nested-supervisor, set, restart-budget, and child-config
 /// state. Keeping this data inside the mutex makes unlocked roster mutation
 /// unrepresentable and prevents a whole-`HewSupervisor` reference from
 /// aliasing concurrent raw roster updates.
@@ -1318,8 +1236,6 @@ pub(crate) struct SupervisorRoster {
     child_specs: Vec<InternalChildSpec>,
     child_count: usize,
     next_child_spec_identity: u64,
-    /// Compiler-provided construction order, expressed in stable declaration identities.
-    native_startup_order: Vec<u64>,
     construction_events: Vec<ConstructionEvent>,
     child_supervisors: Vec<*mut HewSupervisor>,
     child_supervisor_tokens: Vec<crate::lifetime::local_handles::HewLocalPidId>,
@@ -1335,8 +1251,13 @@ pub(crate) struct SupervisorRoster {
     /// later end applies it at once.
     stop_held: Option<u64>,
     restart_times: restart_history::RestartHistory,
-    pool_slots: Vec<*mut HewActorPool>,
-    pool_specs: Vec<InternalPoolSpec>,
+    declarations: Vec<declaration::NativeDeclaration>,
+    /// Only the initial invocation of a restartable set member may
+    /// transfer its evaluated template keys to this actor slot.
+    initial_member: Option<usize>,
+    dispatching: bool,
+    /// Wake queued member starts when the supervisor turn releases construction.
+    starts: Arc<crate::wake::ReadinessRegistrations>,
     config_buf: *mut c_void,
     config_size: usize,
     config_drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -1838,8 +1759,6 @@ unsafe fn begin_supervisor_access_close(
     // Cancellation waits behind any roster publisher that acquired its lock
     // first. Later publishers refuse it, so this observer snapshot is final.
     request_supervisor_shutdown(sup);
-    // SAFETY: this teardown owner keeps the raw allocation live until close.
-    unsafe { record_pool_extent(sup) };
     let won_close = control.begin_close();
     handles.retire_supervisor_route(&control);
     if won_close {
@@ -1909,16 +1828,23 @@ impl Default for CircuitBreakerState {
     }
 }
 
-impl Drop for CircuitBreakerState {
-    fn drop(&mut self) {
+impl CircuitBreakerState {
+    fn release_stats(&mut self) {
         if !self.crash_stats.is_null() {
             // SAFETY: crash_stats was created by hew_crash_stats_new.
             unsafe { crate::crash::hew_crash_stats_free(self.crash_stats) };
+            self.crash_stats = ptr::null_mut();
         }
     }
 }
 
-/// Per-role restart delay state, shared by actors, pools and nested supervisors.
+impl Drop for CircuitBreakerState {
+    fn drop(&mut self) {
+        self.release_stats();
+    }
+}
+
+/// Per-role restart delay state, shared by actors, sets and nested supervisors.
 ///
 /// A role restarts without delay unless its own or its supervisor's `backoff`
 /// selects a positive initial delay; a zero `initial_ns` never arms a deadline.
@@ -2042,6 +1968,9 @@ struct InternalChildSpec {
     /// complete actor itself, so this restart path registers no state, no
     /// dispatch and no lifecycle wrapper of its own.
     native_spawn: Option<HewNativeChildSpawnFn>,
+    /// The declaration owning a live set member, and its restart keys.
+    member: Option<usize>,
+    replay: Option<Arc<member::MemberConfig>>,
 }
 
 /// Begin one declared child invocation. The caller retains config and output
@@ -2129,14 +2058,19 @@ struct ChildStateTemplate {
     clone_fn: Option<actor::HewStateCloneFn>,
 }
 
-impl Drop for InternalChildSpec {
-    fn drop(&mut self) {
+impl InternalChildSpec {
+    fn release_name(&mut self) {
         if !self.name.is_null() {
-            // SAFETY: name was allocated with libc::strdup in
-            // hew_supervisor_add_child_spec.
+            // SAFETY: the spec owns its name allocated with cstr_strdup.
             unsafe { crate::mem::buf_free(self.name.cast::<c_void>()) }; // ALLOCATOR-PAIRING: GlobalAlloc
             self.name = ptr::null_mut();
         }
+    }
+}
+
+impl Drop for InternalChildSpec {
+    fn drop(&mut self) {
+        self.release_name();
     }
 }
 
@@ -2167,6 +2101,8 @@ impl Default for InternalChildSpec {
             coalesce_fallback: OVERFLOW_DROP_NEW,
             message_drop_fn: None,
             native_spawn: None,
+            member: None,
+            replay: None,
             backoff: RestartBackoff::default(),
             circuit_breaker: CircuitBreakerState::default(),
             cycle_capable: 0,
@@ -2687,7 +2623,13 @@ fn take_child_slot_by_identity(
         );
     }
     roster.children[index] = ptr::null_mut();
-    Some((child, roster.child_specs[index].stop_ns, taken))
+    let stop_ns = roster.child_specs[index].stop_ns;
+    if roster.child_specs[index].spent {
+        let replay = roster.retire_member(index);
+        drop(roster);
+        drop(replay);
+    }
+    Some((child, stop_ns, taken))
 }
 
 /// Take over the bound of a stop of actor role `index`'s occupant already
@@ -2719,13 +2661,17 @@ fn child_stop_ns(sup: *mut HewSupervisor, index: usize) -> i64 {
 /// # Safety
 ///
 /// `sup` is live.
-pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, index: u32) {
+pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, slot: Slot) {
     // SAFETY: forwarded from this function's contract.
-    let identity = unsafe { &(*sup).roster }
-        .lock_or_recover()
-        .child_specs
-        .get(index as usize)
-        .map(|spec| spec.identity);
+    let owner = unsafe { &*sup };
+    let identity = {
+        let roster = owner.roster.lock_or_recover();
+        // A member may have retired since the request was ruled.
+        owner.book.read(|roles| {
+            roles.get(slot)?;
+            Some(roster.child_specs.get(slot.index as usize)?.identity)
+        })
+    };
     if let Some(identity) = identity {
         mark_child_spec_spent(sup, identity);
         // SAFETY: as above.
@@ -2945,9 +2891,10 @@ fn retain_child_completion(
 mod child;
 mod child_stop;
 mod crash;
+mod declaration;
 mod lifecycle;
+mod member;
 mod native;
-mod pool;
 mod restart;
 mod role;
 mod role_book;
@@ -2959,9 +2906,10 @@ pub use child::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use crash::free_supervisor_resources;
 pub use crash::hew_supervisor_handle_crash;
+pub use declaration::*;
 pub use lifecycle::*;
+pub use member::*;
 pub use native::*;
-pub use pool::*;
 pub(crate) use restart::*;
 pub use role::*;
 pub(crate) use teardown::*;

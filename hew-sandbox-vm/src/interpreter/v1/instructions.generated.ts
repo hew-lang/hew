@@ -42,7 +42,15 @@ export type ActorOperation =
   | { op: "local_observation"; kind: string }
   | { op: "supervisor_spawn"; supervisor: number }
   | { op: "supervisor_child"; supervisor: number; child: number }
-  | { op: "supervisor_pool_view"; supervisor: number; child: number };
+  | { op: "supervisor_children"; supervisor: number; child: number }
+  | { op: "supervisor_start"; supervisor: number; child: number; spawn: number }
+  | {
+      op: "supervisor_replay";
+      supervisor: number;
+      child: number;
+      spawn: number;
+    }
+  | { op: "retry_start" };
 export type ActorOverflow =
   | "block"
   | "drop_new"
@@ -763,11 +771,7 @@ export type Resource =
   | { kind: "stream" }
   | { kind: "sink" };
 export type RestartPolicy = "permanent" | "transient" | "temporary";
-export type RestartStrategy =
-  | "one_for_one"
-  | "one_for_all"
-  | "rest_for_one"
-  | "simple_one_for_one";
+export type RestartStrategy = "one_for_one" | "one_for_all" | "rest_for_one";
 export type RuntimeCallFamily =
   | { AsyncIo: AsyncIoOp }
   | { Semaphore: SemaphoreOp }
@@ -994,9 +998,7 @@ export type RuntimeCallFamily =
   | "SupervisorChildGet"
   | "LocalPidSupervisorChildGet"
   | "SupervisorNestedGet"
-  | "SupervisorPoolChildGet"
-  | "LocalPidSupervisorPoolChildRefGet"
-  | "SupervisorPoolLen"
+  | "ChildrenLen"
   | "SupervisorStop"
   | "TlsAttachLocal"
   | "WebSocketAttachLocal"
@@ -1004,7 +1006,6 @@ export type RuntimeCallFamily =
   | "GeneratorFree"
   | { Vector: VecValueOp }
   | { Array: ArrayValueOp }
-  | { SupervisorPool: SupervisorPoolOp }
   | { Map: MapValueOp }
   | { Set: SetValueOp }
   | "VecNew"
@@ -1024,6 +1025,9 @@ export type RuntimeVariantRole =
   | "OptionNone"
   | "ResultOk"
   | "ResultErr"
+  | "StartErrorFull"
+  | "StartErrorStopping"
+  | "StartErrorFaulted"
   | "ActorErrorRejected"
   | "ActorErrorFailed"
   | "ActorErrorTrapped"
@@ -1088,6 +1092,7 @@ export type ServiceOp =
   | "Receive"
   | "ClosePeer"
   | "CloseExport";
+export type SetLimit = "bounded" | "unbounded";
 export type SetValueOp =
   | "New"
   | "CursorNext"
@@ -1133,7 +1138,10 @@ export type SupervisorChild = {
   role: SupervisedRole;
   restart: RestartPolicy;
   stop_ns?: number | null;
-  is_pool?: boolean;
+  /**
+   * Absent for a singleton. A bounded set supplies its maximum at construction.
+   */
+  set_limit?: SetLimit;
   /**
    * Construction transfers this child's effective restart delay as an
    * `(initial, maximum)` argument pair after the config, in declaration order.
@@ -1145,9 +1153,11 @@ export type SupervisorChild = {
    * negative bound has already passed and acts as `0s`.
    */
   stop_bound?: boolean;
-  spawn: number;
+  /**
+   * Absent for an empty set without an initial key template.
+   */
+  spawn?: number | null;
 };
-export type SupervisorPoolOp = "Len" | "Member" | "Get";
 export type SupervisorShape = {
   id: number;
   name?: string | null;

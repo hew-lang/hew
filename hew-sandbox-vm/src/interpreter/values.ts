@@ -103,6 +103,15 @@ export type VmValue =
   | IndexedString
   | { kind: "actor"; id: string }
   | { kind: "supervisor"; id: string }
+  | { kind: "children"; owner: string; declaration: number }
+  | {
+      kind: "start_keys";
+      owner: string;
+      declaration: number;
+      spawn: number;
+      keys: VmValue[];
+      types: number[];
+    }
   | { kind: "monitor"; id: string }
   | { kind: "reply"; id: string }
   | { kind: "channel"; id: string }
@@ -192,6 +201,10 @@ export function cloneValue(value: VmValue): VmValue {
       if (value.closed) throw new Error("cannot copy a released Weak");
       value.cell.weak += 1;
       return { kind: "weak", cell: value.cell, closed: false };
+    case "start_keys":
+      throw new Error("refused start keys cannot be copied");
+    case "children":
+      return value;
     case "host_resource":
       throw new Error("a filesystem owner cannot be copied");
     case "deque":
@@ -621,6 +634,10 @@ export function renderStdout(value: VmValue): string {
       return renderF64(value.value);
     case "string":
       return value.value;
+    case "children":
+      return `${value.owner}:children:${value.declaration}`;
+    case "start_keys":
+      return "StartKeys";
     case "actor":
     case "supervisor":
     case "monitor":
@@ -685,6 +702,10 @@ export function toJsonValue(value: VmValue): JsonValue {
       return value.value;
     case "i64":
       return i64ToJsonValue(value.value);
+    case "children":
+      return `${value.owner}:children:${value.declaration}`;
+    case "start_keys":
+      return "StartKeys";
     case "actor":
     case "supervisor":
     case "monitor":

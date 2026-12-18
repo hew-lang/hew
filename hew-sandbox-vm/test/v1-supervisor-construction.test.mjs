@@ -137,6 +137,51 @@ for (const withOwner of [false, true]) {
   );
 }
 
+test("sets supply count and max together and may omit an initial constructor", async () => {
+  const bytecode = constructorPackage(true);
+  const child = bytecode.supervisors[0].children[0];
+  child.set_limit = "bounded";
+  delete child.spawn;
+  const entry = bytecode.functions[0].blocks[0];
+  assert.equal(
+    admitPackage(bytecode)?.code,
+    "sandbox.package.supervisor_constructor",
+  );
+  for (const [dst, value] of [
+    [2, "-1"],
+    [3, "1"],
+  ]) {
+    entry.ops.push({ op: "const.int", dst, ty: "i64", value, span: null });
+    entry.term.args.push({ value: dst, decision: "copy" });
+  }
+  assert.equal(admitPackage(bytecode), null);
+  const trace = await runBytecode(bytecode);
+  assert.equal(
+    trace.result,
+    "ok",
+    JSON.stringify(trace.final_state.runtime_failures),
+  );
+  assert.ok(
+    !trace.events.some((event) => event.message === "supervisor.child"),
+  );
+});
+
+test("a member constructor requires a managed descriptor per key", () => {
+  const bytecode = constructorPackage(true);
+  const entry = bytecode.functions[0].blocks[0];
+  entry.term.operation = {
+    op: "supervisor_start",
+    supervisor: 0,
+    child: 0,
+    spawn: 1,
+  };
+  entry.term.args.push({ value: 0, decision: "move" });
+  assert.equal(
+    admitPackage(bytecode)?.code,
+    "sandbox.package.member_constructor",
+  );
+});
+
 test("constructor callable arity mismatch is rejected before execution", () => {
   const bytecode = constructorPackage(true);
   bytecode.functions[1].params.push({ value: 11, own: "guaranteed" });

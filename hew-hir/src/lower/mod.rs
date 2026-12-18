@@ -829,14 +829,7 @@ struct LowerCtx<'checked> {
     intrinsic_declarations: HashMap<String, String>,
     supervisor_child_slots_checker: HashMap<SpanKey, ChildSlot>,
     supervisor_child_slots: HashMap<SiteId, ChildSlot>,
-    /// Checker-side static-pool accessor table (`sup.pool[i]` / `.get(i)` /
-    /// `.len()`), keyed by the OUTER expr `SpanKey`. Cloned from
-    /// `tc_output.pool_accessor_sites` at construction.
-    pool_accessor_sites_checker: HashMap<SpanKey, hew_types::PoolAccessor>,
-    /// Per-accessor `SiteId` → `PoolAccessor` accumulator. Populated during
-    /// `Index` / `MethodCall` lowering whenever `pool_accessor_sites_checker`
-    /// has an entry. Drained into `HirModule.pool_accessor_sites`.
-    pool_accessor_sites: HashMap<SiteId, hew_types::PoolAccessor>,
+    children_sites_checker: HashMap<SpanKey, hew_types::ChildrenOp>,
     /// See [`HirModule::regex_literals`].
     regex_literals: Vec<HirRegexLiteral>,
     /// Deduplication index for `regex_literals`: maps pattern string to its

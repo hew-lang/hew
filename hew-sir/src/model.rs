@@ -110,8 +110,16 @@ pub enum CallableInstance {
         supervisor: crate::SupervisorId,
         child: u32,
     },
-    /// Construction-time pool count evaluated against borrowed config.
-    SupervisorPoolCount {
+    /// A start site specializes the actor constructor for its supplied keys.
+    SupervisorMember {
+        supervisor: crate::SupervisorId,
+        child: u32,
+        enclosing: CallableId,
+        site: hew_hir::HirNodeId,
+    },
+    /// Construction-time set size evaluated against borrowed config.
+    SupervisorSize {
+        maximum: bool,
         supervisor: crate::SupervisorId,
         child: u32,
     },
@@ -797,6 +805,9 @@ pub enum RuntimeVariantRole {
     OptionNone,
     ResultOk,
     ResultErr,
+    StartErrorFull,
+    StartErrorStopping,
+    StartErrorFaulted,
     ActorErrorRejected,
     ActorErrorFailed,
     ActorErrorTrapped,
@@ -1417,11 +1428,12 @@ pub fn collection_value_dependencies(
                 ..
             }
         ) || matches!(&ty, ResolvedTy::Named { head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::ActorFn), args, .. } if args.len() == 2)
-            || ty.is_builtin(hew_types::BuiltinType::SupervisorPool)
+            || ty.is_builtin(hew_types::BuiltinType::Children)
+            || ty.is_builtin(hew_types::BuiltinType::StartKeys)
         {
             // An actor handle's type arguments are the actor declaration's own,
-            // an anonymous actor's are its protocol, and a pool view's are its
-            // supervisor and member declarations: none is an embedded value.
+            // an anonymous actor's are its protocol, and a set's is its
+            // member declaration. None is an embedded value.
             // The handle's checked copy recipe is complete on its own.
             continue;
         }

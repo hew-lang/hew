@@ -26,10 +26,10 @@ supervisor Cluster {
 }
 
 supervisor Spares {
-    strategy: simple_one_for_one;
+    strategy: one_for_one;
     intensity: 3 within 60s;
 
-    pool members: Backend count: 2;
+    children members: Backend restart: permanent;
 }
 
 supervisor Region {
@@ -129,11 +129,13 @@ fn main() {
     // the answers: the monitor reports the clean end; the link reports none.
     println(f"after a clean end: downs={watcher.downs():?} exits={watcher.exits():?}");
 
-    // A pool member inside a nested supervisor is a role as well.
+    // A set member inside a nested supervisor is a role as well.
     let region = spawn Region;
-    println(f"pool monitor: {watcher.monitor_role(region.spares.members[1]):?}");
-    let _ = region.spares.members[1].fail();
-    restarted(region.spares.members[1]);
+    let branch = region.spares;
+    let nested_member = spawn branch.members {}.expect("nested");
+    println(f"pool monitor: {watcher.monitor_role(nested_member):?}");
+    let _ = nested_member.fail();
+    restarted(nested_member);
     while watcher.downs().expect("watcher is running") < 3 {
         sleep(1ms);
     }

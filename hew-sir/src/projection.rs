@@ -333,6 +333,20 @@ fn verify_session_contents(function: &SemFunction, plan: &PlacePlan) -> Result<(
     Ok(())
 }
 
+/// A resource close owns its fields separately. A linear receiver must
+/// stay whole until the verifier checks which fields its action consumed.
+pub(crate) fn keeps_whole_owner(
+    marker: hew_types::DeclarationMarker,
+    close_receiver: bool,
+) -> bool {
+    use hew_types::DeclarationMarker;
+    match marker {
+        DeclarationMarker::None => false,
+        DeclarationMarker::Resource => !close_receiver,
+        DeclarationMarker::Linear => true,
+    }
+}
+
 fn plain_field_recipes(
     defs: &hew_types::DefTable,
     shape: AggregateShapeRef,
@@ -360,7 +374,7 @@ fn plain_field_recipes(
         {
             return Err("aggregate ancestor descriptor has a different nominal identity".into());
         }
-        if descriptor.marker != hew_types::DeclarationMarker::None && !close_receiver {
+        if keeps_whole_owner(descriptor.marker, close_receiver) {
             return Err(
                 "an ownership-marked record keeps one whole owner; read its fields through aggregate borrows"
                     .into(),

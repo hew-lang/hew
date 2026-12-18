@@ -1,0 +1,58 @@
+type Cell {
+    n: i64;
+}
+
+actor Grid {
+    var rows: Vec<i64> = [1, 2, 3];
+    var grid: Vec<Vec<i64>> = [[1], [2], [3]];
+    var m: HashMap<string, i64> = HashMap.new();
+    var mv: HashMap<string, Vec<i64>> = HashMap.new();
+    var cells: Vec<Cell> = [Cell { n: 1 }];
+
+    fn peek() -> i64 {
+        assert(rows.len() == 3 && m.contains_key("a") && mv["v"].len() == 1);
+        assert(cells.len() == 1);
+        grid.len()
+    }
+
+    receive fn run() -> i64 {
+        m.insert("a", 5);
+        mv.insert("v", [7]);
+        grid[0][0] += peek();
+        rows[0] += peek();
+        assert(rows[0] == 4);
+        m["a"] += peek();
+        mv["v"][0] += peek();
+        cells[0].n += peek();
+        rows[0] -= 1 + peek();
+        assert(rows[0] == 0 && m["a"] == 8);
+        assert(mv["v"][0] == 10 && cells[0].n == 4);
+        grid[0][0]
+    }
+}
+
+type Table {
+    rows: Vec<i64>;
+}
+
+impl Table {
+    fn replace(var self) -> i64 {
+        let old = self.rows[0];
+        self.rows = [100, 200];
+        old
+    }
+
+    fn update(var self) {
+        self.rows[0] += self.replace();
+    }
+}
+
+fn main() {
+    let grid = spawn Grid;
+    println(grid.run().expect("state is whole"));
+    stop(grid);
+    stopped(grid);
+    var table = Table { rows: [3] };
+    table.update();
+    assert(table.rows == [6, 200]);
+}

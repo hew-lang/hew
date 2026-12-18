@@ -1,0 +1,11 @@
+[[case]]
+id = "writable-state-call"
+intent = "An implicit actor helper sees whole state and a mutable receiver call can replace its collection before writeback."
+source = "cases/writable-state-call.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "4\n"
+exit = 0

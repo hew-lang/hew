@@ -271,8 +271,8 @@ impl Builder<'_, '_> {
     // Before evaluating a right operand that can use or replace this
     // binding, or transfer control out of the assignment, make its seat
     // whole. Other operands can run with the checked left operand in hand.
-    fn independent_operand(expr: &HirExpr, root: BindingId) -> bool {
-        let independent = |arg: &HirExpr| Self::independent_operand(arg, root);
+    fn independent_operand(expr: &HirExpr, root: BindingId, seat: bool) -> bool {
+        let independent = |arg: &HirExpr| Self::independent_operand(arg, root, seat);
         hew_parser::stack::ensure_sufficient_stack(|| match &expr.kind {
             HirExprKind::Literal(_) => true,
             HirExprKind::BindingRef { resolved, .. } => *resolved != ResolvedRef::Binding(root),
@@ -285,7 +285,9 @@ impl Builder<'_, '_> {
             | HirExprKind::NumericCast { value: object, .. } => independent(object),
             HirExprKind::Index { container, index } => independent(container) && independent(index),
             HirExprKind::Call { callee, args, .. } => {
-                independent(callee) && args.iter().all(independent)
+                // Actor helpers receive state implicitly. A call can observe
+                // an actor field or mutable receiver without naming the root.
+                !seat && independent(callee) && args.iter().all(independent)
             }
             HirExprKind::StructInit { fields, base, .. } => {
                 fields.iter().all(|(_, value)| independent(value))
@@ -321,7 +323,9 @@ impl Builder<'_, '_> {
         value: &HirExpr,
     ) -> Result<(), SirLoweringError> {
         let path = self.resolve_writable_path(target)?;
-        let reopen = (!Self::independent_operand(value, path.base.binding)).then(|| path.clone());
+        let root = path.base.binding;
+        let seat = matches!(self.binding_target(root)?, super::BindingTarget::Place(place) if self.is_seat(place));
+        let reopen = (!Self::independent_operand(value, root, seat)).then(|| path.clone());
         let provenance = Provenance::Site(target.site);
         let (old, writeback) = self.acquire_indexed_path(path, &provenance)?;
         self.slot_recovery = Some((old, writeback.clone()));

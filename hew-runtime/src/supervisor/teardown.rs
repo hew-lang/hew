@@ -638,7 +638,10 @@ impl SupervisorTeardown {
                 }
                 // SAFETY: the child's completion has finished all state
                 // release; the runtime frees it once its last holder lets go.
-                unsafe { actor::release_ended_actor(stop.child()) };
+                unsafe {
+                    (*self.sup).book.finish_member_stop(index);
+                    actor::release_ended_actor(stop.child());
+                }
                 Move::To(Stage::Children)
             }
             Stage::Retiring => {
@@ -855,6 +858,7 @@ impl SupervisorTeardown {
         // SAFETY: teardown ownership was claimed once for this supervisor, the
         // self actor is no longer dispatching, and every child is released.
         let mut s = unsafe { Box::from_raw(self.sup) }; // ALLOCATOR-PAIRING: GlobalAlloc
+        s.book.finish_sets();
         if !s.self_actor.is_null() {
             // SAFETY: self_actor was stopped and waited for; it is no longer
             // dispatching. Its state is this allocation, so it is detached

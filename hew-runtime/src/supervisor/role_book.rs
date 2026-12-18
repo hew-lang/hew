@@ -548,6 +548,10 @@ impl Slot {
 #[derive(Default, Debug)]
 pub(crate) struct Roles {
     actors: Vec<RoleState>,
+    /// Published set members indexed by actor slot. The book outlives start
+    /// admission, so a sibling can still observe membership during teardown.
+    membership: Vec<Option<usize>>,
+    member_counts: Vec<i64>,
     nested: Vec<RoleState>,
     /// The owner, a top-level supervisor whose stop waits for a crash's
     /// restart to settle (spec 5.3): the write that settles it signals the
@@ -556,6 +560,12 @@ pub(crate) struct Roles {
 }
 
 impl Roles {
+    fn unpublish_member(&mut self, index: usize) {
+        if let Some(set) = self.membership.get_mut(index).and_then(Option::take) {
+            self.member_counts[set] -= 1;
+        }
+    }
+
     pub(crate) fn get(&self, slot: Slot) -> Option<&RoleState> {
         let roles = if slot.nested {
             &self.nested
@@ -628,6 +638,39 @@ pub(crate) struct RoleBook {
 }
 
 impl RoleBook {
+    /// Publish only an adopted member. Restarting the same role retains its
+    /// place until a terminal ruling or the end of its supervisor's stop.
+    pub(super) fn publish_member(&self, index: usize, set: usize) {
+        let mut roles = self.roles.lock_or_recover();
+        if matches!(roles.actors[index].own(), Ruling::Gone(_)) {
+            return;
+        }
+        if index >= roles.membership.len() {
+            roles.membership.resize(index + 1, None);
+        }
+        if set >= roles.member_counts.len() {
+            roles.member_counts.resize(set + 1, 0);
+        }
+        debug_assert!(roles.membership[index].is_none());
+        roles.membership[index] = Some(set);
+        roles.member_counts[set] += 1;
+    }
+
+    pub(super) fn member_count(&self, set: usize) -> i64 {
+        self.read(|roles| roles.member_counts.get(set).copied().unwrap_or(0))
+    }
+
+    pub(super) fn finish_member_stop(&self, index: usize) {
+        self.roles.lock_or_recover().unpublish_member(index);
+    }
+
+    /// A role waiting for a restart may have no occupant to stop individually.
+    pub(super) fn finish_sets(&self) {
+        let mut roles = self.roles.lock_or_recover();
+        roles.membership.clear();
+        roles.member_counts.clear();
+    }
+
     /// Declare one more role and return its index.
     pub(crate) fn declare(&self, nested: bool, state: RoleState) -> u32 {
         let mut roles = self.roles.lock_or_recover();
@@ -678,6 +721,13 @@ impl RoleBook {
                 effects
             })
             .unwrap_or_default();
+        if !slot.nested
+            && roles
+                .get(slot)
+                .is_some_and(|state| matches!(state.own(), Ruling::Gone(_)))
+        {
+            roles.unpublish_member(slot.index as usize);
+        }
         let settled_stop = roles
             .held_stop
             .filter(|_| !roles.restarting())

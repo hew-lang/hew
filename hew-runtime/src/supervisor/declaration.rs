@@ -180,24 +180,6 @@ pub(super) struct NativeDeclaration {
     vacant: Vec<usize>,
 }
 
-impl NativeDeclaration {
-    pub(super) fn len(&self, book: &RoleBook) -> i64 {
-        book.read(|roles| {
-            self.slots
-                .iter()
-                .filter(|&&index| {
-                    let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
-                    roles
-                        .get(slot)
-                        .is_some_and(|role| !matches!(role.own(), role::Ruling::Gone(_)))
-                })
-                .count()
-                .try_into()
-                .unwrap_or(i64::MAX)
-        })
-    }
-}
-
 impl SupervisorRoster {
     /// A set occupies its declaration's rank even when members were
     /// admitted later. Teardown consumes the reverse of this same order.
@@ -394,6 +376,10 @@ pub(super) unsafe fn adopt_native_child(
             actor,
         )
     };
+    if let Some(set) = roster.child_specs[index].member {
+        // SAFETY: construction retains the parent under the roster lock.
+        unsafe { &(*sup).book }.publish_member(index, set);
+    }
     true
 }
 

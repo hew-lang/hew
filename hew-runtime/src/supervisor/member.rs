@@ -107,17 +107,9 @@ fn pin_owner(owner: HewLocalPidId) -> Option<SupervisorPin> {
 /// Borrow the handle. A stopped supervisor has no members.
 #[no_mangle]
 pub extern "C" fn hew_supervisor_children_len(owner: HewLocalPidId, declaration: u32) -> i64 {
-    let Some(pin) = pin_owner(owner) else {
-        return 0;
-    };
-    // SAFETY: the pin retains the roster and role book throughout the query.
-    let supervisor = unsafe { &*pin.supervisor() };
-    let roster = supervisor.roster.lock_or_recover();
-    roster
-        .declarations
-        .get(declaration as usize)
-        .filter(|entry| entry.spec.role_kind == ROLE_KIND_SET)
-        .map_or(0, |entry| entry.len(&supervisor.book))
+    // The handle leases the incarnation's role book, even after teardown
+    // closes the construction route. Never touch a closing allocation.
+    role::supervisor_owner(owner).map_or(0, |hop| hop.book.member_count(declaration as usize))
 }
 
 /// Keep one initial member's evaluated constructor arguments for restart.
@@ -231,7 +223,7 @@ impl HewMemberStart {
             .filter(|entry| entry.spec.role_kind == ROLE_KIND_SET)
             .ok_or(Outcome::Stopping)?;
         if entry.spec.unbounded == 0
-            && entry.len(&sup.book) + entry.reserved >= entry.spec.member_max
+            && sup.book.member_count(self.declaration) + entry.reserved >= entry.spec.member_max
         {
             return Err(Outcome::Full);
         }

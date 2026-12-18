@@ -24,6 +24,16 @@ pub fn compute_line_offsets(source: &str) -> Vec<usize> {
     offsets
 }
 
+/// Clamp `offset` to `source.len()` and walk back to a valid UTF-8 char boundary.
+#[must_use]
+pub(crate) fn clamp_char_boundary(source: &str, offset: usize) -> usize {
+    let mut clamped = offset.min(source.len());
+    while clamped > 0 && !source.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    clamped
+}
+
 /// Find the zero-based line containing a byte offset using the document's line starts.
 pub(crate) fn offset_to_line(line_offsets: &[usize], offset: usize) -> usize {
     line_offsets
@@ -34,13 +44,15 @@ pub(crate) fn offset_to_line(line_offsets: &[usize], offset: usize) -> usize {
 /// Convert byte offset to (line, character) — both 0-based, character in UTF-16 code units.
 #[must_use]
 pub fn offset_to_line_col(source: &str, line_offsets: &[usize], offset: usize) -> (usize, usize) {
-    // A span computed against a different (larger) source unit degrades to
-    // end-of-file instead of panicking the LSP.
-    let offset = offset.min(source.len());
+    if line_offsets.is_empty() {
+        return (0, 0);
+    }
+    // A span computed against a different (larger) source unit or landing inside
+    // a multi-byte character degrades cleanly instead of panicking the LSP.
+    let offset = clamp_char_boundary(source, offset);
     let line = offset_to_line(line_offsets, offset);
-    let line_start = line_offsets[line];
-    let byte_col = offset - line_start;
-    let col_utf16 = source[line_start..line_start + byte_col]
+    let line_start = clamp_char_boundary(source, line_offsets[line].min(offset));
+    let col_utf16 = source[line_start..offset]
         .chars()
         .map(char::len_utf16)
         .sum();
@@ -53,12 +65,21 @@ pub fn offset_to_line_col(source: &str, line_offsets: &[usize], offset: usize) -
 pub fn position_to_offset(source: &str, lo: &[usize], line: u32, character: u32) -> usize {
     let line_idx = line as usize;
     if line_idx < lo.len() {
-        let line_start = lo[line_idx];
-        let line_end = lo.get(line_idx + 1).copied().unwrap_or(source.len());
+        let line_start = clamp_char_boundary(source, lo[line_idx]);
+        let line_end = clamp_char_boundary(
+            source,
+            lo.get(line_idx + 1).copied().unwrap_or(source.len()),
+        )
+        .max(line_start);
         let line_text = &source[line_start..line_end];
+        // Clamp columns to the line content before its LF/CRLF terminator so
+        // oversized columns stay on the requested line instead of advancing.
+        let line_content = line_text
+            .strip_suffix('\n')
+            .map_or(line_text, |s| s.strip_suffix('\r').unwrap_or(s));
         let mut utf16_count = 0u32;
         let target = character;
-        for (byte_idx, ch) in line_text.char_indices() {
+        for (byte_idx, ch) in line_content.char_indices() {
             if utf16_count >= target {
                 return line_start + byte_idx;
             }
@@ -70,7 +91,7 @@ pub fn position_to_offset(source: &str, lo: &[usize], line: u32, character: u32)
                 utf16_count += ch.len_utf16() as u32;
             }
         }
-        line_end
+        line_start + line_content.len()
     } else {
         source.len()
     }
@@ -191,12 +212,10 @@ pub fn find_name_span(source: &str, search_from: usize, name: &str) -> OffsetSpa
         }
     }
 
-    // Fallback: point to search_from
-    let end = (search_from + name_bytes.len()).min(source.len());
-    OffsetSpan {
-        start: search_from,
-        end,
-    }
+    // Fallback: clamp both endpoints to valid UTF-8 char boundaries.
+    let start = clamp_char_boundary(source, search_from);
+    let end = clamp_char_boundary(source, start.saturating_add(name_bytes.len()));
+    OffsetSpan { start, end }
 }
 
 /// Find the simple identifier name at the given byte offset (no dotted qualifier).
@@ -234,7 +253,10 @@ pub fn simple_word_at_offset(source: &str, offset: usize) -> Option<(String, Off
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_line_offsets, offset_to_line_col, span_to_line_col_range};
+    use super::{
+        compute_line_offsets, find_name_span, offset_to_line_col, position_to_offset,
+        span_to_line_col_range,
+    };
 
     #[test]
     fn offset_to_line_col_maps_in_range_offsets() {
@@ -280,5 +302,58 @@ mod tests {
         // The end clamps to EOF (last line start, end column).
         let (last_l, last_c) = offset_to_line_col(source, &lo, source.len());
         assert_eq!((el as usize, ec as usize), (last_l, last_c));
+    }
+
+    #[test]
+    fn offset_to_line_col_handles_empty_line_offsets_and_mid_utf8_offsets() {
+        assert_eq!(offset_to_line_col("café — 🦀", &[], 5), (0, 0));
+
+        // 'é' (2 bytes, 1 UTF-16 unit), '—' (3 bytes, 1 UTF-16 unit), '🦀' (4 bytes, 2 UTF-16 units)
+        let source = "café\n—🦀x";
+        let lo = compute_line_offsets(source);
+        // Every byte offset from 0 through past EOF must resolve without panicking.
+        for offset in 0..=source.len() + 4 {
+            let _ = offset_to_line_col(source, &lo, offset);
+        }
+        // Mid-character inside 'é' (byte 4 of "café") floors to the start of 'é' (column 3).
+        assert_eq!(offset_to_line_col(source, &lo, 4), (0, 3));
+        // Mid-character inside '—' (line 1, bytes 6..9) floors to column 0.
+        let line1_start = lo[1];
+        assert_eq!(offset_to_line_col(source, &lo, line1_start + 1), (1, 0));
+        assert_eq!(offset_to_line_col(source, &lo, line1_start + 2), (1, 0));
+        // Mid-character inside '🦀' (line 1, bytes +3..+7) floors to column 1 (after '—').
+        assert_eq!(offset_to_line_col(source, &lo, line1_start + 4), (1, 1));
+        assert_eq!(offset_to_line_col(source, &lo, line1_start + 6), (1, 1));
+        // Right after '🦀' is column 1 + 2 = 3.
+        assert_eq!(offset_to_line_col(source, &lo, line1_start + 7), (1, 3));
+    }
+
+    #[test]
+    fn position_to_offset_handles_invalid_line_offsets_and_clamps_line_endings() {
+        // Malformed mid-UTF-8 line_offsets must not panic.
+        assert_eq!(position_to_offset("é", &[0, 1], 0, 0), 0);
+        assert_eq!(position_to_offset("é", &[0, 1], 1, 0), 0);
+
+        // Oversized column must clamp before LF and CRLF rather than crossing lines.
+        let lf = "abc\ndef";
+        let lf_lo = compute_line_offsets(lf);
+        assert_eq!(position_to_offset(lf, &lf_lo, 0, 99), 3);
+
+        let crlf = "abc\r\ndef";
+        let crlf_lo = compute_line_offsets(crlf);
+        assert_eq!(position_to_offset(crlf, &crlf_lo, 0, 99), 3);
+    }
+
+    #[test]
+    fn find_name_span_fallback_stays_on_utf8_boundaries_without_overflow() {
+        let span = find_name_span("🦀", 0, "x");
+        assert!(
+            "🦀".is_char_boundary(span.start) && "🦀".is_char_boundary(span.end),
+            "fallback span {span:?} must land on valid UTF-8 boundaries"
+        );
+        assert_eq!((span.start, span.end), (0, 0));
+
+        let oob = find_name_span("abc", usize::MAX, "x");
+        assert_eq!((oob.start, oob.end), (3, 3));
     }
 }

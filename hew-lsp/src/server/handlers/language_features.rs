@@ -278,6 +278,10 @@ fn should_offer_concurrency_snippets(source: &str, offset: usize) -> bool {
     if offset > source.len() {
         return false;
     }
+    let mut offset = offset;
+    while offset > 0 && !source.is_char_boundary(offset) {
+        offset -= 1;
+    }
 
     let line_start = source[..offset].rfind('\n').map_or(0, |idx| idx + 1);
     let prefix = &source[line_start..offset];
@@ -355,11 +359,7 @@ pub(crate) fn hover(server: &HewLanguageServer, params: &HoverParams) -> Option<
         let (Origin::Caller { file, span } | Origin::Template { file, span }) =
             &expansion.definition;
         let source = super::super::analysis::source_for_path(file, &server.documents)?;
-        let line = source[..span.start.min(source.len())]
-            .bytes()
-            .filter(|byte| *byte == b'\n')
-            .count()
-            + 1;
+        let line = one_based_line_for_offset(&source, span.start);
         let target = tower_lsp_server::ls_types::Uri::from_checked_file_path(file)?;
         let _ = write!(
             contents,
@@ -563,6 +563,20 @@ pub(crate) fn formatting(
     }]))
 }
 
+/// Count 1-based line number at `offset` using raw bytes so mid-character
+/// UTF-8 or out-of-range offsets never panic.
+#[expect(
+    clippy::naive_bytecount,
+    reason = "hover prefix scan does not warrant an extra bytecount dependency"
+)]
+fn one_based_line_for_offset(source: &str, offset: usize) -> usize {
+    source.as_bytes()[..offset.min(source.len())]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,6 +622,27 @@ mod tests {
                 items.is_empty(),
                 "concurrency snippets should be gated out at offset {offset} in {source:?}"
             );
+        }
+    }
+
+    #[test]
+    fn one_based_line_for_offset_handles_mid_utf8_and_oob() {
+        let source = "café\n—\n🦀";
+        for offset in 0..=source.len() + 5 {
+            let line = one_based_line_for_offset(source, offset);
+            assert!((1..=3).contains(&line));
+        }
+        assert_eq!(one_based_line_for_offset(source, 0), 1);
+        let crab = source.find('🦀').expect("emoji present");
+        assert_eq!(one_based_line_for_offset(source, crab + 2), 3);
+        assert_eq!(one_based_line_for_offset(source, source.len() + 100), 3);
+    }
+
+    #[test]
+    fn should_offer_concurrency_snippets_handles_mid_utf8_offsets() {
+        let source = "fn main() { /* café — 🦀 */ ";
+        for offset in 0..=source.len() + 4 {
+            let _ = should_offer_concurrency_snippets(source, offset);
         }
     }
 }

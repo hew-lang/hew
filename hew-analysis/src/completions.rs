@@ -26,6 +26,7 @@ pub fn complete(
     type_output: Option<&TypeCheckOutput>,
     offset: usize,
 ) -> Vec<CompletionItem> {
+    let offset = crate::util::clamp_char_boundary(source, offset);
     if let Some(items) = try_dot_completions(source, parse_result, type_output, offset) {
         return items;
     }
@@ -196,6 +197,7 @@ fn try_is_type_pattern_completions(
     type_output: Option<&TypeCheckOutput>,
     offset: usize,
 ) -> Option<Vec<CompletionItem>> {
+    let offset = crate::util::clamp_char_boundary(source, offset);
     let before = &source[..offset];
     let trimmed = before.trim_end();
     if !trimmed.ends_with(" is") {
@@ -2782,5 +2784,22 @@ fn main() { /*cursor*/ }";
             bare.documentation, None,
             "function without doc comment must have None documentation"
         );
+    }
+
+    #[test]
+    fn complete_handles_mid_utf8_and_out_of_range_offsets() {
+        for source in [
+            "fn main() { let s = \"café — 🦀\"; }",
+            "fn main() { let _ = \"🦀\" is ",
+            "fn main() { spawn \"é\" }",
+        ] {
+            let pr = hew_parser::parse(source);
+            let tc =
+                hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(vec![]))
+                    .check_program(&pr.program);
+            for offset in 0..=source.len() + 5 {
+                let _ = complete(source, &pr, Some(&tc), offset);
+            }
+        }
     }
 }

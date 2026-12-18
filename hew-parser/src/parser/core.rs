@@ -27,7 +27,7 @@ impl<'src> Parser<'src> {
 
     /// A parser over `raw_tokens`, lexed from `source`: a whole file for
     /// [`Parser::new`], text from inside one otherwise.
-    fn from_tokens(
+    pub(super) fn from_tokens(
         source: &'src str,
         offset: usize,
         contexts: Arc<TokenContexts>,

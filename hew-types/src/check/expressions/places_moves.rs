@@ -526,6 +526,7 @@ impl Checker {
         name: &str,
         ty: &Ty,
         span: &Span,
+        moved_at: Option<&Span>,
     ) -> TypeError {
         let is_linear = matches!(
             ty,
@@ -577,8 +578,12 @@ impl Checker {
                  consuming method only once"
                     .to_string(),
             );
-        } else if self.ty_message_payload_contains_opaque(ty).is_some() {
-            err = err.with_suggestion("use the handle through its new owner");
+        } else if moved_at.is_some_and(|site| {
+            self.effect_graph
+                .spawn_moves
+                .contains(&SpanKey::in_module(site, self.current_module_idx))
+        }) {
+            err = err.with_suggestion("use the handle through the actor that now owns it");
         } else if self.registry.implements_marker(ty, MarkerTrait::Clone)
             && !self.place_read_transfers_ownership(ty)
         {
@@ -698,7 +703,7 @@ impl Checker {
                 continue;
             };
             let mut error = if carried.moved_path.is_empty() {
-                self.use_after_move_error(&name, &ty, &carried.use_span)
+                self.use_after_move_error(&name, &ty, &carried.use_span, carried.moved_at.as_ref())
             } else {
                 self.place_use_after_move_error(
                     Ident::new(&name),

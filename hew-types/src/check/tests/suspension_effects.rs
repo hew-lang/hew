@@ -1898,7 +1898,10 @@ fn opaque_spawn_retires_aliases() {
             output
                 .errors
                 .iter()
-                .any(|e| e.kind == crate::error::TypeErrorKind::UseAfterMove),
+                .any(|e| e.kind == crate::error::TypeErrorKind::UseAfterMove
+                    && e.suggestions
+                        .iter()
+                        .any(|help| help.contains("actor that now owns it"))),
             "{bad}: {:?}",
             output.errors
         );

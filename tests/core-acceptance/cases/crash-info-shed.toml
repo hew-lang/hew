@@ -4,7 +4,6 @@ intent = "An observer whose budget cannot adopt the failure message sheds trace,
 source = "cases/crash-info-shed.hew"
 suites = ["acceptance", "safety"]
 engines = ["threads", "wasi", "vm"]
-env = { HEW_BACKTRACE = "1" }
 timeout_seconds = 30
 
 [case.expected]

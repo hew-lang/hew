@@ -1,0 +1,85 @@
+import std.stream;
+
+actor Audit {
+    let closed: Sink<i64>;
+    var count: i64 = 0;
+    receive fn record(id: i64) {
+        count += 1;
+        closed.send(id).expect("record");
+    }
+    receive fn total() -> i64 {
+        count
+    }
+}
+
+#[resource]
+type Ticket {
+    audit: Audit;
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        mailbox(self.audit, on_full: .Reject).record(self.id).expect("close");
+    }
+}
+
+actor Bell {
+    receive fn arm(done: Sink<i64>) {
+        let _ = mailbox(self, after: 1ms).ring(done);
+    }
+    receive fn ring(done: Sink<i64>) {
+        done.send(1).expect("ring");
+    }
+}
+
+actor Worker {
+    mailbox 1 overflow block;
+    var delivered: i64 = 0;
+    var fillers: i64 = 0;
+
+    receive fn run(bell: Bell, ticket: Ticket) {
+        let id = ticket.id;
+        mailbox(self).fill().expect("fill");
+        let timer = mailbox(self, after: 0ms).tick(ticket);
+        // Keep the turn until the wheel has processed the earlier tick.
+        let (done, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+        bell.arm(done).expect("arm");
+        gate.recv().expect("ring");
+        if id == 2 {
+            timer.cancel();
+        } else if id == 3 {
+            stop(self);
+        }
+    }
+
+    receive fn fill() {
+        fillers += 1;
+    }
+    receive fn tick(ticket: Ticket) {
+        assert(ticket.id == 1 && fillers == 1);
+        delivered += 1;
+    }
+    receive fn counts() -> (i64, i64) {
+        (delivered, fillers)
+    }
+}
+
+fn main() {
+    let (closed, receipts): (Sink<i64>, Stream<i64>) = stream.pipe(4).expect("receipts");
+    let audit = spawn Audit { closed: closed };
+    let bell = spawn Bell;
+    let worker = spawn Worker;
+    for id in [1, 2, 3] {
+        worker.run(bell, Ticket { audit: audit, id: id }).expect("run");
+        assert(receipts.recv().expect("closed") == id);
+        if id != 3 {
+            let (ticks, fillers) = worker.counts().expect("counts");
+            println(f"ticks {ticks} fillers {fillers}");
+        }
+    }
+    stopped(worker);
+    println(f"closed {audit.total().expect("total")}");
+    stop(bell);
+    stop(audit);
+}

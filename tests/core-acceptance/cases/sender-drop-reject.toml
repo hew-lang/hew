@@ -1,0 +1,12 @@
+[[case]]
+id = "sender-drop-reject"
+intent = "A sender cannot choose .DropNewest to override admission."
+source = "cases/sender-drop-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_SENDER_ADMISSION"
+line = 7
+column = 44

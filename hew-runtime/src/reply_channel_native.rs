@@ -441,7 +441,9 @@ pub unsafe extern "C-unwind" fn hew_actor_ask_submit_native(
         );
         let error = match outcome {
             crate::mailbox::SendOutcome::Enqueued => return AskError::None as i32,
-            crate::mailbox::SendOutcome::Failed => AskError::MailboxFull,
+            crate::mailbox::SendOutcome::WouldWait
+            | crate::mailbox::SendOutcome::TransferPending
+            | crate::mailbox::SendOutcome::Failed => AskError::MailboxFull,
             crate::mailbox::SendOutcome::Closed => {
                 if crate::supervisor::actor_role_refusal_restarts(token, refused) {
                     AskError::ActorRestarting
@@ -770,7 +772,7 @@ mod tests {
                         true,
                         crate::actor_caller::local_sender()
                     ),
-                    SendOutcome::Failed
+                    SendOutcome::WouldWait
                 ));
                 mailbox::hew_mailbox_free(mailbox);
                 assert!(!ready.take_ready());

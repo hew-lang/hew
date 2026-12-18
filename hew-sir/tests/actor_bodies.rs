@@ -497,7 +497,7 @@ actor Driver {
     receive fn run(sink: Sink, probe: Probe) {
         let _ = mailbox(sink, on_full: .Reject).process("first".to_upper());
         let _ = mailbox(probe, on_full: .Reject).run();
-        let waiting = mailbox(sink, on_full: .Wait);
+        let waiting = mailbox(sink);
         let outcome = scope within 50ms {
             defer println("sender-cleanup");
             let _ = waiting.process("must-not-arrive".to_upper());

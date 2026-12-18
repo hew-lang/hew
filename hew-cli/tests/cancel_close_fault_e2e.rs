@@ -55,7 +55,7 @@ actor Stopper {
 fn main() {
     let _guard = CleanGuard { id: 1 };
     let stopper = spawn Stopper;
-    let _ = mailbox(stopper, on_full: .Wait).stop_program();
+    let _ = mailbox(stopper).stop_program();
     sleep(30s);
 }
 "#;
@@ -103,7 +103,7 @@ actor Stopper {
 fn main() {
     let _guard = FailingGuard { id: 1 };
     let stopper = spawn Stopper;
-    let _ = mailbox(stopper, on_full: .Wait).stop_program();
+    let _ = mailbox(stopper).stop_program();
     sleep(30s);
 }
 "#;

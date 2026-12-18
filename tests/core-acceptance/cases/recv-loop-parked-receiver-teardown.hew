@@ -40,11 +40,11 @@ fn main() {
     let ready = spawn Ready { tx: ready_tx };
     let app = spawn App;
     let receiver0 = app.receiver0;
-    mailbox(receiver0, on_full: .Wait).run(0, ready).expect("start receiver");
+    mailbox(receiver0).run(0, ready).expect("start receiver");
     let receiver1 = app.receiver1;
-    mailbox(receiver1, on_full: .Wait).run(1, ready).expect("start receiver");
+    mailbox(receiver1).run(1, ready).expect("start receiver");
     let receiver2 = app.receiver2;
-    mailbox(receiver2, on_full: .Wait).run(2, ready).expect("start receiver");
+    mailbox(receiver2).run(2, ready).expect("start receiver");
     for _ in 0 .. 3 {
         ready_rx.recv();
     }

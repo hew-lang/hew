@@ -1,9 +1,8 @@
 // `policy(target, on_full: ...)` is the completion view: a call through it
 // waits for the handler exactly as a call on the handle does, and the policy
 // decides only what happens when the destination mailbox is full. `.Reject`
-// refuses instead of parking and reports `Rejected(SendFailure<Req>)`, which is
-// the one outcome from which the same call may safely be made again. `.Wait`
-// is the bare-handle behaviour and is the control here.
+// refuses instead of parking and reports `Rejected(SendFailure<Req>)`, which
+// returns the request to the caller. A bare handle waits for room.
 import std.stream;
 
 actor Gate {
@@ -41,7 +40,7 @@ fn describe<Req>(problem: ActorError<Never, Req>) -> string {
 fn main() {
     let gate = spawn Gate;
     let refusing = policy(gate, on_full: .Reject);
-    let inbox = mailbox(gate, on_full: .Wait);
+    let inbox = mailbox(gate);
     // Two accepted submissions: one the actor is running for a turn that lasts
     // until `release` opens its gate, one occupying its single mailbox seat.
     // Both return only once accepted, so the seat is provably taken before the

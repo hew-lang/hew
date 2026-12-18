@@ -117,7 +117,7 @@ fn main() {
     ]);
     let (actor_tx, actor_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
     let target = spawn Compute { ready: actor_tx };
-    mailbox(target, on_full: .Wait).work().expect("submit");
+    mailbox(target).work().expect("submit");
     actor_rx.recv().expect("ready");
     terminate(target);
     stopped(target);

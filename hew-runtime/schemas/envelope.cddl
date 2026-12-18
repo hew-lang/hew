@@ -171,7 +171,7 @@ service-offer-payload = service-offer
 service-request = {
     1 => handler-identity, ; handler
     2 => uint .gt 0, ; grant_id
-    3 => 0..4, ; kind: call Wait/Reject; mailbox Wait/Reject/DropNewest
+    3 => 0..3, ; kind: call wait/reject (0/1), mailbox declared/reject (2/3). Tag 4 retired.
 } ; only with target and positive request_id
 
 handler-identity = text ; canonical package.module.Actor.handler; 1..4096 UTF-8 bytes, no NUL
@@ -189,7 +189,7 @@ wait-probe = [
     0..64, ; hops: nodes crossed before this one
 ]
 
-wire-version = 14        ; current schema version; decoders reject unknown values
+wire-version = 15        ; current schema version; decoders reject unknown values
 node-id = bstr .size 16
 location = wire-location
 node-session = wire-session

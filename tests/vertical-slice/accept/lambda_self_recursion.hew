@@ -18,7 +18,7 @@ actor Countdown {
             done.send(1).expect("done");
         }
         if n > 1 {
-            let _ = mailbox(me, on_full: .Wait).tick(n - 1, me);
+            let _ = mailbox(me).tick(n - 1, me);
         }
     }
 }

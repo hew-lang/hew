@@ -28,7 +28,7 @@ actor Relay {
 
     receive fn forward() {
         for _ in 0..3 {
-            if mailbox(slow, on_full: .Wait).work().is_ok() {
+            if mailbox(slow).work().is_ok() {
                 delivered += 1;
             }
         }
@@ -58,7 +58,7 @@ fn main() {
     var sent = 0;
     var refused = 0;
     for _ in 0..5 {
-        match mailbox(direct, on_full: .Wait).work() {
+        match mailbox(direct).work() {
             .Ok(_) => {
                 sent += 1;
             }

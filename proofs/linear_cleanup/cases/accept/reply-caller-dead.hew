@@ -52,7 +52,7 @@ fn main() {
     let client = spawn Client;
     let (started, waiting): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
     let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    mailbox(client, on_full: .Wait).ask(bank, started, gate).expect("ask queued");
+    mailbox(client).ask(bank, started, gate).expect("ask queued");
     waiting.recv();
     terminate(client);
     stopped(client);

@@ -2562,11 +2562,12 @@ pub enum ActorMethodKind {
     /// `call` protocol row.
     Message {
         method: crate::DefId,
+        may_suspend: bool,
         policy: crate::actor_delivery::SendPolicy,
     },
     /// A completion call: dispatch to an actor receive handler and wait for
     /// its outcome. `policy` is how the call's own admission behaves when the
-    /// destination mailbox is full — `Wait` for a bare handle, whatever the
+    /// destination mailbox is full — wait for a bare handle, whatever the
     /// `policy(..)` view carries when the call goes through one.
     Ask {
         method: crate::DefId,

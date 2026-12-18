@@ -432,8 +432,7 @@ pub enum KnownDecl {
     Delivery,
     OnFull,
     RejectSend,
-    WaitSend,
-    DropNewestSend,
+    DeclaredSend,
     ActorRequest,
     ActorRequestOwner,
     ActorRequestAdmission,
@@ -478,7 +477,7 @@ pub enum KnownDecl {
 }
 
 impl KnownDecl {
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 52] = [
         Self::ActorError,
         Self::StartError,
         Self::Never,
@@ -489,8 +488,7 @@ impl KnownDecl {
         Self::Delivery,
         Self::OnFull,
         Self::RejectSend,
-        Self::WaitSend,
-        Self::DropNewestSend,
+        Self::DeclaredSend,
         Self::ActorRequest,
         Self::ActorRequestOwner,
         Self::ActorRequestAdmission,
@@ -552,8 +550,7 @@ impl KnownDecl {
             Self::Delivery => "std.builtins.Delivery",
             Self::OnFull => "std.builtins.OnFull",
             Self::RejectSend => "std.builtins.RejectSend",
-            Self::WaitSend => "std.builtins.WaitSend",
-            Self::DropNewestSend => "std.builtins.DropNewestSend",
+            Self::DeclaredSend => "std.builtins.DeclaredSend",
             Self::ActorRequest => "std.builtins.ActorRequest",
             Self::ActorRequestOwner => "std.builtins.ActorRequestOwner",
             Self::ActorRequestAdmission => "std.builtins.ActorRequestAdmission",

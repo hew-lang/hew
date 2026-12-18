@@ -9,6 +9,8 @@ use crate::mailbox::HewMsgEnvelope;
 use crate::timer_deadline::Deadline;
 use crate::timer_wheel::{HewTimerHandle, HewTimerWheel};
 
+mod admission;
+pub(crate) use admission::Admission;
 mod protocol;
 use protocol::{Firing, Request as Protocol};
 
@@ -47,6 +49,8 @@ pub struct OneShot {
     wheel: *mut HewTimerWheel,
     pub(crate) due_at: Deadline,
     overdue_ns: Option<u64>,
+    reject: bool,
+    admission: Admission,
     request: Mutex<Request>,
 }
 
@@ -55,6 +59,13 @@ pub struct OneShot {
 unsafe impl Send for OneShot {}
 // SAFETY: all mutable state is protected by the request mutex.
 unsafe impl Sync for OneShot {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Loss {
+    Deadline,
+    Admission,
+    Mailbox,
+}
 
 impl OneShot {
     fn unregister(&self) {
@@ -100,7 +111,8 @@ impl OneShot {
         }
     }
 
-    /// Before firing, withdraw delivery; afterwards, disarm only overdue.
+    /// Withdraw the scheduled or held delivery. After mailbox publication,
+    /// cancellation only disarms overdue.
     pub(crate) fn cancel(&self) {
         let envelope = {
             let mut request = self
@@ -111,6 +123,7 @@ impl OneShot {
             self.remove_pending(&mut request);
             envelope.map_or(ptr::null_mut(), NonNull::as_ptr)
         };
+        self.admission.cancel();
         if !envelope.is_null() {
             // SAFETY: the timer owns this receiver-bound pending envelope.
             // Consuming user cleanup is queued for the actor, never run here.
@@ -139,10 +152,11 @@ impl OneShot {
 
     /// Every envelope loss before handler start passes through this claim.
     fn discarded(&self) {
-        self.overdue(true);
+        self.lost(Loss::Mailbox);
     }
 
-    fn overdue(&self, discarded: bool) {
+    fn lost(&self, loss: Loss) {
+        let discarded = loss != Loss::Deadline;
         let fault = {
             let mut request = self
                 .request
@@ -159,10 +173,15 @@ impl OneShot {
             }
             fault
         };
+        if !discarded {
+            self.admission.cancel();
+        }
         self.unregister();
-        if discarded && !fault {
-            crate::log_core::runtime_warning(
-                "actor.timer_discarded: the one-shot handler did not start",
+        if loss == Loss::Mailbox && !fault {
+            crate::tracing::record_substrate_event(
+                self.actor.actor_id(),
+                crate::tracing::SPAN_TIMER_DISCARDED,
+                self.message,
             );
         }
     }
@@ -200,7 +219,7 @@ unsafe extern "C" fn fired(data: *mut c_void) {
                     request.protocol.arm_overdue(deadline);
                     if !timer.arm(&mut request, deadline) {
                         drop(request);
-                        timer.overdue(false);
+                        timer.lost(Loss::Deadline);
                         // SAFETY: firing took the receiver-bound envelope.
                         unsafe { crate::cow_envelope::release(envelope) };
                         return;
@@ -210,41 +229,28 @@ unsafe extern "C" fn fired(data: *mut c_void) {
             }
             Firing::Deadline => {
                 drop(request);
-                timer.overdue(false);
+                timer.lost(Loss::Deadline);
                 return;
             }
             Firing::Ignore => return,
         }
     };
-    // The timer no longer owns the envelope, so this reference cannot form a
-    // cycle. Its final release observes loss unless dispatch already claimed it.
+    // A pending admission retains the timer until publication or cancellation.
+    // Its final release observes loss unless dispatch already claimed it.
     // SAFETY: firing exclusively owns the envelope until mailbox publication.
     unsafe {
         (*envelope).timer = Some(Box::new(TimerDelivery::OneShot(protocol::Delivery::new(
             Arc::clone(&timer),
         ))));
     };
-    let outcome = crate::lifetime::live_actors::with_live_incarnation(timer.actor, |pin| {
-        // SAFETY: the timer transfers its bound envelope only on admission.
-        unsafe {
-            crate::actor::submit_bound_native_envelope(
-                pin.as_ptr(),
-                timer.message,
-                envelope,
-                crate::actor_caller::HewCallerStamp::timer(),
-            )
-        }
-    });
-    if !matches!(
-        outcome,
-        Some(
-            crate::mailbox::SendOutcome::Enqueued
-                | crate::mailbox::SendOutcome::Dropped
-                | crate::mailbox::SendOutcome::Coalesced
-        )
-    ) {
-        // SAFETY: refusal retains the timer's bound payload ownership.
-        unsafe { crate::cow_envelope::release(envelope) };
+    // SAFETY: firing transfers the bound envelope to timer admission exactly once.
+    unsafe {
+        timer.admission.submit(
+            timer.actor,
+            timer.message,
+            timer.reject,
+            NonNull::new(envelope).expect("fired envelope"),
+        );
     }
 }
 
@@ -265,6 +271,7 @@ pub unsafe extern "C" fn hew_actor_timer_new(
     after_ns: i64,
     overdue_ns: i64,
     has_overdue: bool,
+    reject: bool,
     invocation: *const crate::coro_state::HewCoroState,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> *const OneShot {
@@ -286,6 +293,7 @@ pub unsafe extern "C" fn hew_actor_timer_new(
             after_ns,
             overdue_ns,
             has_overdue,
+            reject,
             invocation,
             payload_layout,
         )
@@ -308,6 +316,7 @@ pub unsafe extern "C" fn hew_actor_timer_new_inline(
     after_ns: i64,
     overdue_ns: i64,
     has_overdue: bool,
+    reject: bool,
     invocation: *const crate::coro_state::HewCoroState,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> *const OneShot {
@@ -327,6 +336,7 @@ pub unsafe extern "C" fn hew_actor_timer_new_inline(
             after_ns,
             overdue_ns,
             has_overdue,
+            reject,
             invocation,
             payload_layout,
         )
@@ -345,6 +355,7 @@ unsafe fn timer_new_with_envelope(
     after_ns: i64,
     overdue_ns: i64,
     has_overdue: bool,
+    reject: bool,
     invocation: *const crate::coro_state::HewCoroState,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> *const OneShot {
@@ -385,6 +396,8 @@ unsafe fn timer_new_with_envelope(
                 message,
                 wheel,
                 due_at: deadline,
+                reject,
+                admission: Admission::default(),
                 overdue_ns: has_overdue.then(|| u64::try_from(overdue_ns).unwrap_or(0)),
                 request: Mutex::new(Request {
                     protocol: Protocol::new(NonNull::new(envelope)?),
@@ -451,5 +464,75 @@ pub unsafe extern "C" fn hew_actor_timer_release(timer: *const OneShot) {
     if !timer.is_null() {
         // SAFETY: the source transfers precisely its handle reference.
         drop(unsafe { Arc::from_raw(timer) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internal::types::HewActorState;
+    use crate::mailbox::{self, OverflowPolicy};
+    use crate::test_actor::{stub_actor, TrackedTestActor};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn timer_close_wake_before_stop_cancellation_disarms_overdue_and_releases_once() {
+        static RELEASED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn count_release(_: *mut c_void) {
+            RELEASED.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let _runtime = crate::runtime_test_guard();
+        let scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+        // SAFETY: the fixture drives the private wheel and checked actor on a
+        // single thread, and retires all registrations before freeing either.
+        unsafe {
+            let mailbox = mailbox::hew_mailbox_new_with_policy(1, OverflowPolicy::Block);
+            let mut stub = stub_actor();
+            stub.mailbox = mailbox.cast();
+            let actor = TrackedTestActor::install(stub);
+            assert_eq!(mailbox::hew_mailbox_send(mailbox, 1, ptr::null_mut(), 0), 0);
+            let wheel = crate::timer_wheel::hew_timer_wheel_new();
+            let payload = crate::actor_native::hew_actor_payload_alloc(1);
+            let envelope = mailbox::hew_msg_envelope_new(payload, 1, Some(count_release));
+            let timer = Arc::new(OneShot {
+                actor: actor.incarnation(),
+                registry_key: actor.ptr() as usize,
+                message: 7,
+                wheel,
+                due_at: crate::timer_wheel::now_for_wheel(),
+                overdue_ns: Some(1_000_000_000),
+                reject: false,
+                admission: Admission::default(),
+                request: Mutex::new(Request {
+                    protocol: Protocol::new(NonNull::new(envelope).unwrap()),
+                    pending: None,
+                }),
+            });
+            assert!(crate::timer_periodic::register_one_shot(
+                actor.ptr(),
+                Arc::clone(&timer)
+            ));
+            fired(Arc::into_raw(Arc::clone(&timer)).cast_mut().cast());
+            assert!(timer.admission.held());
+            assert_eq!(RELEASED.load(Ordering::SeqCst), 0);
+
+            // Stop closes admission before it withdraws timers. Let the
+            // capacity wake run in precisely that window.
+            mailbox::mailbox_close(mailbox);
+            assert!(scheduler.poll_one_task());
+            assert_eq!(
+                actor.actor_state.load(Ordering::Acquire),
+                HewActorState::Runnable as i32
+            );
+            crate::timer_periodic::cancel_all_timers_for_actor(actor.ptr());
+            timer.cancel();
+            assert_eq!(Arc::strong_count(&timer), 1);
+            assert_eq!(RELEASED.load(Ordering::SeqCst), 1);
+            drop(timer);
+            drop(actor);
+            mailbox::hew_mailbox_free(mailbox);
+            crate::timer_wheel::hew_timer_wheel_free(wheel);
+        }
     }
 }

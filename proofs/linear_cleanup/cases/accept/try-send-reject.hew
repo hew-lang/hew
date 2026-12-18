@@ -54,7 +54,7 @@ actor Ledger {
 
 fn main() {
     let ledger = spawn Ledger;
-    let inbox = mailbox(ledger, on_full: .Wait);
+    let inbox = mailbox(ledger);
     let (release, held): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
     let (opened, seat): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
     opened.send(1).expect("open");

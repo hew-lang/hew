@@ -1,10 +1,13 @@
 [[case]]
 id = "tell-wait-policy"
-intent = "A call through a `mailbox(target, on_full: .Wait)` view suspends the sender on a full bounded mailbox instead of refusing, so every message is delivered."
+intent = "A full overflow fail mailbox refuses a submission while a completion call through policy(target) waits for room."
 source = "cases/tell-wait-policy.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "all submitted\ndelivered 5\n"
+stdout = "7\n"
 exit = 0

@@ -1007,7 +1007,11 @@ impl LowerCtx<'_> {
             }
             // `mailbox(handle, ..)(msg)` submits one way: the checker
             // records the same lambda dispatch as a `Message`.
-            if let Some(ActorMethodKind::Message { method, policy }) = self
+            if let Some(ActorMethodKind::Message {
+                method,
+                policy,
+                may_suspend,
+            }) = self
                 .actor_method_dispatch
                 .get(&rewrite_key)
                 .filter(|dispatch| {
@@ -1016,8 +1020,14 @@ impl LowerCtx<'_> {
                 })
                 .cloned()
             {
-                let (kind, ty) =
-                    self.lower_lambda_actor_submission(function, args, method, policy, &span);
+                let (kind, ty) = self.lower_lambda_actor_submission(
+                    function,
+                    args,
+                    method,
+                    policy,
+                    may_suspend,
+                    &span,
+                );
                 return Err(Box::new(HirExpr {
                     node: self.ids.node(),
                     site,

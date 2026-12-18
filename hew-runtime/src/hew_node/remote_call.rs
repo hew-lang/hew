@@ -664,13 +664,11 @@ pub(crate) unsafe fn take_imported_request(
                 // SAFETY: the original checked completion protocol owns this output.
                 RequestOutcome::Completed(unsafe { write_remote_reply(operation, &reply, output) })
             }
-            RequestKind::SendWait | RequestKind::SendReject | RequestKind::SendDropNewest => {
-                match reply.data.as_slice() {
-                    [0] => RequestOutcome::Submitted { discarded: false },
-                    [1] => RequestOutcome::Submitted { discarded: true },
-                    _ => RequestOutcome::Completed(AskError::DecodeFailure as i32),
-                }
-            }
+            RequestKind::SendDeclared | RequestKind::SendReject => match reply.data.as_slice() {
+                [0] => RequestOutcome::Submitted { discarded: false },
+                [1] => RequestOutcome::Submitted { discarded: true },
+                _ => RequestOutcome::Completed(AskError::DecodeFailure as i32),
+            },
         },
     }
 }

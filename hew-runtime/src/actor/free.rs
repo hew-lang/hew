@@ -1574,7 +1574,9 @@ pub(crate) unsafe fn actor_send_result_internal_reply(
             }
             // `Fail`-policy overflow is a genuine, caller-visible failure —
             // never silently dropped.
-            mailbox::SendOutcome::Failed => HewError::ErrMailboxFull as i32,
+            mailbox::SendOutcome::Failed
+            | mailbox::SendOutcome::WouldWait
+            | mailbox::SendOutcome::TransferPending => HewError::ErrMailboxFull as i32,
             mailbox::SendOutcome::Oom => HewError::ErrOom as i32,
         };
     }

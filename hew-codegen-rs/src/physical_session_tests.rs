@@ -603,9 +603,16 @@ actor Count {
 }
 "#;
     compile_with_ownership(directory.path(), "initial", &format!(
-        "{declarations} pub fn submission() {{ let counter = spawn Count; let _ = mailbox(counter, on_full: .Wait).block(); }}"), &[], 0, true);
-    compile_with_ownership(directory.path(), "submit", &format!(
-        "{declarations} pub fn submission(counter: Count) {{ let _ = mailbox(counter, on_full: .Wait).tick(); }}"), &[0], 1, true);
+        "{declarations} pub fn submission() {{ let counter = spawn Count; let _ = mailbox(counter).block(); }}"), &[], 0, true);
+    compile_with_ownership(
+        directory.path(),
+        "submit",
+        &format!(
+        "{declarations} pub fn submission(counter: Count) {{ let _ = mailbox(counter).tick(); }}"),
+        &[0],
+        1,
+        true,
+    );
     std::fs::write(
         directory.path().join("host.c"),
         r#"

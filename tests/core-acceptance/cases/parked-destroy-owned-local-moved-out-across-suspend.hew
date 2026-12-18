@@ -28,7 +28,7 @@ fn main() {
     let (_shut, gate) = stream.pipe(1).expect("gate");
     // A mailbox send does not wait for the handler, so it parks while the
     // supervisor stops it.
-    mailbox(m, on_full: .Wait).go(ready_tx, gate).expect("send");
+    mailbox(m).go(ready_tx, gate).expect("send");
     ready.recv();
     terminate(sup);
     stopped(sup);

@@ -1,0 +1,135 @@
+import std.observe;
+import std.stream;
+
+// A later wheel entry signals from a different actor. The full mailbox
+// cannot drain until the earlier self-delivery has been offered to it.
+actor Bell {
+    receive fn arm(done: Sink<i64>) {
+        let _ = mailbox(self, after: 1ms).ring(done);
+    }
+    receive fn ring(done: Sink<i64>) {
+        done.send(1).expect("ring");
+    }
+}
+
+fn barrier(bell: Bell) {
+    let (done, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    bell.arm(done).expect("arm");
+    gate.recv().expect("ring");
+}
+
+actor Blocking {
+    mailbox 1 overflow block;
+    var total: i64 = 0;
+    receive fn run(bell: Bell) {
+        mailbox(self).add(1).expect("fill");
+        // Exercise the heap-backed timer path as well as inline requests.
+        let _ = mailbox(self, after: 0ms, on_full: .Reject).batch([10; 9]);
+        barrier(bell);
+    }
+    receive fn batch(items: [i64; 9]) {
+        total += items[0];
+    }
+    receive fn add(n: i64) {
+        total += n;
+    }
+    receive fn count() -> i64 {
+        total
+    }
+}
+
+actor Refusing {
+    mailbox 1 overflow fail;
+    var total: i64 = 0;
+    receive fn run(bell: Bell) {
+        mailbox(self).add(1).expect("fill");
+        let _ = mailbox(self, after: 0ms).add(10);
+        barrier(bell);
+    }
+    receive fn add(n: i64) {
+        total += n;
+    }
+    receive fn count() -> i64 {
+        total
+    }
+}
+
+actor Earliest {
+    mailbox 1 overflow drop_new;
+    var total: i64 = 0;
+    receive fn run(bell: Bell) {
+        mailbox(self).add(1).expect("fill");
+        let _ = mailbox(self, after: 0ms).add(10);
+        barrier(bell);
+    }
+    receive fn add(n: i64) {
+        total += n;
+    }
+    receive fn count() -> i64 {
+        total
+    }
+}
+
+actor Latest {
+    mailbox 1 overflow drop_old;
+    var total: i64 = 0;
+    receive fn run(bell: Bell) {
+        mailbox(self).add(1).expect("fill");
+        let _ = mailbox(self, after: 0ms, on_full: .Reject).add(10);
+        barrier(bell);
+    }
+    receive fn add(n: i64) {
+        total += n;
+    }
+    receive fn count() -> i64 {
+        total
+    }
+}
+
+actor Cache {
+    mailbox 1 overflow coalesce(key) fallback drop_new;
+    var total: i64 = 0;
+    receive fn run(bell: Bell) {
+        mailbox(self).add(1, 1).expect("fill");
+        let _ = mailbox(self, after: 0ms, on_full: .Reject).add(1, 10);
+        let _ = mailbox(self, after: 0ms).add(2, 100);
+        barrier(bell);
+    }
+    receive fn add(key: i64, n: i64) {
+        total += n;
+    }
+    receive fn count() -> i64 {
+        total
+    }
+}
+
+fn main() {
+    let bell = spawn Bell;
+    let blocking = spawn Blocking;
+    let refusing = spawn Refusing;
+    let earliest = spawn Earliest;
+    let latest = spawn Latest;
+    let cache = spawn Cache;
+    blocking.run(bell).expect("block");
+    refusing.run(bell).expect("fail");
+    earliest.run(bell).expect("drop_new");
+    latest.run(bell).expect("drop_old");
+    cache.run(bell).expect("coalesce");
+    println(blocking.count().expect("block"));
+    println(refusing.count().expect("fail"));
+    println(earliest.count().expect("drop_new"));
+    println(latest.count().expect("drop_old"));
+    println(cache.count().expect("coalesce"));
+    for line in observe.scrape().split("\n") {
+        if line.starts_with("timer_") && !line.ends_with(" 0") {
+            let sample = line.split("} ");
+            println(f"{sample[0].split("{")[0]} {sample[1]}");
+        }
+    }
+    stop(cache);
+    stop(latest);
+    stop(earliest);
+    stop(refusing);
+    stop(blocking);
+    stop(bell);
+}

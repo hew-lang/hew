@@ -2,9 +2,8 @@
 
 A timer was told to wait when the mailbox is full.
 
-A timer fires on its own schedule, with no caller that could wait. When the
-mailbox is full, it must give up: `on_full: .Reject` drops this message, and
-`on_full: .DropNewest` keeps the queue and drops the newest message.
+The destination controls admission. A timer cannot force a full mailbox to
+hold a delivery by selecting `.Wait`.
 
 ## Example
 
@@ -21,7 +20,9 @@ fn main() {}
 
 ## How to fix
 
-Use `.Reject` or `.DropNewest`, or leave `on_full:` out.
+Leave out `on_full` to follow the destination's policy. With `overflow block`,
+the timer holds the delivery until capacity frees up. Use `on_full: .Reject`
+to discard the delivery if it would have to wait.
 
 ```hew
 actor Worker {

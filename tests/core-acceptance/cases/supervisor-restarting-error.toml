@@ -7,5 +7,5 @@ timeout_seconds = 20
 engines = ["driver", "wasi", "vm"]
 
 [case.expected]
-stdout = "bare:restarting\nwait:restarting\npolicy:rejected:restarting\nmailbox:rejected:restarting\nretried:ok\nstopped:dead\nbudget:dead\nbudget:policy:dead\nbudget:mailbox:dead\n"
+stdout = "bare:restarting\npolicy:rejected:restarting\nmailbox:rejected:restarting\nretried:ok\nstopped:dead\nbudget:dead\nbudget:policy:dead\nbudget:mailbox:dead\n"
 exit = 1

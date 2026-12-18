@@ -26,30 +26,83 @@ impl Checker {
         .then_some(view)
     }
 
-    /// The admission a delivery view takes when its call site states none.
-    ///
-    /// The destination's `mailbox` declaration is the one authority: a
-    /// declared `fail` refuses a full queue, so its senders refuse too;
-    /// every other declaration - `block`, `drop_new`, `drop_old`,
-    /// `coalesce`, and no declaration at all - parks for a slot. A
-    /// discarding declaration resolves a full queue itself, so the sender's
-    /// slot only answers what happens when it did not, and parking is the
-    /// answer. Both views derive alike, and both admit these two.
-    fn declared_admission(&self, target: &Ty) -> SendPolicy {
-        let declared = target.as_local_actor_ref().and_then(|actor| match actor {
-            Ty::Named { head, .. } => self
-                .actor_protocol_descriptors
-                .get(head.registry_key())
-                .map(|protocol| protocol.mailbox.overflow()),
-            _ => None,
-        });
-        match declared {
-            Some(crate::actor_protocol::OverflowContract::Fail) => SendPolicy::Reject,
-            _ => SendPolicy::Wait,
-        }
+    /// Only a bounded blocking destination can park a local submission.
+    /// A wire handler can also wait for the peer's acknowledgement. Recovered
+    /// messages carry a payload tuple and a dispatch index, so account for
+    /// every wire handler compatible with that tuple.
+    pub(super) fn submission_suspends(
+        &self,
+        target: &Ty,
+        policy: SendPolicy,
+        method: Option<crate::DefId>,
+        payload: &Ty,
+    ) -> bool {
+        use crate::actor_protocol::{MailboxContract, OverflowContract};
+        let Some((head, _)) = target.actor_handle_identity() else {
+            // Lambda actors have local, unbounded mailboxes.
+            return false;
+        };
+        let Some(protocol) = self
+            .actor_protocol_descriptors
+            .get(self.defs.path(head.id.declaration()))
+        else {
+            return true;
+        };
+        (policy == SendPolicy::Declared
+            && matches!(
+                protocol.mailbox,
+                MailboxContract::Bounded {
+                    overflow: OverflowContract::Block,
+                    ..
+                }
+            ))
+            || protocol.handlers.iter().any(|handler| {
+                handler.wire
+                    && match method {
+                        Some(id) => id == handler.declaration,
+                        None => self
+                            .request_signature(handler.declaration, target)
+                            .is_some_and(|(params, _)| Ty::Tuple(params) == *payload),
+                    }
+            })
     }
 
-    /// The destination and the optional admission override a view is written
+    fn sender_policy(&mut self, option: Option<&Spanned<Expr>>, timer: bool) -> Option<SendPolicy> {
+        let Some(value) = option else {
+            return Some(SendPolicy::Declared);
+        };
+        let variant = match &value.0 {
+            Expr::ContextVariant(variant) if variant.record.is_none() => variant.name.name.as_str(),
+            _ => "",
+        };
+        if variant == "Reject" {
+            self.check_against(
+                &value.0,
+                &value.1,
+                &delivery::nominal(crate::KnownDecl::OnFull, Vec::new()),
+            );
+            return Some(SendPolicy::Reject);
+        }
+        let (kind, message) = match variant {
+            "Wait" if timer => (
+                TypeErrorKind::TimerWait,
+                "a timer cannot request `.Wait`. Omit `on_full` to follow the destination's policy or use `.Reject`",
+            ),
+            "DropNewest" if !timer => (
+                TypeErrorKind::SenderAdmission,
+                "a sender cannot discard during admission. To discard on Full, use `shed` \
+                 on the result of a `mailbox(target, on_full: .Reject)` submission",
+            ),
+            _ => (
+                TypeErrorKind::SenderAdmission,
+                "`on_full` requires the literal `.Reject`. Omit `on_full` for the default behaviour",
+            ),
+        };
+        self.report_error(kind, &value.1, message.into());
+        None
+    }
+
+    /// The destination and the optional admission policy a view is written
     /// with. Anything else is refused here, so the view body sees one shape.
     fn delivery_view_args<'a>(
         &mut self,
@@ -76,7 +129,7 @@ impl Checker {
             }
             _ => {
                 self.report_error(TypeErrorKind::InvalidOperation, span,
-                    format!("a delivery view requires `{view}(actor)`, or `{view}(actor, on_full: .Reject|.Wait|.DropNewest)` to override the destination's declared admission"));
+                    format!("a delivery view requires `{view}(actor)`, or `{view}(actor, on_full: .Reject)` to tighten admission"));
                 None
             }
         }
@@ -115,56 +168,9 @@ impl Checker {
             );
             return Ty::Error;
         }
-        // Without an explicit `on_full`, the destination's own `mailbox`
-        // declaration chooses: a declared `fail` refuses a full queue, and
-        // every other declaration - including none at all - parks for a slot.
-        let Some(value) = on_full else {
-            let policy = self.declared_admission(&target_ty);
-            self.actor_delivery_calls.insert(
-                SpanKey::in_module(span, self.current_module_idx),
-                ActorDeliveryCall::Policy { policy },
-            );
-            self.record_submission_suspension(span, false);
-            return if completes {
-                delivery::policy_view_type(target_ty, policy)
-            } else {
-                delivery::sender_type(target_ty, policy)
-            };
-        };
-        let on_full_ty = delivery::nominal(crate::KnownDecl::OnFull, Vec::new());
-        self.check_against(&value.0, &value.1, &on_full_ty);
-        let policy = match &value.0 {
-            Expr::ContextVariant(variant) if variant.record.is_none() => {
-                match variant.name.name.as_str() {
-                    "Reject" => Some(SendPolicy::Reject),
-                    "Wait" => Some(SendPolicy::Wait),
-                    "DropNewest" => Some(SendPolicy::DropNewest),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        let Some(policy) = policy else {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                &value.1,
-                "a delivery view's `on_full` must be a constant `OnFull` variant".to_string(),
-            );
+        let Some(policy) = self.sender_policy(on_full, false) else {
             return Ty::Error;
         };
-        // A completion call waits for its own handler, so it cannot discard or
-        // displace its own request and still have an outcome to report.
-        if completes && policy == SendPolicy::DropNewest {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                &value.1,
-                "a completion view admits `.Wait` and `.Reject` only; a call cannot wait for a \
-                 request it discards. Use `.Reject` to refuse a full mailbox, or `mailbox(..)` \
-                 for a submission that may be discarded"
-                    .to_string(),
-            );
-            return Ty::Error;
-        }
         self.actor_delivery_calls.insert(
             SpanKey::in_module(span, self.current_module_idx),
             ActorDeliveryCall::Policy { policy },
@@ -177,10 +183,6 @@ impl Checker {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one checked timer view validates its owner and ordered timing options"
-    )]
     fn check_actor_timer_view(&mut self, view: &str, args: &[CallArg], span: &Span) -> Ty {
         let Some(CallArg::Positional(target)) = args.first() else {
             self.report_error(
@@ -253,36 +255,9 @@ impl Checker {
             );
             return Ty::Error;
         };
-        let mut policy = SendPolicy::DropNewest;
-        if let Some(index) = on_full {
-            let value = args[index].expr();
-            self.check_against(
-                &value.0,
-                &value.1,
-                &delivery::nominal(crate::KnownDecl::OnFull, Vec::new()),
-            );
-            policy = match &value.0 {
-                Expr::ContextVariant(variant) if variant.record.is_none() => {
-                    match variant.name.name.as_str() {
-                        "Reject" => SendPolicy::Reject,
-                        "DropNewest" => SendPolicy::DropNewest,
-                        "Wait" => {
-                            self.report_error(TypeErrorKind::TimerWait, &value.1, "a timer cannot wait for mailbox capacity; use .Reject or .DropNewest".into());
-                            return Ty::Error;
-                        }
-                        _ => return Ty::Error,
-                    }
-                }
-                _ => {
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        &value.1,
-                        "a timer's on_full must be a constant OnFull variant".into(),
-                    );
-                    return Ty::Error;
-                }
-            };
-        }
+        let Some(policy) = self.sender_policy(on_full.map(|index| args[index].expr()), true) else {
+            return Ty::Error;
+        };
         let key = SpanKey::in_module(span, self.current_module_idx);
         self.named_argument_calls.insert(key.clone());
         self.actor_delivery_calls.insert(
@@ -358,12 +333,16 @@ impl Checker {
         // stands, or readdress it to a compatible actor and resubmit. Both
         // yield the same delivery outcome an ordinary call does.
         if method == "retry" && args.is_empty() {
+            let may_suspend = self.submission_suspends(target, old_policy, None, payload);
             self.mark_expr_moved(&receiver.0, &receiver.1);
             self.actor_delivery_calls.insert(
                 SpanKey::in_module(span, self.current_module_idx),
-                ActorDeliveryCall::Submit { policy: old_policy },
+                ActorDeliveryCall::Submit {
+                    policy: old_policy,
+                    may_suspend,
+                },
             );
-            self.record_submission_suspension(span, true);
+            self.record_submission_suspension(span, may_suspend);
             return Some(delivery::result_type(ty.clone()));
         }
         if method != "to" || args.len() != 1 || args[0].name().is_some() {
@@ -379,15 +358,18 @@ impl Checker {
         let dest_ty = self.subst.resolve(&dest_ty);
         let readdressed = delivery::readdressed_message(target, payload, old_policy, &dest_ty);
         self.expect_type(target, readdressed.actor, &destination.1);
+        let may_suspend =
+            self.submission_suspends(readdressed.actor, readdressed.policy, None, payload);
         self.mark_expr_moved(&receiver.0, &receiver.1);
         self.actor_delivery_calls.insert(
             SpanKey::in_module(span, self.current_module_idx),
             ActorDeliveryCall::Readdress {
                 policy: readdressed.policy,
+                may_suspend,
                 target_is_view: readdressed.through_view,
             },
         );
-        self.record_submission_suspension(span, true);
+        self.record_submission_suspension(span, may_suspend);
         Some(readdressed.result)
     }
 
@@ -456,7 +438,7 @@ impl Checker {
         // A `policy(..)` view completes like a bare handle; only its admission
         // behaviour differs, so it selects the call's own policy.
         let completion_policy = delivery::policy_view_parts(&receiver_ty)
-            .map_or(SendPolicy::Wait, |(_, policy)| policy);
+            .map_or(SendPolicy::Declared, |(_, policy)| policy);
         // The envelope stores the declared protocol after argument coercion,
         // not a closure's concrete environment or a literal's narrower type.
         let protocol_target =
@@ -525,28 +507,22 @@ impl Checker {
             self.record_submission_suspension(span, true);
             return completion;
         }
-        self.actor_method_dispatch
-            .insert(key, ActorMethodKind::Message { method, policy });
+        let payload = Ty::Tuple(payload);
+        let may_suspend = timer_view.is_none()
+            && self.submission_suspends(target, policy, Some(method), &payload);
+        self.actor_method_dispatch.insert(
+            key,
+            ActorMethodKind::Message {
+                method,
+                policy,
+                may_suspend,
+            },
+        );
+        self.record_submission_suspension(span, may_suspend);
         if timer_view.is_some() {
-            self.record_submission_suspension(span, false);
             return delivery::nominal(crate::KnownDecl::Timer, Vec::new());
         }
-        // Reject avoids waiting for room. A wire handler may still need
-        // the remote destination's admission acknowledgement (§2.1.1).
-        let local_only = target
-            .actor_handle_identity()
-            .and_then(|(head, _)| {
-                self.actor_protocol_descriptors
-                    .get(self.defs.path(head.id.declaration()))
-            })
-            .and_then(|protocol| protocol.handlers.iter().find(|h| h.declaration == method))
-            .is_some_and(|handler| !handler.wire);
-        self.record_submission_suspension(span, policy.may_suspend() || !local_only);
-        delivery::result_type(delivery::message_type(
-            target.clone(),
-            Ty::Tuple(payload),
-            policy,
-        ))
+        delivery::result_type(delivery::message_type(target.clone(), payload, policy))
     }
 
     /// Record one handler-to-handler completion call. A completion call waits

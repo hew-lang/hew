@@ -60,7 +60,7 @@ fn main() {
     for conn in listener.incoming() {
         let (input, output) = conn.split();
         let session = spawn Session { input: input, output: output };
-        let _ = mailbox(session, on_full: .Wait).serve();
+        let _ = mailbox(session).serve();
     }
     shutdown(within: 25s);
 }

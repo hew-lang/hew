@@ -51,7 +51,7 @@ actor A {
         let _ = mailbox(b, on_full: .Reject).hold(self);
         sleep(50ms);
         let _ = mailbox(b, on_full: .Reject).note();
-        let _ = mailbox(b, on_full: .Wait).note();
+        let _ = mailbox(b).note();
         4
     }
 

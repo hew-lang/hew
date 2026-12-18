@@ -37,7 +37,7 @@ export type ActorOperation =
       actor: number;
       message: number;
       resource: number;
-      policy: TimerSendPolicy;
+      policy: SendPolicy;
     }
   | { op: "local_observation"; kind: string }
   | { op: "supervisor_spawn"; supervisor: number }
@@ -60,7 +60,7 @@ export type ActorOverflow =
 export type ActorProtocol = {
   actor: number;
   message: number;
-  policy: SendPolicy;
+  policy: CompletionPolicy;
   sealed: boolean;
 };
 export type ActorShape = {
@@ -105,7 +105,7 @@ export type ArrayValueOp =
 export type AskDetail = {
   actor: number;
   message: number;
-  policy: SendPolicy;
+  policy: CompletionPolicy;
   sealed: boolean;
 };
 export type AsyncIoOp =
@@ -221,6 +221,7 @@ export type CodecShape = {
    */
   grouped_payloads: Array<boolean>;
 };
+export type CompletionPolicy = "reject" | "wait";
 export type DecodedCodec = {
   shape: number;
   ok: number;
@@ -1084,7 +1085,7 @@ export type SelectDetail = { has_timeout: boolean; order: SelectionOrder };
 export type SelectionOrder = "source" | "completion";
 export type SemaphoreAcquireDetail = { operation: SemaphoreOp };
 export type SemaphoreOp = "Acquire" | "AcquireTimeout";
-export type SendPolicy = "reject" | "wait" | "drop_newest";
+export type SendPolicy = "reject" | "declared";
 export type ServiceAcquireDetail = { actor: number; export: boolean };
 export type ServiceOp =
   | "Peer"
@@ -1378,7 +1379,6 @@ export type TermV1 = { span?: SpanV1 | null | null; source_site?: number } & (
       | { kind: "Select"; detail: SelectDetail }
     ))
 );
-export type TimerSendPolicy = "reject" | "drop_newest";
 export type TimestampBinaryOp = "Add" | "Subtract";
 export type TrapName =
   | "heap_exceeded"

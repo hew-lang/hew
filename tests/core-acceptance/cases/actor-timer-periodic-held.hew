@@ -1,0 +1,30 @@
+// Virtual deadlines put three ticks behind one busy turn. Settle drains
+// only ready work so the fourth tick must still arrive at 40 ms.
+import std.testing;
+
+actor Clock {
+    mailbox 1 overflow block;
+
+    receive fn run(until: instant) {
+        mailbox(self, on_full: .Reject).filler().expect("fill queue");
+        sleep_until(until);
+    }
+    receive fn filler() {}
+    #[every(10ms)]
+    receive fn tick() {
+        println("tick");
+    }
+}
+
+fn main() {
+    let start = instant.now();
+    let clock = spawn Clock;
+    clock.run(start + 35ms).expect("clock free");
+    testing.settle();
+    println("35");
+    sleep_until(start + 40ms);
+    testing.settle();
+    println("40");
+    stop(clock);
+    stopped(clock);
+}

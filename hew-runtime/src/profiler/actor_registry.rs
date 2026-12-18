@@ -63,7 +63,7 @@ pub fn mailbox_aggregate() -> MailboxAggregate {
     }
 }
 
-pub(crate) fn mailbox_losses() -> Vec<(u64, [u64; 4])> {
+pub(crate) fn mailbox_losses() -> Vec<(u64, [u64; 6])> {
     let mut losses = Vec::new();
     live_actors::for_each_live(|actor| {
         if let Some(mb) = mailbox(actor) {

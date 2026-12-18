@@ -58,6 +58,16 @@ fn protocol_version_mismatch_rejected() {
 }
 
 #[test]
+fn handshake_refuses_peers_with_sender_wait_on_tag_two() {
+    let local = local_handshake(test_node_identity(1), 1);
+    let peer = HewHandshake {
+        protocol_version: 14,
+        ..local.clone()
+    };
+    assert!(!version_compatible(&local, &peer));
+}
+
+#[test]
 fn handshake_rejects_future_protocol_version() {
     let local = local_handshake(test_node_identity(1), 1);
     let peer = HewHandshake {

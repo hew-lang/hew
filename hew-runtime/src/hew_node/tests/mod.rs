@@ -221,16 +221,20 @@ fn test_dispatch() -> *const c_void {
 fn spawn_remote_test_actor(
     dispatch: crate::internal::types::HewDispatchFn,
 ) -> *mut crate::actor::HewActor {
-    spawn_bounded_test_actor(dispatch, 0)
+    spawn_bounded_test_actor(
+        dispatch,
+        0,
+        crate::internal::types::HewOverflowPolicy::DropNew,
+    )
 }
 
-/// As [`spawn_remote_test_actor`], with a mailbox of `capacity` messages
-/// that refuses new ones when full (unbounded when zero).
+/// As [`spawn_remote_test_actor`], with the given mailbox declaration.
 fn spawn_bounded_test_actor(
     dispatch: crate::internal::types::HewDispatchFn,
     capacity: i32,
+    overflow: crate::internal::types::HewOverflowPolicy,
 ) -> *mut crate::actor::HewActor {
-    let token = spawn_native_test_actor(dispatch, capacity);
+    let token = spawn_native_test_actor(dispatch, capacity, overflow);
     let actor =
         crate::lifetime::live_actors::pin_actor(token).map_or(ptr::null_mut(), |pin| pin.as_ptr());
     if !actor.is_null() {
@@ -250,6 +254,7 @@ fn spawn_bounded_test_actor(
 fn spawn_native_test_actor(
     dispatch: crate::internal::types::HewDispatchFn,
     capacity: i32,
+    overflow: crate::internal::types::HewOverflowPolicy,
 ) -> crate::lifetime::local_handles::HewLocalPidId {
     unsafe extern "C" fn release_state(_state: *mut c_void) {}
     unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
@@ -273,7 +278,7 @@ fn spawn_native_test_actor(
             clone_state,
             None,
             capacity,
-            crate::internal::types::HewOverflowPolicy::DropNew as i32,
+            overflow as i32,
             0,
             None,
             None,

@@ -219,7 +219,7 @@ pub struct OffloadDetail {
 pub struct AskDetail {
     pub actor: u32,
     pub message: u32,
-    pub policy: SendPolicy,
+    pub policy: CompletionPolicy,
     pub sealed: bool,
 }
 
@@ -356,17 +356,15 @@ pub struct RequestShapes {
 pub enum SendPolicy {
     #[serde(rename = "reject")]
     Reject,
-    #[serde(rename = "wait")]
-    Wait,
-    #[serde(rename = "drop_newest")]
-    DropNewest,
+    #[serde(rename = "declared")]
+    Declared,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct ActorProtocol {
     pub actor: u32,
     pub message: u32,
-    pub policy: SendPolicy,
+    pub policy: CompletionPolicy,
     pub sealed: bool,
 }
 
@@ -1005,11 +1003,11 @@ pub enum LifecycleTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
-pub enum TimerSendPolicy {
+pub enum CompletionPolicy {
     #[serde(rename = "reject")]
     Reject,
-    #[serde(rename = "drop_newest")]
-    DropNewest,
+    #[serde(rename = "wait")]
+    Wait,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
@@ -1054,7 +1052,7 @@ pub enum ActorOperation {
         actor: u32,
         message: u32,
         resource: u32,
-        policy: TimerSendPolicy,
+        policy: SendPolicy,
     },
     #[serde(rename = "local_observation")]
     LocalObservation { kind: String },

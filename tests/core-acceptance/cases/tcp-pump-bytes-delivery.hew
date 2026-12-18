@@ -58,7 +58,7 @@ fn main() -> i64 {
         let conn = listener.accept().expect("accept");
         let sink = spawn ProbeSink { ready: ready };
         let pump = spawn Pump { conn: conn, sink: sink };
-        mailbox(pump, on_full: .Wait).run().expect("start pump");
+        mailbox(pump).run().expect("start pump");
         client.send(b"active-mode-delivery").expect("send");
         client.close();
     }

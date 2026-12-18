@@ -19,7 +19,7 @@ actor Echo {
     // waiting for it to handle `ack` would close a wait cycle.
     receive fn hear(p: Pinger) {
         println("echo: heard pinger");
-        let _ = mailbox(p, on_full: .Wait).ack();
+        let _ = mailbox(p).ack();
     }
 }
 

@@ -349,7 +349,7 @@ function checkAdmission(
           !handler ||
           handler.streams ||
           term.args.length !== 5 ||
-          !["reject", "drop_newest"].includes(operation.policy) ||
+          !["reject", "declared"].includes(operation.policy) ||
           resource?.kind !== "opaque" ||
           resource.close === undefined ||
           !pkg.functions.some((fn) => fn.id === resource.close)
@@ -359,7 +359,7 @@ function checkAdmission(
             code: "sandbox.package.invalid_timer",
             capability: "actor.timer_schedule",
             message:
-              "timer schedule lacks its checked handler, timing or non-waiting admission",
+              "timer schedule lacks its checked handler, timing or admission policy",
             span: null,
           };
         opaqueResources.add(operation.resource);

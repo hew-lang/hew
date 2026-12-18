@@ -403,8 +403,7 @@ pub enum HewSubmitStatus {
     Full = 1,
     Closed = 2,
     Oom = 3,
-    /// The message was taken and lost by policy: the sender's own newest-message
-    /// discard, or the destination's declared coalescing or `drop_new` fallback.
+    /// The destination took and discarded the message under its declaration.
     Discarded = 4,
     /// A supervised role whose restart budget is spent took no message; the
     /// message stays with the caller. Generated role sends answer it before
@@ -415,18 +414,16 @@ pub enum HewSubmitStatus {
     ShuttingDown = 6,
 }
 
-/// The sender policy code that discards the newest message on a full mailbox.
-pub const SUBMIT_DROP_NEWEST: i32 = 2;
-
-/// Interpret admission for the incoming submission. Replacement accepts it;
-/// only discarding that incoming payload reports `Discarded`. A refusal keeps
-/// the message with the sender, whose own policy chooses the next action.
+/// Non-waiting ingress retains the message on any refusal. Replacement
+/// accepts it and only a declared incoming discard reports `Discarded`.
 pub(crate) fn submission_status(outcome: crate::mailbox::SendOutcome) -> HewSubmitStatus {
     use crate::mailbox::SendOutcome;
     match outcome {
         SendOutcome::Enqueued | SendOutcome::Coalesced => HewSubmitStatus::Accepted,
         SendOutcome::Dropped => HewSubmitStatus::Discarded,
-        SendOutcome::Failed => HewSubmitStatus::Full,
+        SendOutcome::Failed | SendOutcome::WouldWait | SendOutcome::TransferPending => {
+            HewSubmitStatus::Full
+        }
         SendOutcome::Closed => HewSubmitStatus::Closed,
         SendOutcome::Oom => HewSubmitStatus::Oom,
         SendOutcome::ShuttingDown => HewSubmitStatus::ShuttingDown,
@@ -437,8 +434,7 @@ pub(crate) fn submission_status(outcome: crate::mailbox::SendOutcome) -> HewSubm
 }
 
 /// Try to transfer a generated message wrapper into its exact destination,
-/// answering a [`HewSubmitStatus`]. A full mailbox under the sender's
-/// [`SUBMIT_DROP_NEWEST`] policy discards the message instead.
+/// answering a [`HewSubmitStatus`] without waiting for capacity.
 ///
 /// # Safety
 /// `caller` points to a live stamp copied before this function returns.
@@ -452,9 +448,7 @@ pub unsafe extern "C" fn hew_actor_submit_native(
     payload: *mut std::ffi::c_void,
     size: usize,
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
-    policy: i32,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
     caller: *const crate::actor_caller::HewCallerStamp,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
@@ -466,10 +460,8 @@ pub unsafe extern "C" fn hew_actor_submit_native(
             payload,
             size,
             drop_payload,
-            policy,
             false,
             payload_release,
-            discarded_release_out,
             *caller,
             payload_layout,
         )
@@ -489,7 +481,6 @@ pub unsafe extern "C" fn hew_actor_submit_native_terminal(
     size: usize,
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
     caller: *const crate::actor_caller::HewCallerStamp,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
@@ -501,10 +492,8 @@ pub unsafe extern "C" fn hew_actor_submit_native_terminal(
             payload,
             size,
             drop_payload,
-            0,
             true,
             payload_release,
-            discarded_release_out,
             *caller,
             payload_layout,
         )
@@ -521,18 +510,11 @@ pub(crate) unsafe fn submit_native(
     payload: *mut std::ffi::c_void,
     size: usize,
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
-    policy: i32,
     terminal: bool,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
     caller: crate::actor_caller::HewCallerStamp,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
-    // SAFETY: the generated caller supplies its writable cursor output.
-    if !discarded_release_out.is_null() {
-        // SAFETY: generated code supplies a writable optional cursor output.
-        unsafe { discarded_release_out.write(ptr::null_mut()) };
-    }
     if payload.is_null() {
         return HewSubmitStatus::Oom as i32;
     }
@@ -552,10 +534,8 @@ pub(crate) unsafe fn submit_native(
             token,
             message,
             envelope,
-            policy,
             terminal,
             payload_release,
-            discarded_release_out,
             caller,
             payload_layout,
         )
@@ -574,9 +554,7 @@ pub unsafe extern "C" fn hew_actor_submit_native_inline(
     src: *const std::ffi::c_void,
     size: usize,
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
-    policy: i32,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
     caller: *const crate::actor_caller::HewCallerStamp,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
@@ -588,10 +566,8 @@ pub unsafe extern "C" fn hew_actor_submit_native_inline(
             src,
             size,
             drop_payload,
-            policy,
             false,
             payload_release,
-            discarded_release_out,
             *caller,
             payload_layout,
         )
@@ -610,7 +586,6 @@ pub unsafe extern "C" fn hew_actor_submit_native_terminal_inline(
     size: usize,
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
     caller: *const crate::actor_caller::HewCallerStamp,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
@@ -622,10 +597,8 @@ pub unsafe extern "C" fn hew_actor_submit_native_terminal_inline(
             src,
             size,
             drop_payload,
-            0,
             true,
             payload_release,
-            discarded_release_out,
             *caller,
             payload_layout,
         )
@@ -642,17 +615,11 @@ unsafe fn submit_native_inline(
     src: *const std::ffi::c_void,
     size: usize,
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
-    policy: i32,
     terminal: bool,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
     caller: crate::actor_caller::HewCallerStamp,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
-    if !discarded_release_out.is_null() {
-        // SAFETY: generated code supplies a writable optional cursor output.
-        unsafe { discarded_release_out.write(ptr::null_mut()) };
-    }
     if src.is_null() {
         return HewSubmitStatus::Oom as i32;
     }
@@ -668,28 +635,20 @@ unsafe fn submit_native_inline(
             token,
             message,
             envelope,
-            policy,
             terminal,
             payload_release,
-            discarded_release_out,
             caller,
             payload_layout,
         )
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "complete compiler-private payload admission and cleanup contract"
-)]
 unsafe fn submit_native_envelope(
     token: crate::lifetime::local_handles::HewLocalPidId,
     message: i32,
     envelope: *mut crate::mailbox::HewMsgEnvelope,
-    policy: i32,
     terminal: bool,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    discarded_release_out: *mut *mut crate::release_walker::HewReleaseCursor,
     caller: crate::actor_caller::HewCallerStamp,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
@@ -708,18 +667,6 @@ unsafe fn submit_native_envelope(
     };
     let status = match submission_status(outcome) {
         status @ (HewSubmitStatus::Accepted | HewSubmitStatus::Discarded) => return status as i32,
-        HewSubmitStatus::Full if policy == SUBMIT_DROP_NEWEST => {
-            // SAFETY: explicit DropNewest transfers the typed payload for destruction.
-            unsafe {
-                let cursor = crate::cow_envelope::release_cursor(envelope);
-                if discarded_release_out.is_null() {
-                    assert!(cursor.is_null());
-                } else {
-                    discarded_release_out.write(cursor);
-                }
-            }
-            return HewSubmitStatus::Discarded as i32;
-        }
         status => status as i32,
     };
     // SAFETY: admission failed without publishing or aliasing. The source retains

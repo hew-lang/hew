@@ -14,6 +14,7 @@ use crate::actor::HewActor;
 use crate::timer_wheel::{hew_timer_wheel_free, HewTimerWheel, Index};
 
 mod entry;
+use crate::timer_actor::Admission;
 use entry::{schedule_periodic_ns_on_wheel, PeriodicCtx};
 
 // ---------------------------------------------------------------------------
@@ -128,7 +129,8 @@ impl Drop for QueuedTick {
     }
 }
 
-/// The caller holds the registration's in-flight guard throughout admission.
+/// The caller holds the in-flight guard through the initial offer. A capacity
+/// retry acquires its own pin on this actor incarnation.
 unsafe fn submit_tick(ctx: &Arc<PeriodicCtx>) {
     let tick = QueuedTick(Arc::clone(ctx));
     // SAFETY: actor teardown waits for this send.
@@ -143,25 +145,15 @@ unsafe fn submit_tick(ctx: &Arc<PeriodicCtx>) {
     if envelope.is_null() {
         return;
     }
-    // SAFETY: this callback owns the empty envelope through publication.
-    let outcome = unsafe {
+    // SAFETY: this callback transfers its empty envelope to timer admission.
+    unsafe {
         (*envelope).timer = Some(Box::new(crate::timer_actor::TimerDelivery::Periodic(tick)));
-        crate::actor::submit_bound_native_envelope(
-            ctx.actor,
+        ctx.admission.submit(
+            crate::lifetime::live_actors::ActorIncarnation::of(ctx.actor),
             ctx.msg_type,
-            envelope,
-            crate::actor_caller::HewCallerStamp::timer(),
-        )
-    };
-    if !matches!(
-        outcome,
-        crate::mailbox::SendOutcome::Enqueued
-            | crate::mailbox::SendOutcome::Dropped
-            | crate::mailbox::SendOutcome::Coalesced
-            | crate::mailbox::SendOutcome::DroppedOld
-    ) {
-        // SAFETY: refusal leaves this envelope with the producer.
-        unsafe { crate::cow_envelope::release(envelope) };
+            false,
+            std::ptr::NonNull::new(envelope).expect("allocated tick envelope"),
+        );
     }
 }
 
@@ -173,7 +165,7 @@ pub(crate) fn queued_ticks(actor: &HewActor) -> i64 {
         if let Some(owner) = registry.actors.get(ptr::from_ref(actor) as usize) {
             owner.entries.visit(&mut |_, timer| {
                 if let ActorTimer::Periodic(ctx) = timer {
-                    count += i64::from(ctx.queued.load(Ordering::SeqCst));
+                    count += i64::from(ctx.queued.load(Ordering::SeqCst) && !ctx.admission.held());
                 }
             });
         }
@@ -713,6 +705,79 @@ mod tests {
     }
 
     #[test]
+    fn timer_holds_one_periodic_tick_across_capacity_races_and_keeps_phase() {
+        use crate::mailbox::{self, OverflowPolicy};
+        use crate::test_actor::{stub_actor, TrackedTestActor};
+
+        let _runtime = crate::runtime_test_guard();
+        let scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+        // SAFETY: this test drives the private wheel, actor and mailbox on
+        // one thread, then cancels before freeing their backing allocations.
+        unsafe {
+            let mailbox = mailbox::hew_mailbox_new_with_policy(1, OverflowPolicy::Block);
+            let mut stub = stub_actor();
+            stub.mailbox = mailbox.cast();
+            let actor = TrackedTestActor::install(stub);
+            let wheel = hew_timer_wheel_new();
+            let start = timer_wheel_cursor_ms(wheel);
+            let handle =
+                schedule_periodic_ns_on_wheel(actor.ptr(), 7, 10_000_000, wheel, start * 1_000_000);
+            assert!(!handle.is_null());
+            let ctx = ACTOR_TIMERS.access(|registry| registry.periodic(handle as usize).unwrap());
+            let fill = || assert_eq!(mailbox::hew_mailbox_send(mailbox, 1, ptr::null_mut(), 0), 0);
+            let take = |message| {
+                let node = mailbox::hew_mailbox_try_recv(mailbox);
+                assert!(!node.is_null());
+                assert_eq!((*node).msg_type, message);
+                mailbox::hew_msg_node_free(node);
+            };
+            fill();
+            for elapsed in [10, 20, 49] {
+                assert_eq!(
+                    crate::timer_wheel::timer_wheel_tick_to(wheel, start + elapsed),
+                    1
+                );
+                assert!(ctx.admission.held());
+                assert_eq!(queued_ticks(&actor), 0, "the filler is ordinary work");
+                assert!(
+                    !scheduler.poll_one_task(),
+                    "held ticks do not poll for capacity"
+                );
+            }
+            assert_eq!(
+                ctx.next_fire_ns.load(Ordering::SeqCst),
+                (start + 50) * 1_000_000
+            );
+            take(1);
+            fill(); // another sender wins the capacity race
+            assert!(scheduler.poll_one_task());
+            assert!(ctx.admission.held());
+            take(1);
+            assert!(scheduler.poll_one_task());
+            assert_eq!(queued_ticks(&actor), 1);
+            take(7);
+            assert!(!scheduler.poll_one_task());
+            assert!(mailbox::hew_mailbox_try_recv(mailbox).is_null());
+
+            fill();
+            assert_eq!(
+                crate::timer_wheel::timer_wheel_tick_to(wheel, start + 50),
+                1
+            );
+            assert!(ctx.admission.held());
+            take(1);
+            cancel_all_timers_for_actor(actor.ptr());
+            assert!(!ctx.queued.load(Ordering::SeqCst));
+            assert!(scheduler.poll_one_task(), "consume the stale capacity wake");
+            assert!(mailbox::hew_mailbox_try_recv(mailbox).is_null());
+            assert_eq!(Arc::strong_count(&ctx), 1);
+            drop(actor);
+            mailbox::hew_mailbox_free(mailbox);
+            hew_timer_wheel_free(wheel);
+        }
+    }
+
+    #[test]
     fn late_fire_skips_missed_slots_at_anchored_cadence() {
         let _runtime = crate::runtime_test_guard();
         let _guard = TICKER_TEST_MUTEX
@@ -959,6 +1024,7 @@ mod tests {
             cancelled: AtomicBool::new(false),
             in_flight: AtomicBool::new(false),
             queued: AtomicBool::new(false),
+            admission: Admission::default(),
             pending: Mutex::new(None),
         });
         let ctx1_probe = Arc::clone(&ctx1);
@@ -973,6 +1039,7 @@ mod tests {
             cancelled: AtomicBool::new(false),
             in_flight: AtomicBool::new(false),
             queued: AtomicBool::new(false),
+            admission: Admission::default(),
             pending: Mutex::new(None),
         });
         register_timer(actor_ptr, ctx2);

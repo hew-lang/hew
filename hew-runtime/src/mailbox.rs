@@ -1628,7 +1628,7 @@ pub struct HewMailbox {
     not_full: Condvar,
     /// High-water mark: maximum `count` value observed.
     pub(crate) high_water_mark: AtomicI64,
-    losses: [AtomicU64; 4],
+    losses: [AtomicU64; 6],
     /// The owning actor type's dispatch function, keying the terminal losses
     /// that outlive this incarnation; zero until an actor adopts the mailbox.
     pub(crate) owner_type: AtomicUsize,
@@ -1677,6 +1677,16 @@ impl HewMailbox {
         }
     }
 
+    pub(crate) fn record_timer_loss(&self, actor: u64, message: i32, rejected: bool) {
+        let (counter, event) = if rejected {
+            (5, crate::tracing::SPAN_TIMER_REJECTED)
+        } else {
+            (4, crate::tracing::SPAN_TIMER_REFUSED)
+        };
+        self.record_loss(counter);
+        crate::tracing::record_substrate_event(actor, event, message);
+    }
+
     fn record_loss(&self, policy: usize) {
         if crate::observe::observe_hot_tier_enabled() {
             self.losses[policy].fetch_add(1, Ordering::Relaxed);
@@ -1699,14 +1709,14 @@ impl HewMailbox {
         });
     }
 
-    pub(crate) fn loss_counts(&self) -> [u64; 4] {
+    pub(crate) fn loss_counts(&self) -> [u64; 6] {
         self.losses
             .each_ref()
             .map(|value| value.load(Ordering::Relaxed))
     }
 
     pub(crate) fn stats(&self) -> hew_observe_protocol::MailboxStats {
-        let [dropped_new, dropped_old, coalesced, dropped_on_stop] = self.loss_counts();
+        let [dropped_new, dropped_old, coalesced, dropped_on_stop, ..] = self.loss_counts();
         hew_observe_protocol::MailboxStats {
             capacity: self.capacity,
             policy: match self.overflow {
@@ -2155,7 +2165,11 @@ pub(crate) enum SendOutcome {
     Closed,
     /// Message intentionally dropped (`DropNew` policy).
     Dropped,
-    /// Overflow policy is `Fail` — operation rejected.
+    /// Capacity is the only obstacle. A rejecting caller tightens this to Full.
+    WouldWait,
+    /// The receiver or a provider has not finished an ownership transfer.
+    TransferPending,
+    /// Definite refusal. Capacity changes cannot turn it into a waiting send.
     Failed,
     /// Oldest message was evicted to make room (`DropOld` policy).
     DroppedOld,
@@ -2176,9 +2190,9 @@ pub(crate) enum SendOutcome {
 /// unbounded fast path. Returns a [`SendOutcome`] that the caller maps
 /// to its FFI return convention.
 ///
-/// `non_blocking` controls whether `Block` (at both the top-level and the
-/// Coalesce fallback) waits on the condvar (`false`) or immediately returns
-/// [`SendOutcome::Failed`] (`true`). Set to `true` for [`hew_mailbox_try_send`]
+/// `non_blocking` controls whether `Block` waits on the condvar (`false`)
+/// or immediately returns [`SendOutcome::WouldWait`] (`true`).
+/// Set to `true` for [`hew_mailbox_try_send`]
 /// to preserve its non-blocking contract while still applying `DropOld` and
 /// `Coalesce` policies.
 ///
@@ -2213,17 +2227,7 @@ unsafe fn send_with_overflow(
     // check. Slow-path policies retain their mutex-backed handling below.
     if mb.capacity > 0 && !mb.use_slow_path {
         if !try_reserve_fast_path_capacity(mb) {
-            // An arriving completion call is never the one discarded: its
-            // caller is waiting for a reply no replacement would send. The fast
-            // path carries no wait - only the mutex-backed policies do - so it
-            // reports the full queue and lets that caller decide.
-            let admission = declared_admission(mb.overflow);
-            let admission =
-                if reply_channel.is_null() || admission != DeclaredAdmission::DiscardIncoming {
-                    admission
-                } else {
-                    DeclaredAdmission::Refuse
-                };
+            let admission = declared_admission(mb.overflow, !reply_channel.is_null());
             return match admission {
                 DeclaredAdmission::DiscardIncoming => {
                     // SAFETY: caller guarantees `data` is valid for this send.
@@ -2231,8 +2235,9 @@ unsafe fn send_with_overflow(
                     SendOutcome::Dropped
                 }
                 DeclaredAdmission::Refuse => SendOutcome::Failed,
-                DeclaredAdmission::AwaitCapacity | DeclaredAdmission::EvictOldest => {
-                    unreachable!("complex overflow policies use the slow path")
+                DeclaredAdmission::AwaitCapacity => SendOutcome::WouldWait,
+                DeclaredAdmission::EvictOldest => {
+                    unreachable!("eviction uses the slow path")
                 }
             };
         }
@@ -2270,17 +2275,7 @@ unsafe fn send_with_overflow(
             } else {
                 mb.overflow
             };
-            let admission = declared_admission(declared);
-            // An arriving completion call is never the one discarded: its
-            // caller is waiting for a reply no replacement would send, so it
-            // parks for a slot instead. `EvictOldest` still admits it, because
-            // the eviction never takes a queued ask.
-            let admission =
-                if reply_channel.is_null() || admission != DeclaredAdmission::DiscardIncoming {
-                    admission
-                } else {
-                    DeclaredAdmission::AwaitCapacity
-                };
+            let admission = declared_admission(declared, !reply_channel.is_null());
             match admission {
                 DeclaredAdmission::DiscardIncoming => {
                     drop(q);
@@ -2290,9 +2285,10 @@ unsafe fn send_with_overflow(
                 }
                 DeclaredAdmission::Refuse => return SendOutcome::Failed,
                 DeclaredAdmission::AwaitCapacity => {
-                    // Non-blocking callers (try_send) must not wait.
-                    if non_blocking {
-                        return SendOutcome::Failed;
+                    // Only a blocking C producer on a block mailbox can
+                    // sleep here. Other callers retain the request.
+                    if non_blocking || mb.overflow != HewOverflowPolicy::Block {
+                        return SendOutcome::WouldWait;
                     }
                     loop {
                         if mb.is_closed() {
@@ -2579,7 +2575,10 @@ pub(crate) enum DeclaredAdmission {
 /// Read the declaration. `policy` is the mailbox's own `overflow` clause, or -
 /// once a coalescing mailbox has looked for the message its key supersedes and
 /// missed - the fallback that declaration names.
-pub(crate) const fn declared_admission(policy: HewOverflowPolicy) -> DeclaredAdmission {
+const fn declared_admission(policy: HewOverflowPolicy, obligated: bool) -> DeclaredAdmission {
+    if obligated {
+        return DeclaredAdmission::AwaitCapacity;
+    }
     match policy {
         HewOverflowPolicy::DropNew => DeclaredAdmission::DiscardIncoming,
         HewOverflowPolicy::DropOld => DeclaredAdmission::EvictOldest,
@@ -2738,10 +2737,6 @@ pub(crate) unsafe fn reserve_native_request(
     caller: crate::actor_caller::HewCallerStamp,
 ) -> Result<NativeReservation<'_>, SendOutcome> {
     let admission = mb.enter_admission(caller).ok_or(SendOutcome::Closed)?;
-    // SAFETY: the producer exclusively owns this unpublished envelope.
-    unsafe {
-        (*envelope).admission_pending = false;
-    }
     // SAFETY: this wrapper borrows both caller-owned references until commit.
     let node = unsafe { msg_node_init_owned(msg_type, envelope, reply) };
     // SAFETY: the node is fresh and not reachable from either queue.
@@ -2762,16 +2757,17 @@ pub(crate) unsafe fn reserve_native_request(
         if mb.is_closed() {
             return Err(SendOutcome::Closed);
         }
-        if mb.capacity > 0 && !terminal && mb.count.load(Ordering::Acquire) >= mb.capacity {
-            if !queue.reserved.is_empty() || queue.user_queue.is_empty() {
-                // SAFETY: only this attempt can mutate its incoming envelope.
-                unsafe {
-                    (*envelope).admission_pending = true;
-                }
-                return Err(SendOutcome::Failed);
+        let occupied = mb.count.load(Ordering::Acquire);
+        if mb.capacity > 0 && !terminal && occupied >= mb.capacity {
+            if obligated || mb.overflow == HewOverflowPolicy::Block {
+                return Err(SendOutcome::WouldWait);
             }
-            if obligated {
-                return Err(SendOutcome::Failed);
+            // A concurrent replacement pins its victim. An unpublished slot
+            // may also supply a match or an evictable message. Neither proves
+            // refusal, even for a sender that rejects capacity waits.
+            if !queue.reserved.is_empty() || usize::try_from(occupied) != Ok(queue.user_queue.len())
+            {
+                return Err(SendOutcome::TransferPending);
             }
             let declared = if mb.overflow == HewOverflowPolicy::Coalesce {
                 if let Some(same_key) = mb.load_coalesce_match_fn() {
@@ -2800,7 +2796,7 @@ pub(crate) unsafe fn reserve_native_request(
             } else {
                 mb.overflow
             };
-            match declared_admission(declared) {
+            match declared_admission(declared, obligated) {
                 DeclaredAdmission::DiscardIncoming => {
                     drop(queue);
                     drop(reservation);
@@ -2826,15 +2822,18 @@ pub(crate) unsafe fn reserve_native_request(
                     reservation.victim = victim;
                     return Ok(reservation);
                 }
-                DeclaredAdmission::AwaitCapacity | DeclaredAdmission::Refuse => {
-                    return Err(SendOutcome::Failed)
-                }
+                DeclaredAdmission::AwaitCapacity => return Err(SendOutcome::WouldWait),
+                DeclaredAdmission::Refuse => return Err(SendOutcome::Failed),
             }
         }
         mb.count.fetch_add(1, Ordering::Release);
     } else if mb.capacity > 0 && !terminal {
         if !try_reserve_fast_path_capacity(mb) {
-            if mb.overflow == HewOverflowPolicy::DropNew && !obligated {
+            let admission = declared_admission(mb.overflow, obligated);
+            if admission == DeclaredAdmission::AwaitCapacity {
+                return Err(SendOutcome::WouldWait);
+            }
+            if admission == DeclaredAdmission::DiscardIncoming {
                 drop(reservation);
                 mb.record_loss(0);
                 // SAFETY: the caller's incoming reference transfers to declared loss
@@ -2870,8 +2869,7 @@ unsafe fn admit_native_request(
         } {
             // SAFETY: the reservation is the exclusive unpublished request owner.
             Ok(reservation) => return unsafe { reservation.publish() },
-            // SAFETY: refusal leaves the original envelope alive and unchanged.
-            Err(SendOutcome::Failed) if unsafe { (*envelope).admission_pending } => {
+            Err(SendOutcome::TransferPending) => {
                 std::thread::yield_now();
             }
             Err(outcome) => return outcome,
@@ -2936,7 +2934,10 @@ pub unsafe extern "C-unwind" fn hew_mailbox_send(
             HewError::Ok as i32
         }
         SendOutcome::Closed | SendOutcome::ShuttingDown => HewError::ErrActorStopped as i32,
-        SendOutcome::Dropped | SendOutcome::Failed => HewError::ErrMailboxFull as i32,
+        SendOutcome::Dropped
+        | SendOutcome::Failed
+        | SendOutcome::WouldWait
+        | SendOutcome::TransferPending => HewError::ErrMailboxFull as i32,
         SendOutcome::Oom => HewError::ErrOom as i32,
     }
 }
@@ -3288,7 +3289,10 @@ unsafe fn mailbox_send_with_reply(
             HewError::Ok as i32
         }
         SendOutcome::Closed | SendOutcome::ShuttingDown => HewError::ErrActorStopped as i32,
-        SendOutcome::Dropped | SendOutcome::Failed => HewError::ErrMailboxFull as i32,
+        SendOutcome::Dropped
+        | SendOutcome::Failed
+        | SendOutcome::WouldWait
+        | SendOutcome::TransferPending => HewError::ErrMailboxFull as i32,
         SendOutcome::Oom => HewError::ErrOom as i32,
     }
 }
@@ -3338,7 +3342,10 @@ pub unsafe extern "C-unwind" fn hew_mailbox_try_send(
             HewError::Ok as i32
         }
         SendOutcome::Closed | SendOutcome::ShuttingDown => HewError::ErrClosed as i32,
-        SendOutcome::Dropped | SendOutcome::Failed => HewError::ErrMailboxFull as i32,
+        SendOutcome::Dropped
+        | SendOutcome::Failed
+        | SendOutcome::WouldWait
+        | SendOutcome::TransferPending => HewError::ErrMailboxFull as i32,
         SendOutcome::Oom => HewError::ErrOom as i32,
     }
 }
@@ -4707,7 +4714,7 @@ mod tests {
                             }
                             // A refusal hands the message back, so this
                             // producer owns the release.
-                            SendOutcome::Failed => {
+                            SendOutcome::Failed | SendOutcome::WouldWait => {
                                 hew_msg_envelope_release(env);
                                 rejects.fetch_add(1, Ordering::SeqCst);
                             }
@@ -6163,16 +6170,18 @@ mod tests {
                 );
                 let payload = alloc_test_payload(b"retained");
                 let envelope = hew_msg_envelope_new(payload, 8, Some(envelope_test_drop_glue));
+                let outcome = try_admit_native_request(
+                    &*full,
+                    7,
+                    envelope,
+                    ptr::null_mut(),
+                    false,
+                    crate::actor_caller::local_sender(),
+                );
                 assert!(matches!(
-                    try_admit_native_request(
-                        &*full,
-                        7,
-                        envelope,
-                        ptr::null_mut(),
-                        false,
-                        crate::actor_caller::local_sender()
-                    ),
-                    SendOutcome::Failed
+                    (policy, outcome),
+                    (HewOverflowPolicy::Fail, SendOutcome::Failed)
+                        | (HewOverflowPolicy::Block, SendOutcome::WouldWait)
                 ));
                 assert_eq!(ENVELOPE_DROP_COUNT.load(Ordering::SeqCst), 0);
                 assert_eq!((*envelope).payload, payload);
@@ -6260,16 +6269,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn raw_obligated_request_never_displaces_a_submission() {
+        let _guard = crate::runtime_test_guard();
+        // SAFETY: the fixture owns the mailbox and retains its unadmitted channel.
+        unsafe {
+            let mb = hew_mailbox_new_with_policy(1, HewOverflowPolicy::DropOld);
+            assert_eq!(hew_mailbox_send(mb, 1, ptr::null_mut(), 0), 0);
+            let channel = crate::reply_channel::hew_reply_channel_new();
+            assert_eq!(
+                hew_mailbox_send_with_reply(mb, 2, ptr::null_mut(), 0, channel.cast()),
+                HewError::ErrMailboxFull as i32
+            );
+            crate::reply_channel::hew_reply_channel_free(channel);
+            let queued = hew_mailbox_try_recv(mb);
+            assert!(!queued.is_null());
+            assert_eq!((*queued).msg_type, 1);
+            hew_msg_node_free(queued);
+            hew_mailbox_free(mb);
+        }
+    }
+
     /// `drop_old` never evicts a queued completion call: its caller is waiting
     /// for a reply no handler would then send. With nothing else to discard the
-    /// submission reports a full queue and its sender parks instead.
+    /// submission immediately returns the request with a full-queue refusal.
     #[test]
     #[expect(
         clippy::too_many_lines,
         reason = "keeps both drop-old obligation boundaries and their owned cleanup in one scenario"
     )]
     fn drop_old_evicts_a_queued_submission_and_never_a_queued_ask() {
-        let _runtime = crate::runtime_test_guard();
         let _guard = crate::runtime_test_guard();
         ENVELOPE_DROP_COUNT.store(0, Ordering::SeqCst);
         // SAFETY: this test owns the mailbox, the reply channel and each envelope.
@@ -6337,7 +6366,7 @@ mod tests {
             hew_mailbox_free(mb);
 
             // With every queued message an ask there is nothing this policy may
-            // discard, so the submission reports a full queue and parks.
+            // discard, so the submission is refused immediately.
             let asks_only = hew_mailbox_new_with_policy(2, HewOverflowPolicy::DropOld);
             assert!(!asks_only.is_null());
             for slot in 0..2 {
@@ -6723,6 +6752,20 @@ mod tests {
                     hew_mailbox_try_recv(mailbox).is_null(),
                     "reserved victim remains pinned"
                 );
+                let concurrent = keyed_envelope(7);
+                assert!(matches!(
+                    reserve_native_request(
+                        &*mailbox,
+                        1,
+                        concurrent,
+                        ptr::null_mut(),
+                        false,
+                        false,
+                        crate::actor_caller::local_sender(),
+                    ),
+                    Err(SendOutcome::TransferPending)
+                ));
+                hew_msg_envelope_release(concurrent);
                 drop(reservation);
                 let original = hew_mailbox_try_recv(mailbox);
                 assert_eq!((*original).envelope, queued);

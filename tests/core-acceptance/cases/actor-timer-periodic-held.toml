@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-timer-periodic-held"
+intent = "A full mailbox holds one periodic tick across three deadlines and preserves the original phase for the next tick."
+source = "cases/actor-timer-periodic-held.hew"
+suites = ["acceptance"]
+timeout_seconds = 10
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "tick\n35\ntick\n40\n"
+exit = 0

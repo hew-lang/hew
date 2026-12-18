@@ -567,7 +567,11 @@ fn two_node_inbound_ask_after_reclamation_reports_dead() {
     _real_sched = init_real_scheduler();
 
     crate::pid::hew_pid_set_local_node(324);
-    let token = spawn_native_test_actor(noop_dispatch, 0);
+    let token = spawn_native_test_actor(
+        noop_dispatch,
+        0,
+        crate::internal::types::HewOverflowPolicy::DropNew,
+    );
     crate::pid::hew_pid_set_local_node(323);
     let actor_id = crate::lifetime::local_handles::resolve_current_actor(token)
         .expect("live test actor")
@@ -802,7 +806,11 @@ fn two_node_inbound_mailbox_full_reports_mailbox_full() {
     _real_sched = init_real_scheduler();
 
     crate::pid::hew_pid_set_local_node(327);
-    let actor = spawn_bounded_test_actor(noop_dispatch, 1);
+    let actor = spawn_bounded_test_actor(
+        noop_dispatch,
+        1,
+        crate::internal::types::HewOverflowPolicy::DropNew,
+    );
     crate::pid::hew_pid_set_local_node(326);
     assert!(!actor.is_null(), "actor spawn failed");
     // SAFETY: actor was just spawned and is valid here.
@@ -851,6 +859,41 @@ fn two_node_inbound_mailbox_full_reports_mailbox_full() {
         AskError::MailboxFull as i32,
         "full-mailbox remote ask must propagate MailboxFull, not WorkerAtCapacity or ActorStopped"
     );
+
+    // The same full DropNew mailbox owes completion calls their requests,
+    // but discards submissions even when the sender would refuse a wait.
+    for kind in [
+        crate::request_state::RequestKind::SendDeclared,
+        crate::request_state::RequestKind::SendReject,
+    ] {
+        let (readiness, waker) = crate::wake::blocking::Readiness::new();
+        // SAFETY: both nodes, the grant and the request remain live until take.
+        unsafe {
+            let call = remote_call::start_granted_call(
+                Ok(target.route()),
+                inbound_test_codec(noop_dispatch, 0),
+                1,
+                TEST_U32_REQUEST.cast_mut(),
+                std::mem::size_of::<u32>(),
+                0,
+                -1,
+                waker.descriptor(),
+                kind,
+            );
+            while hew_remote_call_poll(call) == -1 {
+                readiness.wait();
+            }
+            let outcome = remote_call::take_imported_request(call, ptr::null_mut());
+            hew_remote_call_free(call);
+            assert!(
+                matches!(
+                    outcome,
+                    crate::request_state::RequestOutcome::Submitted { discarded: true }
+                ),
+                "{kind:?} gave {outcome:?}"
+            );
+        }
+    }
 
     // SAFETY: actor and nodes were allocated in this test and remain valid here.
     unsafe {

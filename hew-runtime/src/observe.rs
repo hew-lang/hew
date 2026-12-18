@@ -957,11 +957,13 @@ const SUPERVISOR_RESTART_SERIES_NAMES: [&str; 1] = ["supervisor_restarts_by_chil
 /// Canonical (dotted) name of the supervisor restart series, for `series_text`.
 const SUPERVISOR_RESTART_SERIES_CANONICAL: [&str; 1] = ["supervisor.restarts_by_child_total"];
 
-const MAILBOX_LOSS_SERIES: [&str; 4] = [
+const MAILBOX_LOSS_SERIES: [&str; 6] = [
     "mailbox.dropped_new_total",
     "mailbox.dropped_old_total",
     "mailbox.coalesced_total",
     "mailbox.dropped_on_stop_total",
+    "timer.refused_total",
+    "timer.rejected_total",
 ];
 
 /// Canonical name of the terminal-loss series labelled by actor type, which

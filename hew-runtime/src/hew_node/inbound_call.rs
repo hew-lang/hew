@@ -389,7 +389,7 @@ impl PendingCall {
         if status == -1 {
             return false;
         }
-        if self.kind.completion_policy().is_none() {
+        if !self.kind.is_completion() {
             return self.take_submission(operation);
         }
         // ask_take owns and frees the active call; disarm this state's destructor.

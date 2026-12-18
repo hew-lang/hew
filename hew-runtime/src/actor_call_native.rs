@@ -166,7 +166,7 @@ impl HewActorCall {
             let (request, reply) = match &mut self.route {
                 CallRoute::Local(local) => {
                     if !matches!(self.state, CallState::Taken | CallState::TakenClean)
-                        || self.kind.completion_policy().is_some()
+                        || self.kind.is_completion()
                     {
                         if let Some(request) = &local.request {
                             request.withdraw();
@@ -214,11 +214,11 @@ impl HewActorCall {
                 if deadline != -1 {
                     return deadline;
                 }
-                // SAFETY: this operation exclusively owns the admission.
+                let reject = matches!(self.kind, RequestKind::CallReject | RequestKind::SendReject);
                 let (result, resolved_target) = match self.local().admission.as_mut() {
                     Some(admission) => {
                         // SAFETY: this operation exclusively owns the admission.
-                        let r = unsafe { poll_request_admission(admission) };
+                        let r = unsafe { poll_request_admission(admission, reject) };
                         (r, admission.resolved_target)
                     }
                     None => (Err(AskError::SendFailed), None),
@@ -227,25 +227,9 @@ impl HewActorCall {
                     self.target = resolved_target;
                 }
                 let discarded = match result {
-                    Ok(SendOutcome::Failed)
-                        // SAFETY: this operation exclusively owns the same pending admission.
-                        if unsafe {
-                            crate::mailbox::native::request_transfer_pending(self.local().admission.as_ref())
-                        } =>
-                    {
-                        return self.poll_deadline()
+                    Ok(SendOutcome::WouldWait | SendOutcome::TransferPending) => {
+                        return self.poll_deadline();
                     }
-                    Ok(SendOutcome::Failed) => match self.kind {
-                        RequestKind::CallWait | RequestKind::SendWait => {
-                            return self.poll_deadline()
-                        }
-                        RequestKind::CallReject | RequestKind::SendReject => {
-                            self.state =
-                                CallState::Ready(RequestOutcome::Refused(AskError::MailboxFull));
-                            return AskError::MailboxFull as i32;
-                        }
-                        RequestKind::SendDropNewest => true,
-                    },
                     Ok(
                         SendOutcome::Enqueued | SendOutcome::Coalesced | SendOutcome::DroppedOld,
                     ) => false,
@@ -253,6 +237,7 @@ impl HewActorCall {
                     other => {
                         let error = match other {
                             Err(error) => error,
+                            Ok(SendOutcome::Failed) => AskError::MailboxFull,
                             Ok(SendOutcome::Closed) => AskError::ActorStopped,
                             Ok(SendOutcome::ShuttingDown) => AskError::LocalShutdown,
                             _ => AskError::SendFailed,
@@ -261,7 +246,7 @@ impl HewActorCall {
                         return error as i32;
                     }
                 };
-                if self.kind.completion_policy().is_none() {
+                if !self.kind.is_completion() {
                     self.state = CallState::Ready(RequestOutcome::Submitted { discarded });
                     return 0;
                 }
@@ -807,7 +792,7 @@ unsafe fn actor_call_resume_into(
         unsafe { (*operation).poll() };
         return operation;
     }
-    let channel = if kind.completion_policy().is_some() {
+    let channel = if kind.is_completion() {
         // SAFETY: registration precedes any request publication.
         unsafe { hew_reply_channel_new_native(waker, drop_reply, reply_release, reply_layout) }
     } else {
@@ -847,7 +832,7 @@ unsafe fn actor_call_resume_into(
             waker,
             caller,
             request.clone(),
-            kind.completion_policy().is_some(),
+            kind.is_completion(),
         )
     };
     // SAFETY: `slot` (if present) is writable frame storage.
@@ -1004,9 +989,8 @@ unsafe fn submit_init(
     payload_layout: *const hew_cabi::value::HewValueLayout,
     out_status: *mut i32,
 ) -> *mut HewActorCall {
-    let Some(
-        kind @ (RequestKind::SendWait | RequestKind::SendReject | RequestKind::SendDropNewest),
-    ) = RequestKind::from_wire(kind)
+    let Some(kind @ (RequestKind::SendDeclared | RequestKind::SendReject)) =
+        RequestKind::from_wire(kind)
     else {
         std::process::abort();
     };

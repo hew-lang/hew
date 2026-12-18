@@ -742,7 +742,7 @@ fn main() {
 }
 
 #[test]
-fn full_mailbox_returns_message_for_retry_and_explicit_discard_drops_it() {
+fn full_mailbox_returns_message_for_retry_and_shed_discards_it() {
     run_actor(
         r#"type Parcel {
     label: string;
@@ -762,8 +762,7 @@ actor Worker {
     }
     receive fn exercise(me: Worker, backup: Worker) {
         let _ = mailbox(me, on_full: .Reject).process(payload("filler"));
-        let newest = mailbox(me, on_full: .DropNewest);
-        match newest.process(payload("discard")) {
+        match shed(mailbox(me, on_full: .Reject).process(payload("discard"))) {
             .Ok(.Discarded) => println("discarded"),
             _ => panic("expected explicit discard"),
         }
@@ -843,7 +842,7 @@ actor Driver {
     receive fn run(sink: Queue, probe: Probe) {
         let _ = mailbox(sink, on_full: .Reject).process("first".to_upper());
         let _ = mailbox(probe, on_full: .Reject).run();
-        let waiting = mailbox(sink, on_full: .Wait);
+        let waiting = mailbox(sink);
         match waiting.process("second".to_upper()) {
             .Ok(.Accepted) => println("admitted"),
             _ => panic("unexpected wait failure"),
@@ -865,27 +864,17 @@ fn main() {
     );
 }
 
-// The single worker frees itself the moment the sender parks, so `Probe`'s
-// queued message is dispatched before the scope deadline fires. That ordering
-// needs a margin: with the deadline at 1ms it raced the scheduler's own
-// dispatch latency and lost on a loaded Windows runner, printing
-// `sender-cleanup` before `other-actor`. `Sink` holds its queue for ten times
-// the deadline so the parked submission still cannot be admitted, and the
-// deadline is fifty times the dispatch this test waits on.
 #[test]
 fn waiting_submission_deadline_cleans_sender_without_delivering_pending_message() {
     run_actor(
-        r#"actor Probe {
-    receive fn run() {
-        println("other-actor");
-    }
-}
+        r#"import std.stream;
 
-actor Sink {
+actor Queue {
     mailbox 1;
-    receive fn hold(me: Sink, driver: Driver, probe: Probe) {
-        let _ = mailbox(driver, on_full: .Reject).run(me, probe);
-        sleep(500ms);
+    receive fn hold(me: Queue, driver: Driver) {
+        let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        mailbox(driver, on_full: .Reject).run(me, release).expect("driver");
+        gate.recv().expect("released");
     }
     receive fn process(value: string) {
         println(value);
@@ -893,10 +882,10 @@ actor Sink {
 }
 
 actor Driver {
-    receive fn run(sink: Sink, probe: Probe) {
-        let _ = mailbox(sink, on_full: .Reject).process("first".to_upper());
-        let _ = mailbox(probe, on_full: .Reject).run();
-        let waiting = mailbox(sink, on_full: .Wait);
+    receive fn run(sink: Queue, release: Sink<i64>) {
+        // The queue cannot drain until cancellation has released the pending send.
+        mailbox(sink, on_full: .Reject).process("first".to_upper()).expect("fill");
+        let waiting = mailbox(sink);
         let outcome = scope within 50ms {
             defer println("sender-cleanup");
             let _ = waiting.process("must-not-arrive".to_upper());
@@ -908,17 +897,17 @@ actor Driver {
             }
         };
         println(outcome);
+        release.send(1).expect("release");
     }
 }
 
 fn main() {
-    let sink = spawn Sink;
+    let sink = spawn Queue;
     let driver = spawn Driver;
-    let probe = spawn Probe;
-    let _ = mailbox(sink, on_full: .Reject).hold(sink, driver, probe);
+    sink.hold(sink, driver).expect("hold");
 }
 "#,
-        "other-actor\nsender-cleanup\ndeadline\nFIRST\n",
+        "sender-cleanup\ndeadline\nFIRST\n",
         0,
         "",
     );

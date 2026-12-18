@@ -335,18 +335,12 @@ fn supervisor_backoff_cancellation_keeps_the_unrecovered_fault() {
 
 #[test]
 fn supervised_restarting_role_reports_restarting_and_retries_after_recovery() {
-    let source = include_str!("../../tests/core-acceptance/cases/supervisor-restarting-error.hew");
-    let trace = execute_options(
-        source,
-        "ok",
-        r#"{"replay":{"virtual_clock":{"epoch_ms":0,"current_ms":0,"tick_ms":0}}}"#,
+    assert_native_manifest_options(
+        "supervisor-restarting-error",
         hew_compile::SourceSet::in_memory(),
+        r#"{"replay":{"virtual_clock":{"epoch_ms":0,"current_ms":0,"tick_ms":0}}}"#,
+        "ok",
     );
-    assert_eq!(
-        stdout(&trace),
-        "bare:restarting\nwait:restarting\npolicy:rejected:restarting\nmailbox:rejected:restarting\nretried:ok\nstopped:dead\nbudget:dead\nbudget:policy:dead\nbudget:mailbox:dead\n"
-    );
-    assert_eq!(trace["final_state"]["exit_code"], 1);
 }
 
 #[test]
@@ -735,7 +729,7 @@ fn waiting_submission_resumes_when_a_mailbox_slot_opens() {
 
 actor Driver {
     receive fn run(worker: Worker) {
-        let inbox = mailbox(worker, on_full: .Wait);
+        let inbox = mailbox(worker);
         let _ = inbox.work(1);
         let _ = inbox.work(2);
         println("submitted");
@@ -869,6 +863,7 @@ fn crash_info_uses_the_native_public_crash_kind() {
 fn actor_one_shot_timers_preserve_ownership_and_overdue_faults() {
     for name in [
         "actor-one-shot-lifetime",
+        "actor-timer-held",
         "actor-timer-overdue-compute",
         "actor-timer-discard-overdue",
     ] {
@@ -880,27 +875,32 @@ fn actor_one_shot_timers_preserve_ownership_and_overdue_faults() {
         "{}",
         "panic",
     );
-    let mut module = semantics(include_str!(
-        "../../tests/core-acceptance/cases/actor-one-shot-lifetime.hew"
-    ))
-    .0
-    .into_semantics();
-    let operation = module
-        .module
-        .functions
-        .iter_mut()
-        .flat_map(|function| &mut function.blocks)
-        .find_map(|block| match &mut block.terminator {
-            hew_sir::SemTerminator::ActorCall {
-                operation: hew_sir::ActorOperation::TimerSchedule { policy, .. },
-                ..
-            } => Some(policy),
-            _ => None,
-        })
-        .expect("source demanded a timer operation");
-    *operation = hew_types::actor_delivery::SendPolicy::Wait;
-    let diagnostics = hew_sir::verify_module(&module.module);
-    assert!(format!("{diagnostics:?}").contains("a timer cannot wait for mailbox capacity"));
+}
+
+#[test]
+fn actor_timer_admission_counts_and_traces_refusal_and_rejection_separately() {
+    let trace = assert_native_manifest_options(
+        "actor-timer-admission",
+        hew_compile::SourceSet::in_memory(),
+        r#"{"env":{"HEW_OBSERVE":"hot"}}"#,
+        "ok",
+    );
+    let events: Vec<_> = trace["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["message"].as_str())
+        .filter(|name| name.starts_with("actor.timer_"))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "actor.timer_rejected",
+            "actor.timer_refused",
+            "actor.timer_discarded",
+            "actor.timer_discarded"
+        ]
+    );
 }
 
 #[test]
@@ -1599,10 +1599,20 @@ fn confined_supplied_services_keep_generic_and_erased_cleanup_authority() {
 
 #[test]
 fn every_ownership_refusal_is_reported_at_its_step() {
+    assert_native_refusals("for-walk-holds-collection-refused");
+}
+
+#[test]
+fn sender_overrides_are_refused_at_the_policy() {
+    for case in ["sender-wait-reject", "sender-drop-reject"] {
+        assert_native_refusals(case);
+    }
+}
+
+fn assert_native_refusals(name: &str) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/core-acceptance");
-    let manifest =
-        std::fs::read_to_string(root.join("cases/for-walk-holds-collection-refused.toml"))
-            .expect("shared native manifest");
+    let manifest = std::fs::read_to_string(root.join(format!("cases/{name}.toml")))
+        .expect("shared native manifest");
     let manifest: toml::Value = toml::from_str(&manifest).expect("valid manifest");
     let case = &manifest["case"][0];
     let source = std::fs::read_to_string(root.join(case["source"].as_str().unwrap()))
@@ -1636,7 +1646,10 @@ fn every_ownership_refusal_is_reported_at_its_step() {
         .iter()
         .map(|diagnostic| {
             (
-                diagnostic["severity"].as_str().unwrap().to_string(),
+                diagnostic
+                    .get("severity")
+                    .map_or("error", |severity| severity.as_str().unwrap())
+                    .to_string(),
                 diagnostic["code"].as_str().unwrap().to_string(),
                 (
                     usize::try_from(diagnostic["line"].as_integer().unwrap()).unwrap(),
@@ -2179,47 +2192,51 @@ fn main() {
     assert_eq!(stdout(&trace), "main owner closed\nactor owner closed\n");
 }
 
-/// The destination's declaration answers a full queue before the sender's
-/// `on_full`: a refusing `fail` leaves an explicit wait to park for each
-/// slot, while `drop_old` evicts the queued message and `drop_new` discards
-/// the arriving one, exactly as a native single-worker run does.
+/// The current turn holds its own capacity-one queue full. A declared
+/// refusal is final, and tightening cannot override discard or replacement.
 #[test]
-fn a_declared_overflow_answers_a_full_queue_before_an_explicit_wait() {
+fn sender_rejection_only_tightens_a_declared_wait() {
     let source = r#"
 actor Worker {
     mailbox 1 overflow OVERFLOW;
     receive fn work(value: i64) { println(value); }
-}
-actor Driver {
-    receive fn run(worker: Worker) {
-        let inbox = mailbox(worker, on_full: .Wait);
-        for value in 0..3 { inbox.work(value).expect("waited admission"); }
+    receive fn run() {
+        let inbox = VIEW;
+        assert(inbox.work(1).expect("first") == Delivery.Accepted);
+        match inbox.work(2) {
+            .Ok(Delivery.Accepted) => println("accepted"),
+            .Ok(Delivery.Discarded) => println("discarded"),
+            .Err(ActorError.Rejected(failure)) => {
+                assert(failure.reason == SendError.Full);
+                println("full");
+            }
+            _ => panic("unexpected outcome"),
+        }
     }
 }
 fn main() {
     let worker = spawn Worker;
-    let driver = spawn Driver;
-    driver.run(worker).expect("driver");
-    sleep(1ms);
+    worker.run().expect("driver");
     stop(worker);
     stopped(worker);
-    stop(driver);
-    stopped(driver);
 }
 "#;
     for (overflow, handled) in [
-        ("fail", "0\n1\n2\n"),
-        ("drop_old", "2\n"),
-        ("drop_new", "0\n"),
+        ("fail", "full\n1\n"),
+        ("coalesce(value) fallback fail", "full\n1\n"),
+        ("drop_old", "accepted\n2\n"),
+        ("drop_new", "discarded\n1\n"),
     ] {
-        let trace = execute(&source.replace("OVERFLOW", overflow));
-        assert_eq!(stdout(&trace), handled, "{overflow}");
-        assert_eq!(trace["final_state"]["exit_code"], 0);
+        for view in ["mailbox(self)", "mailbox(self, on_full: .Reject)"] {
+            let trace = execute(&source.replace("OVERFLOW", overflow).replace("VIEW", view));
+            assert_eq!(stdout(&trace), handled, "{overflow} {view}");
+            assert_eq!(trace["final_state"]["exit_code"], 0);
+        }
     }
 }
 
 #[test]
-fn drop_newest_runs_the_discarded_messages_authored_close() {
+fn declared_drop_new_runs_the_discarded_messages_authored_close() {
     let trace = execute(
         r#"#[resource]
 type Ticket {
@@ -2233,28 +2250,22 @@ impl Ticket {
 }
 
 actor Worker {
-    mailbox 1 overflow fail;
+    mailbox 1 overflow drop_new;
     receive fn work(ticket: Ticket) {
         println(f"handled {ticket.id}");
     }
-}
-
-actor Driver {
-    receive fn run(worker: Worker) {
-        let inbox = mailbox(worker, on_full: .DropNewest);
+    receive fn run() {
+        let inbox = mailbox(self, on_full: .Reject);
         inbox.work(Ticket { id: 1 }).expect("first");
-        inbox.work(Ticket { id: 2 }).expect("discarded");
+        assert(inbox.work(Ticket { id: 2 }).expect("second") == Delivery.Discarded);
     }
 }
 
 fn main() {
     let worker = spawn Worker;
-    let driver = spawn Driver;
-    driver.run(worker).expect("driver");
+    worker.run().expect("driver");
     stop(worker);
     stopped(worker);
-    stop(driver);
-    stopped(driver);
     println("barrier");
 }
 "#,
@@ -2421,6 +2432,15 @@ fn main() {
     assert_eq!(stderr(&trace), "");
     assert_eq!(exit_code(&trace), 0);
     assert_eq!(virtual_ms(&trace), 20_000);
+}
+
+#[test]
+fn a_blocked_periodic_timer_keeps_one_pending_tick_and_its_phase() {
+    let trace = assert_native_manifest(
+        "actor-timer-periodic-held",
+        hew_compile::SourceSet::in_memory(),
+    );
+    assert_eq!(virtual_ms(&trace), 40);
 }
 
 #[test]
@@ -2711,7 +2731,7 @@ actor Feeder {
     receive fn feed() {
         defer println("feeder deferred");
         for n in 1..6 {
-            let _ = mailbox(h, on_full: .Wait).wait(n);
+            let _ = mailbox(h).wait(n);
             println(f"fed {n}");
         }
     }

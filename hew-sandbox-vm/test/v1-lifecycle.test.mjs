@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runBytecode } from "../dist/interpreter/index.js";
+import {
+  BytecodeValidationError,
+  validateBytecodePackage,
+} from "../dist/interpreter/schema-validator.js";
 import { ActorRegistry } from "../dist/interpreter/v1/actor-identity.js";
 import { cloneValue } from "../dist/interpreter/values.js";
 import { FrameScheduler } from "../dist/interpreter/v1/scheduler.js";
@@ -273,7 +277,23 @@ test("opaque constructors require the selected close only for owned results", ()
   assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
 });
 
-test("a timer package cannot request waiting admission", () => {
+test("submission bytecode admits only declared and reject", () => {
+  const bytecode = lifecyclePackage("stop");
+  const operation = { op: "submit", actor: 0, policy: "reject" };
+  bytecode.functions[0].blocks[1].term.operation = operation;
+  validateBytecodePackage(bytecode);
+  for (const policy of ["wait", "drop_newest"]) {
+    operation.policy = policy;
+    assert.throws(
+      () => validateBytecodePackage(bytecode),
+      BytecodeValidationError,
+    );
+  }
+  operation.policy = "declared";
+  validateBytecodePackage(bytecode);
+});
+
+test("timer admission excludes both retired sender overrides", () => {
   const bytecode = lifecyclePackage("stop");
   bytecode.actors[0].handlers = [
     {
@@ -302,7 +322,11 @@ test("a timer package cannot request waiting admission", () => {
   );
   assert.equal(admitPackage(bytecode)?.code, "sandbox.package.invalid_timer");
   operation.policy = "drop_newest";
-  assert.equal(admitPackage(bytecode), null);
+  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.invalid_timer");
+  for (const policy of ["declared", "reject"]) {
+    operation.policy = policy;
+    assert.equal(admitPackage(bytecode), null);
+  }
 });
 
 

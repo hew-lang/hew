@@ -41,7 +41,7 @@ fn main() {
             }
         };
         scope within 100us {
-            mailbox(gate, on_full: .Wait).keep(round).expect("an admitted send");
+            mailbox(gate).keep(round).expect("an admitted send");
         } handle failure {
             match failure {
                 .Deadline { message } => {

@@ -1,0 +1,13 @@
+[[case]]
+id = "sender-admission"
+intent = "Both declared and tightened submissions return Full while the only drop_old slot holds an obligated call."
+source = "cases/sender-admission.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "full\n42\n"
+exit = 0

@@ -570,7 +570,7 @@ actor Router {
                     if session_ids[j] == sub_session {
                         // Submit without waiting: the target may itself be
                         // inside `on_data`, waiting on this publish.
-                        let outbox = mailbox(clients[j], on_full: .Wait);
+                        let outbox = mailbox(clients[j]);
                         let _ = outbox.deliver(build_publish(topic, payload, sub_q, packet_id));
                         break;
                     }

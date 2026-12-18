@@ -1,18 +1,28 @@
+import std.stream;
+
 actor Spin {
-    receive fn turn() {
+    receive fn turn(ready: Sink<i64>) {
+        ready.send(1).expect("turn started");
         var count = 0;
         loop {
             count = (count + 1) % 1000003;
-            if count < 0 { break; }
+            if count < 0 {
+                break;
+            }
         }
         println("never");
     }
     #[on(stop)]
-    fn stopped() { println("hook"); }
+    fn stopped() {
+        println("hook");
+    }
 }
 
 fn main() {
     let spin = spawn Spin;
-    let _ = mailbox(spin).turn();
+    // Admission alone does not prove the worker has entered the turn.
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    mailbox(spin).turn(ready).expect("submit");
+    started.recv().expect("turn started");
     shutdown(within: 20ms);
 }

@@ -1028,6 +1028,17 @@ impl Checker {
             return;
         }
         if exporters.is_empty() {
+            if matches!(name, "WaitSend" | "DropNewestSend") {
+                self.report_error_with_suggestions(
+                    super::TypeErrorKind::SenderAdmission,
+                    span,
+                    format!("sender policy type `{name}` has been removed"),
+                    vec!["omit `on_full` for declared admission (`DeclaredSend` in explicit types), \
+                          or use `RejectSend` to tighten admission"
+                        .into()],
+                );
+                return;
+            }
             let help = foreign_type_name_hint(name).map(str::to_string);
             self.report_error_with_spelling_suggestions(
                 super::TypeErrorKind::UndefinedType,

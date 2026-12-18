@@ -4,6 +4,8 @@
 //! snapshots the resulting bindings before user declarations and imports so
 //! later compatibility registries cannot silently replace them.
 
+import std.builtins.{shed};
+
 import std.builtins.{Add, Sub, Neg, Mul, Div, Rem, MulBy, DivBy};
 
 import std.builtins.{Display, Error, From, Index, IntoIterator, Iterator, Option, Result};

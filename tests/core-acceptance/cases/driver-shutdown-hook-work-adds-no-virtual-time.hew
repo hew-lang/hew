@@ -26,7 +26,7 @@ actor Parent {
         let d: duration = instant.now().duration_since(started);
         println(f"parent stop after {d.millis()}ms");
         let c = spawn Child;
-        let _ = mailbox(c, on_full: .Wait).hi();
+        let _ = mailbox(c).hi();
     }
 }
 

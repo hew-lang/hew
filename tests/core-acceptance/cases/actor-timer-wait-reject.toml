@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-timer-wait-reject"
-intent = "Actor-owned timers reject waiting for mailbox capacity."
+intent = "A timer follows declared admission by default and rejects the retired .Wait policy."
 source = "cases/actor-timer-wait-reject.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

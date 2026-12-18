@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub enum RequestKind {
     CallWait = 0,
     CallReject = 1,
-    SendWait = 2,
+    SendDeclared = 2,
     SendReject = 3,
-    SendDropNewest = 4,
+    // Tag 4 (sender-side discard) is retired.
 }
 
 impl RequestKind {
@@ -23,19 +23,16 @@ impl RequestKind {
         match value {
             0 => Some(Self::CallWait),
             1 => Some(Self::CallReject),
-            2 => Some(Self::SendWait),
+            2 => Some(Self::SendDeclared),
             3 => Some(Self::SendReject),
-            4 => Some(Self::SendDropNewest),
             _ => None,
         }
     }
 
-    pub(crate) const fn completion_policy(self) -> Option<i32> {
-        match self {
-            Self::CallWait => Some(0),
-            Self::CallReject => Some(1),
-            Self::SendWait | Self::SendReject | Self::SendDropNewest => None,
-        }
+    /// Completion calls and stream starts cannot be discarded. The latter
+    /// enter through the separate obligated stream submission operation.
+    pub(crate) const fn is_completion(self) -> bool {
+        matches!(self, Self::CallWait | Self::CallReject)
     }
 }
 

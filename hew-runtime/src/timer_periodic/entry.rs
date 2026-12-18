@@ -29,8 +29,9 @@ pub(super) struct PeriodicCtx {
     /// completion of admission. `cancel_all_timers_for_actor` spin-waits
     /// on this (Dekker protocol) so the actor outlives any in-flight send.
     pub(super) in_flight: AtomicBool,
-    /// Set from publication until dispatch claims or discards the envelope.
+    /// Set while a tick waits for admission or dispatch. Cleared on start or loss.
     pub(super) queued: AtomicBool,
+    pub(super) admission: super::Admission,
     /// Handle of the single pending one-shot in the wheel, or `None` while the
     /// callback is executing (the entry has been consumed and not yet
     /// re-armed). The wheel holds one `Arc::into_raw` strong reference for as
@@ -54,6 +55,7 @@ impl PeriodicCtx {
         while self.in_flight.load(Ordering::SeqCst) {
             crate::runtime_sync::spin_loop();
         }
+        self.admission.cancel();
         reclaim_pending_wheel_ref(self);
     }
 }
@@ -146,6 +148,7 @@ unsafe extern "C" fn periodic_timer_cb(data: *mut c_void) {
         // take ownership (null handle).
         drop(unsafe { Arc::from_raw(next.cast::<PeriodicCtx>()) });
         drop(pending);
+        ctx.admission.cancel();
         unregister_timer(ctx.actor, ctx_addr);
         return;
     }
@@ -204,6 +207,7 @@ pub(super) unsafe fn schedule_periodic_ns_on_wheel(
         cancelled: AtomicBool::new(false),
         in_flight: AtomicBool::new(false),
         queued: AtomicBool::new(false),
+        admission: super::Admission::default(),
         pending: Mutex::new(None),
     });
     // Publish registration and its first handle under the same lock used by

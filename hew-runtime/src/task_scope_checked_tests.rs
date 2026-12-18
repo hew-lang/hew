@@ -959,7 +959,7 @@ fn select_observation_retains_both_results_after_a_task_or_timer_wins() {
 }
 
 #[test]
-fn race_selection_uses_completion_order_and_drain_suppresses_only_its_cancellation() {
+fn task_selection_uses_completion_order_and_drain_suppresses_only_its_cancellation() {
     let _runtime = TaskRuntime::new();
     for parent_code in [0, crate::fault::HEW_FAULT_DEADLINE] {
         let (readiness, waker) = Readiness::new();

@@ -717,11 +717,6 @@ export function validatePackageGraph(pkg: PackageV1): void {
         case "task_scope.close":
           scope(op.scope);
           break;
-        case "task.race":
-          scope(op.scope);
-          width(op.member_slot_bytes);
-          op.members.forEach(value);
-          break;
         case "task.spawn":
           scope(op.scope);
           value(op.callable);

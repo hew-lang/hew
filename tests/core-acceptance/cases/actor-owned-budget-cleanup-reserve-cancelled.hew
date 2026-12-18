@@ -1,5 +1,5 @@
 // Cancellation opens the cleanup window as a failure does: a handler's
-// suspended body cut by a deadline, and a race's losing branch, each release
+// suspended body cut by a deadline, and a select's losing branch, each release
 // a closable whose close allocates more than the limit admits. The window
 // closes when the cancelled cleanup ends, so the plain limit applies after.
 import std.stream;
@@ -57,10 +57,10 @@ actor Holder {
                 .Fault { message } => 2,
             }
         };
-        let lost = await race [
-            winner(ready),
-            signalled(2, ready_tx, other),
-        ];
+        let lost = select {
+            v from winner(ready) => v,
+            v from signalled(2, ready_tx, other) => v,
+        };
         let after = scope {
             let text = "p".repeat(300);
             text.byte_len()
@@ -68,7 +68,7 @@ actor Holder {
         // Printing allocates too, so the account is emptied first.
         grow = Vec.new();
         println(f"deadline {expired}");
-        println(f"race {lost}");
+        println(f"select {lost}");
         println(f"after cancellation {after}");
         expired + lost
     }

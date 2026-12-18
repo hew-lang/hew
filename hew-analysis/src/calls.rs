@@ -391,7 +391,7 @@ fn collect_calls_in_expr_inner(spanned: &(Expr, Span), calls: &mut Vec<CallSite>
                 collect_calls_in_expr(v, calls);
             }
         }
-        Expr::Tuple(exprs) | Expr::Race(exprs) => {
+        Expr::Tuple(exprs) => {
             for e in exprs {
                 collect_calls_in_expr(e, calls);
             }

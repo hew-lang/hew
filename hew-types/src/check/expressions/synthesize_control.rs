@@ -449,7 +449,6 @@ impl Checker {
             Expr::Select { arms, timeout } => {
                 self.check_select_expr(arms, timeout.as_deref(), span, None)
             }
-            Expr::Race(branches) => self.synthesize_race(branches, span),
             Expr::GenBlock { body } => {
                 // Typed gen{} checking.
                 //

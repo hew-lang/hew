@@ -195,9 +195,7 @@ fn expr_contains_defer_inner(expr: &Expr) -> bool {
         Expr::MachineEmit { fields, .. } => {
             fields.iter().any(|(_, expr)| expr_contains_defer(&expr.0))
         }
-        Expr::Tuple(items) | Expr::Race(items) => {
-            items.iter().any(|(expr, _)| expr_contains_defer(expr))
-        }
+        Expr::Tuple(items) => items.iter().any(|(expr, _)| expr_contains_defer(expr)),
         Expr::Array(elements) => elements
             .iter()
             .any(|element| expr_contains_defer(&element.expr().0)),
@@ -447,7 +445,7 @@ fn mark_expr_inner(expr: &mut Expr, is_tail_position: bool) {
             mark_expr(&mut duration.0, false);
             mark_block(body, false);
         }
-        Expr::Tuple(items) | Expr::Race(items) => {
+        Expr::Tuple(items) => {
             for (expr, _) in items {
                 mark_expr(expr, false);
             }

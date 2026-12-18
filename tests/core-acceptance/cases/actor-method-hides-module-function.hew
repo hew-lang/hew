@@ -29,12 +29,12 @@ actor Svc {
             await child
         };
     }
-    receive fn raced() {
+    receive fn competing() {
         count = scope {
-            await race [
-                tidy(1),
-                apply(|x: i64| x),
-            ]
+            select {
+                v from tidy(1) => v,
+                v from apply(|x: i64| x) => v,
+            }
         };
     }
     receive fn selected() {

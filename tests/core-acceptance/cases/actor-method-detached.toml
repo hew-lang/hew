@@ -38,9 +38,9 @@ column = 17
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"
-reason = { kind = "race" }
+reason = { kind = "select" }
 line = 52
-column = 13
+column = 20
 
 [[case.expected.diagnostics]]
 code = "E_ACTOR_METHOD_OUTSIDE"

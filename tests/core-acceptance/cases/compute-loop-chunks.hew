@@ -53,9 +53,15 @@ fn main() {
     assert(short(1) == 0);
     assert(short(10) == 45);
     let (serial_tx, serial_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    println(await race [serial(serial_tx), peer(serial_rx)]);
+    println(select {
+        v from serial(serial_tx) => v,
+        v from peer(serial_rx) => v,
+    });
     let (nested_tx, nested_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    println(await race [nested(nested_tx), peer(nested_rx)]);
+    println(select {
+        v from nested(nested_tx) => v,
+        v from peer(nested_rx) => v,
+    });
     scope {
         var index: i64 = 9223372036854775800;
         for _ in 0..20 { index += 1; }

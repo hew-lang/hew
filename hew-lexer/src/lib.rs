@@ -1139,7 +1139,7 @@ define_keywords! {
     Extern     => "extern" : Declarations,
     In         => "in" : ControlFlow,
     Select     => "select" : ControlFlow,
-    Race       => "race" : ControlFlow,
+    Race       => "race" : Other,
     After      => "after" : ControlFlow,
     Gen        => "gen" : Declarations,
     Yield      => "yield" : ControlFlow,

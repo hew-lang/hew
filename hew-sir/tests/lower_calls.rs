@@ -38,8 +38,8 @@ fn task_publication_has_a_refusal_cleanup_before_consuming_inputs() {
             let text = "retained";
             let first = fork echo(text);
             let second = fork { echo("capture") };
-            let group = race [first, second, echo("last")];
-            println(await group);
+            println(await first);
+            println(await second);
             select {
                 result from echo(text) => println(result),
             }
@@ -61,16 +61,13 @@ fn task_publication_has_a_refusal_cleanup_before_consuming_inputs() {
             else {
                 assert!(!block.ops.iter().any(|operation| matches!(
                     operation.kind,
-                    SemOpKind::TaskInvoke { .. }
-                        | SemOpKind::TaskSpawn { .. }
-                        | SemOpKind::TaskRace { .. }
+                    SemOpKind::TaskInvoke { .. } | SemOpKind::TaskSpawn { .. }
                 )));
                 continue;
             };
             let kind = match operation.kind {
                 SemOpKind::TaskInvoke { .. } => "invoke",
                 SemOpKind::TaskSpawn { .. } => "spawn",
-                SemOpKind::TaskRace { .. } => "race",
                 _ => continue,
             };
             kinds.insert(kind);
@@ -84,7 +81,7 @@ fn task_publication_has_a_refusal_cleanup_before_consuming_inputs() {
             ));
         }
     }
-    assert_eq!(kinds, ["invoke", "race", "spawn"].into_iter().collect());
+    assert_eq!(kinds, ["invoke", "spawn"].into_iter().collect());
 }
 
 fn direct_calls(

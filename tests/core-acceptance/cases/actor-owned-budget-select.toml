@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-owned-budget-select"
+intent = "Select reserves both pending call carriers and releases the loser before the next allocation."
+source = "cases/actor-owned-budget-select.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+workers = [1]
+
+[case.expected]
+stdout = "7\nselect limit\n"
+exit = 1

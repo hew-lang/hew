@@ -30,13 +30,13 @@ actor Worker {
         };
         println("unused await done");
         {
-            let winner = await race [
-                create(3),
-                delayed(),
-            ];
+            let winner = select {
+                v from create(3) => v,
+                v from delayed() => v,
+            };
             assert(winner.id == 3);
         };
-        println("race done");
+        println("select done");
     }
 }
 

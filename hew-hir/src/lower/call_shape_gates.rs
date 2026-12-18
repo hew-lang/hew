@@ -328,11 +328,7 @@ fn scan_expr_for_call_shape_inner(
         | HirExprKind::TryWidthCast { value, .. } => {
             scan_expr_for_call_shape(value, callable, diagnostics);
         }
-        HirExprKind::TaskRace {
-            members: elements, ..
-        }
-        | HirExprKind::TupleLiteral { elements }
-        | HirExprKind::ArrayLiteral { elements } => {
+        HirExprKind::TupleLiteral { elements } | HirExprKind::ArrayLiteral { elements } => {
             for elem in elements {
                 scan_expr_for_call_shape(elem, callable, diagnostics);
             }

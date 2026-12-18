@@ -661,13 +661,6 @@ export type OpV1 = {
       duration: number | null;
     }
   | { op: "task_scope.close"; dst?: number | null | null; scope: number }
-  | {
-      op: "task.race";
-      dst: number;
-      scope: number;
-      members: Array<number>;
-      member_slot_bytes: string;
-    }
   | { op: "task.spawn"; dst: number; scope: number; callable: number }
   | {
       op: "task.invoke";
@@ -1530,7 +1523,6 @@ export const OP_NAMES = [
   "stream.pipe",
   "task_scope.enter",
   "task_scope.close",
-  "task.race",
   "task.spawn",
   "task.invoke",
 ] as const;

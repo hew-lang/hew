@@ -30,8 +30,11 @@
 //! ordinary Err does not trigger it. Parent cancellation continues outward.
 //! Cancellation is cooperative and cannot skip resource cleanup.
 //!
-//! `race` chooses the first completion, including an ordinary Err, and cleans up
-//! losers. `select` uses `value from source => ...` and `after duration => ...`.
+//! `select` takes the first completion, including an ordinary Err. Losing calls
+//! are cancelled and drained. Existing tasks stay owned by their scope.
+//! `std.concurrency.first_ok` waits for the first success. If all calls fail,
+//! it returns every error in failure order. Empty input gives `Err([])`.
+//! `select` uses `value from source => ...` and `after duration => ...`.
 //! Ordinary calls, tasks, timers, actor calls, and `Stream<T>.recv()` are
 //! supported selection sources. Actor streams use ordinary `for`, without
 //! await.

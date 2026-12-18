@@ -3969,23 +3969,6 @@ fn verify_operation_shape(
     }
     let result = &operation.results[0];
     match &operation.kind {
-        SemOpKind::TaskRace { members, .. } => {
-            if members.is_empty()
-                || !matches!(&result.ty, ResolvedTy::Task(_))
-                || members.iter().any(|member| {
-                    types.get(&member.value).is_none_or(|ty| {
-                        *ty != result.ty && *ty != ResolvedTy::Task(Box::new(ResolvedTy::Never))
-                    })
-                })
-            {
-                invalid_operation(
-                    function,
-                    operation.id,
-                    "race requires homogeneous owned task handles".into(),
-                    diagnostics,
-                );
-            }
-        }
         SemOpKind::TaskInvoke {
             args, signature, ..
         } => {

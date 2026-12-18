@@ -1,6 +1,6 @@
 [[case]]
 id = "compute-collection-close-safepoints"
-intent = "On the deterministic FIFO driver, an authored close the runtime release driver runs for a vector element yields from a nested compute helper to the queued peer, then completes exactly once despite cancellation of its losing race operand."
+intent = "On the deterministic FIFO driver, an authored close the runtime release driver runs for a vector element yields from a nested compute helper to the queued peer, then completes exactly once despite cancellation of its losing select operand."
 source = "cases/compute-collection-close-safepoints.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

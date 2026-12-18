@@ -778,16 +778,16 @@ test("actor-owned collection iterators and arena retain structural typed descend
   assert.equal(result.exit_code, 0, JSON.stringify(result));
 });
 
-test("actor-owned race reserves its owning member backing before publication", async () => {
+test("actor-owned select reserves its call carriers before publication", async () => {
   const source = fs.readFileSync(
     path.join(
       repoRoot,
-      "tests/core-acceptance/cases/actor-owned-budget-race.hew",
+      "tests/core-acceptance/cases/actor-owned-budget-select.hew",
     ),
     "utf8",
   );
   const result = await runProgram(source, "");
-  assert.equal(result.stdout, "7\nrace limit\n", JSON.stringify(result));
+  assert.equal(result.stdout, "7\nselect limit\n", JSON.stringify(result));
   assert.equal(result.exit_code, 1, JSON.stringify(result));
 });
 

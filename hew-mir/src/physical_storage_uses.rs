@@ -64,12 +64,7 @@ pub(super) fn operation_storage(
             defined.insert(*dest);
             used.insert(*tuple);
         }
-        PhysicalOp::TaskRace {
-            dest,
-            members: fields,
-            ..
-        }
-        | PhysicalOp::TupleMake {
+        PhysicalOp::TupleMake {
             dest,
             elements: fields,
         }

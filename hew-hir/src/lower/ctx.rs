@@ -91,7 +91,6 @@ impl<'checked> LowerCtx<'checked> {
             supervisor_restart_budgets: &tc_output.supervisor_restart_budgets,
             checked_call_effects: &tc_output.suspension_effects.calls,
             select_sources: &tc_output.select_sources,
-            race_operands: &tc_output.race_operands,
             task_scope_results: &tc_output.task_scope_results,
             task_result_lifetimes: &tc_output.task_result_lifetimes,
             checked_fork_transfers: &tc_output.suspension_effects.fork_transfers,

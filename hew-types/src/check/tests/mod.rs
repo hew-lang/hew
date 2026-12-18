@@ -52,10 +52,10 @@ mod output;
 mod pattern_conditions;
 mod patterns;
 mod projection_bounds;
-mod race;
 mod range_patterns;
 mod records;
 mod result_drop;
+mod select;
 mod supervisor;
 mod suspension_effects;
 mod traits;
@@ -641,7 +641,7 @@ fn public_cancellation_tokens_direct_programmers_to_structured_cancellation() {
             .errors
             .iter()
             .any(|error| error.kind == TypeErrorKind::InvalidOperation
-                && error.message.contains("scope, fork and race")),
+                && error.message.contains("scope, fork and select")),
         "{:#?}",
         output.errors
     );

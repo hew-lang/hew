@@ -285,7 +285,7 @@ fn find_in_expr_inner(ctx: &LintCtx, levels: &LintLevels, expr: &Expr, out: &mut
                 }
             }
         }
-        Expr::Tuple(items) | Expr::Race(items) => {
+        Expr::Tuple(items) => {
             for item in items {
                 find_in_expr(ctx, levels, &item.0, out);
             }
@@ -430,7 +430,6 @@ fn candidate_from_condition(condition: &Expr) -> Option<Candidate> {
             | Expr::MethodCall { .. }
             | Expr::StructInit { .. }
             | Expr::Select { .. }
-            | Expr::Race(_)
             | Expr::UnsafeBlock(_)
             | Expr::Yield(_)
             | Expr::Return(_)
@@ -482,7 +481,6 @@ fn candidate_from_condition(condition: &Expr) -> Option<Candidate> {
         | Expr::MethodCall { .. }
         | Expr::StructInit { .. }
         | Expr::Select { .. }
-        | Expr::Race(_)
         | Expr::UnsafeBlock(_)
         | Expr::Yield(_)
         | Expr::Return(_)
@@ -752,9 +750,7 @@ fn bounded_expr_has_sleep_inner(ctx: &LintCtx, (expr, span): &Spanned<Expr>) -> 
                 bounded_expr_has_sleep(ctx, expr)
             }
         }),
-        Expr::Tuple(items) | Expr::Race(items) => {
-            items.iter().any(|item| bounded_expr_has_sleep(ctx, item))
-        }
+        Expr::Tuple(items) => items.iter().any(|item| bounded_expr_has_sleep(ctx, item)),
         Expr::Array(elements) => elements
             .iter()
             .any(|element| bounded_expr_has_sleep(ctx, element.expr())),
@@ -1021,7 +1017,7 @@ fn expr_assigns_identifier_inner(expr: &Expr, name: &str) -> bool {
                 expr_assigns_identifier(&expr.0, name)
             }
         }),
-        Expr::Tuple(items) | Expr::Race(items) => items
+        Expr::Tuple(items) => items
             .iter()
             .any(|item| expr_assigns_identifier(&item.0, name)),
         Expr::Array(elements) => elements

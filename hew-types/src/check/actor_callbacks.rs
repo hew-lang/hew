@@ -556,7 +556,6 @@ impl Checker {
         if matches!(
             expr,
             Expr::Await(_)
-                | Expr::Race(_)
                 | Expr::Select { .. }
                 | Expr::ForkBlock { .. }
                 | Expr::ForkChild { .. }
@@ -577,11 +576,6 @@ impl Checker {
             Expr::SpawnLambdaActor { .. } => record(span, ActorMethodRefusal::LambdaActor),
             Expr::ForkBlock { .. } | Expr::ForkChild { .. } => {
                 record(span, ActorMethodRefusal::Fork);
-            }
-            Expr::Race(branches) => {
-                for (_, s) in branches {
-                    record(s, ActorMethodRefusal::Race);
-                }
             }
             Expr::Select { arms, .. } => {
                 for arm in arms {

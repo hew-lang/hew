@@ -12,7 +12,7 @@
 //! | --- | --- |
 //! | Primitive values, records, enums, patterns, generics, collections | Supported |
 //! | Actors, completion calls, supervision, links and monitors | Supported on the cooperative scheduler |
-//! | `scope`, tasks, `fork`, `await`, `race`, `select` | Supported |
+//! | `scope`, tasks, `fork`, `await`, `select`, `std.concurrency.first_ok` | Supported |
 //! | In-memory streams and semaphores | Supported |
 //! | `sleep`, `sleep_until` and `#[every(duration)]` | Supported on the cooperative scheduler |
 //! | Files, file-backed streams, directory resources and path inspection | Supported under directories the host explicitly preopens |

@@ -1014,7 +1014,7 @@ fn count_idents_in_expr_inner(expr: &Expr, counts: &mut HashMap<String, usize>) 
                 count_idents_in_expr(&v.0, counts);
             }
         }
-        Expr::Tuple(elems) | Expr::Race(elems) => {
+        Expr::Tuple(elems) => {
             for elem in elems {
                 count_idents_in_expr(&elem.0, counts);
             }

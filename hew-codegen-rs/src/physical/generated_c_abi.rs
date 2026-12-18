@@ -255,7 +255,6 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_checked_scope_wait_pending", Some(Abi::Scalar("pplv", "")), Some(Abi::Scalar("pplv", ""))),
     ("hew_checked_scope_wait_status", Some(Abi::Scalar("pi", "u")), Some(Abi::Scalar("pi", "u"))),
     ("hew_checked_task_invoke", Some(Abi::Scalar("pppiplpp", "")), Some(Abi::Scalar("pppiplpp", ""))),
-    ("hew_checked_task_race", Some(Abi::Scalar("ppiplpp", "")), Some(Abi::Scalar("ppiplpp", ""))),
     ("hew_checked_task_select_add_actor", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_checked_task_select_add_stream", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_checked_task_select_add_task", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),

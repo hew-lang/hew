@@ -47,7 +47,6 @@ pub(super) fn remove_empty_scopes(function: &mut SemFunction) {
                 op.kind,
                 SemOpKind::TaskSpawn { .. }
                     | SemOpKind::TaskInvoke { .. }
-                    | SemOpKind::TaskRace { .. }
                     | SemOpKind::TaskScopeEnter {
                         duration: Some(_),
                         ..
@@ -171,42 +170,6 @@ impl Builder<'_, '_> {
         value_required: bool,
     ) -> Result<Option<ValueId>, SirLoweringError> {
         self.lower_task_scope_body(body, duration, result_lifetime, value_required)
-    }
-
-    pub(super) fn lower_task_race(
-        &mut self,
-        expression: &HirExpr,
-        members: &[HirExpr],
-        _result_lifetime: hew_hir::HirTaskScopeResult,
-    ) -> Result<ValueId, SirLoweringError> {
-        self.require_task_boundary_outside_defer(&expression.span, "race")?;
-        let ResolvedTy::Task(_) = self.ty(&expression.ty) else {
-            return Err("race result must be a Task".into());
-        };
-        let scope = self
-            .task_scopes
-            .iter()
-            .rev()
-            .find(|frame| !frame.calls_only)
-            .ok_or(SirLoweringError::from("race has no lexical task scope"))?
-            .scope;
-        let mut inputs = Vec::new();
-        for member in members {
-            let value = self.lower_consuming_value(member)?;
-            inputs.push(Operand { value });
-        }
-        // Earlier members remain cleanup roots while later members can fail.
-        // The race acquires them together at its checked publication boundary.
-        for input in &inputs {
-            self.owned_live.remove(&input.value);
-        }
-        self.emit(
-            expression,
-            SemOpKind::TaskRace {
-                scope,
-                members: inputs,
-            },
-        )
     }
 
     fn lower_task_scope_body(

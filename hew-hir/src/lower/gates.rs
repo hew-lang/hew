@@ -80,18 +80,6 @@ pub(super) fn check_select_target_gate(ctx: &mut LowerCtx, span: &Span) {
     );
 }
 
-/// Reject a structured-concurrency `race` expression on architectures without
-/// a task scheduler.
-pub(super) fn check_race_target_gate(ctx: &mut LowerCtx, span: &Span) {
-    reject_unsupported_target(
-        ctx,
-        "race expr",
-        span,
-        "structured concurrency `race` requires the actor/task runtime ABI \
-         (unsupported target)",
-    );
-}
-
 /// Reject a generator expression or `gen fn` on architectures without
 /// coroutine runtime support.
 pub(super) fn check_gen_target_gate(ctx: &mut LowerCtx, span: &Span) {

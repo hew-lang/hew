@@ -788,7 +788,7 @@ impl<'src, 'ast, V: AstVisitor<'ast>> AstWalker<'src, 'ast, V> {
             | Expr::Return(Some(operand)) => {
                 self.walk_expr(&operand.0, &operand.1, body);
             }
-            Expr::Tuple(elements) | Expr::Race(elements) => {
+            Expr::Tuple(elements) => {
                 for element in elements {
                     self.walk_expr(&element.0, &element.1, body);
                 }

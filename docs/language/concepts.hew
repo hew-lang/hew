@@ -57,7 +57,7 @@
 //!
 //! A task is concurrent work owned by a lexical `scope`. The scope does not
 //! finish until its children and their cleanup settle. `fork` starts a task;
-//! `await`, `race`, and `select` coordinate results. Actors have independent
+//! `await` and `select` coordinate results. Actors have independent
 //! identities and lifetimes, while tasks remain bounded by their parent scope.
 //! See [structured concurrency](language.concurrency.html).
 //!

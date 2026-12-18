@@ -831,9 +831,7 @@ impl TemplateNames<'_> {
                 self.ty(ty)?;
             }
             Expr::MacroInvocation { name, .. } if name.name.as_str() == "stringify" => {}
-            Expr::Tuple(values)
-            | Expr::Race(values)
-            | Expr::MacroInvocation { args: values, .. } => {
+            Expr::Tuple(values) | Expr::MacroInvocation { args: values, .. } => {
                 for value in values {
                     self.expr(value)?;
                 }

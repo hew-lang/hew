@@ -3528,40 +3528,6 @@
         },
         {
           "properties": {
-            "dst": {
-              "format": "uint32",
-              "maximum": 4294967295,
-              "minimum": 0,
-              "type": "integer"
-            },
-            "member_slot_bytes": {
-              "type": "string"
-            },
-            "members": {
-              "items": {
-                "format": "uint32",
-                "maximum": 4294967295,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "type": "array"
-            },
-            "op": {
-              "const": "task.race",
-              "type": "string"
-            },
-            "scope": {
-              "format": "uint32",
-              "maximum": 4294967295,
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": ["op", "dst", "scope", "members", "member_slot_bytes"],
-          "type": "object"
-        },
-        {
-          "properties": {
             "callable": {
               "format": "uint32",
               "maximum": 4294967295,

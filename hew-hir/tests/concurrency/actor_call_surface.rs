@@ -92,11 +92,7 @@ fn visit_expr<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
         }
         HirExprKind::CallableSpecialize { source, .. }
         | HirExprKind::SubsumedValue { source, .. } => visit_expr(source, out),
-        HirExprKind::TaskRace {
-            members: elements, ..
-        }
-        | HirExprKind::TupleLiteral { elements }
-        | HirExprKind::ArrayLiteral { elements } => {
+        HirExprKind::TupleLiteral { elements } | HirExprKind::ArrayLiteral { elements } => {
             for elem in elements {
                 visit_expr(elem, out);
             }

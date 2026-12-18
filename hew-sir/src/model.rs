@@ -1591,10 +1591,6 @@ pub enum SemOpKind {
         args: Vec<BoundaryOperand>,
         signature: SemSignature,
     },
-    TaskRace {
-        scope: crate::TaskScopeId,
-        members: Vec<Operand>,
-    },
     /// Reserve the exact free places for an action, without borrowing them.
     RegisterDefer {
         defer: DeferId,
@@ -1866,7 +1862,6 @@ impl SemOpKind {
                 | Self::GeneratorMake { .. }
                 | Self::TaskSpawn { .. }
                 | Self::TaskInvoke { .. }
-                | Self::TaskRace { .. }
         )
     }
     /// Visit operands in their deterministic source order.
@@ -1878,10 +1873,6 @@ impl SemOpKind {
     ///
     /// Panics only when an operation carries more operands than the
     /// module-local `u32` operand-slot range can represent.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per operation kind keeps every operand slot auditable"
-    )]
     pub fn visit_operands(&self, mut visit: impl FnMut(OperandSlot, &Operand)) {
         match self {
             Self::TaskInvoke { callee, args, .. } => {
@@ -1921,10 +1912,7 @@ impl SemOpKind {
             | Self::LoadBorrow { .. }
             | Self::LoadTake { .. }
             | Self::EndLifetime { .. } => {}
-            Self::TaskRace {
-                members: elements, ..
-            }
-            | Self::TupleMake { elements } => {
+            Self::TupleMake { elements } => {
                 for (index, element) in elements.iter().enumerate() {
                     visit(
                         OperandSlot(
@@ -1992,10 +1980,6 @@ impl SemOpKind {
     ///
     /// Panics only when an operation carries more operands than the
     /// module-local `u32` operand-slot range can represent.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per operation kind keeps every operand slot auditable"
-    )]
     pub fn visit_operands_mut(&mut self, mut visit: impl FnMut(OperandSlot, &mut Operand)) {
         match self {
             Self::TaskInvoke { callee, args, .. } => {
@@ -2035,10 +2019,7 @@ impl SemOpKind {
             | Self::LoadBorrow { .. }
             | Self::LoadTake { .. }
             | Self::EndLifetime { .. } => {}
-            Self::TaskRace {
-                members: elements, ..
-            }
-            | Self::TupleMake { elements } => {
+            Self::TupleMake { elements } => {
                 for (index, element) in elements.iter_mut().enumerate() {
                     visit(
                         OperandSlot(
@@ -2118,7 +2099,6 @@ impl SemOpKind {
             | Self::TaskScopeClose { .. }
             | Self::TaskSpawn { .. }
             | Self::TaskInvoke { .. }
-            | Self::TaskRace { .. }
             | Self::GeneratorMake { .. }
             | Self::StreamPipe { .. }
             | Self::FunctionMake { .. }
@@ -2195,7 +2175,6 @@ impl SemOpKind {
             | Self::RegisterDefer { .. }
             | Self::TaskSpawn { .. }
             | Self::TaskInvoke { .. }
-            | Self::TaskRace { .. }
             | Self::GeneratorMake { .. }
             | Self::StreamPipe { .. }
             | Self::ClosureMake { .. }
@@ -2259,7 +2238,6 @@ impl SemOpKind {
                 | Self::RegisterDefer { .. }
                 | Self::TaskSpawn { .. }
                 | Self::TaskInvoke { .. }
-                | Self::TaskRace { .. }
                 | Self::GeneratorMake { .. }
                 | Self::StreamPipe { .. }
                 | Self::ClosureMake { .. }

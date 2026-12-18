@@ -2760,7 +2760,7 @@ impl Checker {
                     self.report_error(
                         TypeErrorKind::InvalidOperation,
                         &te.1,
-                        "public cancellation tokens are unavailable; use scope, fork and race for structured cancellation".to_string(),
+                        "public cancellation tokens are unavailable; use scope, fork and select for structured cancellation".to_string(),
                     );
                     return Ty::Error;
                 }
@@ -2955,7 +2955,7 @@ impl Checker {
                 // Reject user-written `Task<T>` in any type-annotation position.
                 //
                 // `Task<T>` is a compiler-internal type produced exclusively by
-                // checking `fork` and `race`; source annotations cannot name it.
+                // checking `fork`; source annotations cannot name it.
                 // Any occurrence of the name "Task" in a user-source type
                 // annotation is an error. Emit `E_TASK_TYPE` and
                 // return `Ty::Error` so downstream checks don't cascade.

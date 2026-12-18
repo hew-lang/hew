@@ -122,7 +122,7 @@ impl TaskState {
                 }
                 self.scopes.push((*scope, false));
             }
-            SemOpKind::TaskSpawn { scope, .. } | SemOpKind::TaskRace { scope, .. } => {
+            SemOpKind::TaskSpawn { scope, .. } => {
                 if !self.scopes.contains(&(*scope, false)) {
                     return Err("task spawn requires an active lexical scope".into());
                 }

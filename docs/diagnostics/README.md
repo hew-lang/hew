@@ -229,7 +229,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_PUBLISH_NATIVE_SOURCE`](E_PUBLISH_NATIVE_SOURCE.md)                             | A native archive was built from a different source archive than the published one.                                        |
 | [`E_PUBLISH_READBACK`](E_PUBLISH_READBACK.md)                                       | The registry's copy of an uploaded package does not verify.                                                               |
 | [`E_PUBLISH_VERSION_DRIFT`](E_PUBLISH_VERSION_DRIFT.md)                             | This version is already published with different contents.                                                                |
-| [`E_RACE_LEGACY_BRACES`](E_RACE_LEGACY_BRACES.md)                                   | `race` was written with braces.                                                                                           |
+| [`E_RACE_REMOVED`](E_RACE_REMOVED.md)                                               | The `race` expression has been retired. The keyword remains reserved.                                                     |
 | [`E_RANGE_BOUND_TYPES`](E_RANGE_BOUND_TYPES.md)                                     | A range's bounds are not integers of one type.                                                                            |
 | [`E_RANGE_PATTERN`](E_RANGE_PATTERN.md)                                             | A range or literal pattern cannot match values of the type being matched.                                                 |
 | [`E_RAW_POINTER_OP`](E_RAW_POINTER_OP.md)                                           | A raw pointer was dereferenced inside `unsafe`, which this compiler does not support yet.                                 |

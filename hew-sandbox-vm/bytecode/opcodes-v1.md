@@ -167,7 +167,6 @@ The VM executes them through the same value ownership and lexical scope contract
 | `task_scope.enter`      | `scope`, `parent`, `duration` |
 | `task_scope.close`      | `scope`                       |
 | `task.spawn`            | `scope`, `callable`           |
-| `task.race`             | `scope`, `members`            |
 | `actor.ingress_adapter` | `adapter`                     |
 
 ## Control-flow terminators

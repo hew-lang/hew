@@ -1,4 +1,4 @@
-// A losing race operand is cancelled at its suspension while one local record
+// A losing select operand is cancelled at its suspension while one local record
 // is definitely held and another has been moved away on only one of the two
 // paths that reach the suspension. The cancellation edge releases exactly the
 // contents that are still there: the held record once, the moved record not at
@@ -48,9 +48,9 @@ fn winner(parked: stream.Stream<i64>) -> i64 {
 fn main() {
     let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
     let (parked_tx, parked): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("parked");
-    let picked = await race [
-        winner(parked),
-        cancelled(true, parked_tx, gate),
-    ];
+    let picked = select {
+        v from winner(parked) => v,
+        v from cancelled(true, parked_tx, gate) => v,
+    };
     println("picked " + to_string(picked));
 }

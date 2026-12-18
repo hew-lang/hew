@@ -669,26 +669,6 @@ impl Checker {
                 )))
                 .cloned()
                 .unwrap_or_else(IndirectCallCandidates::unknown),
-            Expr::Race(branches) => {
-                let Some(kinds) = self
-                    .race_operands
-                    .get(&SpanKey::in_module(span, self.current_module_idx))
-                else {
-                    return;
-                };
-                let mut results = IndirectCallCandidates {
-                    known: Vec::new(),
-                    may_be_unknown: false,
-                };
-                for (branch, kind) in branches.iter().zip(kinds) {
-                    let mut candidates = self.callable_candidates_for_expr(&branch.0, &branch.1);
-                    if *kind == super::RaceOperandKind::Task {
-                        candidates = candidates.task_results();
-                    }
-                    results.join(candidates);
-                }
-                results
-            }
             _ => return,
         };
         self.task_lifetimes.producers.insert(

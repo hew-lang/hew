@@ -427,12 +427,6 @@ pub enum VecIterationMode {
     Borrow,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RaceOperandKind {
-    Invocation,
-    Task,
-}
-
 /// Result of type-checking a program.
 #[derive(Debug, Clone, Default)]
 pub struct TypeCheckOutput {
@@ -461,7 +455,6 @@ pub struct TypeCheckOutput {
     /// Ordinary checked program produced by machine normalization, when present.
     pub normalized_program: Option<std::sync::Arc<super::machine_normalize::NormalizedProgram>>,
     pub select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
-    pub race_operands: HashMap<SpanKey, Vec<RaceOperandKind>>,
     pub task_scope_results: HashSet<SpanKey>,
     pub task_result_lifetimes: HashSet<SpanKey>,
     /// Checked local recovery semantics; HIR must consume this fact.
@@ -4255,7 +4248,6 @@ pub struct Checker {
     /// What the generator body being checked can hold at its suspensions.
     pub(super) generator_frame: Option<super::generator_send::GeneratorFrameScan>,
     pub(super) select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
-    pub(super) race_operands: HashMap<SpanKey, Vec<RaceOperandKind>>,
     pub(super) task_lifetimes: super::task_lifetimes::TaskLifetimes,
     /// Per-closure escape classification keyed by closure literal span.
     /// Moved into `TypeCheckOutput::closure_escape_facts` at `check_program` exit.
@@ -5062,7 +5054,6 @@ impl Checker {
             generator_frame_sources: HashMap::new(),
             generator_frame: None,
             select_sources: HashMap::new(),
-            race_operands: HashMap::new(),
             task_lifetimes: super::task_lifetimes::TaskLifetimes::default(),
             closure_escape_facts: HashMap::new(),
             constructor_signatures: HashMap::new(),

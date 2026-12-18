@@ -1123,14 +1123,6 @@ fn a_written_unit_return_keeps_its_comment() {
 }
 
 #[test]
-fn a_race_keeps_its_written_layout_and_comments() {
-    assert_faithful("fn f() { let x = await race [a(1), /*c*/b(2)]; }\n");
-    assert_faithful(
-        "fn f() {\n    let x = await race [\n        a(1),\n        b(2),\n    ];\n}\n",
-    );
-}
-
-#[test]
 fn comments_stay_with_the_fields_when_a_record_base_moves_first() {
     assert_faithful("fn f() { let b = Point { y: /*c*/10, ..a }; }\n");
     assert_faithful("fn f() { let b = Point { y: 10/*c*/, ..a }; }\n");

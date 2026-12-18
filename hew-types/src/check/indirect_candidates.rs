@@ -205,7 +205,7 @@ impl Checker {
         }
 
         match expr {
-            Expr::ForkChild { .. } | Expr::ForkBlock { .. } | Expr::Race(_) => {
+            Expr::ForkChild { .. } | Expr::ForkBlock { .. } => {
                 IndirectCallCandidates::single(CallableCandidate::TaskProducer(key))
             }
             Expr::Await(value) => self

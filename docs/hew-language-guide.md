@@ -6216,6 +6216,37 @@ needs to restart a child must be able to recreate its inputs. Full client+server
 [`examples/net/http_await_service.hew`](../examples/net/http_await_service.hew)
 (run with `HEW_WORKERS=1` to exercise serving and fetching on one worker).
 
+### First completion and first success
+
+Use `select` with an ordinary call in each arm when the first completion
+wins, even if it is an `Err`. This replaces `await race [a(), b()]`.
+The wait cancels and drains losing calls. If you select on task handles
+you already forked, losing tasks remain owned by their enclosing scope.
+
+Use `first_ok` from `std.concurrency` to keep waiting after an ordinary failure.
+
+```hew
+import std.concurrency;
+
+fn primary() -> Result<i64, string> { .Err("offline") }
+fn replica() -> Result<i64, string> { .Ok(42) }
+
+fn main() {
+    let calls: Vec<fn[send, suspends]() -> Result<i64, string>> = [primary, replica];
+    match concurrency.first_ok(calls) {
+        .Ok(value) => println(value),
+        .Err(errors) => {
+            for message in errors { println(message); }
+        },
+    }
+}
+```
+
+Every call starts. The first success cancels the other producers and
+waits for their cleanup before returning. If every call fails, `Err`
+contains every error in failure order. Empty input returns `Err([])`.
+A producer fault propagates through the enclosing scope.
+
 ### Deadline forms — `scope within d`, a `select` timer arm, and socket timeouts
 
 There is no timeout combinator. A read or an accept is a plain suspending

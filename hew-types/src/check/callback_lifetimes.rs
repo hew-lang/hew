@@ -103,8 +103,7 @@ impl NodeVisitor for ParameterUses {
             | Expr::SpawnLambdaActor { .. }
             | Expr::GenBlock { .. }
             | Expr::ForkBlock { .. }
-            | Expr::ForkChild { .. }
-            | Expr::Race(_) => self.detached.push(span.clone()),
+            | Expr::ForkChild { .. } => self.detached.push(span.clone()),
             Expr::Select { arms, .. } => self
                 .detached
                 .extend(arms.iter().map(|a| a.source.1.clone())),

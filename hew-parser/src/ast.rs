@@ -657,8 +657,6 @@ pub enum Expr {
         arms: Vec<SelectArm>,
         timeout: Option<Box<TimeoutClause>>,
     },
-    /// First completed child result, published after all losing children drain.
-    Race(Vec<Spanned<Expr>>),
     UnsafeBlock(Box<Block>),
     Yield(Option<Box<Spanned<Expr>>>),
     /// `return [expr]` in expression position (match arms, `let`

@@ -486,9 +486,7 @@ impl<'a> Control<'a> {
                     self.expr(value)?;
                 }
             }
-            Expr::Tuple(values)
-            | Expr::Race(values)
-            | Expr::MacroInvocation { args: values, .. } => {
+            Expr::Tuple(values) | Expr::MacroInvocation { args: values, .. } => {
                 for value in values {
                     self.expr(value)?;
                 }

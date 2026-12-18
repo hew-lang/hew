@@ -44,7 +44,7 @@ color brightmagenta "\<(true|false|None)\>"
 
 # Control flow keywords
 color brightwhite "\<(if|else|match|loop|for|while|break|continue|return|scope)\>"
-color brightwhite "\<(await|in|select|race|after|yield|defer)\>"
+color brightwhite "\<(await|in|select|after|yield|defer)\>"
 
 # Declaration keywords
 color green "\<(let|var|const|fn|macro|import|pub|package|indirect|enum)\>"
@@ -67,7 +67,7 @@ color green "\<(reserved|optional|deprecated)\>"
 color green "\<(machine|state|event|on|when|entry|exit)\>"
 
 # Other keywords
-color green "\<(dyn|unsafe|is)\>"
+color green "\<(dyn|unsafe|race|is)\>"
 
 # Contextual words
 color green "\<(always|backoff|clone|coalesce|completion|emit|emits|fails|fallback|intensity)\>"

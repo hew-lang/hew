@@ -11,8 +11,6 @@ use super::{
 use crate::callable::HewCallableValue;
 #[path = "task_scope_executor.rs"]
 pub(crate) mod executor;
-#[path = "task_scope_group.rs"]
-mod group;
 use crate::coro_state::{hew_coro_state_free, hew_coro_state_new, HewCoroState};
 use crate::fault::{hew_fault_combine, hew_fault_drop, HewFault, HEW_FAULT_CANCELLED};
 use crate::release_walker::{HewReleaseCursor, ReleaseDriver};
@@ -46,19 +44,12 @@ const CANCELLED: i32 = 3;
 const TAKEN: i32 = 4;
 static COMPLETION_ORDER: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TaskAccounting {
-    Scope,
-    Group,
-}
-
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent task lifecycle and transfer gates may overlap"
 )]
 pub(super) struct CheckedTaskState {
     invocation: Option<CheckedTaskInvocation>,
-    accounting: TaskAccounting,
     layout: *const HewValueLayout,
     provider_layout: *const HewValueLayout,
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
@@ -155,7 +146,6 @@ pub struct HewCheckedScopeWait {
     scope: *mut HewTaskScope,
     tasks: Vec<HewCheckedTaskWait>,
     cancellation: ScopeCancellation,
-    subset: bool,
     /// The last poll found a task still running. Polls are serialized.
     awaits_tasks: AtomicBool,
     close: Mutex<ScopeResultClose>,
@@ -170,7 +160,7 @@ impl HewCheckedScopeWait {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScopeCancellation {
     Ordinary,
-    RaceLosers,
+    SelectLosers,
 }
 
 #[derive(Debug)]
@@ -230,9 +220,7 @@ unsafe fn complete(task: *mut HewTask, status: i32, fault: *mut HewFault) {
                 && !matches!(
                     status,
                     HEW_FAULT_CANCELLED | crate::fault::HEW_FAULT_RACE_LOST
-                )
-                && state.accounting == TaskAccounting::Scope
-            {
+                ) {
                 let token = (*(*task).scope).cancel_token;
                 super::hew_cancel_token_retain(token);
                 Some(token)
@@ -345,37 +333,20 @@ pub unsafe extern "C" fn hew_checked_scope_deadline(scope: *mut HewTaskScope, du
     }
 }
 
-enum CheckedTaskInvocation {
-    Callable {
-        code: crate::code_owner::CodeRoot,
-        value: HewCallableValue,
-        arguments: *const *mut c_void,
-        consuming: bool,
-        slot_bytes: u64,
-    },
-    Race {
-        members: Vec<*mut HewTask>,
-        slot_bytes: u64,
-    },
+struct CheckedTaskInvocation {
+    code: crate::code_owner::CodeRoot,
+    value: HewCallableValue,
+    arguments: *const *mut c_void,
+    consuming: bool,
+    slot_bytes: u64,
 }
 
 impl CheckedTaskInvocation {
     fn carrier_storage(&self) -> crate::owned_value_budget::ManagedStorage {
-        let (identity, bytes) = match self {
-            Self::Callable {
-                value, slot_bytes, ..
-            } => (ptr::from_ref(value) as usize, *slot_bytes),
-            Self::Race {
-                members,
-                slot_bytes,
-            } => (
-                members.as_ptr() as usize,
-                slot_bytes
-                    .checked_mul(members.capacity() as u64)
-                    .unwrap_or_else(|| std::process::abort()),
-            ),
-        };
-        crate::owned_value_budget::ManagedStorage { identity, bytes }
+        crate::owned_value_budget::ManagedStorage {
+            identity: ptr::from_ref(&self.value) as usize,
+            bytes: self.slot_bytes,
+        }
     }
 
     unsafe fn visit_managed(
@@ -383,47 +354,18 @@ impl CheckedTaskInvocation {
         visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
     ) -> i32 {
         use crate::owned_value_budget::visit::{hew_managed_visit_callable, storage};
-        use hew_cabi::managed::{DESCEND, HEAP_EXCEEDED, SKIP_DESCENDANTS};
+        use hew_cabi::managed::{DESCEND, SKIP_DESCENDANTS};
         // SAFETY: the task state lock keeps the pending invocation immutable.
         unsafe {
-            match self {
-                Self::Callable {
-                    value,
-                    consuming,
-                    slot_bytes,
-                    ..
-                } => {
-                    match storage(visitor, ptr::from_ref(value).cast(), *slot_bytes) {
-                        SKIP_DESCENDANTS => return 0,
-                        DESCEND => {}
-                        failure => return failure,
-                    }
-                    if *consuming {
-                        hew_managed_visit_callable(ptr::from_ref(value).cast(), visitor)
-                    } else {
-                        0
-                    }
-                }
-                Self::Race {
-                    members,
-                    slot_bytes,
-                } => {
-                    let Some(bytes) = slot_bytes.checked_mul(members.capacity() as u64) else {
-                        return HEAP_EXCEEDED;
-                    };
-                    match storage(visitor, members.as_ptr().cast(), bytes) {
-                        SKIP_DESCENDANTS => return 0,
-                        DESCEND => {}
-                        failure => return failure,
-                    }
-                    for member in members {
-                        let status = hew_managed_visit_task(ptr::from_ref(member).cast(), visitor);
-                        if status != 0 {
-                            return status;
-                        }
-                    }
-                    0
-                }
+            match storage(visitor, ptr::from_ref(&self.value).cast(), self.slot_bytes) {
+                SKIP_DESCENDANTS => return 0,
+                DESCEND => {}
+                failure => return failure,
+            }
+            if self.consuming {
+                hew_managed_visit_callable(ptr::from_ref(&self.value).cast(), visitor)
+            } else {
+                0
             }
         }
     }
@@ -602,7 +544,6 @@ unsafe fn spawn_invocation(
                     .map_or(ptr::null(), |layout| layout.code_owner),
             ),
             invocation: Some(invocation),
-            accounting: TaskAccounting::Scope,
             layout,
             provider_layout,
             value_owner: (*scope).value_owner.clone(),
@@ -688,7 +629,7 @@ pub unsafe extern "C" fn hew_checked_task_spawn(
         (*callable).descriptor = ptr::null();
         spawn_invocation(
             scope,
-            CheckedTaskInvocation::Callable {
+            CheckedTaskInvocation {
                 code: crate::code_owner::CodeRoot::acquire(
                     (*(*owner.descriptor).environment).code_owner,
                 ),
@@ -728,7 +669,7 @@ pub unsafe extern "C" fn hew_checked_task_invoke(
         }
         spawn_invocation(
             scope,
-            CheckedTaskInvocation::Callable {
+            CheckedTaskInvocation {
                 code: crate::code_owner::CodeRoot::acquire(
                     (*(*value.descriptor).environment).code_owner,
                 ),
@@ -736,50 +677,6 @@ pub unsafe extern "C" fn hew_checked_task_invoke(
                 arguments,
                 consuming: consuming != 0,
                 slot_bytes: invocation_slot_bytes,
-            },
-            layout,
-            provider_layout,
-        )
-    }
-}
-
-/// Adopt owning handles into a group without changing their cancellation ancestry.
-/// # Safety
-/// Members are distinct owning checked Task<T> references whose original scopes
-/// outlive the group. Scope is exclusively accessed; layout describes their T.
-/// The member array is borrowed only during this call.
-#[no_mangle]
-pub unsafe extern "C" fn hew_checked_task_race(
-    scope: *mut HewTaskScope,
-    members: *const *mut HewTask,
-    count: u32,
-    layout: *const HewValueLayout,
-    task_slot_bytes: u64,
-    provider_layout: *const HewValueLayout,
-) -> *mut HewTask {
-    // Reject the empty race before constructing a Rust slice. C callers
-    // conventionally represent an empty array as `(NULL, 0)`, but
-    // `slice::from_raw_parts` requires a non-null aligned pointer even when its
-    // length is zero.
-    if count == 0 {
-        std::process::abort();
-    }
-    // SAFETY: generated code supplies distinct owned members and a live,
-    // non-empty array.
-    unsafe {
-        let members = std::slice::from_raw_parts(members, count as usize).to_vec();
-        for member in &members {
-            let mut state = checked(*member).lock_or_recover();
-            if state.accounting == TaskAccounting::Group || state.taken {
-                std::process::abort();
-            }
-            state.accounting = TaskAccounting::Group;
-        }
-        spawn_invocation(
-            scope,
-            CheckedTaskInvocation::Race {
-                members,
-                slot_bytes: task_slot_bytes,
             },
             layout,
             provider_layout,
@@ -1030,7 +927,6 @@ pub unsafe extern "C" fn hew_checked_scope_wait_new(
         scope,
         tasks,
         cancellation: ScopeCancellation::Ordinary,
-        subset: false,
         awaits_tasks: AtomicBool::new(false),
         close: Mutex::new(ScopeResultClose {
             state,
@@ -1067,17 +963,17 @@ pub unsafe extern "C" fn hew_checked_scope_cancel(scope: *mut HewTaskScope) {
     }
 }
 
-/// Request cancellation after the selected race child has completed. The drain
+/// Request cancellation after the selected child has completed. The drain
 /// removes only its own cancellation marker, preserving every actual failure.
 ///
 /// # Safety
-/// The caller exclusively owns this live drain; all children belong to the race.
+/// The caller exclusively owns this live drain; all children belong to the select.
 #[no_mangle]
 pub unsafe extern "C" fn hew_checked_scope_wait_cancel_losers(wait: *mut HewCheckedScopeWait) {
     // SAFETY: exclusive access precedes polling and the drain retains its scope.
     unsafe {
         let wait = &mut *wait;
-        wait.cancellation = ScopeCancellation::RaceLosers;
+        wait.cancellation = ScopeCancellation::SelectLosers;
         let token = (*wait.scope).cancel_token;
         let reason = crate::cancel_token::cancel_token_reason(token);
         let reason = if reason == 0 {
@@ -1136,23 +1032,12 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
         // SAFETY: each wait retains the corresponding task.
         let state = unsafe { checked(task.task) }.lock_or_recover();
         pending |= !state.completed;
-        failed |= (wait.subset || state.accounting == TaskAccounting::Scope)
-            && state.completed
-            && !state.taken
-            && state.status != 0;
+        failed |= state.completed && !state.taken && state.status != 0;
     }
     if failed && wait.cancellation == ScopeCancellation::Ordinary {
         // SAFETY: wait borrows its still-live scope until released.
         unsafe {
-            if wait.subset {
-                for member in &wait.tasks {
-                    if !checked(member.task).lock_or_recover().completed {
-                        hew_cancel_token_cancel((*member.task).cancel_token, HEW_FAULT_CANCELLED);
-                    }
-                }
-            } else {
-                hew_checked_scope_cancel(wait.scope);
-            }
+            hew_checked_scope_cancel(wait.scope);
         };
     }
     wait.awaits_tasks.store(pending, Ordering::Relaxed);
@@ -1170,10 +1055,7 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
             let mut values = Vec::new();
             for task in &wait.tasks {
                 let mut state = checked(task.task).lock_or_recover();
-                if (wait.subset || state.accounting == TaskAccounting::Scope)
-                    && state.initialized
-                    && !state.taken
-                {
+                if state.initialized && !state.taken {
                     state.taken = true;
                     state.initialized = false;
                     values.push((state.result, *state.layout));
@@ -1252,27 +1134,24 @@ unsafe fn collect_scope_fault(
     };
     // SAFETY: the scope is retained by its drain. A fork requested this
     // cancellation only if it won the token before another cause.
-    let fork_failed = !wait.subset
-        && unsafe { crate::cancel_token::cancel_token_reason((*wait.scope).cancel_token) }
+    let fork_failed =
+        unsafe { crate::cancel_token::cancel_token_reason((*wait.scope).cancel_token) }
             == crate::fault::CHILD_FAULT_CANCELS_SCOPE;
     let mut failures = Vec::new();
     for task in &wait.tasks {
         // SAFETY: the drain retains the task.
         let mut state = unsafe { checked(task.task) }.lock_or_recover();
-        if (wait.subset || state.accounting == TaskAccounting::Scope)
-            && !state.taken
-            && state.status != 0
-        {
+        if !state.taken && state.status != 0 {
             state.taken = true;
             let mut owner = std::mem::replace(&mut state.fault, ptr::null_mut());
-            if wait.cancellation == ScopeCancellation::RaceLosers {
+            if wait.cancellation == ScopeCancellation::SelectLosers {
                 // SAFETY: this completed child transfers its optional fault owner.
                 owner = unsafe { crate::fault::finish_race_loser(owner) };
             }
             // When a failed body cancels its children, their acknowledgement
             // is not a second failure. Keep faults from their cleanup. A drain
             // without a body still owns its cancellation outcome.
-            if fork_failed || (!wait.subset && !body.is_null()) {
+            if fork_failed || !body.is_null() {
                 // SAFETY: the child just transferred this owner to its drain.
                 owner = unsafe { crate::fault::without_marker(owner, HEW_FAULT_CANCELLED) };
             }

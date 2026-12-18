@@ -342,11 +342,7 @@ impl LowerCtx<'_> {
             | HirExprKind::CoerceToDynTrait { value, .. } => {
                 self.wrap_var_self_explicit_expr_returns(value, receiver, abi_return_ty);
             }
-            HirExprKind::TaskRace {
-                members: elements, ..
-            }
-            | HirExprKind::TupleLiteral { elements }
-            | HirExprKind::ArrayLiteral { elements } => {
+            HirExprKind::TupleLiteral { elements } | HirExprKind::ArrayLiteral { elements } => {
                 for elem in elements {
                     self.wrap_var_self_explicit_expr_returns(elem, receiver, abi_return_ty);
                 }

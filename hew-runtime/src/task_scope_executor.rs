@@ -1,6 +1,5 @@
 //! Scheduler ownership of one checked task continuation.
 
-use super::group::RaceGroup;
 use super::{checked, complete, release_task_ref, CheckedTaskInvocation, HewTask};
 use crate::actor_native::wait_graph::{self, TaskWait};
 use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
@@ -47,7 +46,6 @@ struct Driver {
     task: *mut HewTask,
     state: *mut HewCoroState,
     frame: *mut c_void,
-    group: Option<RaceGroup>,
     fault: *mut HewFault,
     actor_turn: crate::lifetime::live_actors::ActorIncarnation,
     rc_owner: Option<Arc<crate::rc::RcAllocations>>,
@@ -100,7 +98,6 @@ impl TaskExecution {
                 task,
                 state: ptr::null_mut(),
                 frame: ptr::null_mut(),
-                group: None,
                 fault: ptr::null_mut(),
                 actor_turn,
                 // SAFETY: the scope outlives every submitted child.
@@ -183,12 +180,6 @@ impl TaskExecution {
             );
             if status != 0 {
                 return status;
-            }
-            if let Some(group) = &mut driver.group {
-                let status = group.visit_managed(visitor);
-                if status != 0 {
-                    return status;
-                }
             }
             if (*visitor).kind == HewManagedWalkKind::CommitTransfer {
                 driver.value_owner =
@@ -299,59 +290,38 @@ impl Driver {
                         carrier,
                     )
                 };
-                match invocation {
-                    CheckedTaskInvocation::Callable {
-                        code,
-                        value: callable,
-                        arguments,
-                        consuming,
-                        slot_bytes: _,
-                    } => {
-                        if let Some(owner) = &self.value_owner {
-                            // Captures move into the invocation. Only the stored
-                            // callable carrier ceases to occupy managed payload.
-                            owner.release(&[carrier]);
-                        }
-                        self.code = Some(code);
-                        let descriptor = &*callable.descriptor;
-                        let invoke = if consuming {
-                            descriptor.invoke_once
-                        } else {
-                            descriptor.invoke_borrow
-                        };
-                        self.frame = (invoke.unwrap_or_else(|| std::process::abort()))(
-                            callable.environment,
-                            arguments,
-                            result,
-                            (&raw mut self.fault).cast(),
-                            self.state.cast(),
-                        );
-                    }
-                    CheckedTaskInvocation::Race {
-                        members,
-                        slot_bytes,
-                    } => {
-                        self.group = Some(RaceGroup::new(
-                            self.task,
-                            members,
-                            self.state,
-                            &raw const waker,
-                            slot_bytes,
-                        ));
-                    }
+                let CheckedTaskInvocation {
+                    code,
+                    value: callable,
+                    arguments,
+                    consuming,
+                    slot_bytes: _,
+                } = invocation;
+                if let Some(owner) = &self.value_owner {
+                    // Captures move into the invocation. Only the stored
+                    // callable carrier ceases to occupy managed payload.
+                    owner.release(&[carrier]);
                 }
-            } else if self.group.is_none() {
+                self.code = Some(code);
+                let descriptor = &*callable.descriptor;
+                let invoke = if consuming {
+                    descriptor.invoke_once
+                } else {
+                    descriptor.invoke_borrow
+                };
+                self.frame = (invoke.unwrap_or_else(|| std::process::abort()))(
+                    callable.environment,
+                    arguments,
+                    result,
+                    (&raw mut self.fault).cast(),
+                    self.state.cast(),
+                );
+            } else {
                 hew_cont_resume(self.frame);
-            }
-            if let Some(group) = &mut self.group {
-                let seq = wait_graph::hew_actor_turn_wait_prepare(self.state);
-                if group.poll(self.state, &raw mut self.fault) {
-                    wait_graph::hew_actor_turn_wait_pending(self.state, seq);
-                }
             }
             let status = hew_coro_state_status(self.state);
             if status == CoroStatus::Pending as i32 {
-                if self.group.is_none() && (self.frame.is_null() || hew_cont_done(self.frame)) {
+                if self.frame.is_null() || hew_cont_done(self.frame) {
                     std::process::abort();
                 }
                 return false;
@@ -367,7 +337,6 @@ impl Driver {
                 self.frame = ptr::null_mut();
             }
             self.code = None;
-            self.group = None;
             let status = hew_coro_state_private_status(self.state);
             hew_coro_state_free(self.state);
             self.state = ptr::null_mut();

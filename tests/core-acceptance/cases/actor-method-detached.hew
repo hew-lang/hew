@@ -47,11 +47,11 @@ actor Counter {
         add(1).expect("lambda")
     }
 
-    receive fn raced() -> i64 {
-        await race [
-            helper(),
-            count_of(1),
-        ]
+    receive fn competing() -> i64 {
+        select {
+            v from helper() => v,
+            v from count_of(1) => v,
+        }
     }
 
     receive fn selected() -> i64 {

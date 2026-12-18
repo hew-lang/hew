@@ -1703,12 +1703,6 @@ impl<'m> Walker<'m> {
                 dst: Some(dst),
                 scope: scope.0,
             },
-            SemOpKind::TaskRace { scope, members } => wire::OpKind::TaskRace {
-                dst: output()?,
-                scope: scope.0,
-                members: members.iter().map(operand).collect::<Vec<_>>(),
-                member_slot_bytes: hew_sir::managed_callable_carrier().bytes.to_string(),
-            },
             SemOpKind::TaskSpawn { scope, callable } => wire::OpKind::TaskSpawn {
                 dst: output()?,
                 scope: scope.0,

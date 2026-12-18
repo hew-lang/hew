@@ -995,7 +995,6 @@ non-declarable = [
   "hew_checked_scope_wait_pending",
   "hew_checked_scope_wait_status",
   "hew_checked_task_invoke",
-  "hew_checked_task_race",
   "hew_checked_task_select_add_actor",
   "hew_checked_task_select_add_stream",
   "hew_checked_task_select_add_task",

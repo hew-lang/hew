@@ -100,8 +100,8 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/literal-binding-overflow.hew",
     },
     ParityCase {
-        test_name: "task_race",
-        source_rel: "examples/sandbox-graduation/task_race.hew",
+        test_name: "task_select",
+        source_rel: "examples/sandbox-graduation/task_select.hew",
     },
     ParityCase {
         // A lambda built, passed to a function taking a callable, and called

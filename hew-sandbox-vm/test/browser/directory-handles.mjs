@@ -487,7 +487,11 @@ async function checkBudgetRetirement(compile, vm, options, root, assert) {
       while true {}
       0
     }
-    fn main() { let _ = await race [write_pending(), acquire_pending(), exhaust_after_read()]; }
+    fn main() { let _ = select {
+        v from write_pending() => v,
+        v from acquire_pending() => v,
+        v from exhaust_after_read() => v,
+    }; }
   `);
   let release;
   let enteredWrite;

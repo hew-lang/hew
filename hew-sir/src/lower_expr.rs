@@ -148,10 +148,6 @@ impl Builder<'_, '_> {
                 Some(value) => Ok(value),
                 None => self.emit(expr, SemOpKind::ConstUnit),
             },
-            HirExprKind::TaskRace {
-                members,
-                result_lifetime,
-            } => self.lower_task_race(expr, members, *result_lifetime),
             HirExprKind::Scope {
                 body,
                 result_lifetime,

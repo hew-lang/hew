@@ -245,25 +245,6 @@ impl FunctionLowerer<'_> {
                     true,
                 )
             }
-            PhysicalOp::TaskRace {
-                dest,
-                members,
-                output,
-                member_slot_bytes,
-                ..
-            } => {
-                let output_bytes = output_width(output.as_ref())?;
-                (
-                    *dest,
-                    u64::try_from(members.len())
-                        .ok()
-                        .and_then(|length| member_slot_bytes.checked_mul(length))
-                        .and_then(|bytes| bytes.checked_add(output_bytes)),
-                    None,
-                    moved(members),
-                    true,
-                )
-            }
             _ => {
                 return Err(PhysicalError::new(
                     "operation has no managed acquisition plan",

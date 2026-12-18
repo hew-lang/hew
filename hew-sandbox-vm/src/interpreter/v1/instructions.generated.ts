@@ -1292,9 +1292,9 @@ export type TermV1 = { span?: SpanV1 | null | null; source_site?: number } & (
   | {
       op: "extern.call";
       /**
-       * Exact resource release slot selected from the checked result type.
+       * Selected release slot, or explicit null for an affine raw handle.
        */
-      result_resource?: number | null;
+      result_resource?: number | null | null;
       args: Array<BoundaryOperand>;
       result: CallResult;
       normal?: Edge | null | null;

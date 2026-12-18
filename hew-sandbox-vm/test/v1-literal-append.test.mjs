@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { literalValue, stringValue } from "../dist/interpreter/strings.js";
+import {
+  boolStringValue,
+  literalValue,
+  stringValue,
+} from "../dist/interpreter/strings.js";
+import { resolveRuntime } from "../dist/interpreter/v1/shims.js";
 import { runBytecode } from "../dist/interpreter/index.js";
 
 function literalPackage(literal, length) {
@@ -127,5 +132,94 @@ test("concatenation keeps both inputs and indexes across the join", () => {
     assert.equal(left.value, prefix);
     assert.equal(right.value, "🙂".repeat(34));
     assert.equal(joined.value, expected + "!");
+  }
+});
+
+test("bool strings are immortal and no-op string ops retain exact or compact slack", () => {
+  const t1 = boolStringValue(true);
+  const t2 = boolStringValue(true);
+  const f1 = boolStringValue(false);
+  assert.equal(t1.value, "true");
+  assert.equal(f1.value, "false");
+  assert.equal(t1.managedStorage().capacity, 0);
+  assert.equal(f1.managedStorage().capacity, 0);
+  assert.equal(t1.managedStorage().identity, t2.managedStorage().identity);
+  assert.notEqual(t1.managedStorage().identity, f1.managedStorage().identity);
+  const grownBool = t1.clone().append(stringValue("!"));
+  assert.equal(grownBool.value, "true!");
+  assert.equal(t1.value, "true");
+  assert.equal(t1.managedStorage().capacity, 0);
+
+  const call = (entry, args) => {
+    const reg = resolveRuntime(entry, undefined);
+    assert.equal(reg.kind, "ordinary");
+    return reg.shim({}, args);
+  };
+
+  // BoolToString returns immortal zero-byte storage matching boolStringValue.
+  const bTrue = call({ id: 0, family: "BoolToString" }, [
+    { kind: "bool", value: true },
+  ]);
+  const bFalse = call({ id: 0, family: "BoolToString" }, [
+    { kind: "bool", value: false },
+  ]);
+  assert.equal(bTrue.managedStorage().capacity, 0);
+  assert.equal(bFalse.managedStorage().capacity, 0);
+  assert.equal(bTrue.managedStorage().identity, t1.managedStorage().identity);
+  assert.equal(bFalse.managedStorage().identity, f1.managedStorage().identity);
+
+  // Exact-capacity string: concat(empty), replace(no-op), singleton join retain identity.
+  const exact = stringValue("ab");
+  const exactId = exact.managedStorage().identity;
+  const empty = stringValue("");
+  const exactConcatL = call({ id: 0, family: "StringConcat" }, [exact, empty]);
+  const exactConcatR = call({ id: 0, family: "StringConcat" }, [empty, exact]);
+  const exactReplace = call({ id: 0, family: "StringReplace" }, [
+    exact,
+    stringValue("z"),
+    stringValue("Z"),
+  ]);
+  const exactReplaceSame = call({ id: 0, family: "StringReplace" }, [
+    exact,
+    stringValue("a"),
+    stringValue("a"),
+  ]);
+  const exactJoin = call({ id: 0, family: "Vector", detail: "Join" }, [
+    { kind: "vector", elementType: "string", items: [exact] },
+    stringValue(","),
+  ]);
+  for (const res of [
+    exactConcatL,
+    exactConcatR,
+    exactReplace,
+    exactReplaceSame,
+    exactJoin,
+  ]) {
+    assert.equal(res.value, "ab");
+    assert.equal(res.managedStorage().identity, exactId);
+    assert.equal(res.managedStorage().capacity, 2);
+  }
+
+  // Excess-capacity appended string: compacted to exact capacity (2 bytes)
+  // rather than carrying 16-byte append slack across actor budgets.
+  const slack = stringValue("a").append(stringValue("b"));
+  assert.equal(slack.value, "ab");
+  assert.ok(slack.managedStorage().capacity > 2);
+  const slackId = slack.managedStorage().identity;
+  const slackConcatL = call({ id: 0, family: "StringConcat" }, [slack, empty]);
+  const slackConcatR = call({ id: 0, family: "StringConcat" }, [empty, slack]);
+  const slackReplace = call({ id: 0, family: "StringReplace" }, [
+    slack,
+    stringValue("z"),
+    stringValue("Z"),
+  ]);
+  const slackJoin = call({ id: 0, family: "Vector", detail: "Join" }, [
+    { kind: "vector", elementType: "string", items: [slack] },
+    stringValue(","),
+  ]);
+  for (const res of [slackConcatL, slackConcatR, slackReplace, slackJoin]) {
+    assert.equal(res.value, "ab");
+    assert.notEqual(res.managedStorage().identity, slackId);
+    assert.equal(res.managedStorage().capacity, 2);
   }
 });

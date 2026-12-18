@@ -466,13 +466,20 @@ pub unsafe extern "C" fn hew_vec_new() -> *mut HewVec {
 
 /// Create a new `HewVec` for managed string handle elements.
 ///
+/// Installs the canonical [`crate::layout_intrinsics::hew_layout_val_string`]
+/// descriptor so runtime string-vector producers participate in managed heap
+/// budget visits, detachment, and teardown.
+///
 /// # Safety
 ///
 /// The returned pointer must eventually be freed with [`hew_vec_free`].
 #[no_mangle]
 pub unsafe extern "C" fn hew_vec_new_str() -> *mut HewVec {
-    // SAFETY: this typed ABI fixes the element size, alignment and ownership.
-    unsafe { new_typed_vec::<*const HewString>(HewTypeOwnershipKind::String) }
+    // SAFETY: `hew_layout_val_string` is a static, valid element descriptor for
+    // managed `*const HewString` slots.
+    unsafe {
+        hew_vec_new_with_elem_layout(&raw const crate::layout_intrinsics::hew_layout_val_string)
+    }
 }
 
 /// Create a new `HewVec` for `i64` elements.
@@ -733,6 +740,65 @@ pub unsafe extern "C" fn hew_vec_push_str(slot: *mut *mut HewVec, val: *const He
         let slot = (*v).data.cast::<*mut HewString>().add(len);
         slot.write(owned);
         (*v).len = new_len;
+    }
+}
+
+/// Reserve capacity for at least `needed` elements on a uniquely owned `HewVec`.
+///
+/// # Safety
+///
+/// `v` must be a non-null, uniquely owned (`owners == 1`) `HewVec`.
+pub(crate) unsafe fn vec_reserve_unique(v: *mut HewVec, needed: usize) {
+    // SAFETY: caller guarantees `v` is uniquely owned.
+    unsafe {
+        debug_assert!(!v.is_null() && (*v).owners.load(Ordering::Acquire) == 1);
+        if needed > 0 {
+            ensure_cap_raw(v, needed);
+        }
+    }
+}
+
+/// Transfer one owned managed string handle onto a uniquely owned string `HewVec`.
+///
+/// Avoids the retain-and-release atomic RMW pair when a runtime producer builds
+/// a fresh string vector from newly allocated strings.
+///
+/// # Safety
+///
+/// `v` must be a non-null, uniquely owned (`owners == 1`) string `HewVec`.
+/// `owned` must be null or one live owned managed string handle whose ownership
+/// transfers to `v`.
+pub(crate) unsafe fn vec_push_str_owned(v: *mut HewVec, owned: *mut HewString) {
+    // SAFETY: caller guarantees `v` is uniquely owned and `owned` transfers one live owner.
+    unsafe {
+        debug_assert!(!v.is_null() && (*v).owners.load(Ordering::Acquire) == 1);
+        let len = (*v).len;
+        let Some(new_len) = len.checked_add(1) else {
+            abort_vector();
+        };
+        ensure_cap_raw(v, new_len);
+        (*v).data.cast::<*mut HewString>().add(len).write(owned);
+        (*v).len = new_len;
+    }
+}
+
+/// Borrow the live managed string handles stored in a string `HewVec`.
+///
+/// # Safety
+///
+/// `v` must be null or a valid string `HewVec`, and the returned slice must not
+/// outlive `v` or span a mutation of `v`.
+pub(crate) unsafe fn vec_as_str_slice<'a>(v: *const HewVec) -> &'a [*const HewString] {
+    if v.is_null() {
+        return &[];
+    }
+    // SAFETY: caller guarantees `v` is a live string `HewVec` with aligned handle slots.
+    unsafe {
+        let len = (*v).len;
+        if len == 0 || (*v).data.is_null() {
+            return &[];
+        }
+        core::slice::from_raw_parts((*v).data.cast::<*const HewString>(), len)
     }
 }
 

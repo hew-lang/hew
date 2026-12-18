@@ -71,6 +71,80 @@ pub unsafe fn string_is_immortal(value: *const HewString) -> bool {
     !value.is_null()
         && unsafe { (*header(value)).rc.load(Ordering::Relaxed) } == STRING_IMMORTAL_REFCOUNT
 }
+
+/// Whether `value` may be retained directly by no-op string operations without
+/// carrying spare append capacity across actor heap-budget boundaries.
+///
+/// # Safety
+///
+/// `value` must be null or a live managed string handle.
+#[must_use]
+pub unsafe fn string_is_immortal_or_exact(value: *const HewString) -> bool {
+    if value.is_null() {
+        return false;
+    }
+    // SAFETY: the caller supplies a live managed allocation.
+    let hdr = unsafe { &*header(value) };
+    hdr.rc.load(Ordering::Relaxed) == STRING_IMMORTAL_REFCOUNT || hdr.capacity == hdr.byte_len
+}
+
+/// Static ASCII string with the exact [`HewStringHeader`] layout and
+/// [`STRING_IMMORTAL_REFCOUNT`], requiring neither heap allocation nor a
+/// non-ASCII scalar index table.
+#[repr(C)]
+struct StaticAsciiString<const N: usize> {
+    header: HewStringHeader,
+    bytes: [u8; N],
+}
+
+const _: () = {
+    assert!(
+        core::mem::offset_of!(StaticAsciiString<4>, bytes)
+            == core::mem::size_of::<HewStringHeader>()
+    );
+};
+
+impl<const N: usize> StaticAsciiString<N> {
+    const fn new(bytes: [u8; N]) -> Self {
+        let mut i = 0;
+        while i < N {
+            assert!(
+                bytes[i].is_ascii(),
+                "StaticAsciiString requires ASCII bytes"
+            );
+            i += 1;
+        }
+        Self {
+            header: HewStringHeader {
+                byte_len: N,
+                capacity: N,
+                scalar_len: N,
+                rc: AtomicU32::new(STRING_IMMORTAL_REFCOUNT),
+            },
+            bytes,
+        }
+    }
+
+    const fn as_ptr(&'static self) -> *mut HewString {
+        core::ptr::from_ref(self).cast::<HewString>().cast_mut()
+    }
+}
+
+static IMMORTAL_TRUE: StaticAsciiString<4> = StaticAsciiString::new(*b"true");
+static IMMORTAL_FALSE: StaticAsciiString<5> = StaticAsciiString::new(*b"false");
+
+/// Return an immortal managed string handle for `"true"` or `"false"`.
+///
+/// Retain, release, and budget accounting treat the returned handle as a
+/// zero-cost static literal; any append copies it into a counted allocation.
+#[must_use]
+pub const fn string_from_bool(value: bool) -> *mut HewString {
+    if value {
+        IMMORTAL_TRUE.as_ptr()
+    } else {
+        IMMORTAL_FALSE.as_ptr()
+    }
+}
 /// Scalar stride of the non-ASCII UTF-8 offset index appended to a string header.
 pub const INDEX_STRIDE: usize = 32;
 
@@ -253,25 +327,137 @@ unsafe fn string_alloc_pieces(pieces: &[&[u8]], scalar_len: usize) -> *mut HewSt
     allocation.cast()
 }
 
-/// Allocate one managed string holding `left` followed by `right`, in a
-/// single exact-capacity allocation. Two empty inputs produce the null empty.
+/// Concatenate `left` and `right` into one managed string.
+///
+/// Two empty inputs produce the canonical null empty handle. When exactly one
+/// operand is empty and the other is immortal or exact-capacity, it is
+/// retained in O(1) without copying; otherwise the result is copied into one
+/// exact-capacity allocation so spare append slack never leaks across actor
+/// heap budgets.
 ///
 /// # Safety
 /// Both handles are null or live managed strings.
 #[must_use]
 pub unsafe fn string_concat(left: *const HewString, right: *const HewString) -> *mut HewString {
-    // SAFETY: the caller retains both live handles through this copy.
-    let (bytes, scalars) = unsafe {
-        (
-            [string_as_bytes(left), string_as_bytes(right)],
-            string_scalar_len(left).checked_add(string_scalar_len(right)),
-        )
-    };
-    if bytes[0].is_empty() && bytes[1].is_empty() {
+    // SAFETY: the caller retains both live handles through this call.
+    let (left_bytes, right_bytes) = unsafe { (string_as_bytes(left), string_as_bytes(right)) };
+    if left_bytes.is_empty() {
+        if right_bytes.is_empty() {
+            return core::ptr::null_mut();
+        }
+        // SAFETY: `right` is non-empty, hence a live non-null managed handle.
+        if unsafe { string_is_immortal_or_exact(right) } {
+            // SAFETY: `right` is a live managed handle with immortal or exact storage.
+            return unsafe { string_retain(right) };
+        }
+        // SAFETY: `right` holds valid UTF-8 with its recorded scalar count.
+        return unsafe { string_alloc_pieces(&[right_bytes], string_scalar_len(right)) };
+    }
+    if right_bytes.is_empty() {
+        // SAFETY: `left` is non-empty, hence a live non-null managed handle.
+        if unsafe { string_is_immortal_or_exact(left) } {
+            // SAFETY: `left` is a live managed handle with immortal or exact storage.
+            return unsafe { string_retain(left) };
+        }
+        // SAFETY: `left` holds valid UTF-8 with its recorded scalar count.
+        return unsafe { string_alloc_pieces(&[left_bytes], string_scalar_len(left)) };
+    }
+    // SAFETY: both handles remain live for reading their recorded scalar counts.
+    let scalars = unsafe { string_scalar_len(left).checked_add(string_scalar_len(right)) }
+        .unwrap_or_else(|| std::process::abort());
+    // SAFETY: both pieces are valid UTF-8 with their exact combined scalar count.
+    unsafe { string_alloc_pieces(&[left_bytes, right_bytes], scalars) }
+}
+
+/// Join `parts` with `sep` between consecutive elements in a single
+/// exact-capacity allocation.
+///
+/// Empty input or an all-empty join produces the canonical null empty handle.
+/// A single non-empty element that is immortal or exact-capacity is retained
+/// in O(1) without copying; excess append capacity is compacted to exact size.
+///
+/// # Safety
+/// Every handle in `parts` and `sep` must be null or a live managed string.
+#[must_use]
+pub unsafe fn string_join(parts: &[*const HewString], sep: *const HewString) -> *mut HewString {
+    match parts {
+        [] => return core::ptr::null_mut(),
+        [only] => {
+            // SAFETY: `*only` is null or a live managed handle per contract.
+            let bytes = unsafe { string_as_bytes(*only) };
+            if bytes.is_empty() {
+                return core::ptr::null_mut();
+            }
+            // SAFETY: `*only` is non-empty, hence a live non-null managed handle.
+            if unsafe { string_is_immortal_or_exact(*only) } {
+                // SAFETY: `*only` is a live managed handle with immortal or exact storage.
+                return unsafe { string_retain(*only) };
+            }
+            // SAFETY: `*only` holds valid UTF-8 with its recorded scalar count.
+            return unsafe { string_alloc_pieces(&[bytes], string_scalar_len(*only)) };
+        }
+        _ => {}
+    }
+
+    // SAFETY: `sep` is null or a live managed handle per contract.
+    let (sep_bytes, sep_scalars) = unsafe { (string_as_bytes(sep), string_scalar_len(sep)) };
+    let sep_count = parts.len() - 1;
+    let mut total_bytes = sep_bytes
+        .len()
+        .checked_mul(sep_count)
+        .unwrap_or_else(|| std::process::abort());
+    let mut total_scalars = sep_scalars
+        .checked_mul(sep_count)
+        .unwrap_or_else(|| std::process::abort());
+
+    for &part in parts {
+        // SAFETY: every element in `parts` is null or a live managed handle.
+        let (bytes, scalars) = unsafe { (string_as_bytes(part), string_scalar_len(part)) };
+        total_bytes = total_bytes
+            .checked_add(bytes.len())
+            .unwrap_or_else(|| std::process::abort());
+        total_scalars = total_scalars
+            .checked_add(scalars)
+            .unwrap_or_else(|| std::process::abort());
+    }
+
+    if total_bytes == 0 {
         return core::ptr::null_mut();
     }
-    // SAFETY: both pieces are valid UTF-8 with their recorded scalar counts.
-    unsafe { string_alloc_pieces(&bytes, scalars.unwrap_or_else(|| std::process::abort())) }
+
+    let indexed = total_scalars != total_bytes;
+    let total = allocation_size(total_bytes, indexed);
+    let allocation = crate::mem::buf_try_alloc(total).cast::<HewStringHeader>();
+    if allocation.is_null() {
+        std::process::abort();
+    }
+
+    // SAFETY: the allocation holds the header, `total_bytes` UTF-8 payload
+    // bytes, and any required scalar index table, all disjoint from inputs.
+    unsafe {
+        allocation.write(HewStringHeader {
+            byte_len: total_bytes,
+            capacity: total_bytes,
+            scalar_len: total_scalars,
+            rc: AtomicU32::new(1),
+        });
+        let mut cursor = data(allocation.cast()).cast_mut();
+        for (i, &part) in parts.iter().enumerate() {
+            if i != 0 && !sep_bytes.is_empty() {
+                core::ptr::copy_nonoverlapping(sep_bytes.as_ptr(), cursor, sep_bytes.len());
+                cursor = cursor.add(sep_bytes.len());
+            }
+            let bytes = string_as_bytes(part);
+            if !bytes.is_empty() {
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), cursor, bytes.len());
+                cursor = cursor.add(bytes.len());
+            }
+        }
+        if indexed {
+            write_index(allocation.cast(), 0, 0);
+        }
+    }
+    allocation.cast()
 }
 
 /// Copy UTF-8 into a non-null managed string, including the empty string.

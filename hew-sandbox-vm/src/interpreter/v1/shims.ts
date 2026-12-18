@@ -43,6 +43,7 @@ import {
   sliceByteVector,
   cloneValue,
   compareUtf8,
+  boolStringValue,
   stringValue,
   renderStdout,
   type VmValue,
@@ -740,9 +741,14 @@ const UNIT_FAMILIES = {
   StringEndsWith: (_host, args) => bool(text(args, 0).endsWith(text(args, 1))),
   StringContains: (_host, args) =>
     bool(indexed(args, 0).find(indexed(args, 1)) !== undefined),
-  StringTrim: bridged("unicodeBridge", (host, args) =>
-    str(stringTrim(host.unicodeBridge, text(args, 0))),
-  ),
+  StringTrim: bridged("unicodeBridge", (host, args) => {
+    const source = indexed(args, 0);
+    const original = source.value;
+    const trimmed = stringTrim(host.unicodeBridge, original);
+    if (trimmed.length === 0) return str("");
+    if (trimmed.length === original.length) return source.retainOrCompact();
+    return str(trimmed);
+  }),
   StringLen: (_host, args) => int(BigInt(indexed(args, 0).scalarLength)),
   StringByteLen: (_host, args) => int(BigInt(indexed(args, 0).byteLength)),
   StringCursorStep: (_host, args) => {
@@ -838,12 +844,20 @@ const UNIT_FAMILIES = {
     );
   },
   StringReplace: (_host, args) => {
-    const source = text(args, 0);
+    const source = indexed(args, 0);
+    const original = source.value;
+    if (original.length === 0) return str("");
     const pattern = text(args, 1);
-    // An empty pattern leaves the original text intact, including non-BMP scalars.
-    return str(
-      pattern === "" ? source : source.split(pattern).join(text(args, 2)),
-    );
+    const replacement = text(args, 2);
+    // An empty pattern, identity replacement, or absent needle leaves text intact.
+    if (
+      pattern === "" ||
+      pattern === replacement ||
+      !original.includes(pattern)
+    ) {
+      return source.retainOrCompact();
+    }
+    return str(original.split(pattern).join(replacement));
   },
   StringRepeat: (_host, args) =>
     str(text(args, 0).repeat(Math.max(0, index(args, 1)))),
@@ -889,7 +903,12 @@ const UNIT_FAMILIES = {
   U32ToString: (_host, args) => str(renderStdout(arg(args, 0))),
   I32ToString: (_host, args) => str(renderStdout(arg(args, 0))),
   U8ToString: (_host, args) => str(renderStdout(arg(args, 0))),
-  BoolToString: (_host, args) => str(renderStdout(arg(args, 0))),
+  BoolToString: (_host, args) => {
+    const value = arg(args, 0);
+    if (value.kind !== "bool")
+      throw new TypeError(`expected bool, got ${value.kind}`);
+    return boolStringValue(value.value);
+  },
   F64ToString: (_host, args) => str(renderStdout(arg(args, 0))),
   CharIsDigit: bridged("unicodeBridge", (host, args) =>
     bool(charProperty(host.unicodeBridge, text(args, 0), 0)),
@@ -1325,6 +1344,8 @@ const VECTOR_SHIMS = {
   Len: (_host, args) => int(BigInt(vectorLength(vec(args, 0)))),
   Join: (_host, args) => {
     const items = vectorItems(vec(args, 0));
+    if (items.length === 0) return str("");
+    if (items.length === 1) return indexed(items, 0).retainOrCompact();
     return str(
       items
         .map((_, at) => indexed(items, at).value)

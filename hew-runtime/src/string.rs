@@ -8,16 +8,16 @@
 //! named adapter boundaries; they are never accepted as managed handles.
 
 use crate::internal::types::HEW_TRAP_INDEX_OUT_OF_BOUNDS;
-use crate::trap_code::{fmt_decimal_i64, fmt_decimal_usize, runtime_bounds_trap};
+use crate::trap_code::{fmt_decimal_i64, fmt_decimal_u64, fmt_decimal_usize, runtime_bounds_trap};
 use hew_cabi::hash_policy::{FNV_OFFSET, FNV_PRIME};
 use hew_cabi::string::{
     string_alloc_utf8_unchecked, string_append, string_as_bytes, string_as_str,
-    string_byte_scalar_offset, string_from_str, string_from_str_nonnull, string_push,
-    string_release, string_retain, string_scalar_at, string_scalar_byte_offset, string_scalar_len,
-    HewString,
+    string_byte_scalar_offset, string_from_bool, string_from_str, string_from_str_nonnull,
+    string_is_immortal_or_exact, string_join, string_push, string_release, string_retain,
+    string_scalar_at, string_scalar_byte_offset, string_scalar_len, HewString,
 };
 use std::ffi::{c_void, CStr};
-use std::fmt::Write as _;
+use std::io::Write as _;
 use std::os::raw::c_char;
 
 #[derive(Debug, Default)]
@@ -49,14 +49,20 @@ pub unsafe extern "C" fn hew_string_literal_new(
     unsafe { out.write(value) };
 }
 
-pub(crate) unsafe fn structural_builder_append(builder: *mut c_void, bytes: &[u8]) {
+unsafe fn structural_builder_mut<'a>(builder: *mut c_void) -> &'a mut HewStringBuilder {
     if builder.is_null() {
         // SAFETY: `libc::abort()` terminates cleanly without unwinding across FFI.
         unsafe { libc::abort() };
     }
     // SAFETY: non-null `builder` was created by `hew_string_builder_new` and is uniquely borrowed.
-    let builder = unsafe { &mut *builder.cast::<HewStringBuilder>() };
-    builder.bytes.extend_from_slice(bytes);
+    unsafe { &mut *builder.cast::<HewStringBuilder>() }
+}
+
+pub(crate) unsafe fn structural_builder_append(builder: *mut c_void, bytes: &[u8]) {
+    // SAFETY: `builder` is live and uniquely borrowed per contract.
+    unsafe { structural_builder_mut(builder) }
+        .bytes
+        .extend_from_slice(bytes);
 }
 
 #[no_mangle]
@@ -110,10 +116,10 @@ pub unsafe extern "C" fn hew_string_builder_append_string(
 /// `builder` must be a live structural string builder.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_builder_append_i64(builder: *mut c_void, value: i64) {
-    let mut text = String::new();
-    let _ = write!(text, "{value}");
+    let mut buf = [0u8; 20];
+    let bytes = fmt_decimal_i64(value, &mut buf);
     // SAFETY: `builder` is live per the FFI contract.
-    unsafe { structural_builder_append(builder, text.as_bytes()) };
+    unsafe { structural_builder_append(builder, bytes) };
 }
 
 /// Append an unsigned integer.
@@ -123,10 +129,10 @@ pub unsafe extern "C" fn hew_string_builder_append_i64(builder: *mut c_void, val
 /// `builder` must be a live structural string builder.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_builder_append_u64(builder: *mut c_void, value: u64) {
-    let mut text = String::new();
-    let _ = write!(text, "{value}");
+    let mut buf = [0u8; 20];
+    let bytes = fmt_decimal_u64(value, &mut buf);
     // SAFETY: `builder` is live per the FFI contract.
-    unsafe { structural_builder_append(builder, text.as_bytes()) };
+    unsafe { structural_builder_append(builder, bytes) };
 }
 
 /// Append a floating-point value.
@@ -136,10 +142,9 @@ pub unsafe extern "C" fn hew_string_builder_append_u64(builder: *mut c_void, val
 /// `builder` must be a live structural string builder.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_builder_append_f64(builder: *mut c_void, value: f64) {
-    let mut text = String::new();
-    let _ = write!(text, "{value}");
     // SAFETY: `builder` is live per the FFI contract.
-    unsafe { structural_builder_append(builder, text.as_bytes()) };
+    let builder = unsafe { structural_builder_mut(builder) };
+    let _ = write!(&mut builder.bytes, "{value}");
 }
 
 /// Append a Hew boolean byte.
@@ -187,10 +192,9 @@ pub unsafe extern "C" fn hew_string_builder_append_identity(
             .to_str()
             .unwrap_or("<opaque>")
     };
-    let mut text = String::new();
-    let _ = write!(text, "<{name}@{identity:p}>");
     // SAFETY: `builder` is live per the FFI contract.
-    unsafe { structural_builder_append(builder, text.as_bytes()) };
+    let builder = unsafe { structural_builder_mut(builder) };
+    let _ = write!(&mut builder.bytes, "<{name}@{identity:p}>");
 }
 
 /// Finish the builder and transfer one owned Hew string to the caller.
@@ -454,16 +458,17 @@ pub unsafe extern "C" fn hew_float_to_string(f: f64) -> *mut HewString {
     unsafe { string_alloc_utf8_unchecked(text.as_ptr(), text.len()) }
 }
 
-/// Convert a `bool` to `"true"` or `"false"`. Caller must free the result with `hew_string_drop`.
+/// Convert a `bool` to `"true"` or `"false"`. Caller must release the result with `hew_string_drop`.
+///
+/// Returns a static immortal [`HewString`] handle so boolean stringification
+/// performs zero heap allocations.
 ///
 /// # Safety
 ///
 /// Called from compiled Hew programs via C ABI. No preconditions.
 #[no_mangle]
 pub unsafe extern "C" fn hew_bool_to_string(b: bool) -> *mut HewString {
-    let s = if b { "true" } else { "false" };
-    // SAFETY: s points to valid static string bytes with known length.
-    string_from_str(s)
+    string_from_bool(b)
 }
 
 /// Trim leading and trailing Unicode whitespace. Caller must free the result with `hew_string_drop`.
@@ -474,7 +479,17 @@ pub unsafe extern "C" fn hew_bool_to_string(b: bool) -> *mut HewString {
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_trim(s: *const HewString) -> *mut HewString {
     // SAFETY: `s` is a live managed handle; null is empty.
-    string_from_str(unsafe { string_as_str(s) }.trim())
+    let text = unsafe { string_as_str(s) };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: `s` is non-empty, hence a live non-null managed handle.
+    if trimmed.len() == text.len() && unsafe { string_is_immortal_or_exact(s) } {
+        // SAFETY: `s` is a live managed handle with immortal or exact storage.
+        return unsafe { string_retain(s) };
+    }
+    string_from_str(trimmed)
 }
 
 /// Replace all occurrences of `old_str` with `new_str`. Caller must free the result with `hew_string_drop`.
@@ -496,10 +511,36 @@ pub unsafe extern "C" fn hew_string_replace(
             string_as_str(new_str),
         )
     };
-    if old.is_empty() {
+    if text.is_empty() {
+        return core::ptr::null_mut();
+    }
+    if old.is_empty() || old == new {
+        // SAFETY: `s` is non-empty, hence a live non-null managed handle.
+        if unsafe { string_is_immortal_or_exact(s) } {
+            // SAFETY: `s` is a live managed handle with immortal or exact storage.
+            return unsafe { string_retain(s) };
+        }
         return string_from_str(text);
     }
-    string_from_str(&text.replace(old, new))
+    let Some(first) = text.find(old) else {
+        // SAFETY: `s` is non-empty, hence a live non-null managed handle.
+        if unsafe { string_is_immortal_or_exact(s) } {
+            // SAFETY: `s` is a live managed handle with immortal or exact storage.
+            return unsafe { string_retain(s) };
+        }
+        return string_from_str(text);
+    };
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..first]);
+    out.push_str(new);
+    let mut rest = &text[first + old.len()..];
+    while let Some(pos) = rest.find(old) {
+        out.push_str(&rest[..pos]);
+        out.push_str(new);
+        rest = &rest[pos + old.len()..];
+    }
+    out.push_str(rest);
+    string_from_str(&out)
 }
 
 /// Convert a Unicode codepoint to its UTF-8 string representation.
@@ -598,19 +639,20 @@ pub unsafe extern "C" fn hew_string_split(
     s: *const HewString,
     delim: *const HewString,
 ) -> *mut crate::vec::HewVec {
-    // SAFETY: hew_vec_new_str has no preconditions.
-    let mut v = unsafe { crate::vec::hew_vec_new_str() };
+    // SAFETY: hew_vec_new_str has no preconditions and returns a uniquely owned vec.
+    let v = unsafe { crate::vec::hew_vec_new_str() };
     // SAFETY: both arguments are live managed handles; null is empty.
     let (text, separator) = unsafe { (string_as_str(s), string_as_str(delim)) };
-    let mut push = |part: &str| {
+    let push = |part: &str| {
         let part = string_from_str(part);
-        // SAFETY: the vec retains one owner and `part` is then released.
-        unsafe {
-            crate::vec::hew_vec_push_str(&raw mut v, part);
-            string_release(part);
-        }
+        // SAFETY: `v` is uniquely owned and `part` transfers its sole owner directly.
+        unsafe { crate::vec::vec_push_str_owned(v, part) };
     };
     if separator.is_empty() {
+        // SAFETY: `s` is a live managed handle.
+        let count = unsafe { string_scalar_len(s) };
+        // SAFETY: `v` is uniquely owned.
+        unsafe { crate::vec::vec_reserve_unique(v, count) };
         for ch in text.chars() {
             let mut bytes = [0_u8; 4];
             push(ch.encode_utf8(&mut bytes));
@@ -631,17 +673,14 @@ pub unsafe extern "C" fn hew_string_split(
 /// `s` must be null or a live managed string handle.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_lines(s: *const HewString) -> *mut crate::vec::HewVec {
-    // SAFETY: hew_vec_new_str has no preconditions.
-    let mut v = unsafe { crate::vec::hew_vec_new_str() };
+    // SAFETY: hew_vec_new_str has no preconditions and returns a uniquely owned vec.
+    let v = unsafe { crate::vec::hew_vec_new_str() };
     // SAFETY: `s` is a live managed handle; null is empty.
     for line in unsafe { string_as_str(s) }.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         let part = string_from_str(line);
-        // SAFETY: the vec retains one owner and `part` is then released.
-        unsafe {
-            crate::vec::hew_vec_push_str(&raw mut v, part);
-            string_release(part);
-        }
+        // SAFETY: `v` is uniquely owned and `part` transfers its sole owner directly.
+        unsafe { crate::vec::vec_push_str_owned(v, part) };
     }
     v
 }
@@ -660,27 +699,11 @@ pub unsafe extern "C" fn hew_vec_join_str(
     sep: *const HewString,
 ) -> *mut HewString {
     cabi_guard!(v.is_null(), core::ptr::null_mut());
-    // SAFETY: v is a valid HewVec per caller contract.
-    let len = unsafe { crate::vec::hew_vec_len(v) };
-    if len == 0 {
-        return string_from_str("");
+    // SAFETY: `v` is a live string `HewVec` and `sep` is null or a live managed handle.
+    unsafe {
+        let parts = crate::vec::vec_as_str_slice(v);
+        string_join(parts, sep)
     }
-    // SAFETY: `sep` is a live managed handle; null is empty.
-    let separator = unsafe { string_as_str(sep) };
-    let mut result = String::new();
-    for i in 0..len {
-        // SAFETY: `v` is a live vector of string handles and `i` is in bounds.
-        let s = unsafe { crate::vec::hew_vec_get_str(v, i) };
-        if i != 0 {
-            result.push_str(separator);
-        }
-        // SAFETY: the retained owner remains live while borrowed, then is released.
-        unsafe {
-            result.push_str(string_as_str(s));
-            hew_string_drop(s.cast_mut());
-        }
-    }
-    string_from_str(&result)
 }
 
 /// Convert a managed string to Unicode lowercase. The caller owns the result.
@@ -2175,5 +2198,449 @@ mod tests {
         let min_subnormal = fixed(f64::from_bits(1), 325);
         assert!(min_subnormal.ends_with("00049"));
         assert_eq!(min_subnormal.len(), 2 + 325);
+    }
+
+    #[test]
+    fn bool_to_string_returns_immortal_handles_and_respects_budget() {
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+
+        // SAFETY: hew_bool_to_string returns static immortal handles.
+        unsafe {
+            let t1 = hew_bool_to_string(true);
+            let t2 = hew_bool_to_string(true);
+            let f1 = hew_bool_to_string(false);
+            let f2 = hew_bool_to_string(false);
+            assert_eq!(t1, t2);
+            assert_eq!(f1, f2);
+            assert_ne!(t1, f1);
+            assert!(hew_cabi::string::string_is_immortal(t1));
+            assert!(hew_cabi::string::string_is_immortal(f1));
+            assert_eq!(hew_string_length(t1), 4);
+            assert_eq!(hew_string_length(f1), 5);
+
+            let heap_true = ManagedString::new("true");
+            let heap_false = ManagedString::new("false");
+            assert_eq!(hew_string_equals(t1, heap_true.as_ptr()), 1);
+            assert_eq!(hew_string_equals(f1, heap_false.as_ptr()), 1);
+            assert_eq!(hew_string_equals(t1, f1), 0);
+
+            assert_eq!(hew_string_clone(t1), t1);
+            assert_eq!(hew_string_clone(f1), f1);
+            hew_string_drop(t1);
+            hew_string_drop(t1);
+            hew_string_drop(f1);
+            hew_string_drop(f1);
+
+            // Budget accounting skips immortal strings on publish and drop,
+            // and charges a fresh buffer on append.
+            let owner = ValueOwner::new(Some(16));
+            let layout = &crate::layout_intrinsics::hew_layout_val_string;
+            with_value_owner(&Some(owner.clone()), || {
+                let mut cleanup = core::ptr::null_mut();
+                assert_eq!(
+                    crate::owned_value_budget::materialize::hew_budget_publish_value(
+                        layout,
+                        (&raw const t1).cast(),
+                        &raw mut cleanup,
+                    ),
+                    0
+                );
+                assert!(cleanup.is_null());
+                assert_eq!(owner.live_bytes(), 0);
+
+                let suffix = ManagedString::new("!");
+                let mut status = -1;
+                let appended = hew_string_append_checked(t1, suffix.as_ptr(), &raw mut status);
+                assert_eq!(status, 0);
+                assert_ne!(appended, t1);
+                assert!(!hew_cabi::string::string_is_immortal(appended));
+                assert_eq!(string_as_str(appended), "true!");
+                assert!(owner.live_bytes() > 0);
+                hew_string_drop_managed(appended);
+                assert_eq!(owner.live_bytes(), 0);
+
+                hew_string_drop_managed(t1);
+                assert_eq!(owner.live_bytes(), 0);
+            });
+        }
+    }
+
+    #[test]
+    fn vec_join_str_handles_empty_single_multi_and_utf8() {
+        // SAFETY: all vecs and managed strings remain live until freed below.
+        unsafe {
+            let sep = ManagedString::new("·");
+            assert!(hew_vec_join_str(core::ptr::null_mut(), sep.as_ptr()).is_null());
+
+            let empty = crate::vec::hew_vec_new_str();
+            assert!(hew_vec_join_str(empty, sep.as_ptr()).is_null());
+            crate::vec::hew_vec_free(empty);
+
+            // Single-element fast path retains the element without copying.
+            let mut single = crate::vec::hew_vec_new_str();
+            let elem = string_from_str("hello");
+            crate::vec::hew_vec_push_str(&raw mut single, elem);
+            let joined_single = hew_vec_join_str(single, sep.as_ptr());
+            assert_eq!(joined_single, elem);
+            string_release(elem);
+            crate::vec::hew_vec_free(single);
+            assert_eq!(read_and_free(joined_single), "hello");
+
+            // Single empty element returns canonical null.
+            let mut single_empty = crate::vec::hew_vec_new_str();
+            crate::vec::hew_vec_push_str(&raw mut single_empty, core::ptr::null());
+            assert!(hew_vec_join_str(single_empty, sep.as_ptr()).is_null());
+            crate::vec::hew_vec_free(single_empty);
+
+            // Multi-element UTF-8 and embedded NUL join.
+            let mut multi = crate::vec::hew_vec_new_str();
+            for item in ["café", "", "a\0b", "🦊"] {
+                let s = ManagedString::new(item);
+                crate::vec::hew_vec_push_str(&raw mut multi, s.as_ptr());
+            }
+            let joined = hew_vec_join_str(multi, sep.as_ptr());
+            assert_eq!(string_as_str(joined), "café··a\0b·🦊");
+            assert_eq!(hew_string_length(joined), 11);
+            assert_eq!(hew_string_get(joined, 10), '🦊' as i32);
+            hew_string_drop(joined);
+
+            // Null separator joins directly with no delimiter.
+            let joined_nosep = hew_vec_join_str(multi, core::ptr::null());
+            assert_eq!(read_and_free(joined_nosep), "caféa\0b🦊");
+            crate::vec::hew_vec_free(multi);
+        }
+    }
+
+    #[test]
+    fn string_builder_appends_scalars_and_identity_directly() {
+        // SAFETY: builder is created by hew_string_builder_new and consumed by finish.
+        unsafe {
+            let b = hew_string_builder_new();
+            hew_string_builder_append_i64(b, i64::MIN);
+            hew_string_builder_append_literal(b, b",".as_ptr(), 1);
+            hew_string_builder_append_i64(b, 0);
+            hew_string_builder_append_literal(b, b",".as_ptr(), 1);
+            hew_string_builder_append_i64(b, i64::MAX);
+            hew_string_builder_append_literal(b, b"|".as_ptr(), 1);
+            hew_string_builder_append_u64(b, 0);
+            hew_string_builder_append_literal(b, b",".as_ptr(), 1);
+            hew_string_builder_append_u64(b, u64::MAX);
+            hew_string_builder_append_literal(b, b"|".as_ptr(), 1);
+            hew_string_builder_append_f64(b, -3.5);
+            for special in [
+                f64::NAN,
+                -0.0_f64,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::from_bits(1),
+            ] {
+                hew_string_builder_append_literal(b, b",".as_ptr(), 1);
+                hew_string_builder_append_f64(b, special);
+            }
+            hew_string_builder_append_literal(b, b"|".as_ptr(), 1);
+            let marker = 0x1234_usize as *const c_void;
+            hew_string_builder_append_identity(b, c"Actor".as_ptr(), marker);
+            hew_string_builder_append_identity(b, core::ptr::null(), core::ptr::null());
+            let out = hew_string_builder_finish(b);
+            let subnormal = f64::from_bits(1);
+            let expected = format!(
+                "{},0,{}|0,{}|-3.5,{},{},{},{},{}|<Actor@{marker:p}><{opaque}@{null:p}>",
+                i64::MIN,
+                i64::MAX,
+                u64::MAX,
+                f64::NAN,
+                -0.0_f64,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                subnormal,
+                opaque = "<opaque>",
+                null = core::ptr::null::<c_void>(),
+            );
+            assert_eq!(read_and_free(out), expected);
+        }
+    }
+
+    #[test]
+    fn noop_concat_trim_replace_share_pointer_and_budget_safely() {
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+
+        // SAFETY: all managed handles are retained and released symmetrically.
+        unsafe {
+            let s = string_from_str("hello");
+            let empty = core::ptr::null();
+            let absent = ManagedString::new("xyz");
+            let repl = ManagedString::new("ZZ");
+            let same = ManagedString::new("ll");
+
+            // Concat with empty operand retains input in O(1).
+            let c1 = hew_string_concat(s, empty);
+            let c2 = hew_string_concat(empty, s);
+            assert_eq!(c1, s);
+            assert_eq!(c2, s);
+
+            // Trim when no whitespace surrounds input retains input in O(1).
+            let t = hew_string_trim(s);
+            assert_eq!(t, s);
+
+            // Replace with empty needle, absent needle, or old == new retains input in O(1).
+            let r1 = hew_string_replace(s, empty, repl.as_ptr());
+            let r2 = hew_string_replace(s, absent.as_ptr(), repl.as_ptr());
+            let r3 = hew_string_replace(s, same.as_ptr(), same.as_ptr());
+            assert_eq!(r1, s);
+            assert_eq!(r2, s);
+            assert_eq!(r3, s);
+
+            // Actual replace still allocates and replaces every occurrence.
+            let changed = hew_string_replace(s, ManagedString::new("l").as_ptr(), repl.as_ptr());
+            assert_ne!(changed, s);
+            assert_eq!(read_and_free(changed), "heZZZZo");
+
+            // Dropping the original owner leaves every retained handle valid.
+            hew_string_drop(s);
+            for handle in [c1, c2, t, r1, r2, r3] {
+                assert_eq!(string_as_str(handle), "hello");
+                hew_string_drop(handle);
+            }
+
+            // Budget accounting: publishing an alias of an already-charged string
+            // adds 0 bytes even at the exact heap limit, and refunds cleanly.
+            let owner = ValueOwner::new(Some(5));
+            let layout = &crate::layout_intrinsics::hew_layout_val_string;
+            let budgeted = string_from_str("hello");
+            with_value_owner(&Some(owner.clone()), || {
+                let mut cleanup = core::ptr::null_mut();
+                assert_eq!(
+                    crate::owned_value_budget::materialize::hew_budget_publish_value(
+                        layout,
+                        (&raw const budgeted).cast(),
+                        &raw mut cleanup,
+                    ),
+                    0
+                );
+                assert_eq!(owner.live_bytes(), 5);
+
+                let trimmed = hew_string_trim(budgeted);
+                assert_eq!(trimmed, budgeted);
+                assert_eq!(
+                    crate::owned_value_budget::materialize::hew_budget_publish_value(
+                        layout,
+                        (&raw const trimmed).cast(),
+                        &raw mut cleanup,
+                    ),
+                    0
+                );
+                assert!(cleanup.is_null());
+                assert_eq!(owner.live_bytes(), 5);
+
+                hew_string_drop_managed(trimmed);
+                assert_eq!(owner.live_bytes(), 5);
+                hew_string_drop_managed(budgeted);
+                assert_eq!(owner.live_bytes(), 0);
+            });
+        }
+    }
+
+    #[test]
+    fn cross_account_budget_retains_exact_and_compacts_excess_capacity() {
+        use crate::owned_value_budget::ValueOwner;
+
+        let layout = &crate::layout_intrinsics::hew_layout_val_string;
+        // SAFETY: every managed string and vector is owned and released once.
+        unsafe {
+            let absent = ManagedString::new("z");
+            let repl = ManagedString::new("Z");
+
+            // Exact-capacity 2-byte string: all no-op ops share the pointer,
+            // add 0 bytes to sender, and fit a tight 2-byte recipient.
+            let exact = string_from_str("ab");
+            let sender_exact = ValueOwner::new(Some(2));
+            sender_exact
+                .acquire_value(layout, (&raw const exact).cast())
+                .unwrap()
+                .commit();
+            let mut single_exact = crate::vec::hew_vec_new_str();
+            crate::vec::hew_vec_push_str(&raw mut single_exact, exact);
+            let exact_results = [
+                hew_string_concat(exact, core::ptr::null()),
+                hew_string_trim(exact),
+                hew_string_replace(exact, absent.as_ptr(), repl.as_ptr()),
+                hew_vec_join_str(single_exact, core::ptr::null()),
+            ];
+            for res in exact_results {
+                assert_eq!(res, exact);
+                sender_exact
+                    .acquire_value(layout, (&raw const res).cast())
+                    .unwrap()
+                    .commit();
+                assert_eq!(sender_exact.live_bytes(), 2);
+                let recipient = ValueOwner::new(Some(2));
+                recipient
+                    .acquire_value(layout, (&raw const res).cast())
+                    .unwrap()
+                    .commit();
+                assert_eq!(recipient.live_bytes(), 2);
+                recipient
+                    .release_value(layout, (&raw const res).cast())
+                    .unwrap();
+                assert_eq!(recipient.live_bytes(), 0);
+                sender_exact
+                    .release_value(layout, (&raw const res).cast())
+                    .unwrap();
+                hew_string_drop(res);
+            }
+            sender_exact
+                .release_value(layout, (&raw const exact).cast())
+                .unwrap();
+            assert_eq!(sender_exact.live_bytes(), 0);
+            crate::vec::hew_vec_free(single_exact);
+            hew_string_drop(exact);
+
+            // Excess-capacity 2-byte string (16-byte append buffer): refused by
+            // a 2-byte recipient directly, but compacted to 2 bytes by no-op ops
+            // so the recipient admits every result cleanly.
+            let slack = hew_cabi::string::string_append_str(string_from_str("a"), "b");
+            assert_eq!(string_as_str(slack), "ab");
+            assert!(hew_cabi::string::string_payload_capacity(slack) > 2);
+            let tight_recipient = ValueOwner::new(Some(2));
+            assert!(matches!(
+                tight_recipient.acquire_value(layout, (&raw const slack).cast()),
+                Err(hew_cabi::managed::HEAP_EXCEEDED)
+            ));
+            assert_eq!(tight_recipient.live_bytes(), 0);
+
+            let mut single_slack = crate::vec::hew_vec_new_str();
+            crate::vec::hew_vec_push_str(&raw mut single_slack, slack);
+            let compacted_results = [
+                hew_string_concat(slack, core::ptr::null()),
+                hew_string_concat(core::ptr::null(), slack),
+                hew_string_trim(slack),
+                hew_string_replace(slack, absent.as_ptr(), repl.as_ptr()),
+                hew_string_replace(slack, core::ptr::null(), repl.as_ptr()),
+                hew_vec_join_str(single_slack, core::ptr::null()),
+            ];
+            for res in compacted_results {
+                assert_ne!(res, slack);
+                assert_eq!(string_as_str(res), "ab");
+                assert_eq!(hew_cabi::string::string_payload_capacity(res), 2);
+                tight_recipient
+                    .acquire_value(layout, (&raw const res).cast())
+                    .unwrap()
+                    .commit();
+                assert_eq!(tight_recipient.live_bytes(), 2);
+                tight_recipient
+                    .release_value(layout, (&raw const res).cast())
+                    .unwrap();
+                assert_eq!(tight_recipient.live_bytes(), 0);
+                hew_string_drop(res);
+            }
+            crate::vec::hew_vec_free(single_slack);
+            hew_string_drop(slack);
+        }
+    }
+
+    #[test]
+    fn split_and_lines_vectors_support_managed_budget_lifecycle() {
+        use crate::owned_value_budget::{
+            materialize::hew_budget_publish_value, with_value_owner, ValueOwner,
+        };
+        use hew_cabi::managed::HewManagedValueDescriptor;
+        use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
+
+        static VEC_MANAGED: HewManagedValueDescriptor = HewManagedValueDescriptor {
+            slot_bytes: 8,
+            visit: Some(crate::owned_value_budget::visit::hew_managed_visit_vector),
+        };
+        let vec_layout = HewValueLayout {
+            size: size_of::<*mut crate::vec::HewVec>(),
+            align: align_of::<*mut crate::vec::HewVec>(),
+            ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            clone_fn: None,
+            drop_fn: None,
+            release_start: None,
+            code_owner: core::ptr::null(),
+            managed: &raw const VEC_MANAGED,
+        };
+
+        // SAFETY: vectors and elements are created, published, detached, and
+        // released under one active ValueOwner account.
+        unsafe {
+            let split_src = ManagedString::new("ab");
+            let lines_src = ManagedString::new("one\r\ntwo");
+            let cases: [(*mut crate::vec::HewVec, &[&str]); 2] = [
+                (
+                    hew_string_split(split_src.as_ptr(), core::ptr::null()),
+                    &["a", "b"],
+                ),
+                (hew_string_lines(lines_src.as_ptr()), &["one", "two"]),
+            ];
+
+            for (v, expected) in cases {
+                let owner = ValueOwner::new(Some(256));
+                with_value_owner(&Some(owner.clone()), || {
+                    let mut cleanup = core::ptr::null_mut();
+                    assert_eq!(
+                        hew_budget_publish_value(
+                            &raw const vec_layout,
+                            (&raw const v).cast(),
+                            &raw mut cleanup
+                        ),
+                        0
+                    );
+                    assert!(cleanup.is_null());
+                    assert!(owner.live_bytes() > 0);
+
+                    // Managed indexing retains an accounted element clone.
+                    let mut out: *mut HewString = core::ptr::null_mut();
+                    let mut status = -1;
+                    assert!(crate::vec::hew_vec_get_clone_managed(
+                        v,
+                        0,
+                        (&raw mut out).cast(),
+                        core::ptr::null(),
+                        &raw mut status,
+                    ));
+                    assert_eq!(status, 0);
+                    assert_eq!(string_as_str(out), expected[0]);
+                    hew_string_drop_managed(out);
+
+                    // Sharing + detachment via make_unique_managed preserves
+                    // budget accounting cleanly with no UNDESCRIBED refusal.
+                    let mut shared = crate::vec::hew_vec_clone_owned(v);
+                    assert_eq!(
+                        hew_budget_publish_value(
+                            &raw const vec_layout,
+                            (&raw const shared).cast(),
+                            &raw mut cleanup,
+                        ),
+                        0
+                    );
+                    let live_before_detach = owner.live_bytes();
+                    assert_eq!(
+                        crate::vec::hew_vec_make_unique_managed(&raw mut shared, core::ptr::null()),
+                        0
+                    );
+                    assert_ne!(shared, v);
+                    assert!(owner.live_bytes() > live_before_detach);
+
+                    // Verify second element survives detachment.
+                    let mut second: *mut HewString = core::ptr::null_mut();
+                    assert!(crate::vec::hew_vec_get_clone_managed(
+                        shared,
+                        1,
+                        (&raw mut second).cast(),
+                        core::ptr::null(),
+                        &raw mut status,
+                    ));
+                    assert_eq!(status, 0);
+                    assert_eq!(string_as_str(second), expected[1]);
+                    hew_string_drop_managed(second);
+
+                    crate::vec::hew_vec_free_owned(shared);
+                    assert_eq!(owner.live_bytes(), live_before_detach);
+                    crate::vec::hew_vec_free_owned(v);
+                    assert_eq!(owner.live_bytes(), 0);
+                });
+            }
+        }
     }
 }

@@ -216,7 +216,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 })?;
                 // An immortal literal lives in the image and owns no heap
                 // storage, so it has nothing to reserve and cannot be refused.
-                if let Some(value) = self.static_string(bytes)? {
+                if let Some(value) = self.static_string(bytes) {
                     self.builder
                         .build_store(self.slots[dest.0 as usize], value)
                         .llvm_ctx("store immortal string literal")?;

@@ -12,10 +12,10 @@ use crate::ast::{
     ChildClause, ChildSpec, CompoundAssignOp, ConditionItem, ConstDecl, ElseBlock, Expr,
     ExternBlock, ExternFnDecl, FieldDecl, FieldLabel, FnDecl, Ident, ImplDecl, ImportDecl,
     ImportSpec, IntRadix, Item, LambdaParam, Literal, MachineDecl, MachineState, MachineTransition,
-    MachineTransitionBodyForm, MachineTrigger, MatchArm, NamingCase, NominalPatternPayload,
-    OverflowPolicy, Param, ParameterOwnership, Path, Pattern, PatternField, Program,
-    QualifiedAssocPath, ReceiveFnDecl, RecordDecl, RecordKind, RestartPolicy, SelectArm, Span,
-    Spanned, Stmt, StopBound, StringPart, SupervisorDecl, SupervisorStrategy, TimeoutClause,
+    MachineTransitionBodyForm, MachineTrigger, MailboxDecl, MatchArm, NamingCase,
+    NominalPatternPayload, OverflowPolicy, Param, ParameterOwnership, Path, Pattern, PatternField,
+    Program, QualifiedAssocPath, ReceiveFnDecl, RecordDecl, RecordKind, RestartPolicy, SelectArm,
+    Span, Spanned, Stmt, StopBound, StringPart, SupervisorDecl, SupervisorStrategy, TimeoutClause,
     TraitBound, TraitDecl, TraitItem, TraitMethod, TypeAliasDecl, TypeBodyItem, TypeDecl,
     TypeDeclKind, TypeExpr, TypeParam, UnaryOp, VariantDecl, VariantKind, Visibility, WhereClause,
     WireMetadata, WireReserved,
@@ -2319,7 +2319,7 @@ impl<'a> Formatter<'a> {
         );
         if let Some(span) = &decl.mailbox_span {
             members.push((span.start, ActorMember::Mailbox));
-        } else if decl.mailbox_capacity.is_some() {
+        } else if decl.mailbox.is_some() {
             members.push((0, ActorMember::Mailbox));
         }
         if let Some(init) = &decl.init {
@@ -2370,13 +2370,24 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_actor_mailbox(&mut self, decl: &ActorDecl) {
-        let Some(cap) = &decl.mailbox_capacity else {
+        let Some(mailbox) = &decl.mailbox else {
             return;
         };
         self.write_indent();
-        self.write("mailbox ");
-        self.write(&cap.to_string());
-        if let Some(policy) = &decl.overflow_policy {
+        let MailboxDecl::Bounded {
+            capacity,
+            waiters,
+            overflow,
+        } = mailbox
+        else {
+            self.write("mailbox unbounded;\n");
+            return;
+        };
+        self.write(&format!("mailbox {capacity}"));
+        if let Some(waiters) = waiters {
+            self.write(&format!(" waiters {waiters}"));
+        }
+        if let Some(policy) = overflow {
             self.write(" overflow ");
             match policy {
                 OverflowPolicy::DropNew => self.write("drop_new"),

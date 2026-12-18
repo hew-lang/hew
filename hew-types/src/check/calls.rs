@@ -2061,6 +2061,17 @@ impl Checker {
         reason: ActorMethodRefusal,
     ) {
         let key = SpanKey::in_module(call, self.current_module_idx);
+        if matches!(
+            self.actor_delivery_calls.get(&key),
+            Some(crate::actor_delivery::ActorDeliveryCall::MailboxSetBound { .. })
+        ) {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                call,
+                format!("a mailbox bound can only change on the owning actor's turn: {reason}"),
+            );
+            return;
+        }
         let Some(CallTarget::User(declaration)) = self.call_target(&key) else {
             return;
         };
@@ -3603,8 +3614,7 @@ impl Checker {
             }
             // actor(Msg) -> Reply: lambda-actor handle — call-syntax dispatch.
             //
-            // tell-shaped: `actor(Msg) -> ()` — `handle(msg)` returns `Result<(), SendError>`
-            // ask-shaped:  `actor(Msg) -> R`  — `handle(msg)` returns `Result<R, ActorError>`
+            // Both unit and value replies carry the same completion envelope.
             //
             // Exactly one argument required (the message). The message type must match
             // the handle's message type (M). The message must be Send (crosses actor boundary).
@@ -3698,7 +3708,7 @@ impl Checker {
     /// through one of its delivery views.
     ///
     /// A bare handle and a `policy(..)` view both complete: they wait for the
-    /// handler and yield `Result<R, ActorError>`. A `mailbox(..)` view submits
+    /// handler and yield `Result<R, ActorError<Never, Req>>`. A `mailbox(..)` view submits
     /// one way, so it yields the delivery envelope and refuses a lambda that
     /// owes its caller a reply.
     pub(super) fn check_lambda_actor_call(
@@ -3748,21 +3758,8 @@ impl Checker {
         };
         let method = self.lambda_actor_method();
         let key = SpanKey::in_module(span, self.current_module_idx);
-        let Some((policy, one_way)) = view else {
-            // `handle(msg)` is the completion call: it waits for the
-            // handler exactly as a call on a named actor's handle does, so
-            // it yields the same envelope whether or not the reply is unit.
-            self.actor_method_dispatch.insert(
-                key,
-                ActorMethodKind::Ask {
-                    method,
-                    reply_ty: reply_ty.clone(),
-                    policy: crate::actor_delivery::SendPolicy::Declared,
-                },
-            );
-            self.record_submission_suspension(span, true);
-            return Ty::result(reply_ty, Ty::actor_error(Ty::never_type()));
-        };
+        let (policy, one_way) =
+            view.unwrap_or((crate::actor_delivery::SendPolicy::Declared, false));
         if !one_way {
             let completion =
                 self.completion_request_type(method, &reply_ty, target, policy, &payload);

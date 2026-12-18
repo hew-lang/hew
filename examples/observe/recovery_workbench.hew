@@ -93,7 +93,7 @@ actor PayloadShelf {
     }
 }
 
-fn read(result: Result<i64, ActorError>) -> i64 {
+fn read<Req>(result: Result<i64, ActorError<Never, Req>>) -> i64 {
     match result {
         .Ok(value) => value,
         .Err(_) => -1,

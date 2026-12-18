@@ -16,7 +16,7 @@ supervisor App {
     child cache: Cache restart: transient;
 }
 
-fn answer(result: Result<i64, ActorError>) -> string {
+fn answer<Req>(result: Result<i64, ActorError<Never, Req>>) -> string {
     match result {
         .Ok(n) => f"Ok({n})",
         .Err(ActorError.Dead) => "Dead",

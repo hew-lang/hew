@@ -278,6 +278,7 @@ fn spawn_native_test_actor(
             clone_state,
             None,
             capacity,
+            capacity,
             overflow as i32,
             0,
             None,

@@ -1033,6 +1033,7 @@ pub(crate) fn verify_terminator(
         PhysicalTerminator::ActorAsk {
             actor,
             message,
+            policy,
             sealed,
             args,
             result,
@@ -1055,6 +1056,7 @@ pub(crate) fn verify_terminator(
                     *message,
                     &target,
                     slot(*result)?.ty.clone(),
+                    *policy,
                     *sealed,
                 )
                 .map_err(PhysicalError::new)?;

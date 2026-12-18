@@ -150,7 +150,7 @@ actor CycleEcho {
 
 /// `-2` when the call trapped because a wait cycle closed, the reply value
 /// otherwise, and `-3` for any other failure.
-fn cycle_outcome(result: Result<i64, ActorError>) -> i64 {
+fn cycle_outcome<Req>(result: Result<i64, ActorError<Never, Req>>) -> i64 {
     match result {
         .Ok(value) => value,
         .Err(ActorError.Trapped(info)) => match info.kind {

@@ -6,6 +6,7 @@ use super::const_eval::ConstEvalError;
 use super::*;
 use crate::actor_protocol::{CoalesceEq, CoalesceKey};
 use crate::compile_time::ConstantValue;
+use hew_parser::ast::{MailboxDecl, OverflowFallback, OverflowPolicy};
 
 pub(super) struct ActorStateHole {
     pub(super) field: u32,
@@ -48,21 +49,15 @@ impl Checker {
             Item::Function(fd) => self.check_function(fd),
             Item::Actor(ad) => {
                 if !crate::ty::is_reserved_type_name(ad.name.name.as_str()) {
-                    if ad.overflow_policy.is_some() && ad.mailbox_capacity.is_none() {
-                        self.report_error(
-                            TypeErrorKind::InvalidOperation,
-                            span,
-                            "an overflow policy requires a bounded `mailbox N` declaration"
-                                .to_string(),
-                        );
-                    }
-                    if matches!(
-                        ad.overflow_policy.as_ref(),
-                        Some(hew_parser::ast::OverflowPolicy::Coalesce {
-                            fallback: Some(hew_parser::ast::OverflowFallback::Block),
-                            ..
-                        })
-                    ) {
+                    if let Some(MailboxDecl::Bounded {
+                        overflow:
+                            Some(OverflowPolicy::Coalesce {
+                                fallback: Some(OverflowFallback::Block),
+                                ..
+                            }),
+                        ..
+                    }) = &ad.mailbox
+                    {
                         self.report_error(
                             TypeErrorKind::InvalidOperation,
                             span,
@@ -215,8 +210,10 @@ impl Checker {
     /// mailbox key. A handler without the parameter never merges, so it needs
     /// no annotation.
     fn check_coalesce_key(&mut self, ad: &ActorDecl, span: &Span) {
-        let Some(hew_parser::ast::OverflowPolicy::Coalesce { key_field, .. }) =
-            ad.overflow_policy.as_ref()
+        let Some(MailboxDecl::Bounded {
+            overflow: Some(OverflowPolicy::Coalesce { key_field, .. }),
+            ..
+        }) = &ad.mailbox
         else {
             return;
         };

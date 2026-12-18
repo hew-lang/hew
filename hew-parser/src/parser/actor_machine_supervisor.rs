@@ -5,6 +5,7 @@
     reason = "grammar-area submodules share the parent parser namespace via the split"
 )]
 use super::*;
+use crate::ast::MailboxDecl;
 
 /// Which side of a machine transition head a state pattern occupies.
 ///
@@ -64,8 +65,7 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         let mut receive_fns = Vec::new();
         let mut methods = Vec::new();
-        let mut mailbox_capacity = None;
-        let mut overflow_policy = None;
+        let mut mailbox = None;
         let mut mailbox_span = None;
 
         while !self.at_end() && self.peek() != Some(&Token::RightBrace) {
@@ -258,23 +258,16 @@ impl Parser<'_> {
                 });
             } else if matches!(self.peek(), Some(Token::Identifier(s)) if *s == "mailbox") {
                 self.validate_attributes_for(&attrs, AttrPosition::Unsupported);
+                if mailbox_span.is_some() {
+                    self.error("duplicate mailbox declaration".to_string());
+                }
                 self.advance_contextual_keyword();
-                if let Some(Token::Integer(n)) = self.peek() {
-                    if let Some(cap) = parse_int_literal(n)
-                        .ok()
-                        .and_then(|(v, _)| u32::try_from(v).ok())
-                    {
-                        mailbox_capacity = Some(cap);
-                    }
-                    self.advance();
+                let declaration = self.parse_mailbox();
+                self.expect_member_terminator("mailbox");
+                if mailbox_span.is_none() {
+                    mailbox = declaration;
+                    mailbox_span = Some(member_start..self.last_token_end);
                 }
-                // Parse optional `overflow policy`
-                if matches!(self.peek(), Some(Token::Identifier(s)) if *s == "overflow") {
-                    self.advance_contextual_keyword();
-                    overflow_policy = self.parse_overflow_policy();
-                }
-                self.expect_member_terminator("field");
-                mailbox_span = Some(member_start..self.last_token_end);
             } else if self.peek_is_field_decl() {
                 self.validate_attributes_for(&attrs, AttrPosition::Unsupported);
                 self.error_at_with_kind_and_hint(
@@ -328,8 +321,7 @@ impl Parser<'_> {
             fields,
             receive_fns,
             methods,
-            mailbox_capacity,
-            overflow_policy,
+            mailbox,
             mailbox_span,
             is_isolated: false,
             is_confined: false,
@@ -368,73 +360,120 @@ impl Parser<'_> {
         owner
     }
 
-    pub(crate) fn parse_overflow_policy(&mut self) -> Option<OverflowPolicy> {
-        match self.peek() {
-            Some(Token::Identifier(s)) => {
-                let policy_name = (*s).to_owned();
-                match &*policy_name {
-                    "drop_new" => {
-                        self.advance_contextual_keyword();
-                        Some(OverflowPolicy::DropNew)
-                    }
-                    "drop_old" => {
-                        self.advance_contextual_keyword();
-                        Some(OverflowPolicy::DropOld)
-                    }
-                    "block" => {
-                        self.advance_contextual_keyword();
-                        Some(OverflowPolicy::Block)
-                    }
-                    "fail" => {
-                        self.advance_contextual_keyword();
-                        Some(OverflowPolicy::Fail)
-                    }
-                    "coalesce" => {
-                        self.advance_contextual_keyword();
-                        self.expect(&Token::LeftParen)?;
-                        let key_field = self.expect_ident()?;
-                        self.expect(&Token::RightParen)?;
-                        let fallback = if matches!(self.peek(), Some(Token::Identifier(s)) if *s == "fallback")
-                        {
-                            self.advance_contextual_keyword();
-                            match self.peek() {
-                                Some(Token::Identifier(s)) => {
-                                    let fb = (*s).to_owned();
-                                    self.advance_contextual_keyword();
-                                    match &*fb {
-                                        "drop_new" => Some(OverflowFallback::DropNew),
-                                        "drop_old" => Some(OverflowFallback::DropOld),
-                                        "block" => Some(OverflowFallback::Block),
-                                        "fail" => Some(OverflowFallback::Fail),
-                                        _ => {
-                                            self.error_with_hint(
-                                                format!("unknown fallback policy '{fb}'"),
-                                                "valid fallbacks: drop_new, drop_old, block, fail",
-                                            );
-                                            None
-                                        }
-                                    }
-                                }
-                                _ => None,
-                            }
-                        } else {
-                            None
-                        };
-                        Some(OverflowPolicy::Coalesce {
-                            key_field,
-                            fallback,
-                        })
-                    }
-                    _ => {
-                        self.error_with_hint(
-                            format!("unknown overflow policy '{policy_name}'"),
-                            "valid policies: drop_new, drop_old, block, fail, coalesce(key)",
-                        );
-                        None
-                    }
+    fn parse_mailbox(&mut self) -> Option<MailboxDecl> {
+        let unbounded = matches!(self.peek(), Some(Token::Identifier("unbounded")));
+        let capacity = if unbounded {
+            self.advance_contextual_keyword();
+            if matches!(self.peek(), Some(Token::Identifier("waiters" | "overflow"))) {
+                self.error(
+                    "`mailbox unbounded` takes neither `waiters` nor `overflow`".to_string(),
+                );
+            }
+            None
+        } else {
+            self.parse_mailbox_bound("capacity", 1)
+        };
+        let waiters = if matches!(self.peek(), Some(Token::Identifier("waiters"))) {
+            self.advance_contextual_keyword();
+            self.parse_mailbox_bound("waiter bound", 0)
+        } else {
+            None
+        };
+        let overflow = if matches!(self.peek(), Some(Token::Identifier("overflow"))) {
+            self.advance_contextual_keyword();
+            self.parse_overflow_policy()
+        } else {
+            None
+        };
+        if unbounded {
+            Some(MailboxDecl::Unbounded)
+        } else {
+            Some(MailboxDecl::Bounded {
+                capacity: capacity?,
+                waiters,
+                overflow,
+            })
+        }
+    }
+
+    fn parse_mailbox_bound(&mut self, name: &str, min: u32) -> Option<u32> {
+        let span = self.peek_span();
+        let negative = self.eat(&Token::Minus);
+        if let Some(Token::Integer(n)) = self.peek() {
+            let value = parse_int_literal(n)
+                .ok()
+                .and_then(|(v, _)| u32::try_from(v).ok());
+            self.advance();
+            if !negative && value.is_some_and(|v| v >= min && i32::try_from(v).is_ok()) {
+                return value;
+            }
+        }
+        self.error_at(
+            format!(
+                "mailbox {name} must be an integer from {min} to {}",
+                i32::MAX
+            ),
+            span,
+        );
+        None
+    }
+
+    fn parse_overflow_policy(&mut self) -> Option<OverflowPolicy> {
+        let Some(Token::Identifier(name)) = self.peek() else {
+            self.error("expected an overflow policy".to_string());
+            return None;
+        };
+        let name = *name;
+        self.advance_contextual_keyword();
+        Some(match name {
+            "drop_new" => OverflowPolicy::DropNew,
+            "drop_old" => OverflowPolicy::DropOld,
+            "block" => OverflowPolicy::Block,
+            "fail" => OverflowPolicy::Fail,
+            "coalesce" => {
+                self.expect(&Token::LeftParen)?;
+                let key_field = self.expect_ident()?;
+                self.expect(&Token::RightParen)?;
+                let fallback = if matches!(self.peek(), Some(Token::Identifier("fallback"))) {
+                    self.advance_contextual_keyword();
+                    self.parse_overflow_fallback()
+                } else {
+                    None
+                };
+                OverflowPolicy::Coalesce {
+                    key_field,
+                    fallback,
                 }
             }
-            _ => None,
+            _ => {
+                self.error_with_hint(
+                    format!("unknown overflow policy '{name}'"),
+                    "valid policies: drop_new, drop_old, block, fail, coalesce(key)",
+                );
+                return None;
+            }
+        })
+    }
+
+    fn parse_overflow_fallback(&mut self) -> Option<OverflowFallback> {
+        let Some(Token::Identifier(name)) = self.peek() else {
+            self.error("expected a fallback policy".to_string());
+            return None;
+        };
+        let name = *name;
+        self.advance_contextual_keyword();
+        match name {
+            "drop_new" => Some(OverflowFallback::DropNew),
+            "drop_old" => Some(OverflowFallback::DropOld),
+            "block" => Some(OverflowFallback::Block),
+            "fail" => Some(OverflowFallback::Fail),
+            _ => {
+                self.error_with_hint(
+                    format!("unknown fallback policy '{name}'"),
+                    "valid fallbacks: drop_new, drop_old, block, fail",
+                );
+                None
+            }
         }
     }
 

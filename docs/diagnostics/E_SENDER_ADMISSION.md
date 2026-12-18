@@ -22,10 +22,12 @@ fn main() {
 
 ## How to fix
 
-Omit `on_full` to use the mailbox declaration. For a completion call that
-waits for admission, call the actor handle directly. In explicit mailbox types,
-replace `WaitSend` or `DropNewestSend` with `DeclaredSend` for the declared
-policy or `RejectSend` to refuse when admission would wait.
+Omit `on_full` to use the mailbox declaration. To wait for admission on a
+completion call, call the actor handle directly. If no more callers can wait,
+the call returns `ActorError.Rejected` with `SendError.Full` and the request.
+In explicit mailbox types, replace `WaitSend` or `DropNewestSend` with
+`DeclaredSend` for the declared policy or `RejectSend` to refuse when
+admission would wait.
 
 To treat a full mailbox as a successful discard, apply `shed` to the submission
 result. A dead destination still returns an error.

@@ -128,6 +128,8 @@
     "since": "Wire field version modifier: since N.",
     "stop": "Supervisor child graceful-stop deadline clause",
     "suspends": "Suspending invocation effect inside written function type qualifiers: fn[suspends](...) -> T; an ordinary identifier elsewhere.",
+    "unbounded": "Remove the mailbox bound in an actor declaration.",
+    "waiters": "Limit the number of callers waiting for mailbox admission.",
     "wired_to": "Supervisor child sibling-wiring clause",
     "within": "Scope deadline (scope within duration { ... }) and supervisor intensity window separator"
   },
@@ -181,7 +183,9 @@
       "private",
       "region",
       "since",
-      "stop"
+      "stop",
+      "unbounded",
+      "waiters"
     ],
     "wire_field": [
       "repeated"

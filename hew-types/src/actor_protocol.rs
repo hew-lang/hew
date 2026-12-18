@@ -3,17 +3,36 @@
 use crate::ResolvedTy;
 
 /// The checked capacity and overflow contract of an actor's mailbox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailboxContract {
-    #[default]
     Unbounded,
     Bounded {
         capacity: u32,
+        waiters: u32,
         overflow: OverflowContract,
     },
 }
 
+impl Default for MailboxContract {
+    fn default() -> Self {
+        const CAPACITY: u32 = 1024;
+        Self::Bounded {
+            capacity: CAPACITY,
+            waiters: CAPACITY,
+            overflow: OverflowContract::Block,
+        }
+    }
+}
+
 impl MailboxContract {
+    #[must_use]
+    pub const fn waiters(self) -> Option<u32> {
+        match self {
+            Self::Unbounded => None,
+            Self::Bounded { waiters, .. } => Some(waiters),
+        }
+    }
+
     #[must_use]
     pub const fn capacity(self) -> Option<u32> {
         match self {
@@ -193,7 +212,7 @@ impl ActorProtocolDescriptor {
             service_interface: None,
             service_contracts: std::collections::BTreeMap::new(),
             interceptor: None,
-            mailbox: MailboxContract::Unbounded,
+            mailbox: MailboxContract::default(),
             actor_name: actor_name.into(),
             handlers: handlers
                 .iter()

@@ -322,7 +322,7 @@ pub(super) struct EffectGraph {
     pub builtin_suspensions: HashSet<CallTarget>,
     pub current_body: Option<EffectBody>,
     pub(super) enclosing_interceptor: Option<EffectBody>,
-    expression_owners: HashMap<SpanKey, EffectBody>,
+    pub(super) expression_owners: HashMap<SpanKey, EffectBody>,
     receivers: HashMap<SpanKey, Ty>,
     value_operations: HashMap<SpanKey, (Ty, crate::ValueCapability)>,
     rendering_operations: HashMap<SpanKey, Ty>,

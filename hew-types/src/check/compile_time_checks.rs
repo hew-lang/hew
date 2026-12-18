@@ -106,6 +106,26 @@ impl NodeVisitor for CompileTimeVisitor<'_> {
                     }
                 }
             }
+            Expr::MethodCall { args, .. } => {
+                let key = SpanKey::in_module(span, self.checker.current_module_idx);
+                if let Some(ActorDeliveryCall::MailboxSetBound { waiters }) =
+                    self.checker.actor_delivery_calls.get(&key)
+                {
+                    let minimum = i128::from(!*waiters);
+                    let bound = args[0].expr();
+                    if self
+                        .checker
+                        .eval_const_int(bound)
+                        .is_some_and(|value| !(minimum..=i128::from(i32::MAX)).contains(&value))
+                    {
+                        self.checker.report_error(
+                            TypeErrorKind::InvalidOperation,
+                            &bound.1,
+                            format!("mailbox bound must be in {minimum}..={}", i32::MAX),
+                        );
+                    }
+                }
+            }
             Expr::Index { object, index } => {
                 self.checker.check_ct_index(object, index);
             }

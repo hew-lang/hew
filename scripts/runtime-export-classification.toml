@@ -890,6 +890,7 @@ non-declarable = [
   "hew_actor_send_wait_new",
   "hew_actor_send_wait_new_inline",
   "hew_actor_send_wait_poll",
+  "hew_actor_set_mailbox_bound",
   "hew_actor_stop_native",
   "hew_actor_submit_init_in_place",
   "hew_actor_submit_init_inline",

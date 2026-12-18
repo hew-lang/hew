@@ -4,7 +4,7 @@ fn main() -> i64 {
     let printer = actor |x: i64| {
         println(x);
     };
-    let result: Result<(), ActorError<Never, Never>> = printer(99);
+    let result: Result<(), ActorError<Never, _>> = printer(99);
     match result {
         Result.Ok(_) => 7,
         Result.Err(e) => match e {

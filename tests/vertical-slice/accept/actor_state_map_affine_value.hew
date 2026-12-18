@@ -51,7 +51,7 @@ actor Registry {
     }
 }
 
-fn ask_count(value: Result<i64, ActorError<Never, Never>>) -> i64 {
+fn ask_count<Req>(value: Result<i64, ActorError<Never, Req>>) -> i64 {
     match value {
         .Ok(v) => v,
         .Err(_e) => -1,

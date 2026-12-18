@@ -49,7 +49,7 @@ actor PairShort {
     }
 }
 
-fn heap_exceeded(result: Result<i64, ActorError>) -> bool {
+fn heap_exceeded<Req>(result: Result<i64, ActorError<Never, Req>>) -> bool {
     match result {
         .Err(.Trapped(info)) => match info.kind {
             .HeapExceeded => true,

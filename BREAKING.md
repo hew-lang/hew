@@ -300,9 +300,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   can only tighten it. Completion calls and stream starts are never
   discarded or evicted, so a full `drop_old` mailbox holding only an
   obligated call refuses an ordinary submission with `Full`.
+- An actor timer follows its destination's overflow policy. On a `block`
+  mailbox the timer holds a delivery until there is room instead of
+  dropping it, and `#[every]` keeps at most one pending tick. Write
+  `on_full: .Reject` on a timer to skip a tick that would wait.
 
 ### Native, ABI and wire changes
 
+- Compiled callers of `hew_actor_timer_new` and
+  `hew_actor_timer_new_inline` pass the added rejection flag; rebuild them.
 - Rust code matching `MapValueOp` or `PhysicalMapOp` exhaustively must
   handle `IndexBorrow` alongside the slot operations. It borrows an
   occupied value and traps on a missing key.

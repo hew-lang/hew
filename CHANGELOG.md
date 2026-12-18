@@ -200,6 +200,9 @@
 - The standard `shed` function releases a request refused with Full and
   returns `.Ok(.Discarded)`; every other result passes through.
   `.Reject` is the one sender admission policy.
+- Actor timers honour the destination's overflow policy and keep periodic
+  phase while waiting for capacity. Observe reports destination refusals
+  and timer rejections separately.
 
 ## [0.14.0] - 2026-12-14
 

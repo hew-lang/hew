@@ -30,14 +30,20 @@ impl Counter for Computing {
 fn exercise(consume input: dyn Counter, busy: bool) {
     var counter = input;
     println(counter.pause());
-    scope within 20ms {
+    // Only the endless loop needs cancellation. A synchronous call can
+    // finish before the worker is descheduled at the scope exit.
+    if busy {
+        scope within 20ms {
+            println(counter.work(busy));
+        } handle failure {
+            match failure {
+                .Deadline { message } => println("deadline recovered"),
+                .Fault { message } => panic(message),
+            }
+        };
+    } else {
         println(counter.work(busy));
-    } handle failure {
-        match failure {
-            .Deadline { message } => println("deadline recovered"),
-            .Fault { message } => panic(message),
-        }
-    };
+    }
     println(counter.value());
 }
 

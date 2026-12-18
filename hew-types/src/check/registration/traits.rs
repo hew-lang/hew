@@ -1888,6 +1888,14 @@ impl Checker {
             .map_or(super::super::types::SourceImplOrigin::Source, |row| {
                 row.origin
             });
+        // Numeric prelude impls provide operators and bound evidence. Publishing
+        // their methods here would make user extensions like x.add(y) ambiguous.
+        if origin == super::super::types::SourceImplOrigin::Prelude
+            && receiver.is_numeric()
+            && self.arithmetic_trait(trait_id)
+        {
+            return;
+        }
         let methods = self
             .primitive_trait_impls
             .entry((canonical_key, trait_id))

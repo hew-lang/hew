@@ -1,0 +1,25 @@
+trait Plus {
+    fn add(self, other: Self) -> Self;
+    fn neg(self) -> Self;
+}
+
+impl Plus for i64 {
+    fn add(self, other: i64) -> i64 {
+        self + other + 1000
+    }
+
+    fn neg(self) -> i64 {
+        0 - self
+    }
+}
+
+fn sum<T: Add>(a: T, b: T) -> T {
+    a + b
+}
+
+fn main() {
+    let x: i64 = 3;
+    println(x.add(4));
+    println(x.neg());
+    println(sum(x, 4));
+}

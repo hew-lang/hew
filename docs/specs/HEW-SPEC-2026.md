@@ -421,7 +421,7 @@ impl Error for LoadError {}
 fn load(store: Store, index: i64) -> bytes fails LoadError {
     store.read(index).map_err(|error| match error {
         ActorError.Failed(why) => LoadError.Missing(why),
-        other => LoadError.Unavailable(f"{other}"),
+        _ => LoadError.Unavailable(f"{error}"),
     })?
 }
 
@@ -1784,8 +1784,8 @@ fn describe(error: IoError) -> string {
 An open enum needs no catch-all variant of its own: the `_` arm is the
 catch-all, so an open enum does not declare an `Other` variant that overlaps
 future ones. On the wire, an open `#[wire]` enum decodes a tag it does not know
-into a built-in unknown-variant value that only `_` matches (§7.3.1.3); a
-closed enum refuses an unknown tag.
+into a built-in unknown-variant value that a wildcard or binding matches
+(§7.3.1.3). A closed enum refuses an unknown tag.
 
 The standard library's open enums are `TrapKind`, `CrashKind`, `ActorError`,
 `SendError`, `LookupError`, `NodeError`, `IoError` and the transport error
@@ -10157,10 +10157,12 @@ enum Status {
 
 A closed wire enum refuses a tag it does not know. An `#[open]` wire enum
 decodes an unknown tag, with whatever payload it carries, into the enum's
-built-in unknown-variant value instead. That value has no name a program can
-write: only a `_` arm matches it, and it cannot be constructed. A newer peer can
-therefore send a variant an older reader does not know without faulting the
-reader's match.
+built-in unknown-variant value instead. A program cannot name or construct
+that variant. A wildcard or an irrefutable binding matches the value at any
+pattern depth. The final unguarded `_` arm remains mandatory for a direct
+match outside the declaring package (§3.1). Inside the declaring package,
+a match covering only known variants faults on this value. Encoding the
+value also raises a recoverable fault.
 
 ##### 7.3.1.4 Optional Field Handling
 

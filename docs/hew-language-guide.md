@@ -2207,7 +2207,7 @@ impl From<ActorError<string>> for LoadError {
     fn from(value: ActorError<string>) -> LoadError {
         match value {
             ActorError.Failed(why) => LoadError.Missing(why),
-            other => LoadError.Unavailable(f"{other}"),
+            _ => LoadError.Unavailable(f"{value}"),
         }
     }
 }
@@ -5431,10 +5431,12 @@ members can break compatibility; pin the numbers when evolving a published
 schema (HEW-SPEC-2026.md §7.2).
 
 Add `#[open]` to a `#[wire]` enum to let older readers accept new numeric
-tags. The reader skips the payload and produces a value that only `_`
-matches. That value cannot be named, constructed or encoded. Encoding it
-or reaching a known-only match inside the declaring package raises a
-recoverable fault. Closed wire enums reject unknown tags on decode.
+tags. The reader skips the payload and produces an unnamed value.
+A wildcard or a binding matches it, including inside a pattern like
+`.Some(x)`. Outside the declaring package, a direct match still needs
+a final unguarded `_` arm. You cannot construct the unnamed value.
+Encoding it or reaching a known-only match inside the declaring package
+raises a recoverable fault. Closed wire enums reject unknown tags on decode.
 
 Generic wire declarations use the same rules:
 
@@ -6108,7 +6110,11 @@ boundary. Combine declarations with `interface Store: Reader + Writer {}`
 to expose both sets of operations through one actor. The compiler checks
 each signature against the implementation. The receiving peer checks the
 required operations, including nested request and reply schemas, before
-returning a handle. Deploy providers first when adding an operation. Existing
+returning a handle. For an open wire enum, peers check its name and openness
+so a new variant can reach an older reader. Run `hew wire check` against the
+published interface to verify existing tags and payloads before deployment.
+
+Deploy providers first when adding an operation. Existing
 clients keep working, but clients that require the new operation cannot
 acquire an older provider. For incompatible changes, publish two named
 interfaces side by side and withdraw the old grant once its clients retire.

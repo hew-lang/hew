@@ -302,6 +302,7 @@ actor Parser {
         match json.parse(text) {
             .Ok(_) => "",
             .Err(json.ParseError.Invalid(message)) => message,
+            .Err(_) => panic("unexpected JSON parse error"),
         }
     }
 }

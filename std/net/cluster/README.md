@@ -19,6 +19,7 @@ fn observe() {
             }
             .Err(.NotRunning) => break,
             .Err(.Limit) => panic("unexpected snapshot limit"),
+            .Err(_) => panic("unexpected snapshot failure"),
         }
     }
     observation.wait_shutdown();

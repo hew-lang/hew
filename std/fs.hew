@@ -562,6 +562,7 @@ impl Error for CommitError {}
 ///         .Ok(()) => println("saved"),
 ///         .Err(fs.CommitError.NotCommitted(e)) => println(f"kept the old state: {e}"),
 ///         .Err(fs.CommitError.Uncertain(e)) => println(f"saved, durability unknown: {e}"),
+///         .Err(e) => println(f"commit failed: {e}"),
 ///     }
 /// }
 /// ```

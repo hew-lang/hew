@@ -90,7 +90,7 @@ fn describe(error: wire.DecodeError) -> string {
     match error {
         wire.DecodeError.Missing { path } => f"add {path}",
         wire.DecodeError.Type { path, expected, .. } => f"{path} must be {expected}",
-        other => f"{other}",
+        _ => f"{error}",
     }
 }
 

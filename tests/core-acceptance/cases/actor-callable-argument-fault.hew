@@ -1,5 +1,5 @@
 actor Worker {
-    receive fn apply(op: fn(i64) -> i64, value: i64) {
+    receive fn apply(op: fn[send](i64) -> i64, value: i64) {
         println(op(value));
     }
 }

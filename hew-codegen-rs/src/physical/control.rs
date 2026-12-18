@@ -241,6 +241,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 normal,
                 unwind,
                 handback,
+                ..
             } => self.emit_call(
                 place_frame,
                 *callee,

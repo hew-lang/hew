@@ -361,11 +361,15 @@ pub(crate) fn suspensions(
         .filter(|block| body_blocks.contains(&block.id) && lifetimes.is_reachable(block.id))
     {
         let mut callees = Vec::new();
-        if let Some(reason) = deferred_callees(module, &block.terminator, &types, &mut callees)
-            .err()
-            .or_else(|| {
-                suspension_through_calls(module, checked, &functions, &mut effects, callees)
-            })
+        if let Some(reason) = deferred_callees(
+            module,
+            function.callable,
+            &block.terminator,
+            &types,
+            &mut callees,
+        )
+        .err()
+        .or_else(|| suspension_through_calls(module, checked, &functions, &mut effects, callees))
         {
             refusals.push(Suspension {
                 block: block.id,
@@ -507,7 +511,13 @@ fn body_effect(
         if let SemTerminator::Safepoint { resume, .. } = &block.terminator {
             pending.push(resume.target);
         } else {
-            deferred_callees(module, &block.terminator, &types, &mut callees)?;
+            deferred_callees(
+                module,
+                function.callable,
+                &block.terminator,
+                &types,
+                &mut callees,
+            )?;
             block
                 .terminator
                 .visit_successors(|edge| pending.push(edge.target));
@@ -702,6 +712,7 @@ impl<'a> ReleaseInputs<'a> {
 
 fn deferred_callees(
     module: &crate::SemModule,
+    caller: CallableId,
     term: &SemTerminator,
     types: &BTreeMap<ValueId, &hew_types::ResolvedTy>,
     callees: &mut Vec<crate::CallableId>,
@@ -714,7 +725,14 @@ fn deferred_callees(
         Ok(())
     };
     match term {
-        SemTerminator::Call { callee, .. } => callees.push(*callee),
+        SemTerminator::Call { id, callee, .. } => {
+            if !module
+                .nonwaiting_applications
+                .contains(&(caller, *id, *callee))
+            {
+                callees.push(*callee);
+            }
+        }
         SemTerminator::ValueCall { ty, capability, .. } => {
             capability_callees(callees, ty, *capability)?;
         }

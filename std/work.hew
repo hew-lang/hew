@@ -290,7 +290,7 @@ enum Drained {
 }
 
 /// A hub worker: take jobs straight from the backlog until it closes.
-fn work_locally<J: Send + Clone, R: Send>(backlog: Backlog<J, R>, id: i64, transform: fn[clone, suspends](consume J) -> R) {
+fn work_locally<J: Send + Clone, R: Send>(backlog: Backlog<J, R>, id: i64, transform: fn[clone, send, suspends](consume J) -> R) {
     var idle = IDLE_MIN;
     loop {
         let answer = match backlog.take(id, false) {
@@ -318,7 +318,7 @@ fn work_locally<J: Send + Clone, R: Send>(backlog: Backlog<J, R>, id: i64, trans
 }
 
 /// A helper worker: take jobs through the lane until the hub is done.
-fn work_remotely<J: Send + Clone + Serializable, R: Send + Serializable>(lane: Lane<J, R>, transform: fn[clone, suspends](consume J) -> R) -> Drained {
+fn work_remotely<J: Send + Clone + Serializable, R: Send + Serializable>(lane: Lane<J, R>, transform: fn[clone, send, suspends](consume J) -> R) -> Drained {
     var idle = IDLE_MIN;
     loop {
         let answer = match lane.take() {
@@ -528,7 +528,7 @@ fn admit<J: Send + Clone + Serializable, R: Send + Serializable>(name: string, b
 /// `local` workers run here. Helpers are offered work only while more than
 /// `spill_after` jobs wait. At most `capacity` jobs are in flight or waiting
 /// to be read. Without a running node, the map runs on local workers alone.
-pub gen fn map<I, J, R>(name: string, consume source: I, transform: fn[clone, suspends](consume J) -> R, local: i64 = 4, spill_after: i64 = 0, capacity: i64 = 256) -> R where I: Iterator<Item = J> + Send, J: Send + Clone + Serializable, R: Send + Serializable {
+pub gen fn map<I, J, R>(name: string, consume source: I, transform: fn[clone, send, suspends](consume J) -> R, local: i64 = 4, spill_after: i64 = 0, capacity: i64 = 256) -> R where I: Iterator<Item = J> + Send, J: Send + Clone + Serializable, R: Send + Serializable {
     assert(local > 0);
     assert(capacity > 0);
     assert(spill_after >= 0);
@@ -560,7 +560,7 @@ pub gen fn map<I, J, R>(name: string, consume source: I, transform: fn[clone, su
 /// Waits for a hub to register the pool, then takes jobs from it and runs
 /// `transform` on them here. Returns `Ok` when the hub finishes, or an error
 /// when no node is running, the hub departs, or its types differ.
-pub fn serve<J, R>(name: string, transform: fn[clone, suspends](consume J) -> R, workers: i64 = 4) -> Result<(), ServeError> where J: Send + Clone + Serializable, R: Send + Serializable {
+pub fn serve<J, R>(name: string, transform: fn[clone, send, suspends](consume J) -> R, workers: i64 = 4) -> Result<(), ServeError> where J: Send + Clone + Serializable, R: Send + Serializable {
     assert(workers > 0);
     let me = match Node.id() {
         .Some(id) => id,

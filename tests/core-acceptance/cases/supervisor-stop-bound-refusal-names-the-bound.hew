@@ -3,7 +3,7 @@
 // refusal points at the bound.
 type Job {
     name: string;
-    run: fn() -> string;
+    run: fn[send]() -> string;
 }
 
 actor Worker {

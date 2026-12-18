@@ -1915,7 +1915,16 @@ fn mangle_function_like_segment(
     }
     let ret_seg = mangle_resolved_ty_segment(ret, type_param_mode)?;
     let mut out = format!("{head}$k{call}$k{clone}$x{params_seg}$r{ret_seg}");
-    if capabilities.suspends {
+    if capabilities.send {
+        out.push_str("$ksend");
+    }
+    if capabilities.wait == crate::CallableWait::Parameter {
+        out.push_str("$kparameter");
+    }
+    if capabilities.wait == crate::CallableWait::Nowait {
+        out.push_str("$knowait");
+    }
+    if capabilities.wait == crate::CallableWait::Suspends {
         out.push_str("$ksuspends");
     }
     if let Some(captures) = captures {
@@ -2021,7 +2030,12 @@ mod tests {
                     let capabilities = CallableCapabilities {
                         call,
                         clone,
-                        suspends,
+                        send: false,
+                        wait: if suspends {
+                            crate::CallableWait::Suspends
+                        } else {
+                            crate::CallableWait::Omitted
+                        },
                     };
                     let function = ResolvedTy::Function {
                         capabilities,

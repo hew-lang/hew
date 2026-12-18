@@ -57,7 +57,7 @@ pub use callable::{
 };
 
 pub use hew_parser::ast::{
-    CallableCallMode, CallableCapabilities, CallableParameter, ParameterOwnership,
+    CallableCallMode, CallableCapabilities, CallableParameter, CallableWait, ParameterOwnership,
 };
 
 pub use actor_protocol::{

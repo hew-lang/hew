@@ -73,7 +73,7 @@ fn dispatch<I, T, U>(consume source: I, consume inboxes: Vec<Inbox<T>>, consume 
     };
 }
 
-fn work<T, U>(id: i64, consume input: Stream<Job<T>>, consume output: Sink<Result<Completed<U>, ScopeFailure>>, consume ready: Sink<i64>, transform: fn[clone, suspends](consume T) -> U) {
+fn work<T, U>(id: i64, consume input: Stream<Job<T>>, consume output: Sink<Result<Completed<U>, ScopeFailure>>, consume ready: Sink<i64>, transform: fn[clone, send, suspends](consume T) -> U) {
     scope {
         loop {
             if ready.send(id).is_err() {
@@ -105,7 +105,7 @@ fn work<T, U>(id: i64, consume input: Stream<Job<T>>, consume output: Sink<Resul
 /// ownership downstream, or return a new value. Inputs left in the transform
 /// receive ordinary cleanup on return, fault or cancellation.
 /// `concurrency` must be positive.
-pub gen fn map<I, T, U>(consume source: I, transform: fn[clone, suspends](consume T) -> U, concurrency: i64 = 4, order: Order = .Input) -> U where I: Iterator<Item = T> + Send, T: Send, U: Send {
+pub gen fn map<I, T, U>(consume source: I, transform: fn[clone, send, suspends](consume T) -> U, concurrency: i64 = 4, order: Order = .Input) -> U where I: Iterator<Item = T> + Send, T: Send, U: Send {
     assert(concurrency > 0);
     scope {
         let (output, input): (Sink<Result<Completed<U>, ScopeFailure>>, Stream<Result<Completed<U>, ScopeFailure>>) = stream.pipe(concurrency).expect("pipeline concurrency");

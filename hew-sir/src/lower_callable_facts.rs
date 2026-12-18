@@ -1,6 +1,7 @@
 //! Project checked value origins through admitted semantic instances.
 
 use super::{CallableId, DefId, HashMap, InstanceService, OpId, TypeCheckOutput};
+use hew_types::check::effects::SuspensionEffect;
 use hew_types::ty::EffectBody;
 use hew_types::{
     CallableCandidate, DefTable, IndirectCallCandidates, Predicate, SpanKey, TypeParamId,
@@ -9,6 +10,7 @@ use std::collections::HashSet;
 
 pub(super) struct CallableFacts<'a> {
     pub(super) checked: &'a TypeCheckOutput,
+    pub(super) nonwaiting_applications: std::collections::BTreeSet<(CallableId, OpId, CallableId)>,
     calls: HashMap<(CallableId, SpanKey), Vec<CallableId>>,
     values: HashMap<(CallableId, DefId), Vec<CallableId>>,
     pub(super) opaque_entries: HashSet<CallableId>,
@@ -96,6 +98,7 @@ impl<'a> CallableFacts<'a> {
             calls: HashMap::new(),
             values: HashMap::new(),
             opaque_entries: HashSet::new(),
+            nonwaiting_applications: std::collections::BTreeSet::new(),
             indirect_sites: HashMap::new(),
         }
     }
@@ -141,6 +144,40 @@ fn join(targets: &mut crate::CallableTargets, next: crate::CallableTargets) {
 }
 
 impl InstanceService<'_> {
+    pub(super) fn record_application_effect(
+        &mut self,
+        caller: CallableId,
+        operation: OpId,
+        site: hew_hir::SiteId,
+        target: CallableId,
+    ) {
+        let Some(key) = self.module.checked_sites.get(&site) else {
+            return;
+        };
+        let effects = &self.callable_facts.checked.suspension_effects;
+        let Some(body) = self.checked_body(target) else {
+            return;
+        };
+        // Retain the ordinary verifier walk when the body already has the
+        // same effect. Only a stricter application needs a separate proof.
+        if effects.calls.get(key) != Some(&SuspensionEffect::Never)
+            || effects.bodies.get(&body) != Some(&SuspensionEffect::MaySuspend)
+        {
+            return;
+        }
+        let has_callback = self.callable(target).is_some_and(|callee| {
+            callee.signature.params.iter().any(|param| {
+                matches!(param.ty.callable_body(), hew_types::ResolvedTy::Function { capabilities, .. }
+                    if capabilities.wait == hew_types::CallableWait::Parameter)
+            })
+        });
+        if has_callback {
+            self.callable_facts
+                .nonwaiting_applications
+                .insert((caller, operation, target));
+        }
+    }
+
     pub(super) fn record_checked_call(
         &mut self,
         caller: CallableId,

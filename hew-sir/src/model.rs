@@ -1070,6 +1070,9 @@ pub struct SemStructuralRender {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SemModule {
+    /// Direct applications whose callback dependencies the checker proved
+    /// synchronous. The same callee can have other, waiting applications.
+    pub nonwaiting_applications: std::collections::BTreeSet<(CallableId, OpId, CallableId)>,
     pub c_abi: hew_types::c_abi::SourceCAbi,
     pub coverage: crate::CoveragePlan,
     /// Checked rendering selections and alias-preserving child identities.

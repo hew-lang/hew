@@ -994,6 +994,7 @@ impl Checker {
             return (true, Vec::new());
         }
         match ty {
+            Ty::Function { .. } | Ty::GenericCallable { .. } => (true, Vec::new()),
             Ty::Tuple(values) => (false, values.clone()),
             Ty::Array(value, _) | Ty::Slice(value) => (false, vec![(**value).clone()]),
             Ty::Named { head, args } => {
@@ -1206,7 +1207,9 @@ impl Checker {
                         proven
                     })
             }
-            crate::Ty::Function { .. } | crate::Ty::GenericCallable { .. } => {
+            crate::Ty::Function { .. } | crate::Ty::GenericCallable { .. }
+                if marker != crate::traits::MarkerTrait::Send =>
+            {
                 let (origins, complete) =
                     self.resolve_callable_values(candidates, actuals, environments, graph);
                 complete

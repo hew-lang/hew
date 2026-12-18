@@ -1555,6 +1555,9 @@ pub enum PhysicalTerminator {
     /// `normal`, where `result` (when present) is initialized. Never-returning
     /// calls have neither result storage nor a normal edge; success is invalid.
     Call {
+        /// The checker discharged the callback effects for this application.
+        /// The callee can still use the resumable ABI for other applications.
+        nonwaiting_application: bool,
         callee: CallableId,
         args: Vec<ArgumentTransfer>,
         result: Option<StorageId>,

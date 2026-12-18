@@ -74,7 +74,11 @@ fn type_trees<const N: usize>(
             )
                 .prop_map(|(params, ret, suspends)| array::from_fn(|i| Ty::Function {
                     capabilities: crate::CallableCapabilities {
-                        suspends,
+                        wait: if suspends {
+                            crate::CallableWait::Suspends
+                        } else {
+                            crate::CallableWait::Omitted
+                        },
                         ..Default::default()
                     },
                     params: params

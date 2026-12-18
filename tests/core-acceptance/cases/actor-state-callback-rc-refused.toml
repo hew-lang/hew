@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-state-callback-rc-refused"
+intent = "An actor cannot retain a callback that captures Rc."
+source = "cases/actor-state-callback-rc-refused.hew"
+suites = ["acceptance"]
+kind = "check"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_SEND"
+line = 19
+column = 20

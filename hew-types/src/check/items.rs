@@ -1199,6 +1199,40 @@ impl Checker {
         actual
     }
 
+    /// A parameter is the only data boundary whose wait contract depends
+    /// on its caller. Nested slots retain their own written contracts.
+    pub(super) fn callable_parameter_type(&mut self, ty: Ty, span: &Span, fd: &FnDecl) -> Ty {
+        if fd.intrinsic.is_some() {
+            return ty;
+        }
+        self.callback_parameter(
+            ty,
+            span,
+            fd.attributes.iter().any(|attr| attr.name == "nowait"),
+        )
+    }
+
+    pub(super) fn callback_parameter(&mut self, mut ty: Ty, span: &Span, nowait: bool) -> Ty {
+        let target = match &mut ty {
+            Ty::GenericCallable { callable, .. } => callable.as_mut(),
+            other => other,
+        };
+        if let Ty::Function { capabilities, .. } = target {
+            if capabilities.wait != crate::CallableWait::Nowait {
+                capabilities.wait = if nowait {
+                    crate::CallableWait::Nowait
+                } else {
+                    crate::CallableWait::Parameter
+                };
+            }
+            self.annotation_types.insert(
+                SpanKey::in_module(span, self.current_module_idx),
+                (self.project_assoc_types(&ty), self.current_module.clone()),
+            );
+        }
+        ty
+    }
+
     /// Bind parameters and establish independent mutable parameter values.
     fn bind_function_parameters(&mut self, fd: &FnDecl, in_actor: bool) {
         let signature = self.checking_sig();
@@ -1206,6 +1240,7 @@ impl Checker {
         // Only the first parameter can be the receiver.
         for (i, p) in fd.params.iter().enumerate() {
             let (ty, is_receiver) = self.resolve_param_binding_ty(i, p);
+            let ty = self.callable_parameter_type(ty, &p.ty.1, fd);
             if !is_receiver && ty.has_inference_var() {
                 if let Some(declared) = signature
                     .as_ref()
@@ -1278,6 +1313,7 @@ impl Checker {
         });
         let previous = std::mem::replace(&mut self.effect_graph.current_body, body.clone());
         if let Some(body) = body {
+            self.require_function_contract(fd, &body);
             self.effect_graph.bodies.entry(body).or_default();
         }
         let previous_declaration = std::mem::replace(&mut self.checking_declaration, declaration);
@@ -1714,12 +1750,29 @@ impl Checker {
         self.actor_consumed_state = prev_consumed_state;
     }
 
+    fn require_actor_callable_send(&mut self, ty: &Ty, span: &Span) {
+        fn missing_send(ty: &Ty) -> bool {
+            match ty.callable_body() {
+                Ty::Function { capabilities, .. } => !capabilities.send,
+                _ => ty.any_child(&missing_send),
+            }
+        }
+        if missing_send(ty) {
+            self.report_error(
+                TypeErrorKind::InvalidSend,
+                span,
+                "an actor requires a sendable callback. Write `fn[send]`".into(),
+            );
+        }
+    }
+
     fn check_actor_field_defaults(&mut self, ad: &ActorDecl) {
         for field in &ad.fields {
+            let expected = self.resolve_type_expr(&field.ty);
+            self.require_actor_callable_send(&expected, &field.ty.1);
             let Some(default) = &field.default else {
                 continue;
             };
-            let expected = self.resolve_type_expr(&field.ty);
             self.check_expr_with_expected(&default.0, &default.1, &expected);
         }
     }
@@ -3029,6 +3082,7 @@ impl Checker {
         for p in &rf.params {
             self.check_shadowing(p.name, &p.name_span);
             let ty = self.resolve_type_expr(&p.ty);
+            self.require_actor_callable_send(&ty, &p.ty.1);
             self.reject_opaque_message_payload(&ty, &p.ty.1, &qualified_name);
             self.reject_dyn_message_type(&ty, &p.ty.1);
             self.env
@@ -3321,8 +3375,8 @@ impl Checker {
                     if trait_id
                         .is_some_and(|id| self.is_runtime_hook(id, method.name.name.as_str()))
                     {
-                        self.require_non_suspending_method(
-                            declaration,
+                        self.require_no_wait(
+                            super::effects::EffectBody::Declaration(declaration),
                             &method.decl_span,
                             super::effects::MethodContract::RuntimeHook,
                         );
@@ -3361,8 +3415,8 @@ impl Checker {
                 || self.opaque_type_ids.contains(&receiver));
         if is_close || self.linear_abandon.get(&receiver) == Some(&declaration) {
             if origin.is_inherent {
-                self.require_non_suspending_method(
-                    declaration,
+                self.require_no_wait(
+                    super::effects::EffectBody::Declaration(declaration),
                     &method.decl_span,
                     super::effects::MethodContract::ResourceClose,
                 );

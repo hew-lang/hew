@@ -368,7 +368,7 @@ fn ownership_error_in_a_supervisor_names_the_supervisor() {
         ("main.hew", "import lib;\n\nfn main() {\n    lib.run();\n}\n"),
         (
             "lib.hew",
-            "type Job {\n    name: string;\n    run: fn() -> string;\n}\n\nactor Worker {\n    let name: string;\n}\n\nfn grace(job: Job) -> duration {\n    1s\n}\n\npub supervisor Crew(job: Job) {\n    child worker: Worker { name: \"worker\" } stop: grace(Job { ..job, name: \"renamed\" });\n}\n\npub fn run() {\n    let job = Job { name: \"made\", run: || -> string { \"answer\" } };\n    let _crew = spawn Crew { job: job };\n}\n",
+            "type Job {\n    name: string;\n    run: fn[send]() -> string;\n}\n\nactor Worker {\n    let name: string;\n}\n\nfn grace(job: Job) -> duration {\n    1s\n}\n\npub supervisor Crew(job: Job) {\n    child worker: Worker { name: \"worker\" } stop: grace(Job { ..job, name: \"renamed\" });\n}\n\npub fn run() {\n    let job = Job { name: \"made\", run: || -> string { \"answer\" } };\n    let _crew = spawn Crew { job: job };\n}\n",
         ),
     ]);
     let main_path = fixture.path().join("main.hew");

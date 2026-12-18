@@ -54,7 +54,7 @@ actor Both {
 }
 
 actor Callable {
-    var go: fn(i64) -> i64 = dbl;
+    var go: fn[send](i64) -> i64 = dbl;
     var count: i64 = 0;
     fn go(x: i64) -> i64 {
         x + 7

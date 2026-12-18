@@ -1,0 +1,34 @@
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"closed {self.id}");
+    }
+}
+
+actor Worker {
+    var callback: fn[send](i64) -> i64 = |value: i64| value;
+    receive fn apply(value: i64) -> i64 {
+        callback(value)
+    }
+    receive fn configure() {
+        let held = Rc.new(Ticket { id: 5 });
+        callback = move |value: i64| {
+            assert(held.strong_count() > 0);
+            value + 40
+        };
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    println(worker.apply(1).expect("default closure"));
+    worker.configure().expect("configure closure");
+    println(worker.apply(2).expect("capturing closure"));
+    stop(worker);
+    stopped(worker);
+    println("barrier");
+}

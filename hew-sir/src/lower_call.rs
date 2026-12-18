@@ -1998,6 +1998,8 @@ impl Builder<'_, '_> {
             if let Some(site) = site {
                 self.service
                     .record_checked_call(self.callable.id, *site, *target);
+                self.service
+                    .record_application_effect(self.callable.id, id, *site, *target);
             } else {
                 self.service.callable_facts.opaque_entries.insert(*target);
             }

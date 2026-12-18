@@ -484,6 +484,10 @@ fn deferred_callees(
                 "physical defer call has unproven effects",
             ));
         }
+        PhysicalTerminator::Call {
+            nonwaiting_application: true,
+            ..
+        } => {}
         PhysicalTerminator::Call { .. }
         | PhysicalTerminator::DynCall { .. }
         | PhysicalTerminator::ValueCall { .. }

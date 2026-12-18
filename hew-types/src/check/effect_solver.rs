@@ -370,6 +370,7 @@ enum EffectScope {
     Full,
     Calls,
     Captures,
+    Interceptor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -781,13 +782,18 @@ impl<'a> EffectSolver<'a> {
         &mut self,
         obligation: &super::SuspensionObligation,
     ) -> Vec<(SpanKey, Option<String>, String)> {
-        let contexts = obligation.owner.as_ref().map_or_else(
+        let mut contexts = obligation.owner.as_ref().map_or_else(
             || vec![(Actuals::new(), None)],
             |owner| {
                 self.checker
                     .effect_construction_contexts(owner, self.graph, &mut HashSet::new())
             },
         );
+        // An intrinsic wait violates the declaration even before any generic
+        // caller supplies types. Dispatch-dependent waits need a substitution.
+        if contexts.is_empty() && self.graph.intrinsic_sites.contains_key(&obligation.body) {
+            contexts.push((Actuals::new(), None));
+        }
         let mut instances = Vec::new();
         for (mut actuals, boundary) in contexts {
             // A generic function used as a value has its own application at
@@ -819,7 +825,12 @@ impl<'a> EffectSolver<'a> {
                     .complete_associated_schema_substitutions(&mut actuals);
             }
             let scope = match obligation.slot {
-                super::ObligationSlot::Method(_) => EffectScope::Calls,
+                super::ObligationSlot::Method(
+                    super::MethodContract::ResourceClose | super::MethodContract::RuntimeHook,
+                ) => EffectScope::Calls,
+                super::ObligationSlot::Method(super::MethodContract::Interceptor) => {
+                    EffectScope::Interceptor
+                }
                 _ => EffectScope::Full,
             };
             let mut instance = Self::instance(&obligation.body, &actuals, true, scope);
@@ -924,6 +935,18 @@ impl<'a> EffectSolver<'a> {
         }
         if let Some(calls) = self.calls.get(&instance.body) {
             for (site, invocation) in calls {
+                // Handing the turn to the intercepted handler is permitted.
+                // Its physical continuation still belongs to the full body.
+                if instance.scope == EffectScope::Interceptor
+                    && site.authored_span().is_some_and(|key| {
+                        matches!(
+                            self.checker.actor_delivery_calls.get(key),
+                            Some(crate::actor_delivery::ActorDeliveryCall::Intercept(_))
+                        )
+                    })
+                {
+                    continue;
+                }
                 // try_send never waits. Its element may need cleanup on refusal.
                 if instance.scope == EffectScope::Calls
                     && try_send_element(&self.checker, site, invocation).is_some()
@@ -1133,7 +1156,45 @@ impl<'a> EffectSolver<'a> {
                 .clone()
         }) {
             Some(Ty::Function { capabilities, .. }) => {
-                if capabilities.suspends {
+                if capabilities.wait == crate::CallableWait::Parameter {
+                    let Some(candidates) = site
+                        .authored_span()
+                        .and_then(|key| self.checker.indirect_call_candidates.get(key))
+                    else {
+                        result.suspends(&invocation.name);
+                        return;
+                    };
+                    let (origins, complete) = self.checker.resolve_callable_values(
+                        candidates,
+                        values,
+                        &mut self.values.borrow_mut(),
+                        Some(self.graph),
+                    );
+                    if !complete || origins.is_empty() {
+                        result.suspends(&invocation.name);
+                    }
+                    for origin in origins {
+                        let body = match origin.candidate {
+                            CallableCandidate::Declaration(id) => EffectBody::Declaration(id),
+                            CallableCandidate::Closure(key) => EffectBody::Closure(key),
+                            _ => {
+                                result.suspends(&invocation.name);
+                                continue;
+                            }
+                        };
+                        let mut instance =
+                            Self::instance(&body, actuals, unknown, EffectScope::Full);
+                        let value_types = self.body_value_types(&body, actuals);
+                        instance.values = self.checker.callable_environment(
+                            &body,
+                            site.authored_span(),
+                            (&value_types, origin.actuals),
+                            None,
+                            &mut self.values.borrow_mut(),
+                        );
+                        result.body(instance, &invocation.name);
+                    }
+                } else if capabilities.wait == crate::CallableWait::Suspends {
                     result.suspends(&invocation.name);
                 }
             }

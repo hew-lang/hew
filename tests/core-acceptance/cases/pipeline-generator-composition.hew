@@ -8,7 +8,11 @@ gen fn second() -> string {
     yield "second";
 }
 
-gen fn from_callback(consume callback: fn() -> i64) -> i64 {
+gen fn from_callback(consume callback: fn[send]() -> i64) -> i64 {
+    yield callback();
+}
+
+gen fn from_local(consume callback: fn() -> i64) -> i64 {
     yield callback();
 }
 
@@ -35,10 +39,9 @@ fn main() {
     }
     assert(joined == ["second!"]);
 
-    // A separate local-only construction of the same producer must neither
-    // grant Send to its Rc capture nor taint a safe constructor's proof.
+    // The local producer can retain a callback that captures Rc.
     let local = Rc.new(7);
-    let private = from_callback(move || local.get());
+    let private = from_local(move || local.get());
     assert(private.next() == .Some(7));
     var mapped: Vec<i64> = [];
     for value in pipeline.map(pipeline.map(from_callback(|| 21), |value: i64| value * 2), |value: i64| value + 1) {

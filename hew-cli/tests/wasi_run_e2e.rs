@@ -2206,3 +2206,74 @@ fn host_stops_a_program_at_its_time_budget() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "spinning\n");
 }
+
+/// Non-constant `std.math.powi` lowers to LLVM's `__powidf2` compiler-rt
+/// helper at O2, which `hew_runtime.wasm` must export for dynamic side modules.
+#[test]
+fn side_module_links_and_runs_non_constant_powi() {
+    require_codegen();
+    require_wasi_runner();
+    let runtime = shared_runtime_module();
+    let dir = tempdir();
+    let source_path = dir.path().join("host_powi.hew");
+    fs::write(
+        &source_path,
+        r#"import std.io;
+import std.math;
+
+fn main() {
+    let base_line = io.read_line().expect("stdin").expect("base");
+    let exp_line = io.read_line().expect("stdin").expect("exponent");
+    let base: f64 = base_line.len() as f64;
+    let exp: i32 = exp_line.len() as i32;
+    println(math.powi(base, exp) as i64);
+}
+"#,
+    )
+    .expect("write powi probe");
+    let module = dir.path().join("host_powi.wasm");
+    let mut build = support::hew_command();
+    build.current_dir(dir.path()).args([
+        "build",
+        source_path.to_str().expect("source path"),
+        "--target",
+        "wasm32-wasi",
+        "--link=dynamic",
+        "--opt-level",
+        "2",
+        "-o",
+        module.to_str().expect("module path"),
+    ]);
+    let build_output = support::run_bounded_command(build, "build host_powi O2".to_owned());
+    support::assert_success(&build_output, "build host_powi O2");
+
+    // Confirm O2 kept a real dynamic import of `env.__powidf2` instead of
+    // constant-folding the call away.
+    let side_bytes = fs::read(&module).expect("read linked side module");
+    let mut imports_powidf2 = false;
+    for payload in wasmparser::Parser::new(0).parse_all(&side_bytes) {
+        if let wasmparser::Payload::ImportSection(reader) = payload.expect("valid wasm payload") {
+            for import in reader.into_imports() {
+                let import = import.expect("valid wasm import");
+                if import.module == "env"
+                    && import.name == "__powidf2"
+                    && matches!(import.ty, wasmparser::TypeRef::Func(_))
+                {
+                    imports_powidf2 = true;
+                }
+            }
+        }
+    }
+    assert!(
+        imports_powidf2,
+        "O2 side module must import env.__powidf2 for runtime std.math.powi"
+    );
+
+    let stdin = dir.path().join("powi.txt");
+    fs::write(&stdin, "aaa\nbbbb\n").expect("write stdin");
+    let mut run = host_command(&runtime);
+    run.arg("--stdin").arg(&stdin).arg(&module);
+    let output = support::run_bounded_command(run, "host powi probe".to_owned());
+    support::assert_success(&output, "host powi probe");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "81\n");
+}

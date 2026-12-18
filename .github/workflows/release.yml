@@ -30,8 +30,9 @@
 # whose deployment policy admits only v* tags.
 #
 # npm trusted publishing names THIS file (release.yml) and environment `release`
-# for @hew-lang/wasm and @hew-lang/sandbox-vm; publish-npm must stay in this
-# file. The GitHub Packages mirror authenticates with GITHUB_TOKEN.
+# for @hew-lang/wasm, @hew-lang/sandbox-vm and @hew-lang/wasm-host; publish-npm
+# must stay in this file. The GitHub Packages mirror authenticates with
+# GITHUB_TOKEN.
 #
 # Secrets: APPLE_CERTIFICATE_P12, APPLE_CERTIFICATE_PASSWORD, APPLE_API_KEY_P8,
 # APPLE_API_KEY_ID, APPLE_API_ISSUER_ID (macOS signing and notarization; a tag
@@ -1164,8 +1165,9 @@ jobs:
           if-no-files-found: error
 
   # ─────────────────────────────────────────────────────────────────────────
-  # npm packages — @hew-lang/wasm (hew-wasm) and @hew-lang/sandbox-vm, built,
-  # executed and packed once; the publish jobs upload these exact tarballs.
+  # npm packages — @hew-lang/wasm (hew-wasm), @hew-lang/sandbox-vm and
+  # @hew-lang/wasm-host, built, executed and packed once; the publish jobs
+  # upload these exact tarballs.
   # ─────────────────────────────────────────────────────────────────────────
   build-npm-packages:
     needs: validate
@@ -1212,7 +1214,7 @@ jobs:
         with:
           node-version: 24
 
-      - name: Build and execute both npm packages
+      - name: Build and execute all npm packages
         run: make npm-packages
         env:
           NPM_WASM_PROFILE: release
@@ -1224,7 +1226,7 @@ jobs:
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
           import { readFileSync } from 'node:fs';
-          for (const name of ['wasm', 'sandbox-vm']) {
+          for (const name of ['wasm', 'sandbox-vm', 'wasm-host']) {
             const pkg = JSON.parse(readFileSync(`target/npm/@hew-lang/${name}/package.json`, 'utf8'));
             assert.equal(pkg.version, process.env.RELEASE_TAG.slice(1));
             assert.equal(pkg.hewSource.commit, process.env.GITHUB_SHA);
@@ -1236,14 +1238,14 @@ jobs:
       - name: Pack tarballs
         run: |
           mkdir -p dist/npm
-          for pkg in wasm sandbox-vm; do
+          for pkg in wasm sandbox-vm wasm-host; do
             npm pack "target/npm/@hew-lang/${pkg}" --pack-destination dist/npm
           done
           ls -l dist/npm
 
       - name: Check the tarballs publish
         run: |
-          for pkg in wasm sandbox-vm; do
+          for pkg in wasm sandbox-vm wasm-host; do
             npm publish "./dist/npm/hew-lang-${pkg}-${RELEASE_TAG#v}.tgz" --dry-run --ignore-scripts --access public --tag next
           done
 
@@ -1668,10 +1670,11 @@ jobs:
           fi
 
   # ─────────────────────────────────────────────────────────────────────────
-  # npm — @hew-lang/wasm and @hew-lang/sandbox-vm. npmjs is the primary
-  # registry (OIDC trusted publishing with provenance, bound to release.yml and
-  # environment `release`); GitHub Packages is an independent mirror. Prereleases
-  # take dist-tag `next`, finals `latest`. Existing versions require identical bytes.
+  # npm — @hew-lang/wasm, @hew-lang/sandbox-vm and @hew-lang/wasm-host. npmjs
+  # is the primary registry (OIDC trusted publishing with provenance, bound to
+  # release.yml and environment `release`); GitHub Packages is an independent
+  # mirror. Prereleases take dist-tag `next`, finals `latest`. Existing versions
+  # require identical bytes.
   # ─────────────────────────────────────────────────────────────────────────
   publish-npm:
     needs: [validate, github-release]

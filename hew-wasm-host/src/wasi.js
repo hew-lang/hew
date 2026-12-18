@@ -64,6 +64,32 @@ const READ_TICK_NS = 1_000n;
 const MAX_FILE_BYTES = 256 * 1024 * 1024;
 const CRYPTO_CHUNK = 65536;
 
+// Standard wasi_snapshot_preview1 syscalls not implemented by this in-memory
+// host; each checks the deadline and returns ENOSYS, while unknown imports
+// remain absent so instantiation fails closed.
+const UNIMPLEMENTED_SYSCALLS = [
+  "fd_advise",
+  "fd_allocate",
+  "fd_datasync",
+  "fd_fdstat_set_rights",
+  "fd_filestat_set_size",
+  "fd_filestat_set_times",
+  "fd_pread",
+  "fd_pwrite",
+  "fd_renumber",
+  "fd_tell",
+  "path_filestat_set_times",
+  "path_link",
+  "path_readlink",
+  "path_remove_directory",
+  "path_symlink",
+  "proc_raise",
+  "sock_accept",
+  "sock_recv",
+  "sock_send",
+  "sock_shutdown",
+];
+
 export class Exit extends Error {
   constructor(code) {
     super(`exit ${code}`);
@@ -799,17 +825,26 @@ export function createWasi(options = {}) {
     },
   };
 
+  const wrapped = Object.create(null);
+  for (const [name, fn] of Object.entries(imports)) {
+    wrapped[name] =
+      name === "proc_exit"
+        ? fn
+        : (...callArgs) => {
+            checkDeadline();
+            return fn(...callArgs);
+          };
+  }
+  const enosys = () => {
+    checkDeadline();
+    return ENOSYS;
+  };
+  for (const name of UNIMPLEMENTED_SYSCALLS) {
+    wrapped[name] = enosys;
+  }
+
   return {
-    imports: new Proxy(imports, {
-      get: (target, name) => {
-        if (name === "proc_exit") return target.proc_exit;
-        const fn = Object.hasOwn(target, name) ? target[name] : null;
-        return (...callArgs) => {
-          checkDeadline();
-          return fn ? fn(...callArgs) : ENOSYS;
-        };
-      },
-    }),
+    imports: wrapped,
     bind(mem) {
       memory = mem;
     },

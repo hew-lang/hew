@@ -865,7 +865,7 @@ wasm: ## Build: build the browser WebAssembly package
 	$(PYTHON) scripts/build-wasm.py hew-wasm --target web --release --mode $(WASM_PACK_MODE)
 
 .PHONY: npm-packages
-npm-packages: ## Release: build, stage and execute the two npm packages together
+npm-packages: ## Release: build, stage and execute the npm packages together
 	node "$(MAKEFILE_ROOT)/scripts/build-npm-packages.mjs"
 	node "$(MAKEFILE_ROOT)/scripts/smoke-npm-packages.mjs"
 

@@ -9,10 +9,10 @@
 #        dry runs of the release machinery from an ordinary branch.
 #
 # The checked identities are the workspace version in Cargo.toml, the
-# hew-sandbox-vm package version, docs/syntax-data.json and the curated notes
-# at docs/releases/<tag>.md. Release validation runs this before building and
-# the release gate runs it on the release branch, so a mismatch fails before
-# a tag exists.
+# hew-sandbox-vm and hew-wasm-host package versions, docs/syntax-data.json and
+# the curated notes at docs/releases/<tag>.md. Release validation runs this
+# before building and the release gate runs it on the release branch, so a
+# mismatch fails before a tag exists.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -42,6 +42,9 @@ fi
 
 sandbox_version="$(json_version hew-sandbox-vm/package.json)"
 [[ "${sandbox_version}" == "${version}" ]] || fail "hew-sandbox-vm/package.json version ${sandbox_version} does not match ${version}"
+
+wasm_host_version="$(json_version hew-wasm-host/package.json)"
+[[ "${wasm_host_version}" == "${version}" ]] || fail "hew-wasm-host/package.json version ${wasm_host_version} does not match ${version}"
 
 syntax_version="$(json_version docs/syntax-data.json)"
 [[ "${syntax_version}" == "${version}" ]] || fail "docs/syntax-data.json version ${syntax_version} does not match ${version}"

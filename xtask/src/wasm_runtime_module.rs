@@ -3,6 +3,7 @@
 //! from, so a page or app downloads the runtime once and each program as a few
 //! kilobytes.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,7 +41,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         return Err(format!("missing WASI archives: {}", missing.join(", ")));
     }
 
-    let mut symbols = std::collections::BTreeSet::new();
+    let mut symbols = BTreeSet::new();
     for archive in &archives {
         let bytes = fs::read(archive).map_err(|e| format!("read {}: {e}", archive.display()))?;
         let names = archive_symbols(&bytes).map_err(|e| format!("{}: {e}", archive.display()))?;
@@ -147,42 +148,88 @@ fn archive_symbols(bytes: &[u8]) -> Result<Vec<String>> {
         "/SYM64/" => 8,
         _ => return Err("archive has no symbol index".into()),
     };
-    let body = rest.get(60..60 + size).ok_or("truncated symbol index")?;
-    let count = body
+    let body_end = 60usize.checked_add(size).ok_or("truncated symbol index")?;
+    let body = rest.get(60..body_end).ok_or("truncated symbol index")?;
+    let raw_count = body
         .get(..width)
         .ok_or("truncated symbol index")?
         .iter()
-        .fold(0usize, |n, byte| n << 8 | usize::from(*byte));
-    let names = body
-        .get(width + count * width..)
+        .fold(0u64, |n, byte| (n << 8) | u64::from(*byte));
+    let count = usize::try_from(raw_count).map_err(|_| "truncated symbol index")?;
+    let table_bytes = count.checked_mul(width).ok_or("truncated symbol index")?;
+    let names_offset = width
+        .checked_add(table_bytes)
         .ok_or("truncated symbol index")?;
-    names
-        .split(|byte| *byte == 0)
-        .take(count)
-        .map(|name| String::from_utf8(name.to_vec()).map_err(|_| "symbol name is not UTF-8".into()))
-        .collect()
+    let mut rest_names = body.get(names_offset..).ok_or("truncated symbol index")?;
+    let mut out = Vec::with_capacity(count.min(rest_names.len()));
+    for _ in 0..count {
+        let Some(end) = rest_names.iter().position(|&byte| byte == 0) else {
+            return Err("truncated symbol index".into());
+        };
+        let symbol = std::str::from_utf8(&rest_names[..end])
+            .map_err(|_| "symbol name is not UTF-8")?
+            .to_owned();
+        out.push(symbol);
+        rest_names = &rest_names[end + 1..];
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::archive_symbols;
 
+    fn make_archive(member_name: &str, body: &[u8]) -> Vec<u8> {
+        let mut archive = b"!<arch>\n".to_vec();
+        archive.extend_from_slice(
+            format!("{member_name:<16}{:<32}{:<10}`\n", "", body.len()).as_bytes(),
+        );
+        archive.extend_from_slice(body);
+        archive
+    }
+
     #[test]
     fn reads_the_gnu_symbol_index() {
-        let names = b"hew_a\0memcpy\0";
         let mut index = vec![0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0];
-        index.extend_from_slice(names);
-        let mut archive = b"!<arch>\n".to_vec();
-        archive
-            .extend_from_slice(format!("{:<16}{:<32}{:<10}`\n", "/", "", index.len()).as_bytes());
-        archive.extend_from_slice(&index);
+        index.extend_from_slice(b"hew_a\0memcpy\0");
+        let archive = make_archive("/", &index);
         assert_eq!(archive_symbols(&archive).unwrap(), ["hew_a", "memcpy"]);
     }
 
     #[test]
+    fn reads_the_sym64_symbol_index() {
+        let mut index = Vec::new();
+        index.extend_from_slice(&1u64.to_be_bytes());
+        index.extend_from_slice(&0u64.to_be_bytes());
+        index.extend_from_slice(b"__powidf2\0");
+        let archive = make_archive("/SYM64/", &index);
+        assert_eq!(archive_symbols(&archive).unwrap(), ["__powidf2"]);
+    }
+
+    #[test]
     fn an_archive_without_an_index_is_refused() {
-        let mut archive = b"!<arch>\n".to_vec();
-        archive.extend_from_slice(format!("{:<16}{:<32}{:<10}`\n", "a.o/", "", 0).as_bytes());
+        let archive = make_archive("a.o/", b"");
         assert!(archive_symbols(&archive).is_err());
+    }
+
+    #[test]
+    fn overflowing_symbol_counts_are_refused() {
+        let gnu = make_archive("/", &u32::MAX.to_be_bytes());
+        assert!(archive_symbols(&gnu).is_err());
+        let sym64 = make_archive("/SYM64/", &u64::MAX.to_be_bytes());
+        assert!(archive_symbols(&sym64).is_err());
+    }
+
+    #[test]
+    fn truncated_symbol_name_lists_are_refused() {
+        // Declares 2 symbols, provides only 1 NUL-terminated name.
+        let mut short = vec![0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0];
+        short.extend_from_slice(b"hew_a\0");
+        assert!(archive_symbols(&make_archive("/", &short)).is_err());
+
+        // Declares 2 symbols, second name lacks its trailing NUL byte.
+        let mut unterminated = vec![0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0];
+        unterminated.extend_from_slice(b"hew_a\0memcpy");
+        assert!(archive_symbols(&make_archive("/", &unterminated)).is_err());
     }
 }

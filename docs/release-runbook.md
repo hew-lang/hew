@@ -12,13 +12,14 @@ validate ─► build ─────────────► package and pro
 
 1. **validate** checks that the tag points at the run's commit and that
    `scripts/release-identity.sh` agrees (Cargo.toml, `hew-sandbox-vm`,
-   `docs/syntax-data.json`, `docs/releases/<tag>.md`), then runs
-   `make release-checks` (dependency policy, notices, installer ordering).
+   `hew-wasm-host`, `docs/syntax-data.json`, `docs/releases/<tag>.md`), then
+   runs `make release-checks` (dependency policy, notices, installer ordering).
 2. **build** produces, in parallel: the portable WASI libraries, the
    cross-built FreeBSD and Windows libraries, the five current platform archives
    (Linux x86_64/aarch64, macOS arm64 signed and notarized, Windows
-   x86_64, FreeBSD x86_64), and the two npm tarballs
-   (`@hew-lang/wasm` from `hew-wasm`, `@hew-lang/sandbox-vm`).
+   x86_64, FreeBSD x86_64), and the three npm tarballs
+   (`@hew-lang/wasm` from `hew-wasm`, `@hew-lang/sandbox-vm`,
+   `@hew-lang/wasm-host`).
 3. **package and prove**: Linux distro packages with install smoke (final
    releases only; rpm and Arch versions cannot carry `-rcN`), the Docker image
    assembled from each Linux archive and proved by the clean-room installation
@@ -36,7 +37,7 @@ validate ─► build ─────────────► package and pro
 
    | Job                       | Destination                                                        |
    | ------------------------- | ------------------------------------------------------------------ |
-   | `publish-npm`             | npmjs `@hew-lang/{wasm,sandbox-vm}`, provenance                    |
+   | `publish-npm`             | npmjs `@hew-lang/{wasm,sandbox-vm,wasm-host}`, provenance          |
    | `publish-github-packages` | GitHub Packages mirror of the same tarballs                        |
    | `publish-ghcr`            | `ghcr.io/hew-lang/hew:<version>` (+ `latest` for finals), attested |
    | `publish-homebrew`        | waits for `hew-lang/homebrew-hew` and verifies formula sources     |
@@ -78,8 +79,9 @@ Release artefacts on the GitHub Release:
   [the portable file list](../scripts/wasi-sdk-files.txt). Distribute the
   complete directory with each SDK. A native-only job that allows a missing
   WASI producer may omit the entire directory. The Linux live SDK requires it.
-- `hew-lang-wasm-<version>.tgz`, `hew-lang-sandbox-vm-<version>.tgz`: the
-  exact npm tarballs published to both registries
+- `hew-lang-wasm-<version>.tgz`, `hew-lang-sandbox-vm-<version>.tgz`,
+  `hew-lang-wasm-host-<version>.tgz`: the exact npm tarballs published to both
+  registries
 - `hew-v<version>-reference-docs.tar.gz`: generated language guides and API
   reference; website repositories add search, publishing metadata and hosting
 - Linux `.deb`, `.rpm`, `.pkg.tar.zst` (final releases)
@@ -108,11 +110,12 @@ Repository secrets: `APPLE_CERTIFICATE_P12`, `APPLE_CERTIFICATE_PASSWORD`,
 `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` (macOS signing
 and notarization), `HOMEBREW_TAP_TOKEN` (actions:write on
 `hew-lang/homebrew-hew`).
-npm needs no token: `@hew-lang/wasm` and `@hew-lang/sandbox-vm` each trust
-publisher `hew-lang/hew`, workflow file `release.yml`, environment `release`.
-Until that binding names `release.yml`, `publish-npm` fails authentication;
-re-point the trust (`npm trust revoke`, then `npm trust github ... --file
-release.yml --env release`) and re-run the failed job.
+npm needs no token: `@hew-lang/wasm`, `@hew-lang/sandbox-vm` and
+`@hew-lang/wasm-host` each trust publisher `hew-lang/hew`, workflow file
+`release.yml`, environment `release`. Until that binding names `release.yml`,
+`publish-npm` fails authentication; re-point the trust (`npm trust revoke`,
+then `npm trust github ... --file release.yml --env release`) and re-run the
+failed job.
 
 ## Downstream repositories
 
@@ -346,9 +349,9 @@ for `stable` symbols, and compare `WIRE_VERSION` in
 
 ```bash
 # Bump the workspace version, every tracked Cargo lockfile, hew-sandbox-vm
-# metadata/tests, THIRD-PARTY-LICENSES, docs/syntax-data.json and generated
-# editor/baseline files together (leave CARGO_BUILD_TARGET unset so xtask-tool
-# builds for the host target).
+# metadata/tests, hew-wasm-host metadata, THIRD-PARTY-LICENSES,
+# docs/syntax-data.json and generated editor/baseline files together (leave
+# CARGO_BUILD_TARGET unset so xtask-tool builds for the host target).
 scripts/bump-version.sh X.Y.Z
 
 # Keep a fresh [Unreleased] heading and stamp its completed entries under the
@@ -373,9 +376,10 @@ git commit -m "chore(release): prepare ${release_tag}"
 ```
 
 `scripts/release-identity.sh` prints the tag only when Cargo.toml,
-`hew-sandbox-vm/package.json`, `docs/syntax-data.json` and
-`docs/releases/<tag>.md` agree, and, for a final release, `BREAKING.md` has
-its `## Hew X.Y.Z` section and no `## Unreleased` section.
+`hew-sandbox-vm/package.json`, `hew-wasm-host/package.json`,
+`docs/syntax-data.json` and `docs/releases/<tag>.md` agree, and, for a final
+release, `BREAKING.md` has its `## Hew X.Y.Z` section and no `## Unreleased`
+section.
 
 The release workflow publishes the notes through
 `scripts/release-notes-body.py`, which turns their relative links into

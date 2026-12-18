@@ -297,6 +297,8 @@ class VersionBump(unittest.TestCase):
                     'const version = "0.6.5";\n'
                     "const bounds = [-9223372036854775808n, 9223372036854775807n];\n"
                 ),
+                "hew-wasm-host/package.json": '{"version": "0.6.5"}\n',
+                "hew-wasm-host/package-lock.json": '{"version": "0.6.5"}\n',
             }
             for name, content in inputs.items():
                 path = base / name
@@ -326,6 +328,80 @@ class VersionBump(unittest.TestCase):
                 self.assertEqual(
                     (base / name).read_text(), content.replace("0.6.5", "0.6.6"), name
                 )
+
+    def test_missing_optional_lockfile_succeeds_and_missing_required_file_preserves_cargo_toml(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="hew-version-bump-safe-") as temporary:
+            base = Path(temporary)
+            script = base / "scripts/bump-version.sh"
+            script.parent.mkdir()
+            script.write_bytes((ROOT / "scripts/bump-version.sh").read_bytes())
+            (base / "scripts/version-locks.py").write_bytes(
+                (ROOT / "scripts/version-locks.py").read_bytes()
+            )
+            tools = base / "bin"
+            tools.mkdir()
+            for name in ["cargo", "make"]:
+                tool = tools / name
+                tool.write_text("#!/bin/sh\nexit 0\n")
+                tool.chmod(0o755)
+            env = {
+                **os.environ,
+                "MAKE": "make",
+                "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+            }
+            inputs = {
+                "Cargo.toml": '[workspace]\nmembers = []\n[workspace.package]\nversion = "0.6.5"\n',
+                "hew-sandbox-vm/package.json": '{"version": "0.6.5"}\n',
+                "hew-sandbox-vm/bytecode/package-v1.md": "Hew 0.6.5\n",
+                "hew-sandbox-vm/test/bounds.mjs": 'const version = "0.6.5";\n',
+                "hew-wasm-host/package.json": '{"version": "0.6.5"}\n',
+                "hew-wasm-host/package-lock.json": '{"version": "0.6.5", "packages": {"": {"version": "0.6.5"}}}\n',
+            }
+            for name, content in inputs.items():
+                path = base / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            subprocess.run(["git", "init", "-q", str(base)], check=True)
+            subprocess.run(["git", "add", "."], cwd=base, check=True)
+            (base / "hew-wasm-host/package-lock.json").unlink()
+
+            # Without optional package-lock.json on disk (even if tracked), bump-version succeeds cleanly.
+            result = subprocess.run(
+                ["bash", str(script), "0.6.6"],
+                cwd=base,
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                (base / "Cargo.toml").read_text(),
+                '[workspace]\nmembers = []\n[workspace.package]\nversion = "0.6.6"\n',
+            )
+            self.assertEqual(
+                (base / "hew-wasm-host/package.json").read_text(),
+                '{"version": "0.6.6"}\n',
+            )
+
+            # With a required manifest missing, bump-version fails without mutating Cargo.toml.
+            (base / "hew-wasm-host/package.json").unlink()
+            result = subprocess.run(
+                ["bash", str(script), "0.6.7"],
+                cwd=base,
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=30,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("hew-wasm-host/package.json", result.stderr)
+            self.assertEqual(
+                (base / "Cargo.toml").read_text(),
+                '[workspace]\nmembers = []\n[workspace.package]\nversion = "0.6.6"\n',
+            )
 
 
 class VersionLocks(unittest.TestCase):
@@ -392,6 +468,38 @@ class VersionLocks(unittest.TestCase):
             )
             (base / "hew-sandbox-vm/package-lock.json").write_text(
                 '{"name": "@hew-lang/sandbox-vm", "version": "0.11.0-rc1", '
+                '"packages": {"": {"version": "0.11.0-rc1"}}}\n'
+            )
+            result = subprocess.run(command, cwd=base, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            (base / "hew-wasm-host").mkdir()
+            (base / "hew-wasm-host/package.json").write_text(
+                '{"name": "@hew-lang/wasm-host", "version": "0.10.0"}\n'
+            )
+            (base / "hew-wasm-host/package-lock.json").write_text(
+                '{"name": "@hew-lang/wasm-host", "version": "0.11.0-rc1", '
+                '"packages": {"": {"version": "0.10.0"}}}\n'
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "add",
+                    "hew-wasm-host/package.json",
+                    "hew-wasm-host/package-lock.json",
+                ],
+                cwd=base,
+                check=True,
+            )
+            result = subprocess.run(command, cwd=base, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("hew-wasm-host/package.json", result.stderr)
+            self.assertIn("hew-wasm-host/package-lock.json", result.stderr)
+            (base / "hew-wasm-host/package.json").write_text(
+                '{"name": "@hew-lang/wasm-host", "version": "0.11.0-rc1"}\n'
+            )
+            (base / "hew-wasm-host/package-lock.json").write_text(
+                '{"name": "@hew-lang/wasm-host", "version": "0.11.0-rc1", '
                 '"packages": {"": {"version": "0.11.0-rc1"}}}\n'
             )
             result = subprocess.run(command, cwd=base, text=True, capture_output=True)

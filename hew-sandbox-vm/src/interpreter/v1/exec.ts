@@ -3399,7 +3399,13 @@ class ExecutorV1 {
       case "recover_fault": {
         const fault = act.fault;
         if (!fault) throw new Error("recover_fault has no pending fault");
-        if (fault.kind === "panic" && fault.cancelled) {
+        // A deadline belongs to its issuing scope. While that scope is
+        // still open this handler is unwinding on behalf of its parent.
+        if (
+          fault.kind === "panic" &&
+          (fault.cancelled ||
+            (fault.deadline && this.scopeDeadline(act, fault.primary ?? fault)))
+        ) {
           this.raiseFault(act, fault, term.unwind);
           return;
         }
@@ -4791,10 +4797,6 @@ class ExecutorV1 {
             this.parkInTurn(act, "join", [], []);
             return;
           }
-          if (cancellation) {
-            cancel(cancellation);
-            return;
-          }
           const failure =
             group.deadline ??
             group.tasks.find(
@@ -4802,7 +4804,17 @@ class ExecutorV1 {
                 task.fault &&
                 !(task.fault.kind === "panic" && task.fault.cancelled),
             )?.fault;
-          wake(UNIT, mode === "propagate_fault" ? null : (failure ?? null));
+          if (cancellation) {
+            cancel(combineFaults(cancellation, failure ?? null)!);
+            return;
+          }
+          if (mode === "propagate_fault") {
+            // The unwind already carries the scope's primary fault. A
+            // cancellation alone must yield to a descendant's cleanup fault.
+            if (act.fault?.kind === "panic" && act.fault.cancelled && failure)
+              act.fault = combineFaults(act.fault, failure);
+            wake(UNIT);
+          } else wake(UNIT, failure ?? null);
         };
         // Cancellation requests descendant cleanup; it cannot bypass the
         // join barrier and let the parent retire their captured resources.
@@ -5776,7 +5788,7 @@ class ExecutorV1 {
       ? null
       : fault.kind === "panic"
         ? fault.message
-        : (fault.message ?? trapMessage(fault.trap));
+        : (fault.message ?? faultInfo(fault)[1]);
   }
 
   private pipeFault(act: Activation): string | null {

@@ -1,0 +1,12 @@
+[[case]]
+id = "scope-inner-parent-deadline"
+intent = "Only the enclosing scope can recover its deadline. An interrupted inner call cannot resume."
+source = "cases/scope-inner-parent-deadline.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "-2\n"
+exit = 0

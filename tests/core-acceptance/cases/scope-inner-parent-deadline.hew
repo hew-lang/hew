@@ -1,0 +1,34 @@
+import std.stream;
+
+fn loser(consume gate: stream.Stream<i64>) -> i64 {
+    let inner = scope {
+        gate.recv();
+        1
+    } handle failure {
+        match failure {
+            .Fault { message } => {
+                println(f"inner fault handler: {message}");
+                2
+            }
+            .Deadline { message } => {
+                println(f"inner deadline handler: {message}");
+                3
+            }
+        }
+    };
+    println(f"loser continued with {inner}");
+    inner
+}
+
+fn main() {
+    let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("gate");
+    let outer = scope within 20ms {
+        loser(gate)
+    } handle failure {
+        match failure {
+            .Fault { message } => -1,
+            .Deadline { message } => -2,
+        }
+    };
+    println(outer);
+}

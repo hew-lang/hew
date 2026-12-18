@@ -1,0 +1,53 @@
+import std.concurrency;
+import std.stream;
+
+fn loser(ready: stream.Sink<i64>, gate: stream.Stream<i64>) -> Result<i64, string> {
+    defer panic("loser cleanup fault");
+    ready.send(1).expect("started");
+    gate.recv();
+    panic("gate closed")
+}
+
+fn winner(started: stream.Stream<i64>) -> Result<i64, string> {
+    Result.Ok(started.recv().expect("started"))
+}
+
+fn main() {
+    // Compare direct cancellation with cancellation through the launcher.
+    let (signal, wait): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("start");
+    let (_park, blocked): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("gate");
+    let direct = scope {
+        let result = select {
+            value from loser(signal, blocked) => value,
+            value from winner(wait) => value,
+        };
+        match result {
+            .Ok(value) => f"ok {value}",
+            .Err(_) => "err",
+        }
+    } handle failure {
+        match failure {
+            .Fault { message } => f"select fault {message}",
+            .Deadline { message } => "deadline",
+        }
+    };
+    println(direct);
+    let (ready, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("start");
+    let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("gate");
+    let outcome = scope {
+        let calls: Vec<fn[send, suspends]() -> Result<i64, string>> = [
+            move || loser(ready, gate),
+            move || winner(started),
+        ];
+        match concurrency.first_ok(calls) {
+            .Ok(value) => f"ok {value}",
+            .Err(_) => "err",
+        }
+    } handle failure {
+        match failure {
+            .Fault { message } => f"first_ok fault {message}",
+            .Deadline { message } => "deadline",
+        }
+    };
+    println(outcome);
+}

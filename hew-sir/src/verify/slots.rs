@@ -151,7 +151,12 @@ fn update_refill(function: &SemFunction, cfg: &CfgIndex, target: BlockId) -> Opt
             }
         }
         edge = match &block.terminator {
-            SemTerminator::Goto(normal) | SemTerminator::Materialize { normal, .. } => normal,
+            // Releasing the temporary entry can itself fault, for example
+            // when its value contains closures. Only successful cleanup
+            // continues the update. A fault leaves the key absent.
+            SemTerminator::Goto(normal)
+            | SemTerminator::Materialize { normal, .. }
+            | SemTerminator::CleanupDispatch { normal, .. } => normal,
             SemTerminator::IndirectCall {
                 args,
                 normal: Some(normal),

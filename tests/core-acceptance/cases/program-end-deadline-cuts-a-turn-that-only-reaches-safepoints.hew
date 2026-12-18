@@ -1,5 +1,10 @@
+import std.stream;
+
 actor Spin {
+    let ready: Sink<i64>;
+
     receive fn turn() {
+        ready.try_send(1).expect("signal turn entry");
         var count = 0;
         loop {
             count = (count + 1) % 1000003;
@@ -12,7 +17,11 @@ actor Spin {
 }
 
 fn main() {
-    let spin = spawn Spin;
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let spin = spawn Spin { ready: tx };
     let _ = mailbox(spin).turn();
+    // Mailbox admission alone does not mean the handler has started.
+    assert(rx.recv().expect("turn started") == 1);
+    rx.close();
     shutdown(within: 20ms);
 }

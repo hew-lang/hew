@@ -2500,6 +2500,60 @@ or permanently gone. The retained role handle resolves the current incarnation
 after a restart, and the replacement starts from the child declaration and
 configuration.
 
+### Starting supervised members
+
+Declare a `children` set to start actors under a supervisor as work arrives.
+A set starts empty. To start several members at construction, give it both
+a key template and a count. Use `{}` for a template with no keys.
+
+```hew
+actor Job {
+    let id: i64;
+    receive fn read() -> i64 { id }
+}
+
+supervisor Jobs {
+    children workers: Job { id: 0 } count: 4 restart: permanent;
+    children active: Job max: 1;
+}
+
+fn main() {
+    let jobs = spawn Jobs;
+    let first = spawn jobs.active { id: 1 }.expect("first job");
+    let attempt = spawn jobs.active { id: 2 };
+    match attempt {
+        .Err(.Full(keys)) => {
+            stop(first);
+            stopped(first);
+            let second = keys.retry().expect("start after stop");
+            println(second.read().expect("read"));
+        },
+        _ => panic("expected a full set"),
+    }
+    stop(jobs);
+    stopped(jobs);
+}
+```
+
+Keep the actor handle returned by a successful start. The set is a local
+`Children<Job>` handle that can be wired to a sibling. It has no index or
+`get` operation. Its `len()` changes as members join and leave. A set holds
+up to 1,024 members by default. Explicit sizes range from 1 to 2,147,483,647,
+and the initial count must fit the maximum.
+
+A start returns `Result<Job, StartError>`. Both `Full(keys)` and
+`Stopping(keys)` return the supplied keys in a sealed value. Calling
+`keys.retry()` consumes it. Dropping it releases the keys. If initialization
+faults, `Faulted(info)` carries the crash information and the slot is free again.
+
+Set members default to `temporary`. A temporary handle names one incarnation.
+A `permanent` or `transient` handle follows replacements, so all its keys must
+support copying. Stopping or terminating a transient member retires it.
+A member fault affects only that member and spends from the shared budget.
+For a singleton fault, each set occupies one declaration position. A group
+restart stops all members of the selected sets in reverse start order and
+brings back only the members whose policy calls for a restart.
+
 ### Restart delays
 
 Import `std.restart` and select an exponential delay on the supervisor:

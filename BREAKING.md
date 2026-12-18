@@ -203,6 +203,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   fail. Save only what you need before the write, or write the entry in
   place (`m[k].push(x);`); the editor and `hew fix` offer that edit when it
   is safe.
+- `on_full: .Wait` and `on_full: .DropNewest` and the `WaitSend` and
+  `DropNewestSend` witnesses are removed. Omit the option to submit under
+  the destination's overflow declaration, or call the handle directly to
+  wait for completion. `on_full: .Reject` refuses a capacity wait. To
+  discard on Full, write `shed(mailbox(target, on_full: .Reject).work(v))`.
 
 ### Behaviour changes
 
@@ -290,6 +295,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   generators.
 - On Unix, `path.glob` now fails closed with `PathError.Io` when an expansion
   matches a non-UTF-8 filename instead of silently skipping that entry.
+
+- One-way submissions follow the destination's overflow policy; a sender
+  can only tighten it. Completion calls and stream starts are never
+  discarded or evicted, so a full `drop_old` mailbox holding only an
+  obligated call refuses an ordinary submission with `Full`.
 
 ### Native, ABI and wire changes
 
@@ -431,6 +441,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   `RepeatedDetach`, and `HotCounterSnapshot` gains
   `string_copied_bytes_total` (hot counter `string.copied_bytes_total`).
   Exhaustive matches and struct literals must handle them.
+- `hew_actor_submit_native*` signatures changed; rebuild native clients and
+  regenerate sandbox packages. Wire version 15 gives tag 2 to declared
+  submission, keeps tag 3 for rejection and retires tag 4; older peers are
+  refused during the handshake, so upgrade communicating nodes together.
 
 ## Hew 0.14.0
 

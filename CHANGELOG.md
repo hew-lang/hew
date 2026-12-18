@@ -197,6 +197,9 @@
 - New default warning `repeated_detach` for loops that keep two versions
   of a value alive and write one, with a machine-applicable fix for map
   entries.
+- The standard `shed` function releases a request refused with Full and
+  returns `.Ok(.Discarded)`; every other result passes through.
+  `.Reject` is the one sender admission policy.
 
 ## [0.14.0] - 2026-12-14
 

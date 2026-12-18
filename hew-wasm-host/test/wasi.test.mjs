@@ -706,6 +706,34 @@ test('dynamic linker rejects malloc() === 0, zero-initializes static memory, and
   );
 });
 
+test('worker startup does not spend the guest time budget', async (t) => {
+  const id = 'hew-runtime budget';
+  const runtime = buildFakeRuntime({ id, mallocReturn: 256 });
+  const program = buildSideModule({
+    id,
+    importSay: true,
+    startBody: [0, 0x41, 42, 0x10, 0, 0x0b],
+  });
+  const worker = new Worker(new URL('../src/worker.js', import.meta.url));
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const output = [];
+    const { result } = runInWorker(worker, { runtime, program, timeLimitMs: 60000 }, {
+      stdout(bytes) {
+        output.push(...bytes);
+        // The watchdog must now be armed, even without another guest call.
+        t.mock.timers.runAll();
+      },
+    });
+    // No worker messages have reached the parent yet.
+    t.mock.timers.runAll();
+    assert.equal((await result).status, 'budget');
+    assert.deepEqual(output, [42]);
+  } finally {
+    await worker.terminate();
+  }
+});
+
 test('runInWorker cleans up listeners on reuse, isolates stale cancel(), and preserves RuntimeMismatch', async () => {
   const id = 'hew-runtime worker 01';
   const runtime = await WebAssembly.compile(buildFakeRuntime({ id, mallocReturn: 256 }));

@@ -335,9 +335,16 @@ export function runInWorker(worker, options, sinks = {}) {
       settle(error instanceof Error ? error : new Error(String(error)), true);
     }
   };
+  const { timeLimitMs } = options;
   add("message", (message) => {
     if (!message || message.runId !== runId) return;
-    if (message.stdout) deliver(sinks.stdout, message.stdout);
+    if (message.started) {
+      // Worker startup and queueing precede the guest's time budget. Allow
+      // the WASI deadline to report first if the guest makes a host call.
+      if (Number.isFinite(timeLimitMs) && timeLimitMs + 50 <= MAX_TIMEOUT_MS) {
+        timer = setTimeout(() => stop("budget"), timeLimitMs + 50);
+      }
+    } else if (message.stdout) deliver(sinks.stdout, message.stdout);
     else if (message.stderr) deliver(sinks.stderr, message.stderr);
     else if (message.result) settle(message.result);
     else if (message.failure) {
@@ -365,13 +372,6 @@ export function runInWorker(worker, options, sinks = {}) {
     add("messageerror", () =>
       settle(new Error("worker message deserialization failed"), true),
     );
-  }
-  if (
-    options.timeLimitMs !== undefined &&
-    Number.isFinite(options.timeLimitMs) &&
-    options.timeLimitMs + 50 <= MAX_TIMEOUT_MS
-  ) {
-    timer = setTimeout(() => stop("budget"), options.timeLimitMs + 50);
   }
   try {
     worker.postMessage({ runId, options });

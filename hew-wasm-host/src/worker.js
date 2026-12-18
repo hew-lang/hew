@@ -17,6 +17,9 @@ listen(async (envelope) => {
   const options = hasId ? envelope.options : envelope;
   const tag = (payload) => (hasId ? { runId, ...payload } : payload);
   try {
+    if (hasId && Number.isFinite(options?.timeLimitMs)) {
+      port.postMessage(tag({ started: true }));
+    }
     const result = await run({
       ...options,
       stdout: (bytes) =>

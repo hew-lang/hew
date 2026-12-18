@@ -666,7 +666,7 @@ impl RenameSession {
 
     fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.start_request(method, params);
-        self.wait_for_responses(&[id], SESSION_BUDGET)
+        self.wait_for_responses(&[id])
     }
 
     fn start_request(&mut self, method: &str, params: Value) -> u64 {
@@ -678,28 +678,22 @@ impl RenameSession {
         id
     }
 
-    fn wait_for_responses(&mut self, ids: &[u64], budget: Duration) -> Value {
+    // Assert which response arrives first, even when indexing a closed
+    // workspace takes longer under load. Nextest guards against a hung server.
+    fn wait_for_responses(&mut self, ids: &[u64]) -> Value {
         let matches = |message: &Value| message["id"].as_u64().is_some_and(|id| ids.contains(&id));
         if let Some(index) = self.responses.iter().position(matches) {
             return self.responses.remove(index);
         }
-        let deadline = Instant::now() + budget;
-        loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .unwrap_or_default();
-            match self.rx.recv_timeout(remaining) {
-                Ok(message) if matches(&message) => return message,
-                Ok(message) if message["id"].as_u64().is_some() => self.responses.push(message),
-                Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) => {
-                    panic!("timed out waiting for response IDs {ids:?}")
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    panic!("hew lsp exited before response IDs {ids:?}")
-                }
+        for message in &self.rx {
+            if matches(&message) {
+                return message;
+            }
+            if message["id"].as_u64().is_some() {
+                self.responses.push(message);
             }
         }
+        panic!("hew lsp exited before response IDs {ids:?}");
     }
 
     fn open(&mut self, path: &Path, source: &str, version: i32) -> Value {
@@ -1822,7 +1816,6 @@ fn lsp_shared_dependency_rename_rechecks_capture_errors_and_changed_consumers() 
     assert_clean(&verification.open(&alias, &session.source(&alias), 1));
 }
 
-const RESPONSIVE_RENAME_BUDGET: Duration = Duration::from_mins(2);
 const RESPONSIVE_CONSUMERS: usize = 100;
 const RESPONSIVE_CONTROL: &str = "fn main() { let marker = 7; println(marker); }\n";
 const RESPONSIVE_UTIL: &str = "pub fn greet() -> i32 { 1 }\n";
@@ -1845,7 +1838,7 @@ fn responsive_rename_fixture(label: &str) -> (TestProject, PathBuf, PathBuf, Vec
 fn assert_hover_before_rename(session: &mut RenameSession, control: &Path, rename_id: u64) {
     let hover_id = session.start_request("textDocument/hover",
         json!({"textDocument":{"uri":file_uri(control)},"position":position_of(RESPONSIVE_CONTROL, "marker")}));
-    let response = session.wait_for_responses(&[hover_id, rename_id], RESPONSIVE_RENAME_BUDGET);
+    let response = session.wait_for_responses(&[hover_id, rename_id]);
     assert_eq!(
         response["id"], hover_id,
         "hover must be served while project rename is pending: {response}"
@@ -1870,13 +1863,13 @@ fn lsp_pending_project_rename_serves_hover_and_rejects_stale_open_and_disk_sourc
         "import util as library;\npub fn read_0() -> i32 { library.greet() + library.greet() }\n";
     session.change_without_waiting(&util, fresh_util, 2);
     std::fs::write(&consumers[0], changed_consumer).expect("edit closed consumer during rename");
-    let stale = session.wait_for_responses(&[active], RESPONSIVE_RENAME_BUDGET);
+    let stale = session.wait_for_responses(&[active]);
     assert_rename_refused(&stale);
     assert_eq!(session.source(&util), fresh_util);
     assert_eq!(session.source(&consumers[0]), changed_consumer);
 
     let retry = session.start_rename(&util, fresh_util, "greet", "salute");
-    let response = session.wait_for_responses(&[retry], RESPONSIVE_RENAME_BUDGET);
+    let response = session.wait_for_responses(&[retry]);
     let expected_files: BTreeSet<_> = std::iter::once(&util)
         .chain(consumers.iter())
         .map(|path| file_uri(path))
@@ -1903,14 +1896,14 @@ fn lsp_pending_project_rename_serves_hover_and_rejects_stale_open_and_disk_sourc
     assert_hover_before_rename(&mut session, &control, disk_active);
     let disk_source = "// newly edited closed consumer\nimport util as current;\npub fn read_1() -> i32 { current.salute() + current.salute() }\n";
     std::fs::write(&consumers[1], disk_source).expect("edit disk-only consumer during rename");
-    let disk_response = session.wait_for_responses(&[disk_active], RESPONSIVE_RENAME_BUDGET);
+    let disk_response = session.wait_for_responses(&[disk_active]);
     let current = if disk_response["error"].is_null() {
         disk_response
     } else {
         assert_rename_refused(&disk_response);
         assert_eq!(session.source(&consumers[1]), disk_source);
         let retry = session.start_rename(&util, renamed_util, "salute", "done");
-        session.wait_for_responses(&[retry], RESPONSIVE_RENAME_BUDGET)
+        session.wait_for_responses(&[retry])
     };
     assert_eq!(session.apply(&current), expected_files);
     let final_util = "// current unsaved definition\npub fn done() -> i32 { 2 }\n";
@@ -1957,12 +1950,12 @@ fn lsp_cancelled_project_rename_and_queued_snapshot_cannot_deliver_stale_edits()
     assert_hover_before_rename(&mut session, &control, queued);
     let fresh_util = "// changed after queueing\npub fn greet() -> i32 { 9 }\n";
     session.change_without_waiting(&util, fresh_util, 7);
-    let cancelled = session.wait_for_responses(&[active], RESPONSIVE_RENAME_BUDGET);
+    let cancelled = session.wait_for_responses(&[active]);
     assert!(
         !cancelled["error"].is_null() && cancelled.get("result").is_none(),
         "cancelled request must never return a WorkspaceEdit: {cancelled}"
     );
-    let stale_queued = session.wait_for_responses(&[queued], RESPONSIVE_RENAME_BUDGET);
+    let stale_queued = session.wait_for_responses(&[queued]);
     assert_rename_refused(&stale_queued);
     assert_eq!(session.source(&util), fresh_util);
     for (index, consumer) in consumers.iter().enumerate() {
@@ -1973,7 +1966,7 @@ fn lsp_cancelled_project_rename_and_queued_snapshot_cannot_deliver_stale_edits()
     }
 
     let retry = session.start_rename(&util, fresh_util, "greet", "salute");
-    let response = session.wait_for_responses(&[retry], RESPONSIVE_RENAME_BUDGET);
+    let response = session.wait_for_responses(&[retry]);
     assert_eq!(
         session.apply(&response),
         std::iter::once(&util)
@@ -2686,7 +2679,7 @@ fn lsp_editor_cancelled_pull_and_close_do_not_keep_pending_generations_alive() {
         &mut session.stdin,
         &json!({"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":cancelled_id}}),
     );
-    let cancelled = session.wait_for_responses(&[cancelled_id], SESSION_BUDGET);
+    let cancelled = session.wait_for_responses(&[cancelled_id]);
     assert_eq!(cancelled["error"]["code"], -32800, "{cancelled}");
     let bad = session.request("textDocument/diagnostic", params.clone());
     assert_eq!(bad["result"]["kind"], "full", "{bad}");

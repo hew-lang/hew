@@ -1666,6 +1666,9 @@ impl Checker {
                 if *context == "actor send" {
                     error.suggestions.push("keep the resource inside one owning actor and send that actor a message instead — see the language guide, 'Own a resource with an actor'".into());
                 }
+                if *required == crate::traits::MarkerTrait::Send {
+                    self.explain_written_generator(&ty, &mut error.message, &mut error.suggestions);
+                }
                 self.errors.push(error);
             }
         }

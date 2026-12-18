@@ -44,25 +44,6 @@ impl Checker {
             let Some((_, parameters, _)) = types.get(key).and_then(Ty::callable_signature) else {
                 continue;
             };
-            // A callable slot accepting any Generator would erase the
-            // constructor's frame requirement and allow a later indirect
-            // call to move an Rc capture into a sendable Stream.
-            if matches!(
-                target,
-                super::CallTarget::Runtime(crate::RuntimeCallFamily::StreamFromGenerator)
-            ) && parameters
-                .first()
-                .is_some_and(|param| !self.type_is_send(&param.ty))
-            {
-                let mut error = TypeError::new(
-                    TypeErrorKind::InvalidSend,
-                    key.start..key.end,
-                    "`stream.from_generator` requires a Send generator. Call it directly so its frame can be checked",
-                );
-                error.source_module = self.expr_type_source_modules.get(key).cloned().flatten();
-                self.errors.push(error);
-                continue;
-            }
             let operand = match target {
                 super::CallTarget::Builtin { endpoint } => {
                     crate::actor_delivery::ActorDeliveryCall::lifecycle_builtin(endpoint)

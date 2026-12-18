@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-stream-inferred"
+intent = "A partially consumed generator returned through a generic helper keeps its Send frame when converted to a stream."
+source = "cases/generator-stream-inferred.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+timeout_seconds = 30
+
+[case.expected]
+stdout = "3\n7\n"
+exit = 0

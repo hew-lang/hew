@@ -100,7 +100,7 @@ fn generator_send_rejection_identifies_the_concrete_instantiation() {
 }
 
 #[test]
-fn generator_send_reports_one_missing_frame_for_one_erased_actor_argument() {
+fn generator_send_reports_one_error_for_one_erased_actor_argument() {
     let source = r#"
         actor A {
             receive fn take(g: Generator<i64, ()>) { for x in g { println(x); } }
@@ -158,4 +158,52 @@ fn generator_container_capabilities_survive_removal_and_iteration() {
         "../../../../tests/core-acceptance/cases/generator-send-containers.hew"
     ));
     assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
+fn written_generator_send_errors_explain_the_local_boundary() {
+    for source in [
+        "fn need<T: Send>(consume _g: T) {}
+         fn pass(consume g: Generator<i64, ()>) { need(g); }
+         fn main() { pass(gen { yield 1; }); }",
+        "actor A { receive fn take(g: Generator<i64, ()>) {} }
+         fn pass(a: A, consume g: Generator<i64, ()>) { let _ = a.take(g); }
+         fn main() { pass(spawn A, gen { yield 1; }); }",
+        "fn need<T: Send>(consume _g: T) {}
+         type Holder { g: Generator<i64, ()>; }
+         fn main() { need(Holder { g: gen { yield 1; } }); }",
+        "fn need<T: Send>(consume _g: T) {}
+         type Holder { g: Generator<i64, ()>; }
+         fn main() { let h = Holder { g: gen { yield 1; } }; need(h.g); }",
+        "fn need<T: Send>(consume _g: T) {}
+         fn local(consume g: Generator<i64, ()>) -> Generator<i64, ()> { g }
+         fn main() { need(local(gen { yield 1; })); }",
+        "actor A { receive fn mk() -> Generator<i64, ()> { gen { yield 1; } } }
+         fn main() { let a = spawn A; let _ = a.mk(); }",
+        "actor A { let g: Generator<i64, ()>; }
+         fn pass(consume g: Generator<i64, ()>) { let _a = spawn A { g: g }; }
+         fn main() { pass(gen { yield 1; }); }",
+        "fn pass(consume g: Generator<i64, ()>) {
+             let t = fork { for x in g { println(x); } }; let _ = await t;
+         }
+         fn main() { pass(gen { yield 1; }); }",
+    ] {
+        let errors = check_source(source).errors;
+        assert_eq!(errors.len(), 1, "{source} {errors:?}");
+        let error = &errors[0];
+        assert!(
+            error
+                .message
+                .contains("written `Generator` type is local-only"),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .suggestions
+                .iter()
+                .any(|help| help.contains("inferred")
+                    && help.contains("fn hand_off<G: Send>(consume g: G)")),
+            "{error:?}"
+        );
+    }
 }

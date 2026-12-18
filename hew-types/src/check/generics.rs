@@ -646,7 +646,7 @@ impl Checker {
             // the impl the program is missing rather than its absent methods.
             // `!` is the type of an expression that never produces a value;
             // no impl can be written for it, and the use never runs.
-            let suggestions = if matches!(resolved_arg, Ty::Never) {
+            let mut suggestions = if matches!(resolved_arg, Ty::Never) {
                 vec![
                     "this value comes from an expression that always leaves, through `return`, \
                      `break`, `continue` or a panic, so this use never runs; give the binding a \
@@ -678,6 +678,9 @@ impl Checker {
             } else {
                 self.diagnose_bound_failure_suggestions(resolved_arg, bound)
             };
+            if marker == Some(MarkerTrait::Send) {
+                self.explain_written_generator(resolved_arg, &mut msg, &mut suggestions);
+            }
             self.report_error_with_suggestions(
                 TypeErrorKind::BoundsNotSatisfied,
                 span,

@@ -421,7 +421,8 @@ impl Sink<bytes> {
     }
 }
 
-/// Pull a sendable generator on demand. Closing the stream releases its frame.
+/// Pull a generator on demand. Closing the stream releases its frame.
+/// The intrinsic checks Send on the supplied generator before erasing its type.
 #[intrinsic("stream.from_generator")]
 pub fn from_generator<T>(consume input: Generator<T, ()>) -> Stream<T> {}
 

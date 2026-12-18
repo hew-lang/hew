@@ -4492,6 +4492,13 @@ item preserves that guarantee. An item handed to the reader has left the
 frame. For example, `gen { yield Rc.new(7); }` can move, but a generator that
 captures an existing `Rc` stays local.
 
+Keep the generator type inferred when you need to send it. An inferred
+producer keeps its `Send` guarantee through generic helpers and inside a
+`Vec` or `Option`. A written `Generator<Y, R>` parameter, record field or
+actor reply is local-only, like a plain `fn()`. A helper that hands a
+value to another task can require `Send` with a generic parameter such as
+`fn hand_off<G: Send>(consume g: G)`.
+
 Use `dyn Iterator<Item = Y>` to store different generators together when
 none of them waits. Each iterator has one owner. Consume a vector of these
 iterators with `.into_iter()`. For a producer that may wait, import

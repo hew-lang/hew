@@ -439,7 +439,7 @@ impl TraitRegistry {
         marker: MarkerTrait,
         type_param_bound: &dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
     ) -> bool {
-        self.derive_marker(ty, marker, MarkerDerivation::new(type_param_bound))
+        self.derive_marker(ty, marker, &mut MarkerDerivation::new(type_param_bound))
     }
 
     pub(crate) fn spawn_transfer(
@@ -449,14 +449,33 @@ impl TraitRegistry {
     ) -> bool {
         let mut visiting = MarkerDerivation::new(bound);
         visiting.spawn = true;
-        self.derive_marker(ty, MarkerTrait::Send, visiting)
+        self.derive_marker(ty, MarkerTrait::Send, &mut visiting)
+    }
+
+    /// An erased generator may be inside a record, closure or another frame.
+    /// Follow only the members Send actually requires, never a callable's
+    /// parameter types or a generator's yielded values.
+    pub(crate) fn send_requires_written_generator(&self, ty: &Ty) -> bool {
+        let mut proof = MarkerDerivation::new(&|_, _| false);
+        !self.derive_marker(ty, MarkerTrait::Send, &mut proof)
+            && proof.queries.iter().any(|query| {
+                query.marker == MarkerTrait::Send
+                    && !query.proven
+                    && matches!(
+                        query.ty.as_ref(),
+                        Ty::Named {
+                            head: crate::TypeHead::Builtin(BuiltinType::Generator),
+                            ..
+                        }
+                    )
+            })
     }
 
     fn derive_marker(
         &self,
         ty: &Ty,
         marker: MarkerTrait,
-        mut visiting: MarkerDerivation<'_>,
+        visiting: &mut MarkerDerivation<'_>,
     ) -> bool {
         // The first question interned is the root.
         visiting.query(ty, marker);
@@ -468,7 +487,7 @@ impl TraitRegistry {
             visiting.current = Some(id);
             let ty = visiting.queries[id].ty.clone();
             let marker = visiting.queries[id].marker;
-            if !self.evaluate_marker(&ty, marker, &mut visiting) {
+            if !self.evaluate_marker(&ty, marker, visiting) {
                 visiting.queries[id].proven = false;
                 for user in std::mem::take(&mut visiting.queries[id].users) {
                     visiting.schedule(user);

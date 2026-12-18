@@ -7688,12 +7688,18 @@ Each yielded owning value transfers to the consumer. The producer retains
 its other captures and any state needed for its next resume; an affine value
 cannot be used again after its owner transfers.
 
-**Sendability (normative).** A generator is `Send` exactly when everything it
-captures, and everything its frame holds across a `yield`, is `Send`. Like a
-closure's (§3.8.6), this is part of the generator's type and is inferred, so a
-generator stays `Send` after it is bound, returned from a helper or partly
-consumed, and a generator that captures an `Rc` is refused wherever a `Send`
-value is required.
+**Sendability (normative).** A generator's inferred type is `Send` exactly
+when its captures and everything its frame holds across a `yield` are
+`Send`. Only inference or a generic parameter preserves that guarantee.
+Binding a generator, returning it from a helper, pulling an item or placing
+it in a `Vec` or `Option` preserves the inferred producer. A generator that
+captures an `Rc` stays local.
+
+Like a plain `fn()` (§3.8.6), a written `Generator<Y, R>` type is local-only.
+A non-generic parameter, a record field or an actor reply declared with
+that type gives no `Send` guarantee, even when the supplied generator is
+`Send`. A helper that must transfer the generator can take a generic
+parameter with a `Send` bound, as in `fn hand_off<G: Send>(consume g: G)`.
 
 **Erasing a generator's type (normative).** A generator that never waits
 fills a plain `dyn Iterator<Item = Y>`, the owned box of §3.8.2; a generator
@@ -9735,8 +9741,10 @@ no more. Bytes already read are forwarded even if Close takes effect while
 either end is waiting. A deadline cut still aborts an unfinished transfer.
 
 `split` consumes a `Connection` and gives its two directions
-separate owners. `from_generator` accepts a `Send` generator, including one
-that waits, and produces a stream that supplies its items on demand (§4.12).
+separate owners. The `Generator<T, ()>` in the signature of the
+`from_generator` intrinsic describes the required yield and return types.
+The compiler checks `Send` on the generator supplied at the call (§4.12).
+The generator may wait. The stream supplies its items on demand.
 
 #### 6.4.2 Operations
 

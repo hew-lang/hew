@@ -421,6 +421,42 @@ impl Checker {
 }
 
 impl Checker {
+    /// The stream intrinsic constrains the actual frame like a generic
+    /// `G: Send`. Its library signature specifies only yield and return
+    /// types. A function value must preserve the same input requirement.
+    pub(super) fn record_generator_stream_input(&mut self, expr: &super::Expr, span: &super::Span) {
+        use super::{CallTarget, Expr, SpanKey};
+        use effects::SendOperand;
+        if !matches!(
+            self.selected_callable_target(span),
+            Some(CallTarget::Runtime(
+                crate::RuntimeCallFamily::StreamFromGenerator
+            ))
+        ) {
+            return;
+        }
+        let (site, operand) = match expr {
+            Expr::Call { args, .. } | Expr::MethodCall { args, .. } => {
+                let [argument] = args.as_slice() else { return };
+                (&argument.expr().1, SendOperand::Transfer)
+            }
+            _ => (span, SendOperand::Type),
+        };
+        let key = SpanKey::in_module(site, self.current_module_idx);
+        let Some(ty) = self.expr_types.get(&key) else {
+            return;
+        };
+        let input = if operand == SendOperand::Type {
+            let Some((_, [parameter], _)) = ty.callable_signature() else {
+                return;
+            };
+            parameter.ty.clone()
+        } else {
+            ty.clone()
+        };
+        self.record_send_obligation(&input, site, &[operand]);
+    }
+
     /// Resolve the exact value constrained by a Send bound while the call's
     /// argument environment and the selected declaration are still available.
     pub(super) fn settle_generator_obligations(
@@ -572,6 +608,30 @@ impl Checker {
 }
 
 impl Checker {
+    pub(super) fn explain_written_generator(
+        &self,
+        ty: &Ty,
+        message: &mut String,
+        suggestions: &mut Vec<String>,
+    ) {
+        if self.registry.send_requires_written_generator(ty) {
+            message.push_str(". A written `Generator` type is local-only");
+            suggestions.clear();
+            suggestions.push("keep the generator type inferred or make the parameter generic, as in `fn hand_off<G: Send>(consume g: G)`".into());
+        }
+    }
+
+    pub(super) fn report_non_send(&mut self, ty: &Ty, span: &super::Span, mut message: String) {
+        let mut suggestions = Vec::new();
+        self.explain_written_generator(ty, &mut message, &mut suggestions);
+        self.report_error_with_suggestions(
+            crate::error::TypeErrorKind::InvalidSend,
+            span,
+            message,
+            suggestions,
+        );
+    }
+
     /// Resolve a symbolic frame only in the generic instances that construct
     /// it. A written generator parameter has no such substitution.
     pub(super) fn check_generator_obligations(
@@ -606,6 +666,11 @@ impl Checker {
                     let (message, origin) = self.generator_send_failure(&instance);
                     let mut error =
                         TypeError::new(TypeErrorKind::InvalidSend, site.start..site.end, message);
+                    self.explain_written_generator(
+                        &instance,
+                        &mut error.message,
+                        &mut error.suggestions,
+                    );
                     error.source_module =
                         self.expr_type_source_modules.get(site).cloned().flatten();
                     if let Some((call, module)) = boundary {
@@ -664,14 +729,9 @@ impl Checker {
                 }
             }
         }
-        let message = if ty.as_generator().is_some() {
-            "cannot prove generator Send: the producer has no checked concrete frame".into()
-        } else {
-            format!(
-                "cannot send `{}`: its contents are not proven Send",
-                ty.user_facing()
-            )
-        };
-        (message, None)
+        (
+            format!("type `{}` does not guarantee Send", ty.user_facing()),
+            None,
+        )
     }
 }

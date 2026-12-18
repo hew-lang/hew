@@ -81,8 +81,8 @@ impl Checker {
     /// Check the instantiated contract at dispatch, after substitution.
     fn check_actor_output_send(&mut self, ty: &Ty, output: &str, span: &Span) {
         if !ty.has_inference_var() && !ty.contains_error() && !self.type_is_send(ty) {
-            self.report_error(
-                TypeErrorKind::InvalidSend,
+            self.report_non_send(
+                ty,
                 span,
                 format!(
                     "E_DUPLEX_NON_SEND: actor {output} type `{}` is not Send",

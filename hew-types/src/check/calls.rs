@@ -3816,8 +3816,8 @@ impl Checker {
         {
             return;
         }
-        self.report_error(
-            TypeErrorKind::InvalidSend,
+        self.report_non_send(
+            actual,
             sp,
             format!(
                 "E_DUPLEX_NON_SEND: message type `{}` is not Send; lambda actor calls cross \

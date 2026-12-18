@@ -4152,4 +4152,28 @@ fn generator_send_survives_qualified_constructor_selection() {
     };
     assert_eq!(error.kind, TypeErrorKind::InvalidSend);
     assert_eq!(&source[error.span.clone()], "stream.from_generator");
+    assert!(
+        error
+            .message
+            .contains("written `Generator` type is local-only"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn generator_stream_checks_the_producer_before_erasing_it() {
+    let written =
+        include_str!("../../../../tests/core-acceptance/cases/generator-stream-written-reject.hew");
+    let local = include_str!("../../../../tests/core-acceptance/cases/generator-stream-local.hew");
+    for (source, argument, reason) in [
+        (written, "g", "written `Generator` type is local-only"),
+        (local, "gen { yield local.get(); }", "captured `Rc<i64>`"),
+    ] {
+        let errors = check_source_with_stdlib(source).errors;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let error = &errors[0];
+        assert_eq!(error.kind, TypeErrorKind::InvalidSend);
+        assert_eq!(&source[error.span.clone()], argument);
+        assert!(error.message.contains(reason), "{error:?}");
+    }
 }

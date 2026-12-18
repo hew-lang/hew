@@ -114,6 +114,9 @@ enum OriginCarrierQuery {
 
 #[derive(Clone, Default)]
 pub(super) struct OriginEnvironments {
+    /// Send proofs stop at a declared generator input or field. Effect and
+    /// lifetime queries can still follow the producer through those views.
+    generator_send: bool,
     incomplete: usize,
     values: Vec<OriginEnvironment>,
     identities: HashMap<EnvironmentKey, usize>,
@@ -1113,7 +1116,10 @@ impl Checker {
         flows: &HashMap<SpanKey, Vec<CallableArgumentFlow>>,
         graph: &EffectGraph,
     ) -> bool {
-        let mut environments = OriginEnvironments::default();
+        let mut environments = OriginEnvironments {
+            generator_send: marker == crate::traits::MarkerTrait::Send,
+            ..OriginEnvironments::default()
+        };
         Self::seed_value_sources(flows, &mut environments);
         let actuals = environments.intern(Actuals::new(), HashMap::new(), None);
         self.value_marker(
@@ -1493,6 +1499,19 @@ impl Checker {
                 owner,
                 index,
             } => {
+                if environments.generator_send
+                    && self
+                        .type_defs
+                        .get(owner)
+                        .and_then(|definition| {
+                            let name = definition.field_order.get(*index as usize)?;
+                            definition.fields.get(name)
+                        })
+                        .is_some_and(|field| field.as_generator().is_some())
+                {
+                    environments.incomplete += 1;
+                    return Vec::new();
+                }
                 let mut path = projections.to_vec();
                 if !descendants {
                     path.push(Projection::Field(*owner, *index));
@@ -1835,6 +1854,30 @@ impl Checker {
         )
     }
 
+    /// A helper can return a fresh generator with an inferred frame, but
+    /// returning a written input cannot recover the caller's original proof.
+    fn erase_written_generator_inputs(
+        &self,
+        owner: &EffectBody,
+        arguments: &mut [(TypeBindingId, ActualSource)],
+    ) {
+        let EffectBody::Declaration(id) = owner else {
+            return;
+        };
+        let (Some(formals), Some(sig)) = (self.callable_formals.get(owner), self.fn_sigs.get(id))
+        else {
+            return;
+        };
+        for (formal, param) in formals.iter().rev().zip(sig.params.iter().rev()) {
+            if param.ty.as_generator().is_none() {
+                continue;
+            }
+            if let Some((_, source)) = arguments.iter_mut().find(|(binding, _)| binding == formal) {
+                source.candidates = IndirectCallCandidates::unknown();
+            }
+        }
+    }
+
     fn resolve_call_target_origins(
         &self,
         site: &SpanKey,
@@ -1846,9 +1889,12 @@ impl Checker {
         let CallTargetBinding {
             owner,
             callee_actuals,
-            arguments,
+            mut arguments,
             call_types,
         } = binding;
+        if environments.generator_send {
+            self.erase_written_generator_inputs(owner, &mut arguments);
+        }
         let outputs = if receiver_output {
             &self.callable_receiver_outputs
         } else {
@@ -1986,6 +2032,7 @@ impl Checker {
     /// call binds them in the value graph.
     pub(super) fn generator_environments(&self) -> OriginEnvironments {
         let mut environments = Self::value_environments(&HashMap::new());
+        environments.generator_send = true;
         for call in self.pending_callable_arguments.values() {
             let PendingCallableTarget::Indirect(targets) = &call.callee else {
                 continue;

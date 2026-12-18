@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-stream-written-reject"
+intent = "A written generator parameter has lost the frame proof required by stream.from_generator."
+source = "cases/generator-stream-written-reject.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 4
+column = 27

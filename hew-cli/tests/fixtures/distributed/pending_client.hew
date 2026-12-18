@@ -1,0 +1,77 @@
+import std.fs;
+import std.os;
+import std.net.cluster;
+import std.net.service;
+import revisions.v1;
+import revisions.v3;
+
+#[wire]
+type Value {
+    value: i64 @1;
+    memo: Option<string> @2 optional;
+}
+
+#[wire]
+type Entry {
+    amount: Value @1;
+}
+
+interface Ledger {
+    receive fn post(request: Entry) -> Entry;
+    receive fn read() -> i64;
+}
+
+actor Marker {
+}
+
+// The linker probe writes one file after each receive has registered.
+// The server cannot offer anything until it observes the final registration.
+fn registered(kx: string, number: i64) {
+    while !fs.exists(f"{kx}/registered-{number}") {
+        sleep(10ms);
+    }
+}
+
+fn main() {
+    let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
+    let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [] }).expect("client start");
+    let local = spawn Marker;
+    Node.register("client", local).expect("register client");
+    let port = fs.read(f"{kx}/server.ready").expect("port");
+    Node.connect(f"tcp://127.0.0.1:{port}").expect("connect");
+    let id = cluster.wait_registered("server").expect("server").node_id();
+    scope {
+        let second = fork {
+            let ledger = service.receive_from<Ledger>(id).expect("compatible V2");
+            let receipt = ledger.post(Entry { amount: Value { value: 5, memo: .Some("from V2") } }).expect("V2 post");
+            assert(receipt.amount.value == 42);
+            receipt.amount.memo.is_some()
+        };
+        registered(kx, 1);
+        let third = fork {
+            let _ = service.receive_from<v3.Ledger>(id).expect("only V3");
+        };
+        registered(kx, 2);
+        if scenario == "pending_exact" {
+            let first = fork {
+                let ledger = service.receive_from<v1.Ledger>(id).expect("exact V1");
+                let receipt = ledger.post(v1.Entry { amount: v1.Value { value: 5 } }).expect("V1 post");
+                assert(receipt.amount.value == 42);
+            };
+            registered(kx, 3);
+            Node.register("waiting", local).expect("three receivers");
+            await first;
+        } else {
+            Node.register("waiting", local).expect("two receivers");
+        }
+        await third;
+        let has_memo = await second;
+        assert(has_memo == (scenario == "pending_exact"));
+    };
+    while !fs.exists(f"{kx}/offered") {
+        sleep(10ms);
+    }
+    Node.shutdown();
+    println(f"PASS client {scenario}");
+}

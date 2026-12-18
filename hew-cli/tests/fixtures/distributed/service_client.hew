@@ -64,6 +64,72 @@ interface ReplyProbe {
 actor Marker {
 }
 
+#[wire]
+type ReverseValue {
+    value: i64 @1;
+    memo: Option<string> @2 optional;
+}
+
+#[wire]
+type ReverseEntry {
+    amount: ReverseValue @1;
+}
+
+interface ReverseLedger {
+    receive fn post(request: ReverseEntry) -> ReverseEntry;
+}
+
+#[wire]
+type RetiredValue {
+    value: i64 @1;
+    memo: Option<string> @2 optional;
+}
+
+#[wire]
+type RetiredEntry {
+    amount: RetiredValue @1;
+}
+
+interface RetiredLedger {
+    receive fn post(request: RetiredEntry) -> RetiredEntry;
+}
+
+#[open]
+#[wire]
+enum Shared {
+    A(string) @0;
+}
+
+interface OpenProbe {
+    receive fn handle(value: Shared) -> i64;
+}
+
+#[wire]
+enum Closed {
+    A @0;
+}
+
+interface ClosedProbe {
+    receive fn handle(value: Closed) -> i64;
+}
+
+#[wire]
+type Note {
+    memo: Option<string> @1 optional;
+}
+
+interface PresenceProbe {
+    receive fn handle(value: Note) -> i64;
+}
+
+interface FailureProbe {
+    receive fn handle() -> i64 fails string;
+}
+
+interface SpecializedProbe<T> {
+    receive fn handle() -> i64;
+}
+
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
@@ -81,6 +147,45 @@ fn main() {
             .A => panic("expected a fresh tag"),
             _ => {}
         }
+    } else if scenario == "Reverse" {
+        let ledger = peer.receive_service<ReverseLedger>().expect("compatible ledger");
+        let receipt = ledger.post(ReverseEntry { amount: ReverseValue { value: 5, memo: Option.Some("request") } }).expect("deposit");
+        assert(receipt.amount.value == 42);
+        assert(receipt.amount.memo.is_none());
+    } else if scenario == "Retired" {
+        let ledger = peer.receive_service<RetiredLedger>().expect("compatible ledger");
+        let receipt = ledger.post(RetiredEntry { amount: RetiredValue { value: 5, memo: Option.Some("request") } }).expect("deposit");
+        assert(receipt.amount.value == 42);
+        assert(receipt.amount.memo.is_none());
+    } else if scenario == "Open" {
+        match peer.receive_service<OpenProbe>() {
+            .Err(ActorError.Refused) => {}
+            _ => panic("expected typed refusal for Open"),
+        }
+    } else if scenario == "Closed" {
+        match peer.receive_service<ClosedProbe>() {
+            .Err(ActorError.Refused) => {}
+            _ => panic("expected typed refusal for Closed"),
+        }
+        match service.receive_from<ClosedProbe>(server.node_id()) {
+            .Err(.Incompatible) => {}
+            _ => panic("closed variant should also fail service admission"),
+        }
+    } else if scenario == "Presence" {
+        match peer.receive_service<PresenceProbe>() {
+            .Err(ActorError.Refused) => {}
+            _ => panic("expected typed refusal for Presence"),
+        }
+    } else if scenario == "Failure" {
+        match peer.receive_service<FailureProbe>() {
+            .Err(ActorError.Refused) => {}
+            _ => panic("expected typed refusal for Failure"),
+        }
+    } else if scenario == "Specialized" {
+        match peer.receive_service<SpecializedProbe<string>>() {
+            .Err(ActorError.Refused) => {}
+            _ => panic("expected typed refusal for Specialized"),
+        }
     } else if scenario == "request" {
         match peer.receive_service<RequestProbe>() {
             .Err(ActorError.Refused) => {}
@@ -94,6 +199,10 @@ fn main() {
             .Err(error) => panic(f"unexpected reply refusal: {error}"),
         }
     } else {
+        if scenario == "queued" || scenario == "exact" {
+            // Export acknowledgements fence the complete candidate queue.
+            let _ = cluster.wait_registered("queued").expect("grants queued");
+        }
         let ledger = peer.receive_service<Ledger>().expect("compatible ledger");
         let receipt = ledger.post(Entry { amount: Value { value: 5 } }).expect("deposit");
         assert(receipt.amount.value == 42);

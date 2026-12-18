@@ -473,6 +473,98 @@ pub(super) unsafe fn ensure_unique(
     }
 }
 
+/// Move both owners out of a resolved entry. A miss leaves even a shared map
+/// alone. Detach preserves slot positions, so no callback runs after the
+/// uniqueness check. Until refill the tombstone makes abandonment an ordinary
+/// removal, including when a consuming update callback faults.
+///
+/// # Safety
+/// The caller holds a ready lookup probe for the exclusive owner in `slot`.
+/// The typed outputs are writable and disjoint. On a quota refusal the caller
+/// still owns the probe. Otherwise this call consumes it.
+#[no_mangle]
+pub unsafe extern "C" fn hew_hashmap_probe_open_slot_checked_layout(
+    probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
+    position: *mut i64,
+    key: *mut c_void,
+    value: *mut c_void,
+    status: *mut i32,
+) -> bool {
+    cabi_guard!(status.is_null(), false);
+    // SAFETY: the probe pins a live map until commit. A checked detach
+    // publishes an identical table or leaves all inputs untouched.
+    unsafe {
+        status.write(hew_cabi::managed::UNDESCRIBED);
+        if probe.is_null()
+            || position.is_null()
+            || key.is_null()
+            || value.is_null()
+            || super::handle(slot) != (*probe).map
+            || (*probe).staged
+        {
+            return false;
+        }
+        if !(*probe).found {
+            hew_hashmap_probe_free(probe);
+            status.write(0);
+            return false;
+        }
+        let map = match ensure_unique(slot, true) {
+            Ok(map) => &mut *map,
+            Err(error) => {
+                status.write(error);
+                return false;
+            }
+        };
+        let index = ready(probe).index;
+        let source_key = slot_key(map.entries, index, map.stride, map.key_offset);
+        let source_value = slot_val(map.entries, index, map.stride, map.val_offset);
+        position.write(i64::try_from(index).unwrap_or_else(|_| std::process::abort()));
+        ptr::copy_nonoverlapping(source_key, key.cast(), map.key_layout.value.size);
+        ptr::copy_nonoverlapping(source_value, value.cast(), map.val_layout.size);
+        *slot_state(map.entries, index, map.stride) = TOMBSTONE;
+        map.len -= 1;
+        status.write(0);
+        true
+    }
+}
+
+/// Restore a resolved entry without probing, growing or acquiring any owner.
+///
+/// # Safety
+/// `map`, `position` and the original key come from the same successful open,
+/// with no intervening access. Both typed inputs transfer ownership.
+#[no_mangle]
+pub unsafe extern "C" fn hew_hashmap_refill_slot_layout(
+    map: *mut HewLayoutHashMap,
+    position: i64,
+    key: *const c_void,
+    value: *const c_void,
+) {
+    // SAFETY: the caller holds the same private table. Check the saved slot
+    // before accessing the payload, including on narrower targets.
+    unsafe {
+        let index = usize::try_from(position).unwrap_or_else(|_| std::process::abort());
+        if map.is_null()
+            || key.is_null()
+            || value.is_null()
+            || (*map).owners.load(Ordering::Acquire) != 1
+            || index >= (*map).cap
+            || *slot_state((*map).entries, index, (*map).stride) != TOMBSTONE
+        {
+            std::process::abort();
+        }
+        let map = &mut *map;
+        let dest_key = slot_key(map.entries, index, map.stride, map.key_offset);
+        let dest_value = slot_val(map.entries, index, map.stride, map.val_offset);
+        ptr::copy_nonoverlapping(key.cast(), dest_key, map.key_layout.value.size);
+        ptr::copy_nonoverlapping(value.cast(), dest_value, map.val_layout.size);
+        *slot_state(map.entries, index, map.stride) = OCCUPIED;
+        map.len += 1;
+    }
+}
+
 /// Remove a found entry after checking the full cost of a required detach.
 /// A quota refusal leaves the ready probe and its owner slot intact.
 /// # Safety
@@ -1426,6 +1518,73 @@ mod tests {
                         hew_hashmap_probe_submit_eq(probe, eq);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn open_slot_preserves_colliding_keys_and_skips_detach_on_miss() {
+        // Without native callbacks, re-probing on refill cannot succeed.
+        let layout = HewMapKeyLayout {
+            hash_fn: None,
+            eq_fn: None,
+            ..hew_layout_key_i64
+        };
+        // SAFETY: the descriptors, query keys and outputs are live i64 slots.
+        // Only the test drives probes, deliberately colliding every key.
+        unsafe {
+            let mut map =
+                hew_hashmap_new_with_layout(&raw const layout, &raw const hew_layout_val_i64);
+            for key in 1_i64..=3 {
+                let probe = drive_ready(hew_hashmap_probe_begin(map, (&raw const key).cast(), 1));
+                assert!(insert_transfer(
+                    probe,
+                    &raw mut map,
+                    (&raw const key).cast()
+                ));
+            }
+            let saved = crate::hashmap::hew_hashmap_clone_layout(map);
+            for query in [4_i64, 2] {
+                let probe = drive_ready(hew_hashmap_probe_begin(map, (&raw const query).cast(), 0));
+                let mut status = -1;
+                let (mut position, mut key, mut value) = (-1_i64, 0_i64, 0_i64);
+                let found = hew_hashmap_probe_open_slot_checked_layout(
+                    probe,
+                    &raw mut map,
+                    &raw mut position,
+                    (&raw mut key).cast(),
+                    (&raw mut value).cast(),
+                    &raw mut status,
+                );
+                assert_eq!(status, 0);
+                assert_eq!(found, query == 2);
+                if found {
+                    assert_ne!(map, saved);
+                    assert_eq!((key, value), (2, 2));
+                    value += 10;
+                    hew_hashmap_refill_slot_layout(
+                        map,
+                        position,
+                        (&raw const key).cast(),
+                        (&raw const value).cast(),
+                    );
+                } else {
+                    assert_eq!(map, saved);
+                    assert_eq!(position, -1);
+                }
+            }
+            for (receiver, expected) in [(map, [1_i64, 12, 3]), (saved, [1, 2, 3])] {
+                for (query, expected) in (1_i64..=3).zip(expected) {
+                    let probe = drive_ready(hew_hashmap_probe_begin(
+                        receiver,
+                        (&raw const query).cast(),
+                        0,
+                    ));
+                    let mut actual = -1_i64;
+                    assert!(hew_hashmap_probe_get_clone(probe, (&raw mut actual).cast()));
+                    assert_eq!(actual, expected);
+                }
+                hew_hashmap_free_layout(receiver);
             }
         }
     }

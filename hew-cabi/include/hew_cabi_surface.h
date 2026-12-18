@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1338u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1342u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1338] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1342] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -3231,6 +3231,15 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1338] = {
      "HewLayoutMapProbe) -> *const c_void\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_hashmap_probe_open_slot_checked_layout",
+     "{\"native\": \"fn hew_hashmap_probe_open_slot_checked_layout( *mut "
+     "HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut i64, *mut c_void, "
+     "*mut c_void, *mut i32, ) -> bool\", \"wasm32-wasip1\": \"fn "
+     "hew_hashmap_probe_open_slot_checked_layout( *mut HewLayoutMapProbe, *mut "
+     "*mut HewLayoutHashMap, *mut i64, *mut c_void, *mut c_void, *mut i32, ) "
+     "-> bool\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashmap_probe_remove_take",
      "{\"native\": \"fn hew_hashmap_probe_remove_take( *mut HewLayoutMapProbe, "
      "*mut *mut HewLayoutHashMap, *mut c_void, *mut *mut HewReleaseCursor, ) "
@@ -3270,6 +3279,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1338] = {
      "{\"native\": \"fn hew_hashmap_probe_submit_hash( *mut HewLayoutMapProbe, "
      "u64)\", \"wasm32-wasip1\": \"fn hew_hashmap_probe_submit_hash( *mut "
      "HewLayoutMapProbe, u64)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_hashmap_refill_slot_layout",
+     "{\"native\": \"fn hew_hashmap_refill_slot_layout( *mut HewLayoutHashMap, "
+     "i64, *const c_void, *const c_void, )\", \"wasm32-wasip1\": \"fn "
+     "hew_hashmap_refill_slot_layout( *mut HewLayoutHashMap, i64, *const "
+     "c_void, *const c_void, )\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashmap_release_begin",
@@ -7295,6 +7311,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1338] = {
      "HewTypeLayout) -> *mut HewVec\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_vec_free"},
+    {"hew_vec_open_slot",
+     "{\"native\": \"fn hew_vec_open_slot( *mut HewVec, i64, *mut c_void)\", "
+     "\"wasm32-wasip1\": \"fn hew_vec_open_slot( *mut HewVec, i64, *mut "
+     "c_void)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_vec_pop_owned",
      "{\"native\": \"fn hew_vec_pop_owned( *mut *mut HewVec, *mut "
      "core::ffi::c_void, ) -> i32\", \"wasm32-wasip1\": \"fn "
@@ -7353,6 +7375,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1338] = {
      "HewString)\", \"wasm32-wasip1\": \"fn hew_vec_push_str( *mut *mut "
      "HewVec, *const HewString)\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_vec_refill_slot",
+     "{\"native\": \"fn hew_vec_refill_slot( *mut HewVec, i64, *const "
+     "c_void)\", \"wasm32-wasip1\": \"fn hew_vec_refill_slot( *mut HewVec, "
+     "i64, *const c_void)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_vec_release_begin",
      "{\"native\": \"fn hew_vec_release_begin( *mut HewVec) -> *mut "

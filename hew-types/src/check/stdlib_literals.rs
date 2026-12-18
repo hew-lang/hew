@@ -33,6 +33,7 @@ const RESERVED_RENDERED_METRIC_NAMES: &[&str] = &[
     "heap_allocated_total",
     "heap_freed_total",
     "heap_allocations_total",
+    "collection_detaches_total",
     "heap_frees_total",
     "scheduler_workers",
     "scheduler_runnable_actors",

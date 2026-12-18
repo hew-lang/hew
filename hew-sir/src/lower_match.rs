@@ -1354,18 +1354,14 @@ impl Builder<'_, '_> {
                 arms.iter()
                     .enumerate()
                     .filter_map(|(index, arm)| match arm.predicate {
-                        HirMatchArmPredicate::Wildcard => Some(index),
-                        _ if descriptor.variants[variant].kind
-                            == crate::SemVariantKind::UnknownWire =>
-                        {
-                            None
-                        }
                         HirMatchArmPredicate::EnumVariant { variant_idx, .. }
                             if usize::try_from(variant_idx).ok() == Some(variant) =>
                         {
                             Some(index)
                         }
-                        HirMatchArmPredicate::Binding { .. } => Some(index),
+                        HirMatchArmPredicate::Wildcard | HirMatchArmPredicate::Binding { .. } => {
+                            Some(index)
+                        }
                         _ => None,
                     })
                     .collect::<Vec<_>>()

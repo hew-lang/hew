@@ -229,16 +229,8 @@ impl Checker {
     /// value, a `_` or a binding: arms are tested in order, so none of the
     /// later ones can run.
     pub(super) fn warn_unreachable_arms(&mut self, arms: &[MatchArm], scrutinee_ty: &Ty) {
-        // Only the literal wildcard reaches an unknown wire value. In
-        // particular, a preceding whole-value binding leaves that arm live.
-        let open_wire = self.is_open_wire_enum(scrutinee_ty);
         let Some(covering) = arms.iter().position(|arm| {
-            arm.guard.is_none()
-                && if open_wire {
-                    matches!(arm.pattern.0, Pattern::Wildcard)
-                } else {
-                    self.head_admits_anything(&arm.pattern.0, scrutinee_ty)
-                }
+            arm.guard.is_none() && self.head_admits_anything(&arm.pattern.0, scrutinee_ty)
         }) else {
             return;
         };
@@ -390,7 +382,7 @@ impl Checker {
     /// (integers, floats, strings, chars, opaque and handle types) and only a
     /// wildcard or binding covers it. `Some(empty)` means uninhabited.
     fn ctor_space(&self, ty: &Ty) -> Option<Vec<CtorInfo>> {
-        let ty = self.project_assoc_types(&self.subst.resolve(ty));
+        let ty = self.normalize_for_use(ty);
         match &ty {
             Ty::Never => return Some(Vec::new()),
             // Unit has exactly one value, spelled `()`.
@@ -493,7 +485,7 @@ impl Checker {
     /// range bound of the column's rows starts or ends an interval, so each
     /// row's literal or range covers whole intervals.
     fn interval_space(&self, rows: &[Row<'_>], ty: &Ty) -> Option<Vec<CtorInfo>> {
-        let ty = self.project_assoc_types(&self.subst.resolve(ty));
+        let ty = self.normalize_for_use(ty);
         let mut heads = Vec::new();
         for row in rows {
             Self::collect_scalar_heads(row[0], &mut heads);

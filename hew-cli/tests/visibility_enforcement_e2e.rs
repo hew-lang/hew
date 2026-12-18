@@ -432,7 +432,7 @@ fn open_enum_alias_preserves_the_declaring_package() {
     .unwrap();
     fs::write(
         dependency.join("colours.hew"),
-        "#[open] pub indirect enum Colour { Red; Green; }",
+        "#[open] pub indirect enum Colour { Red; Green; } pub type Tint = Colour;",
     )
     .unwrap();
     let main = dir.path().join("main.hew");
@@ -454,6 +454,19 @@ fn open_enum_alias_preserves_the_declaring_package() {
         stderr.contains("E_NON_EXHAUSTIVE_MATCH") && stderr.contains("open enum `Colour`"),
         "{stderr}"
     );
+    for alias in [
+        "import palette.colours.{Tint};",
+        "import palette.colours; type Tint = colours.Colour;",
+    ] {
+        let result = check(&format!(
+            "{alias} fn code(c: Tint) -> i64 {{ match c {{ .Red => 1, other => 2 }} }} fn main() {{}}"
+        ));
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains("open enum `Colour`"),
+            "{alias}: {stderr}"
+        );
+    }
     let fixed = check(&source.replace(".Green => 2", ".Green => 2, _ => 0"));
     assert!(fixed.status.success(), "{}", describe_output(&fixed));
 }

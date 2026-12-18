@@ -780,7 +780,7 @@ impl Checker {
     /// A type with no values: `Never` itself, or any enum declared with no
     /// variants (`std.builtins.Never` is exactly that declaration).
     pub(super) fn is_uninhabited(&self, ty: &Ty) -> bool {
-        match self.subst.resolve(ty) {
+        match self.normalize_for_use(ty) {
             Ty::Never => true,
             ref resolved @ Ty::Named { head, .. } => {
                 self.head_type_def(head).is_some_and(|definition| {
@@ -812,7 +812,7 @@ impl Checker {
         {
             return;
         }
-        let scrutinee_ty = self.project_assoc_types(&self.subst.resolve(scrutinee_ty));
+        let scrutinee_ty = self.normalize_for_use(scrutinee_ty);
         // An unresolved or already-erroneous scrutinee has its own diagnostic;
         // coverage over it would only invent shapes.
         if matches!(scrutinee_ty, Ty::Error | Ty::Var(_)) {

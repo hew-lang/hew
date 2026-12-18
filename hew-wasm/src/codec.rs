@@ -60,7 +60,12 @@ fn execute(request: &str) -> Result<Json, String> {
     if request.direction == "encode" {
         return typed::encode(&shape, format, &request.value)
             .map(|bytes| json!({"ok": true, "value": bytes}))
-            .map_err(|error| error.to_string());
+            .map_err(|error| match error {
+                // A checked encode fault carries the reason directly. The
+                // DecodeError display prefix belongs to decode diagnostics.
+                hew_codec::DecodeError::Invalid { path, reason } if path.is_empty() => reason,
+                other => other.to_string(),
+            });
     }
     let decoded = if let Some([path, key]) = request.duplicate {
         Err(hew_codec::DecodeError::Duplicate { path, key })

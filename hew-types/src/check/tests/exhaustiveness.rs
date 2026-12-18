@@ -56,14 +56,14 @@ fn nested_open_enum_needs_coverage_for_future_variants() {
 }
 
 #[test]
-fn a_binding_does_not_hide_the_unknown_wire_case() {
+fn a_binding_covers_the_unknown_wire_case() {
     let (errors, warnings) = parse_and_check(
         "#[wire] #[open] enum Event { A @0; }
         fn classify(value: Event) -> i64 { match value { known => 1, _ => 2 } }",
     );
     assert!(errors.is_empty(), "{errors:?}");
     assert!(
-        !warnings
+        warnings
             .iter()
             .any(|w| matches!(w.kind, TypeErrorKind::UnreachableCode)),
         "{warnings:?}"
@@ -1441,6 +1441,8 @@ fn empty_enum_match_has_never_type_and_inhabited_matches_are_rejected() {
     );
     for source in [
         "type Empty {} fn wrong(value: Empty) -> i64 { match value {} } fn main() {}",
+        "#[open] #[wire] enum Empty {} type Alias = Empty; fn wrong(value: Alias) -> i64 { match value {} }",
+        "#[open] #[wire] enum Empty {} type Alias = Empty; fn wrong(value: Option<Alias>) -> i64 { match value { .None => 0 } }",
         "enum One {\n    Only;\n}\n\nfn wrong(value: One) -> i64 {\n    match value {\n    }\n}\n\nfn main() {}\n",
         "fn wrong(value: bool) -> i64 { match value {} } fn main() {}",
     ] {

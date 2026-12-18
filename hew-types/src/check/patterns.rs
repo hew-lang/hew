@@ -714,7 +714,7 @@ impl Checker {
                 if name.name.as_str().contains("::") {
                     return false;
                 }
-                let resolved = self.project_assoc_types(&self.subst.resolve(scrutinee_ty));
+                let resolved = self.normalize_for_use(scrutinee_ty);
                 self.resolve_variant_match(name.name.as_str(), &resolved)
                     .is_none()
             }
@@ -1171,8 +1171,7 @@ impl Checker {
                             (PlanSub::Literal(test), sub_span.clone())
                         }
                         Some((Pattern::Identifier(binding), sub_span)) => {
-                            let resolved_field =
-                                self.project_assoc_types(&self.subst.resolve(&field_ty));
+                            let resolved_field = self.normalize_for_use(&field_ty);
                             if binding.name.as_str().contains("::")
                                 || self
                                     .resolve_variant_match(binding.name.as_str(), &resolved_field)
@@ -1371,7 +1370,7 @@ impl Checker {
             .pattern_place
             .clone()
             .filter(|_| !matches!(pattern, Pattern::Wildcard))
-            .filter(|_| self.is_variant_ty(&self.subst.resolve(ty)));
+            .filter(|_| self.is_variant_ty(&self.normalize_for_use(ty)));
         let bound_before: HashSet<crate::env::TypeBindingId> = if variant_place.is_some() {
             self.env
                 .current_scope_bindings()
@@ -2192,7 +2191,7 @@ impl Checker {
         let mut payload_variant_patterns = Vec::new();
         for (field_idx, (sub_pattern, sub_span)) in patterns.iter().enumerate() {
             let payload_ty = payload_tys.get(field_idx).cloned().unwrap_or(Ty::Error);
-            let resolved_payload = self.project_assoc_types(&self.subst.resolve(&payload_ty));
+            let resolved_payload = self.normalize_for_use(&payload_ty);
             let nested_constructor = self.nested_constructor_parts(sub_pattern, &resolved_payload);
             if let Some((constructor_name, inner_patterns)) = nested_constructor {
                 ctor_field_idxs.insert(field_idx);
@@ -2334,15 +2333,14 @@ impl Checker {
         pattern_span: &Span,
         scrutinee_ty: &Ty,
     ) {
-        // Resolve inference variables before pattern classification so that
-        // Option<T>, Result<T,E>, and user-enum scrutinees are identifiable
-        // even when the type was supplied as an in-flight inference var.
         // A pattern refused while binding has had its diagnostic; it
         // publishes no resolution and is not classified a second time.
         if self.pattern_has_error(pattern_span) {
             return;
         }
-        let scrutinee_ty = &self.project_assoc_types(&self.subst.resolve(scrutinee_ty));
+        // Use the same expanded type as pattern binding. HIR needs the
+        // constructor of the enum even when its use site names an alias.
+        let scrutinee_ty = &self.normalize_for_use(scrutinee_ty);
         let key = super::types::SpanKey::in_module(pattern_span, self.current_module_idx);
 
         let mut resolution = match pattern {
@@ -2480,7 +2478,7 @@ impl Checker {
                         .get(pf.name.name.as_str())
                         .cloned()
                         .unwrap_or(Ty::Error);
-                    let resolved_field = self.project_assoc_types(&self.subst.resolve(&field_ty));
+                    let resolved_field = self.normalize_for_use(&field_ty);
                     if let Some((ctor_name, inner_patterns)) =
                         self.nested_constructor_parts(sub_pat, &resolved_field)
                     {
@@ -2586,7 +2584,7 @@ impl Checker {
                 let mut payload_variant_patterns: Vec<PayloadVariantPattern> = Vec::new();
                 for (field_idx, (sub_pat, sub_span)) in pats.iter().enumerate() {
                     let elem_ty = elem_tys.get(field_idx).cloned().unwrap_or(Ty::Error);
-                    let resolved_elem = self.project_assoc_types(&self.subst.resolve(&elem_ty));
+                    let resolved_elem = self.normalize_for_use(&elem_ty);
                     if let Some((ctor_name, inner_patterns)) =
                         self.nested_constructor_parts(sub_pat, &resolved_elem)
                     {
@@ -2794,7 +2792,7 @@ impl Checker {
         sub_span: &Span,
         pattern_span: &Span,
     ) -> Option<PayloadVariantPattern> {
-        let resolved_payload_ty = self.project_assoc_types(&self.subst.resolve(payload_ty));
+        let resolved_payload_ty = self.normalize_for_use(payload_ty);
         let short_name = ctor_name.rsplit("::").next().unwrap_or(ctor_name);
         let Some(variant_match) = self.resolve_variant_match(ctor_name, &resolved_payload_ty)
         else {
@@ -2842,7 +2840,7 @@ impl Checker {
                 .get(inner_idx)
                 .cloned()
                 .unwrap_or(Ty::Error);
-            let resolved_inner = self.project_assoc_types(&self.subst.resolve(&inner_ty));
+            let resolved_inner = self.normalize_for_use(&inner_ty);
             if let Some((inner_ctor, inner_subs)) =
                 self.nested_constructor_parts(sub_pat, &resolved_inner)
             {
@@ -2927,7 +2925,7 @@ impl Checker {
         let mut nested = Vec::new();
         for field in plan.fields {
             let field_idx = field.decl_idx as usize;
-            let ty = self.project_assoc_types(&self.subst.resolve(&field.ty));
+            let ty = self.normalize_for_use(&field.ty);
             match field.sub {
                 PlanSub::Binding(binding_name) => bindings.push(PayloadBinding {
                     field_idx,

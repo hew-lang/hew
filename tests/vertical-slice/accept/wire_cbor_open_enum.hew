@@ -35,8 +35,35 @@ fn classify(value: Narrow) -> string {
     match value {
         .A => "A",
         .B(text) => text,
-        other => "binding",
         _ => "unknown",
+    }
+}
+
+fn bind(value: Narrow) -> string {
+    match value {
+        x => classify(x),
+    }
+}
+
+type Reply = Narrow;
+
+fn bind_last(value: Reply) -> string {
+    match value {
+        .A => "A",
+        other => classify(other),
+    }
+}
+
+fn bind_nested(value: Option<Narrow>) -> string {
+    match value {
+        .None => "none",
+        .Some(x) => classify(x),
+    }
+}
+
+fn bind_tuple(value: Narrow) -> string {
+    match (value, 0) {
+        (x, _) => classify(x),
     }
 }
 
@@ -68,12 +95,16 @@ fn main() {
     println(classify(back.items[1]));
     println(classify(back.items[2]));
     println(back.tail);
+    assert(bind(back.first) == "unknown");
+    assert(bind_last(back.second) == "unknown");
+    assert(bind_nested(.Some(back.first)) == "unknown");
+    assert(bind_tuple(back.second) == "unknown");
     let missed = scope {
         println(known_only(back.items[0]));
         false
     } handle failure {
         match failure {
-            .Fault { message } => message.contains("unhandled unknown wire variant"),
+            .Fault { message } => message == "unhandled unknown wire variant",
             _ => false,
         }
     };
@@ -83,7 +114,7 @@ fn main() {
         false
     } handle failure {
         match failure {
-            .Fault { message } => message.contains("unhandled unknown wire variant"),
+            .Fault { message } => message == "unhandled unknown wire variant",
             _ => false,
         }
     };
@@ -94,7 +125,7 @@ fn main() {
         false
     } handle failure {
         match failure {
-            .Fault { message } => message.contains("cannot encode an unknown wire variant"),
+            .Fault { message } => message == "cannot encode an unknown wire variant",
             _ => false,
         }
     };

@@ -47,10 +47,6 @@ pub struct NormalizedProgram {
     pub source_origins: Arc<SourceSpanOrigins>,
     /// Authored payloads, before inheritance and companion span replacement.
     pub(super) payloads: Vec<MachinePayloads>,
-    /// Each machine's transitions as `(source state, authored body span)`,
-    /// keyed by the declaring module (`(root)` or its dotted path) and the
-    /// machine name, so a refusal can name the transition it concerns.
-    pub transitions: HashMap<(String, String), Vec<(String, Span)>>,
     /// The generated `let` of every copy of a transition head binding, keyed
     /// by its pattern span: the binding's identity (one per authored head
     /// name, shared by the guard and body copies of every rule and arm it is
@@ -201,7 +197,6 @@ impl NormalizedProgram {
                 implied_displays: displays.origins,
             }),
             payloads: machines.map(|m| m.payloads.clone()).unwrap_or_default(),
-            transitions: machines.map(|m| m.transitions.clone()).unwrap_or_default(),
             head_bindings: machines
                 .map(|m| m.head_bindings.clone())
                 .unwrap_or_default(),
@@ -376,7 +371,6 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
         origin: 0..0,
         expansions: HashMap::new(),
         payloads: Vec::new(),
-        transitions: HashMap::new(),
         hierarchies: HashMap::new(),
         head_bindings: HashMap::new(),
         evaluator_pairs: Vec::new(),
@@ -469,7 +463,6 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
             implied_displays: Vec::new(),
         }),
         payloads: builder.payloads,
-        transitions: builder.transitions,
         head_bindings: builder.head_bindings,
         evaluator_pairs: builder.evaluator_pairs,
         implied_context: None,
@@ -651,7 +644,6 @@ struct Builder {
     /// One expansion per physical declaration, shared by import projections.
     expansions: HashMap<ExpansionKey, Vec<Spanned<Item>>>,
     payloads: Vec<MachinePayloads>,
-    transitions: HashMap<(String, String), Vec<(String, Span)>>,
     hierarchies: HashMap<ExpansionKey, Hierarchy>,
     /// See [`NormalizedProgram::head_bindings`].
     head_bindings: HashMap<Span, (usize, Ident)>,
@@ -1021,12 +1013,6 @@ impl Builder {
                 .map_or_else(|| self.machine(machine, ordinal, &key), Ok);
             match expansion {
                 Ok(mut generated) => {
-                    if let Some(hierarchy) = self.hierarchies.get(&key) {
-                        self.transitions.insert(
-                            (module.to_string(), machine.name.to_string()),
-                            hierarchy.transitions(machine),
-                        );
-                    }
                     self.expansions.insert(key, generated.clone());
                     // Replacing in place preserves every authored root's
                     // source occurrence, including the machine itself.
@@ -2511,6 +2497,10 @@ impl Builder {
     fn refresh_pattern(&mut self, pattern: &mut Spanned<Pattern>) {
         pattern.1 = self.span();
         match &mut pattern.0 {
+            Pattern::Regex {
+                binding: Some((_, span)),
+                ..
+            } => self.refresh_binding_span(span),
             Pattern::Tuple(patterns) => {
                 for pattern in patterns {
                     self.refresh_pattern(pattern);
@@ -2554,12 +2544,16 @@ impl Builder {
             _ => {}
         }
     }
-    fn refresh_pattern_field(&mut self, field: &mut hew_parser::ast::PatternField) {
-        // A shorthand label is also a binding occurrence. Each generated
-        // evaluator needs its own checker identity for that occurrence.
-        let origin = std::mem::replace(&mut self.origin, field.name_span.clone());
-        field.name_span = self.span();
+    // A nested binding has its own definition span. Each evaluator copy
+    // needs a fresh identity for HIR, traced back to the authored name.
+    fn refresh_binding_span(&mut self, span: &mut Span) {
+        let origin = std::mem::replace(&mut self.origin, span.clone());
+        *span = self.span();
         self.origin = origin;
+    }
+
+    fn refresh_pattern_field(&mut self, field: &mut hew_parser::ast::PatternField) {
+        self.refresh_binding_span(&mut field.name_span);
         if let Some(pattern) = &mut field.pattern {
             self.refresh_pattern(pattern);
         }
@@ -2670,7 +2664,11 @@ impl Builder {
 /// Names a pattern binds, for the const-parameter shadowing refusal.
 fn collect_pattern_bindings(pattern: &Pattern, names: &mut Vec<Ident>) {
     match pattern {
-        Pattern::Identifier(name) => names.push(*name),
+        Pattern::Identifier(name)
+        | Pattern::Regex {
+            binding: Some((name, _)),
+            ..
+        } => names.push(*name),
         Pattern::Tuple(patterns) => {
             for (pattern, _) in patterns {
                 collect_pattern_bindings(pattern, names);
@@ -2704,7 +2702,7 @@ fn collect_pattern_bindings(pattern: &Pattern, names: &mut Vec<Ident>) {
         Pattern::Wildcard
         | Pattern::Literal(_)
         | Pattern::Range { .. }
-        | Pattern::Regex { .. }
+        | Pattern::Regex { binding: None, .. }
         | Pattern::ContextVariant(_)
         | Pattern::NominalPath { .. } => {}
     }

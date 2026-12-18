@@ -763,7 +763,11 @@ impl Checker {
         let module = pending.map_or(&requirement.source_module, |site| &site.report_module);
         let mut error = match &requirement.kind {
             GenericRequirementKind::MachinePayload(field) => {
-                return self.machine_payload_error(field, &ResolvedTy::from_ty(concrete).ok()?);
+                return self.machine_payload_error(
+                    field,
+                    &ResolvedTy::from_ty(concrete).ok()?,
+                    pending.map(|call| (&call.report_span, call.report_module.as_deref())),
+                );
             }
             GenericRequirementKind::Eq if !Self::selected_eq_available(service, concrete) => {
                 if let Some(pending) = pending {

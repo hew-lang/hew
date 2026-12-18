@@ -1,6 +1,6 @@
 //! Check authored machine fields independently of step evaluation and purity.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::machine_normalize::{MachinePayloads, PayloadField};
 use super::types::GenericRequirementKind;
@@ -9,6 +9,11 @@ use crate::builtin_type::BuiltinTypeMarker;
 use crate::error::{TypeError, TypeErrorKind};
 use crate::value_class::ClassDeclarations;
 use crate::{DeclarationMarker, NominalId, ResolvedTy};
+
+enum PayloadFailure {
+    NonData,
+    NoIndependentCopy,
+}
 
 impl Checker {
     /// Check each declaration even when no step is reachable. When a machine
@@ -26,7 +31,7 @@ impl Checker {
             let Some(id) = self.defs.owner(state).map(NominalId::of_declaration) else {
                 continue;
             };
-            let mut instances = BTreeSet::from([Vec::new()]);
+            let mut instances = BTreeMap::from([(Vec::new(), None)]);
             if self
                 .type_defs
                 .get(&id)
@@ -40,33 +45,64 @@ impl Checker {
                         }
                     }
                 }
+                // Walk in source order so the first concrete mention owns a
+                // staging error even if several expressions have that type.
+                let mut sites: Vec<_> = expressions
+                    .iter()
+                    .chain(self.annotation_types.iter().map(|(key, (ty, _))| (key, ty)))
+                    .collect();
+                sites.sort_unstable_by_key(|(key, _)| *key);
                 let mut seen = HashSet::new();
-                for ty in expressions
-                    .values()
-                    .chain(self.annotation_types.values().map(|(ty, _)| ty))
-                    .chain(self.binding_types.values().map(|(ty, _)| ty))
+                for (site, ty) in sites
+                    .into_iter()
+                    .map(|(key, ty)| (Some(key), ty))
+                    .chain(self.binding_types.values().map(|(ty, _)| (None, ty)))
                 {
                     if let Ok(ty) = ResolvedTy::from_ty(&self.subst.resolve(ty)) {
-                        self.collect_machine_instances(&ty, &owners, &mut seen, &mut instances);
+                        self.collect_machine_instances(&ty, &owners, &mut seen, &mut |args| {
+                            instances
+                                .entry(args.to_vec())
+                                .or_insert_with(|| site.cloned());
+                        });
                     }
                 }
             }
-            for args in instances {
+            for (args, site) in instances {
+                let site = site.map(|key| {
+                    (
+                        key.start..key.end,
+                        self.file_span_indices
+                            .module_name(key.module_idx)
+                            .map(str::to_owned),
+                    )
+                });
                 let instance =
                     ResolvedTy::named_head(crate::TypeHead::of_declaration(&self.defs, id), args);
                 let ty = instance.to_ty();
                 let owners: Vec<_> = if ty.has_type_parameters() {
                     self.fn_sigs
                         .iter()
-                        .filter_map(|(id, sig)| {
-                            Self::ty_mentions_type_params(&ty, &sig.type_params).then_some(*id)
+                        // A generated method's receiver is the machine
+                        // template itself. Its calls do not introduce new
+                        // payload obligations at every step or query.
+                        .filter(|(function, _)| {
+                            self.defs.owner(**function) != Some(id.declaration())
+                        })
+                        .filter_map(|(function, sig)| {
+                            Self::ty_mentions_type_params(&ty, &sig.type_params)
+                                .then_some(*function)
                         })
                         .collect()
                 } else {
                     Vec::new()
                 };
                 for field in &machine.fields {
-                    if let Some(error) = self.machine_payload_error(field, &instance) {
+                    if let Some(error) = self.machine_payload_error(
+                        field,
+                        &instance,
+                        site.as_ref()
+                            .map(|(span, module)| (span, module.as_deref())),
+                    ) {
                         self.errors.push(error);
                     } else {
                         for &owner in &owners {
@@ -90,14 +126,14 @@ impl Checker {
         ty: &ResolvedTy,
         owners: &HashSet<NominalId>,
         seen: &mut HashSet<ResolvedTy>,
-        instances: &mut BTreeSet<Vec<ResolvedTy>>,
+        record: &mut impl FnMut(&[ResolvedTy]),
     ) {
         if !seen.insert(ty.clone()) {
             return;
         }
         visit_instances(ty, &mut |id, args| {
             if owners.contains(&id) {
-                instances.insert(args.to_vec());
+                record(args);
             } else if !args.is_empty() {
                 let declarations = self.class_declarations();
                 if let Some(decl) = declarations.declared_type(id) {
@@ -107,11 +143,11 @@ impl Checker {
                                 &member,
                                 super::TypeDefView::new(&self.defs, &self.type_defs),
                             ) {
-                                self.collect_machine_instances(&member, owners, seen, instances);
+                                self.collect_machine_instances(&member, owners, seen, record);
                             } else {
                                 visit_instances(&member, &mut |owner, arguments| {
                                     if owners.contains(&owner) {
-                                        instances.insert(arguments.to_vec());
+                                        record(arguments);
                                     }
                                 });
                             }
@@ -126,6 +162,7 @@ impl Checker {
         &self,
         field: &PayloadField,
         instance: &ResolvedTy,
+        site: Option<(&hew_parser::ast::Span, Option<&str>)>,
     ) -> Option<TypeError> {
         let ResolvedTy::Named { args, .. } = instance else {
             return None;
@@ -141,7 +178,7 @@ impl Checker {
             .find(|(name, _)| name == field.name.name.as_str())?;
         let ty = ResolvedTy::from_ty(ty).ok()?;
         let concrete = crate::resolved_ty::substitute_type_params(&ty, &def.type_params, args);
-        let forbidden = self.forbidden_payload(&concrete, &mut HashSet::new())?;
+        let (forbidden, reason) = self.forbidden_payload(&concrete, &mut HashSet::new())?;
         let path = if concrete == forbidden {
             String::new()
         } else {
@@ -151,25 +188,44 @@ impl Checker {
             TypeErrorKind::MachineDeclaration,
             field.span.clone(),
             format!(
-                "machine `{}` {} `{}` field `{}` holds `{}`{path}. Machines can hold only data",
-                instance.user_facing(), field.category, field.owner, field.name, forbidden.user_facing()
+                "machine `{}` {} `{}` field `{}` holds `{}`{path}",
+                instance.user_facing(),
+                field.category,
+                field.owner,
+                field.name,
+                forbidden.user_facing()
             ),
-        ).with_suggestion("store an identifier here and keep the resource or handle in the code that steps the machine");
+        );
         if Some(module) != self.defs.root_module() {
             error.source_module = Some(self.defs.module_path(module).to_owned());
         }
-        Some(error)
+        if matches!(reason, PayloadFailure::NoIndependentCopy) {
+            error
+                .message
+                .push_str(", which has no independent value copy for a machine step");
+            if concrete != ty {
+                if let Some((span, module)) = site {
+                    error.span = span.clone();
+                    error.source_module = module.map(str::to_owned);
+                }
+            }
+        } else {
+            error.message.push_str(". Machines can hold only data");
+        }
+        Some(error.with_suggestion(
+            "store an identifier here and keep the value in the code that steps the machine",
+        ))
     }
 
     fn forbidden_payload(
         &self,
         ty: &ResolvedTy,
         seen: &mut HashSet<ResolvedTy>,
-    ) -> Option<ResolvedTy> {
+    ) -> Option<(ResolvedTy, PayloadFailure)> {
         if !seen.insert(ty.clone()) {
             return None;
         }
-        match ty {
+        let nested = match ty {
             ResolvedTy::Named {
                 head,
                 args,
@@ -189,7 +245,7 @@ impl Checker {
                             )
                     })
                 {
-                    return Some(ty.clone());
+                    return Some((ty.clone(), PayloadFailure::NonData));
                 }
                 let declarations = self.class_declarations();
                 let declaration = head
@@ -199,7 +255,7 @@ impl Checker {
                     .as_ref()
                     .is_some_and(|decl| decl.is_opaque || decl.marker != DeclarationMarker::None)
                 {
-                    return Some(ty.clone());
+                    return Some((ty.clone(), PayloadFailure::NonData));
                 }
                 // Carriers store their arguments. A source type can instead
                 // have phantom parameters that never occur in a field.
@@ -229,14 +285,16 @@ impl Checker {
                 {
                     return None;
                 }
-                declarations
-                    .instantiate_members(declaration.as_deref()?, args)
-                    .ok()?
-                    .iter()
-                    .find_map(|member| self.forbidden_payload(member, seen))
+                declaration.and_then(|declaration| {
+                    declarations
+                        .instantiate_members(&declaration, args)
+                        .ok()?
+                        .iter()
+                        .find_map(|member| self.forbidden_payload(member, seen))
+                })
             }
-            ResolvedTy::CancellationToken | ResolvedTy::Task(_) | ResolvedTy::Generator { .. } => {
-                Some(ty.clone())
+            ResolvedTy::CancellationToken | ResolvedTy::Task(_) => {
+                Some((ty.clone(), PayloadFailure::NonData))
             }
             ResolvedTy::Tuple(elements)
             | ResolvedTy::Closure {
@@ -248,11 +306,22 @@ impl Checker {
                 self.forbidden_payload(element, seen)
             }
             _ => None,
-        }
+        };
+        nested.or_else(|| {
+            // Query the same copy recipe used to stage a mutable receiver.
+            // Abstract parameters are checked again on substitution.
+            let declarations = self.class_declarations();
+            let context = crate::value_class::ClassContext::new(&declarations);
+            matches!(
+                crate::value_class::classify_ty(ty, &context),
+                Ok((_, crate::CloneKind::None))
+            )
+            .then(|| (ty.clone(), PayloadFailure::NoIndependentCopy))
+        })
     }
 }
 
-pub(super) fn visit_instances(ty: &ResolvedTy, visit: &mut impl FnMut(NominalId, &[ResolvedTy])) {
+fn visit_instances(ty: &ResolvedTy, visit: &mut impl FnMut(NominalId, &[ResolvedTy])) {
     match ty {
         ResolvedTy::Named { head, args, .. } => {
             if let Some(id) = head.nominal() {

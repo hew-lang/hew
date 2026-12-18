@@ -773,3 +773,86 @@ machine Slot<T> {{
         }
     }
 }
+
+#[test]
+fn machine_fields_require_independent_copies_without_a_step() {
+    let source = r"
+trait Shape { fn area(self) -> i64; }
+machine Slot {
+    events { Put { f: fn(i64) -> i64; } }
+    emits { Saved { g: Generator<i64, ()>; } }
+    state Empty;
+    state Full { value: dyn Shape; }
+    default { state }
+}
+fn main() {}
+";
+    let output = check_source(source);
+    assert_eq!(output.errors.len(), 3, "{:?}", output.errors);
+    for annotation in ["fn(i64) -> i64", "Generator<i64, ()>", "dyn Shape"] {
+        assert!(
+            output.errors.iter().any(|error| {
+                error.kind == TypeErrorKind::MachineDeclaration
+                    && &source[error.span.clone()] == annotation
+                    && error.message.contains("independent value copy")
+            }),
+            "{:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn machine_event_cannot_hide_a_resource_in_a_closure() {
+    let source = r#"
+#[resource]
+type Tag { id: i64; }
+impl Tag { fn close(consume self) { println("close"); } }
+machine M {
+    events { Go { f: fn() -> i64; } }
+    state Idle;
+    state Seen;
+    on Go: Idle => Seen;
+    default { state }
+}
+fn main() {
+    let t = Tag { id: 3 };
+    let f = move || t.id;
+    var m: M = .Idle;
+    let _ = m.step(.Go { f: f });
+}
+"#;
+    let output = check_source(source);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    let error = &output.errors[0];
+    assert_eq!(error.kind, TypeErrorKind::MachineDeclaration);
+    assert_eq!(&source[error.span.clone()], "fn() -> i64");
+}
+
+#[test]
+fn machine_copy_failure_reports_the_concrete_instantiation() {
+    let source = r"
+trait Shape { fn area(self) -> i64; }
+type Sq { n: i64; }
+impl Shape for Sq { fn area(self) -> i64 { self.n * self.n } }
+machine Slot<T> {
+    events { Put { value: T; } }
+    state Empty;
+    state Full { value: T; }
+    default { state }
+}
+fn main() {
+    var s: Slot<dyn Shape> = .Empty;
+    let _ = s.state_name();
+    let d: dyn Shape = Sq { n: 1 };
+    let _ = s.step(.Put { value: d });
+}
+";
+    let output = check_source(source);
+    assert_eq!(output.errors.len(), 2, "{:?}", output.errors);
+    for error in &output.errors {
+        assert_eq!(error.kind, TypeErrorKind::MachineDeclaration);
+        assert!(error.message.contains("Slot<dyn Shape>"));
+        assert_eq!(source[error.span.clone()].trim_end(), "Slot<dyn Shape>");
+    }
+}

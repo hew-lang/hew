@@ -2082,9 +2082,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             ActorOperation::StreamStart { message, .. } => {
                 self.emit_actor_stream_start(actor, message, &sources, unwind)?
             }
-            ActorOperation::TimerSchedule { message, .. } => {
-                self.emit_actor_timer(actor, message, &sources, result)?
-            }
+            ActorOperation::TimerSchedule {
+                message, policy, ..
+            } => self.emit_actor_timer(actor, message, policy, &sources, result)?,
             ActorOperation::Submit {
                 policy,
                 message_ty,
@@ -2950,6 +2950,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         &self,
         actor: &SemActor,
         message: u32,
+        policy: hew_types::actor_delivery::SendPolicy,
         sources: &[StorageId],
         result: Option<StorageId>,
     ) -> CodegenResult<IntValue<'ctx>> {
@@ -3049,6 +3050,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     self.ctx.i64_type().into(),
                     self.ctx.i64_type().into(),
                     self.ctx.bool_type().into(),
+                    self.ctx.bool_type().into(),
                     ptr.into(),
                     ptr.into(),
                 ],
@@ -3069,6 +3071,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         arguments.push(self.load(*after, "timer.after")?);
         arguments.push(self.load(*overdue, "timer.overdue")?);
         arguments.push(self.load(*has_overdue, "timer.has_overdue")?);
+        let reject = policy == hew_types::actor_delivery::SendPolicy::Reject;
+        arguments.push(self.ctx.bool_type().const_int(u64::from(reject), false));
         arguments.push(
             self.frame
                 .as_ref()

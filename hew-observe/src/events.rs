@@ -76,6 +76,30 @@ pub const CURRENT_TRACE_EVENT_METADATA: &[TraceEventMeta] = &[
         actionable: true,
     },
     TraceEventMeta {
+        name: "actor.timer_refused",
+        label: "timer refused",
+        glyph: '\u{2298}',
+        tone: TraceEventTone::Warning,
+        group: TraceEventGroup::Message,
+        actionable: false,
+    },
+    TraceEventMeta {
+        name: "actor.timer_rejected",
+        label: "timer rejected",
+        glyph: '\u{2298}',
+        tone: TraceEventTone::Warning,
+        group: TraceEventGroup::Message,
+        actionable: false,
+    },
+    TraceEventMeta {
+        name: "actor.timer_discarded",
+        label: "timer discarded",
+        glyph: '\u{2298}',
+        tone: TraceEventTone::Warning,
+        group: TraceEventGroup::Message,
+        actionable: false,
+    },
+    TraceEventMeta {
         name: "actor.rc_sweep",
         label: "Rc survivors reclaimed",
         glyph: '\u{21BB}',
@@ -556,6 +580,9 @@ mod tests {
             "monitor_down",
             "max_heap_exceeded",
             "partition_detected",
+            "actor.timer_refused",
+            "actor.timer_rejected",
+            "actor.timer_discarded",
         ];
 
         for event_type in substrate_events {

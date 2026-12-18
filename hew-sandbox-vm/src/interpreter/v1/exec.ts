@@ -57,6 +57,7 @@ import { DEFAULT_RELEASE_ORDER } from "./instructions.generated.js";
 import type {
   CoalesceEquality,
   ReleaseDirection,
+  SendPolicy,
 } from "./instructions.generated.js";
 import type {
   ActorShape,
@@ -268,7 +269,9 @@ interface ActorTimer {
 interface DeliveryTimer extends ActorTimer {
   periodic?: boolean;
   started(): boolean;
-  discarded(): void;
+  discarded(reason: "mailbox" | "admission"): void;
+  /// Present only while this timer owns a delivery waiting for capacity.
+  withdraw?: () => void;
 }
 
 interface ActorMessage {
@@ -348,7 +351,7 @@ interface ActorInstance {
   timers: Set<ActorTimer>;
   disposals: VmValue[];
   disposalLeases: ManagedLease[];
-  admission: Array<() => void>;
+  admission: Set<() => void>;
   busy: boolean;
   constructing: boolean;
   /// Main may hand accepted work to an actor it finishes spawning after Close.
@@ -5078,9 +5081,13 @@ class ExecutorV1 {
 
   /** Register an actor or role wake and return the withdrawal for this wait. */
   private onCallReady(
-    waiters: Array<() => void>,
+    waiters: Array<() => void> | Set<() => void>,
     ready: () => void,
   ): () => void {
+    if (waiters instanceof Set) {
+      waiters.add(ready);
+      return () => waiters.delete(ready);
+    }
     waiters.push(ready);
     return () => {
       const index = waiters.indexOf(ready);
@@ -6543,7 +6550,7 @@ class ExecutorV1 {
           timers: new Set(),
           disposals: [],
           disposalLeases: [],
-          admission: [],
+          admission: new Set(),
           busy: true,
           constructing: true,
           restarting: act.context.restart ?? false,
@@ -6747,16 +6754,17 @@ class ExecutorV1 {
           disarm?.();
           disarm = null;
           actor.timers.delete(timer);
+          timer.withdraw?.();
         };
-        const miss = (discarded: boolean) => {
+        const miss = (mailboxDiscard: boolean) => {
           if (phase !== "fired") return;
           phase = hasOverdue.value ? "overdue" : "cancelled";
           forget();
-          if (discarded && !hasOverdue.value)
-            this.trace.writeStderr(
-              "actor.timer_discarded: the one-shot handler did not start\n",
-              null,
-            );
+          if (mailboxDiscard && !hasOverdue.value)
+            this.trace.snapshot("actor.timer_discarded", {
+              actor_id: actor.id,
+              handler: handler.name,
+            });
           if (!hasOverdue.value || !actor.alive) return;
           const fault: Fault = {
             kind: "panic",
@@ -6794,7 +6802,7 @@ class ExecutorV1 {
             forget();
             return allowed;
           },
-          discarded: () => miss(true),
+          discarded: (reason) => miss(reason === "mailbox"),
         };
         actor.timers.add(timer);
         disarm = this.scheduler.at(dueAt, () => {
@@ -6807,26 +6815,13 @@ class ExecutorV1 {
               this.trace.virtualTimeMs + Number(overdue.value) / 1_000_000;
             disarm = this.scheduler.after(overdue.value, () => miss(false));
           }
-          const message: ActorMessage = {
+          this.submitTimer(
+            actor,
             timer,
-            caller: { kind: "Timer" },
             handler,
-            payload: payload.fields,
-            reply: false,
-            obligated: false,
-            complete: (_value, _error, drained) => drained?.(null),
-          };
-          const status = this.admitActorMessage(actor, message);
-          if (
-            status === "would_wait" ||
-            status === "refused" ||
-            status === "closed" ||
-            status === "trapped"
-          ) {
-            actor.disposals.push(payload);
-            timer.discarded();
-            this.dispatchActor(actor);
-          }
+            payload.fields,
+            operation.policy,
+          );
         });
         // A request cancels everything future-dated, including what an
         // accepted turn schedules from then on.
@@ -6846,7 +6841,10 @@ class ExecutorV1 {
         let withdrawn = false;
         let wake: ((complete: () => void) => void) | null = null;
         let removeWait = () => {};
-        const wait = (waiters: Array<() => void>, actor?: ActorInstance) => {
+        const wait = (
+          waiters: Array<() => void> | Set<() => void>,
+          actor?: ActorInstance,
+        ) => {
           removeWait = this.onCallReady(waiters, admit);
           wake ??= this.parkCall(act, term, (done) => {
             withdrawn = true;
@@ -7716,7 +7714,7 @@ class ExecutorV1 {
         if (protocol.policy === "reject") {
           rejectSealed("SendErrorFull");
         } else {
-          actor.admission.push(attempt);
+          actor.admission.add(attempt);
         }
         return;
       }
@@ -7760,7 +7758,7 @@ class ExecutorV1 {
       message.managedLease?.release();
       message.managedLease = undefined;
       admitted = false;
-      for (const admit of receiver.admission.splice(0)) admit();
+      this.wakeAdmission(receiver);
     };
     if (deadline !== undefined) {
       cancelTimer = this.scheduler.after(
@@ -7833,6 +7831,25 @@ class ExecutorV1 {
     });
   }
 
+  private wakeAdmission(actor: ActorInstance): void {
+    // Retry once per wake. A retry can register for the next free slot.
+    const ready = [...actor.admission];
+    actor.admission.clear();
+    for (const admit of ready) admit();
+  }
+
+  private queueDisposal(actor: ActorInstance, message: ActorMessage): void {
+    // A refused periodic tick has no payload. Retaining an empty disposal
+    // for every tick would grow the queue throughout a long-running turn.
+    if (!message.managedLease && message.payload.length === 0) return;
+    if (message.managedLease) actor.disposalLeases.push(message.managedLease);
+    actor.disposals.push({
+      kind: "record",
+      typeId: "",
+      fields: message.payload,
+    });
+  }
+
   private admitActorMessage(
     actor: ActorInstance,
     message: ActorMessage,
@@ -7863,13 +7880,8 @@ class ExecutorV1 {
       return true;
     };
     const discard = (lost: ActorMessage) => {
-      if (lost.managedLease) actor.disposalLeases.push(lost.managedLease);
-      actor.disposals.push({
-        kind: "record",
-        typeId: "",
-        fields: lost.payload,
-      });
-      lost.timer?.discarded();
+      this.queueDisposal(actor, lost);
+      lost.timer?.discarded("mailbox");
       this.dispatchActor(actor);
     };
     const coalesce = actor.layout.coalesce;
@@ -7953,6 +7965,58 @@ class ExecutorV1 {
     }
   }
 
+  /// The timer owns a blocked delivery without parking a turn. Withdrawal
+  /// takes constant time even when many timers await the same slot.
+  private submitTimer(
+    actor: ActorInstance,
+    timer: DeliveryTimer,
+    handler: ActorMessage["handler"],
+    payload: VmValue[],
+    policy: SendPolicy,
+  ): void {
+    const message: ActorMessage = {
+      timer,
+      caller: { kind: "Timer" },
+      handler,
+      payload,
+      reply: false,
+      obligated: false,
+      complete: (_value, _error, drained) => drained?.(null),
+    };
+    const submit = () => {
+      // A previous callback in this wake may have stopped the actor.
+      if (!actor.timers.has(timer)) return;
+      timer.withdraw = undefined;
+      const status = this.admitActorMessage(actor, message);
+      if (status === "accepted" || status === "discarded") return;
+      if (status === "would_wait" && policy === "declared") {
+        actor.admission.add(submit);
+        timer.withdraw = () => {
+          timer.withdraw = undefined;
+          actor.admission.delete(submit);
+          this.queueDisposal(actor, message);
+          this.dispatchActor(actor);
+        };
+        return;
+      }
+      if (status === "would_wait" || status === "refused") {
+        const refused = status === "refused";
+        this.host.observe.record(
+          actor,
+          refused ? "timer.refused_total" : "timer.rejected_total",
+        );
+        this.trace.snapshot(
+          refused ? "actor.timer_refused" : "actor.timer_rejected",
+          { actor_id: actor.id, handler: handler.name },
+        );
+      }
+      this.queueDisposal(actor, message);
+      timer.discarded("admission");
+      this.dispatchActor(actor);
+    };
+    submit();
+  }
+
   private startPeriodicTimers(actor: ActorInstance): void {
     if (this.phase !== "running" || actor.closing) return;
     for (const handler of actor.layout.handlers) {
@@ -7960,36 +8024,29 @@ class ExecutorV1 {
       const interval = BigInt(handler.every_ns);
       let next = this.host.monotonicTimeNanos() + interval;
       let disarm: (() => void) | null = null;
-      let queued = false;
+      let pending = false;
       const timer: DeliveryTimer = {
         periodic: true,
         started: () => {
-          queued = false;
+          pending = false;
           return true;
         },
         discarded: () => {
-          queued = false;
+          pending = false;
         },
         cancel: () => {
           disarm?.();
           disarm = null;
           actor.timers.delete(timer);
+          timer.withdraw?.();
         },
       };
       const fire = () => {
         disarm = null;
         if (!actor.timers.has(timer)) return;
-        if (!queued) {
-          queued =
-            this.admitActorMessage(actor, {
-              timer,
-              caller: { kind: "Timer" },
-              handler,
-              payload: [],
-              reply: false,
-              obligated: false,
-              complete: (_value, _error, drained) => drained?.(null),
-            }) === "accepted";
+        if (!pending) {
+          pending = true;
+          this.submitTimer(actor, timer, handler, [], "declared");
         }
         if (!actor.timers.has(timer)) return;
         // Skip missed ticks while preserving the original phase, including
@@ -8369,7 +8426,7 @@ class ExecutorV1 {
       actor.mailbox.shift();
       message.managedLease?.release();
       message.managedLease = undefined;
-      for (const admit of actor.admission.splice(0)) admit();
+      this.wakeAdmission(actor);
       if (message.timer?.periodic && !this.workRemains(true)) {
         actor.busy = false;
         this.dispatchActor(actor);
@@ -8724,7 +8781,7 @@ class ExecutorV1 {
                 }
               }
               for (const wake of actor.closed.splice(0)) wake();
-              for (const admit of actor.admission.splice(0)) admit();
+              this.wakeAdmission(actor);
               if (supervisor) {
                 const { owner, child } = supervisor;
                 if (action === "CrashActionRestart")
@@ -10663,7 +10720,7 @@ class ExecutorV1 {
       }
     }
     this.dispatchActor(actor);
-    for (const admit of actor.admission.splice(0)) admit();
+    this.wakeAdmission(actor);
   }
 
   private stopActor(actor: ActorInstance): void {
@@ -10915,7 +10972,7 @@ class ExecutorV1 {
         if (timer.dueAt === undefined || timer.dueAt > this.trace.virtualTimeMs)
           timer.cancel();
       // Parked root senders retry and are refused; others park again.
-      for (const admit of actor.admission.splice(0)) admit();
+      this.wakeAdmission(actor);
     }
     for (const wake of this.shutdownObservers.values()) wake();
   }

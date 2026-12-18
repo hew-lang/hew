@@ -176,7 +176,7 @@ pub type Timer {
 }
 
 impl Timer {
-    /// Before firing, cancel delivery. After firing, disarm only the overdue check.
+    /// Withdraw the message until admission, then disarm only the overdue check.
     pub fn cancel(self) {
         unsafe {
             hew_actor_timer_cancel(self)

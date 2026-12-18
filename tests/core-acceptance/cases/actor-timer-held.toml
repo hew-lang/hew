@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-timer-held"
+intent = "An actor timer holds its request until a blocking mailbox drains, with exactly one release on delivery, cancellation or stop."
+source = "cases/actor-timer-held.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "ticks 1 fillers 1\nticks 1 fillers 2\nclosed 3\n"
+exit = 0

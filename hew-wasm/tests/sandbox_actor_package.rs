@@ -863,6 +863,7 @@ fn crash_info_uses_the_native_public_crash_kind() {
 fn actor_one_shot_timers_preserve_ownership_and_overdue_faults() {
     for name in [
         "actor-one-shot-lifetime",
+        "actor-timer-held",
         "actor-timer-overdue-compute",
         "actor-timer-discard-overdue",
     ] {
@@ -873,6 +874,32 @@ fn actor_one_shot_timers_preserve_ownership_and_overdue_faults() {
         hew_compile::SourceSet::in_memory(),
         "{}",
         "panic",
+    );
+}
+
+#[test]
+fn actor_timer_admission_counts_and_traces_refusal_and_rejection_separately() {
+    let trace = assert_native_manifest_options(
+        "actor-timer-admission",
+        hew_compile::SourceSet::in_memory(),
+        r#"{"env":{"HEW_OBSERVE":"hot"}}"#,
+        "ok",
+    );
+    let events: Vec<_> = trace["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["message"].as_str())
+        .filter(|name| name.starts_with("actor.timer_"))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "actor.timer_rejected",
+            "actor.timer_refused",
+            "actor.timer_discarded",
+            "actor.timer_discarded"
+        ]
     );
 }
 
@@ -2405,6 +2432,15 @@ fn main() {
     assert_eq!(stderr(&trace), "");
     assert_eq!(exit_code(&trace), 0);
     assert_eq!(virtual_ms(&trace), 20_000);
+}
+
+#[test]
+fn a_blocked_periodic_timer_keeps_one_pending_tick_and_its_phase() {
+    let trace = assert_native_manifest(
+        "actor-timer-periodic-held",
+        hew_compile::SourceSet::in_memory(),
+    );
+    assert_eq!(virtual_ms(&trace), 40);
 }
 
 #[test]

@@ -1217,8 +1217,8 @@ fn role_is_gone(token: crate::lifetime::local_handles::HewLocalPidId) -> bool {
 
 /// Admit a timer's already-bound payload through the ordinary mailbox rules.
 /// # Safety
-/// The caller pins this actor and transfers one receiver-bound envelope only
-/// on an Enqueued or Dropped outcome.
+/// The caller pins this actor. Enqueue, discard and replacement consume the
+/// receiver-bound envelope. Pending and refused attempts leave it with the timer.
 pub(crate) unsafe fn submit_bound_native_envelope(
     actor: *mut HewActor,
     message: i32,

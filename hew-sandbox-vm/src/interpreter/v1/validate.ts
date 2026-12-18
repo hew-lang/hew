@@ -359,7 +359,7 @@ function checkAdmission(
             code: "sandbox.package.invalid_timer",
             capability: "actor.timer_schedule",
             message:
-              "timer schedule lacks its checked handler, timing or non-waiting admission",
+              "timer schedule lacks its checked handler, timing or admission policy",
             span: null,
           };
         opaqueResources.add(operation.resource);

@@ -126,6 +126,10 @@ impl<O: DeliveryOwner> Delivery<O> {
         Self(owner)
     }
 
+    pub(super) fn owner(&self) -> &O {
+        &self.0
+    }
+
     pub(crate) fn start(self) -> bool {
         self.0.start()
     }

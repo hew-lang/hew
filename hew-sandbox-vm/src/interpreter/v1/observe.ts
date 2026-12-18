@@ -14,6 +14,8 @@ const losses = [
   "mailbox.dropped_old_total",
   "mailbox.coalesced_total",
   "mailbox.dropped_on_stop_total",
+  "timer.refused_total",
+  "timer.rejected_total",
 ] as const;
 type Loss = (typeof losses)[number];
 const terminal = "mailbox.dropped_on_stop_by_type_total";

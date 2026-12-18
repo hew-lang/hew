@@ -2954,6 +2954,16 @@ impl NoWorkerSchedulerForTest {
         self.take_global_queue_entry()
     }
 
+    /// Poll one scheduler task, including admission work woken by a dequeue.
+    #[expect(clippy::unused_self, reason = "the guard retains this scheduler")]
+    pub(crate) fn poll_one_task(&self) -> bool {
+        let Some(task) = get_scheduler().and_then(|scheduler| pop_task(&scheduler)) else {
+            return false;
+        };
+        task.poll();
+        true
+    }
+
     /// Pop one queue entry and drive the real dequeue-before-claim activation.
     pub(crate) fn activate_one_global(&self) -> bool {
         let Some(actor) = self.take_global_queue_entry() else {

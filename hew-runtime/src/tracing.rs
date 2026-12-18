@@ -145,13 +145,25 @@ pub const SPAN_MAX_HEAP_EXCEEDED: i32 = 32;
 /// Cluster membership confirmed a peer node unreachable (`MEMBER_DEAD`)
 /// and initiated partition fan-out (`msg_type` = peer `node_id`).
 pub const SPAN_PARTITION_DETECTED: i32 = 33;
+/// A destination refused a due timer message (`msg_type` = handler).
+pub const SPAN_TIMER_REFUSED: i32 = 34;
+/// A timer with `.Reject` encountered a capacity wait (`msg_type` = handler).
+pub const SPAN_TIMER_REJECTED: i32 = 35;
+/// A mailbox discarded a one-shot delivery before handler start.
+pub const SPAN_TIMER_DISCARDED: i32 = 36;
 
 /// Whether the event's message type identifies a handler.
 #[cfg(feature = "profiler")]
 pub(crate) const fn event_carries_handler(event_type: i32) -> bool {
     matches!(
         event_type,
-        SPAN_BEGIN | SPAN_END | SPAN_SEND | SPAN_DELIVERY_REFUSED
+        SPAN_BEGIN
+            | SPAN_END
+            | SPAN_SEND
+            | SPAN_DELIVERY_REFUSED
+            | SPAN_TIMER_REFUSED
+            | SPAN_TIMER_REJECTED
+            | SPAN_TIMER_DISCARDED
     )
 }
 
@@ -206,6 +218,9 @@ pub const EVENT_TYPE_NAMES: &[(i32, &str)] = &[
     (SPAN_MONITOR_DOWN, "monitor_down"),
     (SPAN_MAX_HEAP_EXCEEDED, "max_heap_exceeded"),
     (SPAN_PARTITION_DETECTED, "partition_detected"),
+    (SPAN_TIMER_REFUSED, "actor.timer_refused"),
+    (SPAN_TIMER_REJECTED, "actor.timer_rejected"),
+    (SPAN_TIMER_DISCARDED, "actor.timer_discarded"),
 ];
 
 /// Resolve a span code to its canonical taxonomy name. Returns `None` for
@@ -2166,6 +2181,9 @@ mod tests {
             SPAN_MONITOR_DOWN,
             SPAN_MAX_HEAP_EXCEEDED,
             SPAN_PARTITION_DETECTED,
+            SPAN_TIMER_REFUSED,
+            SPAN_TIMER_REJECTED,
+            SPAN_TIMER_DISCARDED,
         ];
         for code in all_spans {
             assert!(
@@ -2187,7 +2205,7 @@ mod tests {
         assert!(event_type_name(i32::MAX).is_none());
         assert!(event_type_name(-1).is_none());
         // Any code beyond the last assigned SPAN_* must not resolve.
-        assert!(event_type_name(SPAN_PARTITION_DETECTED + 1).is_none());
+        assert!(event_type_name(SPAN_TIMER_DISCARDED + 1).is_none());
     }
 
     /// S1 fail-closed: the producer drain must NEVER serialize an `event_type`

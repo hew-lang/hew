@@ -59,6 +59,12 @@ pub fn global_wheel() -> *mut HewTimerWheel {
 }
 
 // The model receiver consumes each submitted tick immediately.
+#[derive(Default)]
+struct Admission;
+impl Admission {
+    fn cancel(&self) {}
+}
+
 unsafe fn submit_tick(ctx: &Arc<entry::PeriodicCtx>) {
     unsafe {
         crate::actor::actor_send_result_internal_reply(

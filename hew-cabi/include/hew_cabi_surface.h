@@ -452,24 +452,24 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1345] = {
     {"hew_actor_timer_new",
      "{\"native\": \"fn hew_actor_timer_new( HewLocalPidId, i32, *mut c_void, "
      "usize, HewMsgEnvelopeDropFn, "
-     "Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, *const "
-     "HewCoroState, *const hew_cabi::value::HewValueLayout, ) -> *const "
+     "Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, "
+     "*const HewCoroState, *const hew_cabi::value::HewValueLayout, ) -> *const "
      "OneShot\", \"wasm32-wasip1\": \"fn hew_actor_timer_new( HewLocalPidId, "
      "i32, *mut c_void, usize, HewMsgEnvelopeDropFn, "
-     "Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, *const "
-     "HewCoroState, *const hew_cabi::value::HewValueLayout, ) -> *const "
+     "Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, "
+     "*const HewCoroState, *const hew_cabi::value::HewValueLayout, ) -> *const "
      "OneShot\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_timer_new_inline",
      "{\"native\": \"fn hew_actor_timer_new_inline( HewLocalPidId, i32, *const "
      "c_void, usize, HewMsgEnvelopeDropFn, "
-     "Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, *const "
-     "HewCoroState, *const hew_cabi::value::HewValueLayout, ) -> *const "
+     "Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, "
+     "*const HewCoroState, *const hew_cabi::value::HewValueLayout, ) -> *const "
      "OneShot\", \"wasm32-wasip1\": \"fn hew_actor_timer_new_inline( "
      "HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, "
-     "Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, *const "
-     "HewCoroState, *const hew_cabi::value::HewValueLayout, ) -> *const "
+     "Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, "
+     "*const HewCoroState, *const hew_cabi::value::HewValueLayout, ) -> *const "
      "OneShot\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},

@@ -2091,7 +2091,8 @@ text and its supervisor decides.
 The receiver chooses how to handle a full mailbox. An actor declaring
 `mailbox N overflow fail` refuses a submission when it is full, and `block`
 makes the sender wait for room. Every mailbox has a limit unless its actor
-writes `mailbox unbounded`. The only sender policy is `.Reject`.
+writes `mailbox unbounded`. The `on_full` option accepts only the literal
+`.Reject`.
 `mailbox(target, on_full: .Reject)` refuses at once where the declaration
 would wait. No sender can turn a refusal into waiting.
 
@@ -3069,12 +3070,26 @@ On native targets, arming or cancelling a timer takes constant time regardless
 of how many timers are pending. Stopping an actor cancels its timers in time
 proportional to the number it owns.
 
+### One-shot timers
+
+`mailbox(self, after: delay).flush()` schedules a call to the actor's own
+`flush` handler. If a `block` mailbox is full when the timer fires, the timer
+holds the message until a slot opens. The actor can keep processing messages.
+Call `timer.cancel()` to withdraw a message before admission. Dropping the
+handle leaves the timer armed. Stopping the actor releases any held message.
+
+Use `mailbox(self, after: delay, on_full: .Reject).flush()` to skip a delivery
+that would wait for room. The runtime counts these skips separately from
+refusals by an `overflow fail` mailbox. With `HEW_OBSERVE=hot`, look for
+`timer_rejected_total` and `timer_refused_total` in `observe.scrape()`.
+The destination still applies `drop_new`, `drop_old` and `coalesce` as declared.
+
 ### Periodic receive handlers — `#[every(duration)]`
 
 `#[every(duration)]` marks a zero-argument `receive fn` as periodic. The timer
 starts when the actor is spawned and repeats until the actor stops. Intervals
-may be any positive whole number of nanoseconds. Each handler can have one tick
-waiting in the mailbox while another runs. If a tick is already waiting, the
+may be any positive whole number of nanoseconds. Each handler can have one pending
+tick, held for capacity or queued in the mailbox. While it is pending, the
 runtime drops further ticks for that handler. Later ticks stay on the original
 schedule, at whole multiples of the interval after spawn.
 

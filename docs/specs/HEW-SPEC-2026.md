@@ -312,9 +312,8 @@ One-way delivery is a separate, explicit surface: `mailbox(target)` yields a
 view whose calls submit and return as soon as the message is accepted, with
 the value `Result<Delivery, ActorError<Never, Req>>`. `Delivery` reports
 `.Accepted`, or `.Discarded` for a loss chosen by the destination's declared
-policy or by the sender's own `on_full`. A value-returning
-handler cannot be called through a mailbox view; the diagnostic names
-`fork target.m(..)` for concurrency. A `fails` handler that returns no value
+policy. A mailbox view cannot call a value-returning handler. The diagnostic
+names `fork target.m(..)` for concurrency. A `fails` handler that returns no value
 may be submitted this way: with no caller to receive its declared error, an
 `Err(e)` becomes the actor's own fault, carrying the error's `Display` text
 into the diagnostic and reaching its supervisor. The error type must therefore
@@ -756,10 +755,9 @@ actor HealthChecker {
 - Periodic handlers have unit success; the timer submits their turns without a reply consumer
 - The timer starts when the actor is spawned and repeats until the actor stops
 - Periodic handlers run within the actor's message loop, preserving single-threaded semantics
-- At most one tick of a handler waits in the mailbox. When a handler runs
-  longer than its period, a tick that comes due while another is still queued
-  is dropped, and later ticks keep the original phase: they come due at whole
-  periods after the spawn
+- At most one tick per handler is pending, either held for capacity or queued
+  in the mailbox. Further ticks that come due while one is pending are dropped.
+  Later ticks keep the original phase, at whole periods after spawn.
 
 Periodic handlers keep ticking after `main` returns for as long as other work
 holds the program open (§5.9). A tick between firings is not work, so an actor
@@ -773,7 +771,8 @@ delivery, and a callback already claimed runs to completion.
 to the actor itself once `d` has elapsed, and returns a `Timer`. A timer
 targets only `self`: arming one for another actor is `E_TIMER_TARGET`, and a
 handler that must reach another actor forwards the message from its own timer
-handler. `timer.cancel()` before the timer fires withdraws the message.
+handler. `timer.cancel()` withdraws the message until admission, including
+while the timer holds it for capacity.
 Dropping the `Timer` releases the handle without cancelling the delivery, so
 implicit cleanup never acts on a timer. Stopping or restarting the owning
 actor cancels its pending timers. A re-armed one-shot timer serves a period
@@ -9623,7 +9622,7 @@ queue's permitted behaviour; public delivery outcomes follow §2.1.1.
 | actor handle | wait for admission, then handler completion | completion envelope |
 | `policy(actor, on_full: .Reject)` | refuse without accepting the request | completion envelope with rejection |
 | `mailbox(actor)` | the destination's declared admission: `overflow fail` refuses, `block` waits, a discarding policy discards | submission envelope |
-| `mailbox(actor, on_full: .Reject)` | refuse without accepting the request | submission envelope |
+| `mailbox(actor, on_full: .Reject)` | follow the declaration, refusing where it would wait | submission envelope |
 
 `.Reject` is the one sender policy. It tightens: a sender that may not wait
 is told at once that there is no room, and keeps its request. No sender
@@ -9643,6 +9642,10 @@ obligated work: it waits for admission under `block`, `fail`, `drop_new`,
 `.Reject`. A sender cannot evict other senders' work. The destination applies
 its declared overflow policy first; `.Reject` applies only where that policy
 would wait.
+
+A timer follows the destination's policy without suspending a turn, holding
+a blocked delivery until admission or cancellation, recording and counting
+a refusal under `fail`, and counting a discard if `.Reject` rules out waiting.
 
 Waiting for capacity suspends the calling execution context. It must not
 silently become dropping or a blocking wait on a scheduler worker. A terminal

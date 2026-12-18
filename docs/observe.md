@@ -248,15 +248,21 @@ exists:
 | `mailbox_coalesced_total` | counter | `actor` | Queued user messages superseded by a matching key. |
 | `mailbox_dropped_on_stop_total` | counter | `actor` | Queued user messages retired at terminal stop, termination or fault. |
 | `mailbox_dropped_on_stop_by_type_total` | counter | `dispatch`, `actor_type` | The same retired messages, summed over every incarnation of an actor type. |
+| `timer_refused_total` | counter | `actor` | Deliveries refused by the destination's declared overflow policy (`actor.timer_refused`). |
+| `timer_rejected_total` | counter | `actor` | Deliveries discarded because `on_full: .Reject` ruled out a capacity wait (`actor.timer_rejected`). |
 
-Mailbox loss counters require the hot tier; without it the scrape leaves their
-series out. Per-actor series disappear when the runtime retires that
+A one-shot message lost under a discarding mailbox policy emits
+`actor.timer_discarded` unless its overdue guard faults the actor. These
+losses count under the mailbox policy that caused them.
+
+Mailbox loss and timer counters require the hot tier. Without it the scrape
+leaves their series out. Per-actor series disappear when the runtime retires that
 incarnation, even if another handle still retains its storage. The by-type series
 lasts the whole run, so the requests a terminated pool discarded stay readable
 after its workers are gone; it holds one row per actor type. A refused send is
 not a discarded message. System-lane signals and unpublished blocked senders
-are excluded. The actor API also reports capacity, policy and these exact
-counters beside depth and the high-water mark.
+are excluded. The actor API also reports capacity, policy and the mailbox
+loss counters beside depth and the high-water mark.
 
 The Supervisors tab supports read-only drill-down. Select a declared role to
 inspect its current incarnation, strategy, lifetime restart count and mailbox;

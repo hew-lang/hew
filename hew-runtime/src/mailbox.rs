@@ -1628,7 +1628,7 @@ pub struct HewMailbox {
     not_full: Condvar,
     /// High-water mark: maximum `count` value observed.
     pub(crate) high_water_mark: AtomicI64,
-    losses: [AtomicU64; 4],
+    losses: [AtomicU64; 6],
     /// The owning actor type's dispatch function, keying the terminal losses
     /// that outlive this incarnation; zero until an actor adopts the mailbox.
     pub(crate) owner_type: AtomicUsize,
@@ -1677,6 +1677,16 @@ impl HewMailbox {
         }
     }
 
+    pub(crate) fn record_timer_loss(&self, actor: u64, message: i32, rejected: bool) {
+        let (counter, event) = if rejected {
+            (5, crate::tracing::SPAN_TIMER_REJECTED)
+        } else {
+            (4, crate::tracing::SPAN_TIMER_REFUSED)
+        };
+        self.record_loss(counter);
+        crate::tracing::record_substrate_event(actor, event, message);
+    }
+
     fn record_loss(&self, policy: usize) {
         if crate::observe::observe_hot_tier_enabled() {
             self.losses[policy].fetch_add(1, Ordering::Relaxed);
@@ -1699,14 +1709,14 @@ impl HewMailbox {
         });
     }
 
-    pub(crate) fn loss_counts(&self) -> [u64; 4] {
+    pub(crate) fn loss_counts(&self) -> [u64; 6] {
         self.losses
             .each_ref()
             .map(|value| value.load(Ordering::Relaxed))
     }
 
     pub(crate) fn stats(&self) -> hew_observe_protocol::MailboxStats {
-        let [dropped_new, dropped_old, coalesced, dropped_on_stop] = self.loss_counts();
+        let [dropped_new, dropped_old, coalesced, dropped_on_stop, ..] = self.loss_counts();
         hew_observe_protocol::MailboxStats {
             capacity: self.capacity,
             policy: match self.overflow {

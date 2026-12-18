@@ -44,7 +44,7 @@ fn format_duration_ns(ns: i64) -> String {
 /// Format an AST [`Program`] as canonical Hew source text (comments are not preserved).
 #[must_use]
 pub fn format_program(program: &Program) -> String {
-    let mut f = Formatter::new("", Vec::new());
+    let mut f = Formatter::with_tokens("", &[], Vec::new());
     f.format_program(program);
     f.output
 }
@@ -52,7 +52,7 @@ pub fn format_program(program: &Program) -> String {
 /// Render expanded syntax with display-only hygiene context annotations.
 #[must_use]
 pub fn format_expanded_program(program: &Program) -> String {
-    let mut f = Formatter::new("", Vec::new());
+    let mut f = Formatter::with_tokens("", &[], Vec::new());
     f.show_contexts = true;
     f.format_program(program);
     f.output
@@ -61,7 +61,7 @@ pub fn format_expanded_program(program: &Program) -> String {
 /// Render one expanded declaration with hygiene contexts.
 #[must_use]
 pub fn format_expanded_item(item: &Item, span: &Span) -> String {
-    let mut f = Formatter::new("", Vec::new());
+    let mut f = Formatter::with_tokens("", &[], Vec::new());
     f.show_contexts = true;
     f.format_item(item, span.start, span.end);
     f.output
@@ -70,7 +70,7 @@ pub fn format_expanded_item(item: &Item, span: &Span) -> String {
 /// Render one expanded default trait method with hygiene contexts.
 #[must_use]
 pub fn format_expanded_trait_method(method: &TraitMethod) -> String {
-    let mut f = Formatter::new("", Vec::new());
+    let mut f = Formatter::with_tokens("", &[], Vec::new());
     f.show_contexts = true;
     f.format_trait_method(method);
     f.output
@@ -79,7 +79,7 @@ pub fn format_expanded_trait_method(method: &TraitMethod) -> String {
 /// Render one expanded expression with hygiene contexts.
 #[must_use]
 pub fn format_expanded_expression(expr: &Expr, span: &Span) -> String {
-    let mut f = Formatter::new("", Vec::new());
+    let mut f = Formatter::with_tokens("", &[], Vec::new());
     f.show_contexts = true;
     f.format_expr(&(expr.clone(), span.clone()));
     f.output
@@ -89,29 +89,51 @@ pub fn format_expanded_expression(expr: &Expr, span: &Span) -> String {
 /// `assert` reports for its condition.
 #[must_use]
 pub fn format_expression(expr: &Spanned<Expr>) -> String {
-    let mut f = Formatter::new("", Vec::new());
+    let mut f = Formatter::with_tokens("", &[], Vec::new());
     f.format_expr(expr);
     f.output
+}
+
+/// Lex `source` once into `(token, start..end)` pairs for formatter passes.
+pub(crate) fn lex_source(source: &str) -> Vec<(hew_lexer::Token<'_>, Range<usize>)> {
+    hew_lexer::Lexer::new(source)
+        .map(|(token, span)| (token, span.start..span.end))
+        .collect()
 }
 
 /// Format an AST [`Program`] as canonical Hew source text, preserving comments from `source`.
 #[must_use]
 pub fn format_source(source: &str, program: &Program) -> String {
+    let tokens = lex_source(source);
+    let crlf = fidelity::uses_crlf_from_tokens(source, &tokens);
+    format_source_with_tokens(source, program, &tokens, crlf)
+}
+
+fn format_source_with_tokens(
+    source: &str,
+    program: &Program,
+    tokens: &[(hew_lexer::Token<'_>, Range<usize>)],
+    crlf: bool,
+) -> String {
     // Doc comments travel with the other comments, so they keep their place
     // among attributes and declarations exactly as written.
-    let comments = extract_comments(source, true);
-    let mut f = Formatter::new(source, comments);
+    let comments = extract_comments_from_tokens(source, tokens, true);
+    let mut f = Formatter::with_tokens(source, tokens, comments);
     f.format_program(program);
     f.flush_comments_before(usize::MAX);
-    with_line_endings(&f.output, fidelity::uses_crlf(source))
+    with_line_endings(f.output, crlf)
 }
 
 /// `text` with every line break between its tokens written as `\r\n` when
 /// `crlf`, else `\n`. Breaks inside literals are program content and stay.
-fn with_line_endings(text: &str, crlf: bool) -> String {
+fn with_line_endings(text: String, crlf: bool) -> String {
+    if !crlf && !text.contains('\r') {
+        return text;
+    }
+    let tokens = lex_source(&text);
     let mut out = String::with_capacity(text.len());
     let mut gap_start = 0;
-    for (start, end) in line_ending_spans(text) {
+    for (start, end) in line_ending_spans_from_tokens(text.len(), &tokens) {
         out.push_str(&normalize_layout_line_endings(
             &text[gap_start..start],
             crlf,
@@ -146,10 +168,12 @@ fn normalize_layout_line_endings(text: &str, crlf: bool) -> String {
 /// observable through `stringify!`, so their line endings must stay verbatim,
 /// just like a string literal. Doc tokens, however, include a terminal CR
 /// that belongs to their following line break.
-fn line_ending_spans(text: &str) -> Vec<(usize, usize)> {
+pub(crate) fn line_ending_spans_from_tokens(
+    text_len: usize,
+    tokens: &[(hew_lexer::Token<'_>, Range<usize>)],
+) -> Vec<(usize, usize)> {
     use hew_lexer::Token;
 
-    let tokens: Vec<_> = hew_lexer::Lexer::new(text).collect();
     let mut spans = Vec::with_capacity(tokens.len() + 1);
     let mut index = 0;
     while index < tokens.len() {
@@ -195,7 +219,7 @@ fn line_ending_spans(text: &str) -> Vec<(usize, usize)> {
         spans.push((span.start, end));
         index += 1;
     }
-    spans.push((text.len(), text.len()));
+    spans.push((text_len, text_len));
     spans
 }
 
@@ -207,8 +231,14 @@ fn line_ending_spans(text: &str) -> Vec<(usize, usize)> {
 /// Returns the [`fidelity::FidelityError`] describing how the formatted text
 /// would differ from `source` beyond layout.
 pub fn format_checked(source: &str, program: &Program) -> Result<String, fidelity::FidelityError> {
-    let formatted = format_source(source, program);
-    fidelity::check(source, &formatted)?;
+    let raw_tokens = hew_lexer::lex(source);
+    let source_tokens: Vec<_> = raw_tokens
+        .iter()
+        .map(|(token, span)| (token.clone(), span.start..span.end))
+        .collect();
+    let crlf = fidelity::uses_crlf_from_tokens(source, &source_tokens);
+    let formatted = format_source_with_tokens(source, program, &source_tokens, crlf);
+    fidelity::check_with_tokens(source, &raw_tokens, &source_tokens, crlf, &formatted)?;
     Ok(formatted)
 }
 
@@ -218,7 +248,7 @@ struct Formatter<'a> {
     indent: usize,
     source: &'a str,
     /// The source's tokens, from the lexer that also yields its comments.
-    tokens: Vec<(hew_lexer::Token<'a>, Range<usize>)>,
+    tokens: &'a [(hew_lexer::Token<'a>, Range<usize>)],
     /// For each opening bracket token, the index of its closing token.
     closers: std::collections::HashMap<usize, usize>,
     /// For each closing bracket token, the index of its opening token.
@@ -237,10 +267,11 @@ struct Formatter<'a> {
 }
 
 impl<'a> Formatter<'a> {
-    fn new(source: &'a str, comments: Vec<Comment>) -> Self {
-        let tokens: Vec<_> = hew_lexer::Lexer::new(source)
-            .map(|(token, span)| (token, span.start..span.end))
-            .collect();
+    fn with_tokens(
+        source: &'a str,
+        tokens: &'a [(hew_lexer::Token<'a>, Range<usize>)],
+        comments: Vec<Comment>,
+    ) -> Self {
         let mut closers = std::collections::HashMap::new();
         let mut open = Vec::new();
         for (index, (token, _)) in tokens.iter().enumerate() {
@@ -6204,9 +6235,18 @@ pub struct Comment {
 /// f-string interpolations can therefore never be mistaken for comments.
 #[must_use]
 pub fn extract_comments(source: &str, include_doc_comments: bool) -> Vec<Comment> {
+    let tokens = lex_source(source);
+    extract_comments_from_tokens(source, &tokens, include_doc_comments)
+}
+
+pub(crate) fn extract_comments_from_tokens(
+    source: &str,
+    tokens: &[(hew_lexer::Token<'_>, Range<usize>)],
+    include_doc_comments: bool,
+) -> Vec<Comment> {
     let mut comments = Vec::new();
     let mut gap_start = 0;
-    for (token, span) in hew_lexer::Lexer::new(source) {
+    for (token, span) in tokens {
         trivia_comments(source, gap_start, span.start, &mut comments);
         if include_doc_comments
             && matches!(
@@ -8340,6 +8380,15 @@ fn main() {}
         assert_eq!(
             roundtrip_source(unseparated),
             "import std.fs;\n\nfn main() {}\n"
+        );
+    }
+
+    #[test]
+    fn format_checked_rejects_stale_program_that_disagrees_with_source() {
+        let stale = parse("fn main() { 1 - 2 }");
+        assert_eq!(
+            format_checked("fn main() { 1 + 2 }", &stale.program),
+            Err(fidelity::FidelityError::AstChanged)
         );
     }
 }

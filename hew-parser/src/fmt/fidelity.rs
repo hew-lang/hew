@@ -16,10 +16,11 @@
 //! operator or any other token.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use hew_lexer::Token;
 
-use super::extract_comments;
+use super::extract_comments_from_tokens;
 use crate::ast_eq::program_eq_ignoring_spans;
 
 /// One element of a source's trace.
@@ -150,8 +151,13 @@ impl std::error::Error for FidelityError {}
 /// different style and must not determine how surrounding layout is printed.
 #[must_use]
 pub fn uses_crlf(source: &str) -> bool {
+    let tokens = super::lex_source(source);
+    uses_crlf_from_tokens(source, &tokens)
+}
+
+pub(crate) fn uses_crlf_from_tokens(source: &str, tokens: &[(Token<'_>, Range<usize>)]) -> bool {
     let mut gap_start = 0;
-    for (start, end) in super::line_ending_spans(source) {
+    for (start, end) in super::line_ending_spans_from_tokens(source.len(), tokens) {
         let gap = &source[gap_start..start];
         if let Some(i) = gap.find('\n') {
             return gap[..i].ends_with('\r');
@@ -168,8 +174,28 @@ pub fn uses_crlf(source: &str) -> bool {
 ///
 /// Returns the first [`FidelityError`] found.
 pub fn check(source: &str, formatted: &str) -> Result<(), FidelityError> {
-    let original = crate::parse(source);
-    let reparsed = crate::parse(formatted);
+    let original_raw = hew_lexer::lex(source);
+    let source_tokens: Vec<_> = original_raw
+        .iter()
+        .map(|(token, span)| (token.clone(), span.start..span.end))
+        .collect();
+    let crlf = uses_crlf_from_tokens(source, &source_tokens);
+    check_with_tokens(source, &original_raw, &source_tokens, crlf, formatted)
+}
+
+/// Variant of [`check`] that reuses pre-lexed tokens and line-ending style for
+/// `source`, while still parsing `source` independently so stale caller ASTs
+/// can never bypass fidelity verification.
+pub(crate) fn check_with_tokens(
+    source: &str,
+    source_raw_tokens: &[(Token<'_>, hew_lexer::Span)],
+    source_tokens: &[(Token<'_>, Range<usize>)],
+    crlf: bool,
+    formatted: &str,
+) -> Result<(), FidelityError> {
+    let original = crate::parser::parse_tokens(source, source_raw_tokens);
+    let formatted_raw = hew_lexer::lex(formatted);
+    let reparsed = crate::parser::parse_tokens(formatted, &formatted_raw);
     if let Some(e) = reparsed
         .errors
         .iter()
@@ -181,8 +207,12 @@ pub fn check(source: &str, formatted: &str) -> Result<(), FidelityError> {
         return Err(FidelityError::AstChanged);
     }
 
-    let expected = trace(source);
-    let found = trace(formatted);
+    let formatted_tokens: Vec<_> = formatted_raw
+        .into_iter()
+        .map(|(token, span)| (token, span.start..span.end))
+        .collect();
+    let expected = trace_from_tokens(source, source_tokens);
+    let found = trace_from_tokens(formatted, &formatted_tokens);
     let mismatch = expected
         .iter()
         .zip(&found)
@@ -208,15 +238,19 @@ pub fn check(source: &str, formatted: &str) -> Result<(), FidelityError> {
             found: describe(&found),
         });
     }
-    check_line_endings(formatted, uses_crlf(source))
+    check_line_endings_from_tokens(formatted, &formatted_tokens, crlf)
 }
 
 /// Every line break between tokens of `formatted` must be `\r\n` when `crlf`
 /// and `\n` otherwise. Breaks inside literals are the program's content, and
 /// so is a carriage return inside a comment that ends no line.
-fn check_line_endings(formatted: &str, crlf: bool) -> Result<(), FidelityError> {
+fn check_line_endings_from_tokens(
+    formatted: &str,
+    tokens: &[(Token<'_>, Range<usize>)],
+    crlf: bool,
+) -> Result<(), FidelityError> {
     let mut gap_start = 0;
-    for (start, end) in super::line_ending_spans(formatted) {
+    for (start, end) in super::line_ending_spans_from_tokens(formatted.len(), tokens) {
         let gap = &formatted.as_bytes()[gap_start..start];
         let mut line_comment = false;
         let mut block_comments = 0usize;
@@ -280,8 +314,12 @@ struct Lexeme<'s> {
 }
 
 /// Tokens and comments of `source` in order, each with its byte offset.
-fn trace(source: &str) -> Vec<(TraceItem, usize)> {
-    let mut lexemes: Vec<Lexeme<'_>> = hew_lexer::Lexer::new(source)
+fn trace_from_tokens(
+    source: &str,
+    tokens: &[(Token<'_>, Range<usize>)],
+) -> Vec<(TraceItem, usize)> {
+    let mut lexemes: Vec<Lexeme<'_>> = tokens
+        .iter()
         .map(|(token, span)| {
             let text = &source[span.start..span.end];
             let traced = match token {
@@ -291,22 +329,26 @@ fn trace(source: &str) -> Vec<(TraceItem, usize)> {
             Lexeme {
                 punctuation: traced.is_none().then(|| text.to_string()),
                 item: traced.map(|t| TraceItem::Token(t.to_string())),
-                token: Some(token),
+                token: Some(token.clone()),
                 at: span.start,
             }
         })
         .collect();
-    lexemes.extend(extract_comments(source, false).into_iter().map(|c| Lexeme {
-        token: None,
-        punctuation: None,
-        item: Some(TraceItem::Comment {
-            text: super::normalize_layout_line_endings(c.text.trim_end(), false),
-            trailing: super::is_trailing_comment(source, c.span.start),
-            before: Vec::new(),
-            after: Vec::new(),
-        }),
-        at: c.span.start,
-    }));
+    lexemes.extend(
+        extract_comments_from_tokens(source, tokens, false)
+            .into_iter()
+            .map(|c| Lexeme {
+                token: None,
+                punctuation: None,
+                item: Some(TraceItem::Comment {
+                    text: super::normalize_layout_line_endings(c.text.trim_end(), false),
+                    trailing: super::is_trailing_comment(source, c.span.start),
+                    before: Vec::new(),
+                    after: Vec::new(),
+                }),
+                at: c.span.start,
+            }),
+    );
     lexemes.sort_by_key(|l| l.at);
     hoist_record_bases(&mut lexemes);
 

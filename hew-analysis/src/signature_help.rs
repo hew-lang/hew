@@ -28,13 +28,20 @@ impl CallContext {
 }
 
 /// The parameter name an argument's text starts with, as in `timeout: 5s`.
+/// Skips leading whitespace and comments so `/* comment */ name: expr` still
+/// resolves its label.
 fn argument_label(text: &str) -> Option<&str> {
-    let text = text.trim_start();
-    let end = text
-        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .unwrap_or(text.len());
-    let rest = text[end..].trim_start();
-    (end > 0 && rest.starts_with(':') && !rest.starts_with("::")).then(|| &text[..end])
+    use hew_lexer::Token;
+
+    let mut tokens = hew_lexer::lex_fragment(text)
+        .into_iter()
+        .filter(|(tok, _)| !matches!(tok, Token::DocComment(_) | Token::InnerDocComment(_)));
+    let (first_tok, first_span) = tokens.next()?;
+    if !hew_parser::parser::Parser::is_ident_token(&first_tok) {
+        return None;
+    }
+    let (second_tok, _) = tokens.next()?;
+    matches!(second_tok, Token::Colon).then(|| &text[first_span.start..first_span.end])
 }
 
 /// `name: ` completions for the parameters the call under the cursor has not
@@ -45,6 +52,7 @@ pub fn named_argument_completions(
     tc: &TypeCheckOutput,
     offset: usize,
 ) -> Vec<crate::CompletionItem> {
+    let offset = crate::util::clamp_char_boundary(source, offset);
     let Some(context) = find_call_context(source, offset) else {
         return Vec::new();
     };
@@ -94,6 +102,7 @@ pub fn build_signature_help(
     tc: &TypeCheckOutput,
     offset: usize,
 ) -> Option<SignatureHelpResult> {
+    let offset = crate::util::clamp_char_boundary(source, offset);
     let context = find_call_context(source, offset)?;
     // Checked actor dispatch identifies the handler through mailbox and policy
     // views. The checked call result is the value the caller receives.
@@ -155,58 +164,373 @@ fn find_call_sig(context: &CallContext, tc: &TypeCheckOutput) -> Option<FnSig> {
         })
 }
 
+enum OpenDelimiter {
+    Paren {
+        pos: usize,
+        base: usize,
+        commas: Vec<usize>,
+    },
+    Bracket,
+    Brace,
+    ClosurePipe,
+}
+
 /// Find the call the cursor is inside and its arguments up to the cursor.
 fn find_call_context(source: &str, offset: usize) -> Option<CallContext> {
-    let bytes = &source.as_bytes()[..offset];
-    let mut depth: i32 = 0;
-    let mut commas = Vec::new();
-    let mut i = bytes.len();
+    let offset = crate::util::clamp_char_boundary(source, offset);
+    let mut stack: Vec<OpenDelimiter> = Vec::new();
+    let mut base = 0usize;
 
-    while i > 0 {
-        i -= 1;
-        match bytes[i] {
-            b')' | b']' | b'}' => depth += 1,
-            b'(' => {
-                if depth == 0 {
-                    let (callee, receiver_end, callee_start, callee_end) =
-                        extract_fn_name_before(source, i)?;
-                    let bounds: Vec<usize> = std::iter::once(i)
-                        .chain(commas.into_iter().rev())
-                        .chain(std::iter::once(offset))
-                        .collect();
-                    let args = bounds
-                        .windows(2)
-                        .map(|pair| source[pair[0] + 1..pair[1]].to_string())
-                        .collect();
-                    return Some(CallContext {
-                        callee,
-                        callee_start,
-                        callee_end,
-                        receiver_end,
-                        args,
-                    });
+    // Lex forward up to the cursor so delimiters and commas inside strings,
+    // character literals, comments, closure parameter lists and generic type
+    // arguments never corrupt the active call frame. When the prefix ends
+    // inside an unfinished `f"..."` interpolation, continue lexing inside the
+    // open `{ ... }` expression.
+    while let Some(next_base) = scan_call_delimiters(source, base, offset, &mut stack) {
+        if next_base <= base || next_base > offset {
+            break;
+        }
+        base = next_base;
+    }
+
+    let OpenDelimiter::Paren {
+        pos: paren_pos,
+        base: expr_base,
+        commas,
+    } = stack.pop()?
+    else {
+        return None;
+    };
+
+    let (callee, receiver_end, callee_start, callee_end) =
+        extract_fn_name_before(source, expr_base, paren_pos)?;
+    let bounds: Vec<usize> = std::iter::once(paren_pos)
+        .chain(commas)
+        .chain(std::iter::once(offset))
+        .collect();
+    let args = bounds
+        .windows(2)
+        .map(|pair| source[pair[0] + 1..pair[1]].to_string())
+        .collect();
+    Some(CallContext {
+        callee,
+        callee_start,
+        callee_end,
+        receiver_end,
+        args,
+    })
+}
+
+/// Scan `source[base..offset]` into `stack`, returning `Some(expr_start)` when
+/// the slice ends inside an unclosed `f"..."` interpolation whose expression
+/// begins at `expr_start`.
+fn scan_call_delimiters(
+    source: &str,
+    base: usize,
+    offset: usize,
+    stack: &mut Vec<OpenDelimiter>,
+) -> Option<usize> {
+    use hew_lexer::{LexError, Token};
+
+    let slice = &source[base..offset];
+    let tokens: Vec<_> = if base == 0 {
+        hew_lexer::Lexer::new(slice).collect()
+    } else {
+        hew_lexer::lex_fragment(slice)
+    };
+    let mut prev_idx: Option<usize> = None;
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        let (token, span) = &tokens[idx];
+        if matches!(token, Token::DocComment(_) | Token::InnerDocComment(_)) {
+            idx += 1;
+            continue;
+        }
+        let abs_start = base + span.start;
+        match token {
+            Token::Error(LexError::UnterminatedString)
+                if slice[span.start..span.end].starts_with("f\"") =>
+            {
+                if let Some(expr_start) =
+                    find_open_interpolation(source.as_bytes(), abs_start + 2, offset)
+                {
+                    stack.push(OpenDelimiter::Brace);
+                    return Some(expr_start);
                 }
-                depth -= 1;
             }
-            b'[' | b'{' => {
-                if depth == 0 {
-                    return None;
+            Token::Less if prev_idx.is_some_and(|p| can_precede_generic_args(&tokens[p].0)) => {
+                if let Some(close_idx) = generic_type_args_end(&tokens, idx) {
+                    prev_idx = Some(close_idx);
+                    idx = close_idx + 1;
+                    continue;
                 }
-                depth -= 1;
             }
-            b',' if depth == 0 => commas.push(i),
+            Token::Pipe => {
+                if matches!(stack.last(), Some(OpenDelimiter::ClosurePipe)) {
+                    stack.pop();
+                } else if prev_idx.is_none_or(|p| !ends_value_expr(&tokens[p].0)) {
+                    stack.push(OpenDelimiter::ClosurePipe);
+                }
+            }
+            Token::LeftParen => stack.push(OpenDelimiter::Paren {
+                pos: abs_start,
+                base,
+                commas: Vec::new(),
+            }),
+            Token::LeftBracket | Token::HashBracket => stack.push(OpenDelimiter::Bracket),
+            Token::LeftBrace => stack.push(OpenDelimiter::Brace),
+            Token::RightParen => {
+                pop_to_delimiter(stack, |d| matches!(d, OpenDelimiter::Paren { .. }));
+            }
+            Token::RightBracket => pop_to_delimiter(stack, |d| matches!(d, OpenDelimiter::Bracket)),
+            Token::RightBrace => pop_to_delimiter(stack, |d| matches!(d, OpenDelimiter::Brace)),
+            Token::Comma => {
+                if let Some(OpenDelimiter::Paren { commas, .. }) = stack.last_mut() {
+                    commas.push(abs_start);
+                }
+            }
             _ => {}
+        }
+        prev_idx = Some(idx);
+        idx += 1;
+    }
+    None
+}
+
+fn pop_to_delimiter(stack: &mut Vec<OpenDelimiter>, matches_open: impl Fn(&OpenDelimiter) -> bool) {
+    if let Some(pos) = stack.iter().rposition(matches_open) {
+        stack.truncate(pos);
+    }
+}
+
+/// If `bytes[body_start..end]` (the body of an unclosed `f"..."` literal) has
+/// an interpolation `{` still open at `end`, return the start offset of its
+/// expression.
+fn find_open_interpolation(bytes: &[u8], body_start: usize, end: usize) -> Option<usize> {
+    let region = &bytes[..end];
+    let mut i = body_start;
+    while i < end {
+        match region[i] {
+            b'\\' => i = (i + 2).min(end),
+            b'{' => {
+                let close = hew_lexer::interpolation_end(region, i + 1);
+                if close == end {
+                    if region.get(i + 1) == Some(&b'{') {
+                        // Escaped `{{` is literal text, not an open interpolation.
+                        i += 2;
+                    } else {
+                        return Some(i + 1);
+                    }
+                } else {
+                    i = close + 1;
+                }
+            }
+            b'"' => return None,
+            _ => i += 1,
         }
     }
     None
 }
 
-/// Extract the function/method name immediately before the `(` at `paren_pos`.
+fn ends_value_expr(token: &hew_lexer::Token<'_>) -> bool {
+    use hew_lexer::Token;
+
+    hew_parser::parser::Parser::is_ident_token(token)
+        || matches!(
+            token,
+            Token::Integer(_)
+                | Token::Float(_)
+                | Token::Duration(_)
+                | Token::StringLit(_)
+                | Token::RawString(_)
+                | Token::InterpolatedString(_)
+                | Token::CharLit(_)
+                | Token::ByteStringLit(_)
+                | Token::RegexLiteral(_)
+                | Token::True
+                | Token::False
+                | Token::RightParen
+                | Token::RightBracket
+                | Token::RightBrace
+                | Token::Question
+        )
+}
+
+fn can_precede_generic_args(token: &hew_lexer::Token<'_>) -> bool {
+    hew_parser::parser::Parser::is_ident_token(token)
+        || matches!(token, hew_lexer::Token::DoubleColon)
+}
+
+fn is_type_arg_interior_token(token: &hew_lexer::Token<'_>) -> bool {
+    use hew_lexer::Token;
+
+    hew_parser::parser::Parser::is_ident_token(token)
+        || matches!(
+            token,
+            Token::Comma
+                | Token::Dot
+                | Token::DoubleColon
+                | Token::Semicolon
+                | Token::Arrow
+                | Token::Fn
+                | Token::Ampersand
+                | Token::Star
+                | Token::Mut
+                | Token::Dyn
+                | Token::Impl
+                | Token::Question
+                | Token::Integer(_)
+                | Token::DocComment(_)
+                | Token::InnerDocComment(_)
+        )
+}
+
+fn generic_args_followed_by_commit(next: Option<&hew_lexer::Token<'_>>) -> bool {
+    use hew_lexer::Token;
+
+    // Require an explicit following token so an unfinished comparison at the
+    // cursor (`cmp_call(a < b, c > `) never commits as `<b, c>` type arguments.
+    matches!(
+        next,
+        Some(
+            Token::LeftParen
+                | Token::Dot
+                | Token::DoubleColon
+                | Token::LeftBrace
+                | Token::Semicolon
+                | Token::Comma
+                | Token::RightParen
+                | Token::RightBracket
+                | Token::RightBrace
+                | Token::Pipe
+                | Token::Question
+        )
+    )
+}
+
+/// If `tokens[start]` is `<` opening a balanced generic type-argument list that
+/// commits (distinguishing `<T, U>(...)` from `a < b, c > d`), return the index
+/// of its closing `>` or `>>` token.
+fn generic_type_args_end(
+    tokens: &[(hew_lexer::Token<'_>, hew_lexer::Span)],
+    start: usize,
+) -> Option<usize> {
+    use hew_lexer::Token;
+
+    if !matches!(tokens.get(start), Some((Token::Less, _))) {
+        return None;
+    }
+    let mut angle_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut idx = start;
+    while let Some((token, _)) = tokens.get(idx) {
+        match token {
+            Token::Less => angle_depth += 1,
+            Token::Greater => {
+                angle_depth = angle_depth.checked_sub(1)?;
+                if angle_depth == 0 {
+                    if paren_depth != 0 || bracket_depth != 0 {
+                        return None;
+                    }
+                    return generic_args_followed_by_commit(tokens.get(idx + 1).map(|(t, _)| t))
+                        .then_some(idx);
+                }
+            }
+            Token::GreaterGreater if angle_depth >= 2 => {
+                angle_depth -= 2;
+                if angle_depth == 0 {
+                    if paren_depth != 0 || bracket_depth != 0 {
+                        return None;
+                    }
+                    return generic_args_followed_by_commit(tokens.get(idx + 1).map(|(t, _)| t))
+                        .then_some(idx);
+                }
+            }
+            Token::LeftParen => paren_depth += 1,
+            Token::RightParen => paren_depth = paren_depth.checked_sub(1)?,
+            Token::LeftBracket => bracket_depth += 1,
+            Token::RightBracket => bracket_depth = bracket_depth.checked_sub(1)?,
+            token if is_type_arg_interior_token(token) => {}
+            _ => return None,
+        }
+        idx += 1;
+    }
+    None
+}
+
+/// Strip a balanced trailing `<...>` generic type-argument list from a callee
+/// prefix (e.g. `pair<string, i64>` -> `pair`) without matching comparisons.
+fn strip_trailing_type_args(before: &str) -> &str {
+    use hew_lexer::Token;
+
+    let tokens = hew_lexer::lex_fragment(before);
+    if !matches!(
+        tokens.last().map(|(tok, _)| tok),
+        Some(Token::Greater | Token::GreaterGreater)
+    ) {
+        return before;
+    }
+    let mut angle_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    for (token, span) in tokens.into_iter().rev() {
+        match token {
+            Token::Greater => angle_depth += 1,
+            Token::GreaterGreater => angle_depth += 2,
+            Token::Less => {
+                let Some(next) = angle_depth.checked_sub(1) else {
+                    return before;
+                };
+                angle_depth = next;
+                if angle_depth == 0 {
+                    if paren_depth != 0 || bracket_depth != 0 {
+                        return before;
+                    }
+                    return before[..span.start].trim_end();
+                }
+            }
+            Token::LessLess => {
+                let Some(next) = angle_depth.checked_sub(2) else {
+                    return before;
+                };
+                angle_depth = next;
+                if angle_depth == 0 {
+                    if paren_depth != 0 || bracket_depth != 0 {
+                        return before;
+                    }
+                    return before[..span.start].trim_end();
+                }
+            }
+            Token::RightParen => paren_depth += 1,
+            Token::LeftParen => {
+                let Some(next) = paren_depth.checked_sub(1) else {
+                    return before;
+                };
+                paren_depth = next;
+            }
+            Token::RightBracket => bracket_depth += 1,
+            Token::LeftBracket => {
+                let Some(next) = bracket_depth.checked_sub(1) else {
+                    return before;
+                };
+                bracket_depth = next;
+            }
+            token if is_type_arg_interior_token(&token) => {}
+            _ => return before,
+        }
+    }
+    before
+}
+
+/// Extract the function/method name immediately before the `(` at `paren_pos`
+/// within the expression slice starting at `expr_base`.
 fn extract_fn_name_before(
     source: &str,
+    expr_base: usize,
     paren_pos: usize,
 ) -> Option<(String, Option<usize>, usize, usize)> {
-    let before = source[..paren_pos].trim_end();
+    let before = strip_trailing_type_args(source[expr_base..paren_pos].trim_end());
     if before.is_empty() {
         return None;
     }
@@ -228,9 +552,11 @@ fn extract_fn_name_before(
     }
 
     let callee = before[start..end].to_string();
-    let receiver_end = callee.rfind('.').map(|dot_pos| start + dot_pos);
+    let abs_start = expr_base + start;
+    let abs_end = expr_base + end;
+    let receiver_end = callee.rfind('.').map(|dot_pos| abs_start + dot_pos);
 
-    Some((callee, receiver_end, start, end))
+    Some((callee, receiver_end, abs_start, abs_end))
 }
 
 fn find_receiver_method_sig(context: &CallContext, tc: &TypeCheckOutput) -> Option<FnSig> {
@@ -785,5 +1111,197 @@ fn probe(mat: Matcher, s: string) {
             sh.signatures[0].documentation, None,
             "function without doc comment must have None documentation in sig help"
         );
+    }
+
+    #[test]
+    fn sig_help_ignores_delimiters_in_strings_chars_and_comments() {
+        let tc = make_tc_with_fn(
+            "fmt",
+            vec!["a", "b", "c"],
+            vec![Ty::String, Ty::String, Ty::String],
+            Ty::Unit,
+        );
+
+        // Commas and parens inside string literals must not corrupt call or parameter index.
+        let s1 = r#"fmt("hello, (world)", "#;
+        let sh1 = build_signature_help(s1, &tc, s1.len()).expect("sig help after string with ,()");
+        assert_eq!(sh1.active_parameter, Some(1));
+
+        // Closing paren inside a string literal must not balance away the call's `(`.
+        let s2 = r#"fmt("a)b", "#;
+        let sh2 = build_signature_help(s2, &tc, s2.len()).expect("sig help after string with )");
+        assert_eq!(sh2.active_parameter, Some(1));
+
+        // Cursor inside an unclosed string containing a comma stays on parameter 0.
+        let s3 = r#"fmt("hello, "#;
+        let sh3 = build_signature_help(s3, &tc, s3.len()).expect("sig help inside string");
+        assert_eq!(sh3.active_parameter, Some(0));
+
+        // Char literals containing `(`, `)` and `,` must not confuse delimiter depth.
+        let s4 = "fmt('(', ',', ";
+        let sh4 = build_signature_help(s4, &tc, s4.len()).expect("sig help after char literals");
+        assert_eq!(sh4.active_parameter, Some(2));
+
+        // Line and block comments containing `(`, `)` and `,` must be ignored.
+        let s5 = "fmt(1, // ), (\n /* ( , ) */ ";
+        let sh5 = build_signature_help(s5, &tc, s5.len()).expect("sig help after comments");
+        assert_eq!(sh5.active_parameter, Some(1));
+
+        // Cursor inside an unterminated block comment still resolves the active call.
+        let s6 = "fmt(1, /* ( , ";
+        let sh6 = build_signature_help(s6, &tc, s6.len()).expect("sig help inside block comment");
+        assert_eq!(sh6.active_parameter, Some(1));
+    }
+
+    #[test]
+    fn sig_help_and_named_completions_handle_mid_utf8_and_out_of_range_offsets() {
+        let source = "greet(\"café — 🦀\", \"ok\")";
+        let tc = make_tc_with_fn(
+            "greet",
+            vec!["greeting", "target"],
+            vec![Ty::String, Ty::String],
+            Ty::Unit,
+        );
+        for offset in 0..=source.len() + 6 {
+            let _ = build_signature_help(source, &tc, offset);
+            let _ = named_argument_completions(source, &tc, offset);
+        }
+        let crab = source.find('🦀').expect("emoji present");
+        let sh = build_signature_help(source, &tc, crab + 2)
+            .expect("mid-char offset inside first arg resolves active call");
+        assert_eq!(sh.active_parameter, Some(0));
+    }
+
+    #[test]
+    fn sig_help_and_named_completions_work_inside_unfinished_fstring_interpolation() {
+        let source = r#"
+fn inner(first: i64, second: i64) -> i64 { first + second }
+fn outer(msg: string, count: i64) {}
+fn main() {
+    outer(f"{inner(1, 2)}", 3);
+}
+"#;
+        let tc = check(source);
+        assert!(tc.errors.is_empty(), "{:?}", tc.errors);
+        let cursor = source.find("inner(1, 2").expect("inner call") + "inner(1, ".len();
+        let sh = build_signature_help(source, &tc, cursor)
+            .expect("signature help inside f-string interpolation");
+        assert_eq!(
+            sh.signatures[0].label,
+            "fn inner(first: i64, second: i64) -> i64"
+        );
+        assert_eq!(sh.active_parameter, Some(1));
+
+        let labels: Vec<_> = named_argument_completions(source, &tc, cursor)
+            .into_iter()
+            .map(|item| item.label)
+            .collect();
+        assert_eq!(labels, vec!["second:"]);
+    }
+
+    #[test]
+    fn sig_help_handles_closures_generic_args_and_comparisons() {
+        let source = r#"
+fn apply(cb: fn(i64, i64) -> i64, value: i64) -> i64 { cb(value, value) }
+fn pair<A, B>(left: A, right: B) -> B { right }
+fn outer(first: i64, second: i64) -> i64 { first + second }
+fn cmp_call(a: bool, b: bool) -> bool { a && b }
+fn bitwise(x: i64, y: i64, z: i64) -> i64 { x + y + z }
+fn main() {
+    let _ = apply(|a, b| a + b, 1);
+    let _ = outer(pair<string, i64>("a", 1), 3);
+    let _ = pair<string, i64>("a", 1);
+    let _ = cmp_call(1 < 2, 3 > 2);
+    let _ = bitwise(1 | 2, 3 | 4, 5);
+}
+"#;
+        let tc = check(source);
+        assert!(tc.errors.is_empty(), "{:?}", tc.errors);
+
+        let closure_offset =
+            source.find("apply(|a, b| a + b, 1)").unwrap() + "apply(|a, b| a + b, ".len();
+        let sh = build_signature_help(source, &tc, closure_offset).expect("apply sig help");
+        assert!(sh.signatures[0].label.starts_with("fn apply("));
+        assert_eq!(sh.active_parameter, Some(1));
+
+        let outer_offset = source
+            .find("outer(pair<string, i64>(\"a\", 1), 3)")
+            .unwrap()
+            + "outer(pair<string, i64>(\"a\", 1), ".len();
+        let sh = build_signature_help(source, &tc, outer_offset).expect("outer sig help");
+        assert!(sh.signatures[0].label.starts_with("fn outer("));
+        assert_eq!(sh.active_parameter, Some(1));
+
+        let generic_callee_offset =
+            source.rfind("pair<string, i64>(\"a\", 1)").unwrap() + "pair<string, i64>(".len();
+        let sh =
+            build_signature_help(source, &tc, generic_callee_offset).expect("generic callee help");
+        assert!(sh.signatures[0].label.starts_with("fn pair("));
+        assert_eq!(sh.active_parameter, Some(0));
+
+        let cmp_offset = source.find("cmp_call(1 < 2, 3 > 2)").unwrap() + "cmp_call(1 < 2, ".len();
+        let sh = build_signature_help(source, &tc, cmp_offset).expect("cmp_call sig help");
+        assert_eq!(sh.active_parameter, Some(1));
+
+        let bit_offset =
+            source.find("bitwise(1 | 2, 3 | 4, 5)").unwrap() + "bitwise(1 | 2, 3 | 4, ".len();
+        let sh = build_signature_help(source, &tc, bit_offset).expect("bitwise sig help");
+        assert_eq!(sh.active_parameter, Some(2));
+    }
+
+    #[test]
+    fn sig_help_skips_leading_comment_before_named_argument_label() {
+        let source = r#"outer(/*,*/ second: 1, first: "a")"#;
+        let tc = make_tc_with_fn(
+            "outer",
+            vec!["first", "second"],
+            vec![Ty::String, Ty::I64],
+            Ty::Unit,
+        );
+        let offset = source.find("second: ").unwrap() + "second: ".len();
+        let sh = build_signature_help(source, &tc, offset).expect("sig help with leading comment");
+        assert_eq!(sh.active_parameter, Some(1));
+    }
+
+    #[test]
+    fn sig_help_handles_generic_fstring_contextual_bitwise_and_unfinished_comparison() {
+        // 1. Generic call inside an unfinished f-string interpolation.
+        let fstring_src = r#"outer(f"{pair<string, i64>(x, "#;
+        let pair_tc = make_tc_with_fn(
+            "pair",
+            vec!["left", "right"],
+            vec![Ty::String, Ty::I64],
+            Ty::I64,
+        );
+        let sh = build_signature_help(fstring_src, &pair_tc, fstring_src.len())
+            .expect("generic call inside unfinished f-string interpolation");
+        assert!(sh.signatures[0].label.starts_with("fn pair("));
+        assert_eq!(sh.active_parameter, Some(1));
+
+        // 2. Contextual keyword identifier (`state`) before bitwise OR `|` is not a closure.
+        let bitwise_src = "bitwise(state | 2, ";
+        let bit_tc = make_tc_with_fn(
+            "bitwise",
+            vec!["mask", "next"],
+            vec![Ty::I64, Ty::I64],
+            Ty::I64,
+        );
+        let sh = build_signature_help(bitwise_src, &bit_tc, bitwise_src.len())
+            .expect("contextual keyword before bitwise OR");
+        assert!(sh.signatures[0].label.starts_with("fn bitwise("));
+        assert_eq!(sh.active_parameter, Some(1));
+
+        // 3. Unfinished comparison `a < b, c > ` at the cursor must not commit as `<b, c>`.
+        let cmp_src = "cmp_call(a < b, c > ";
+        let cmp_tc = make_tc_with_fn(
+            "cmp_call",
+            vec!["first", "second"],
+            vec![Ty::Bool, Ty::Bool],
+            Ty::Bool,
+        );
+        let sh = build_signature_help(cmp_src, &cmp_tc, cmp_src.len())
+            .expect("unfinished comparison in second argument");
+        assert!(sh.signatures[0].label.starts_with("fn cmp_call("));
+        assert_eq!(sh.active_parameter, Some(1));
     }
 }

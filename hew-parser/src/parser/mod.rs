@@ -1309,6 +1309,21 @@ pub fn parse(source: &str) -> ParseResult {
     }
 }
 
+/// Parse a Hew source file from an already-lexed token stream.
+pub(crate) fn parse_tokens(
+    source: &str,
+    raw_tokens: &[(Token<'_>, hew_lexer::Span)],
+) -> ParseResult {
+    let mut parser = Parser::from_tokens(source, 0, Arc::default(), raw_tokens);
+    let program = parser.parse_program();
+    ParseResult {
+        program,
+        errors: parser.errors,
+        contextual_keyword_starts: parser.contextual_keyword_starts,
+        recovered_spans: parser.recovered_spans,
+    }
+}
+
 pub use attributes::{
     is_builtin_attribute, is_substrate_attribute, is_valid_receive_attribute, SUBSTRATE_ATTRIBUTES,
 };

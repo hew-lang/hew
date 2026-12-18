@@ -82,16 +82,16 @@ pub fn hover(
         }
     }
 
-    best.map(|(span_key, ty)| {
-        let snippet = &source[span_key.start..span_key.end];
+    best.and_then(|(span_key, ty)| {
+        let snippet = source.get(span_key.start..span_key.end)?;
         let value = render_checked_expr_hover(type_output, span_key, snippet, ty);
-        HoverResult {
+        Some(HoverResult {
             contents: value,
             span: Some(OffsetSpan {
                 start: span_key.start,
                 end: span_key.end,
             }),
-        }
+        })
     })
     .or_else(|| {
         word.as_ref().and_then(|word| {
@@ -3124,5 +3124,33 @@ trait Neat { /// Trait tidy.
                 );
             }
         }
+    }
+
+    #[test]
+    fn hover_ignores_out_of_bounds_and_mid_utf8_expr_spans() {
+        let source = "fn main() { let s = \"café — 🦀\"; }";
+        let pr = hew_parser::parse(source);
+        let crab = source.find('🦀').expect("emoji present");
+        let mut tc = TypeCheckOutput::default();
+        // Mid-character UTF-8 span and out-of-range span must not panic.
+        tc.expr_types.insert(
+            SpanKey {
+                start: crab + 1,
+                end: crab + 3,
+                module_idx: 0,
+            },
+            Ty::String,
+        );
+        tc.expr_types.insert(
+            SpanKey {
+                start: 0,
+                end: source.len() + 20,
+                module_idx: 0,
+            },
+            Ty::I64,
+        );
+
+        assert!(hover(source, &pr, Some(&tc), crab + 2).is_none());
+        assert!(hover(source, &pr, Some(&tc), source.len() + 10).is_none());
     }
 }

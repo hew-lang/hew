@@ -4,13 +4,46 @@ pub const INITIAL_CAPACITY: usize = 16;
 pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 pub const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// Grow when an insertion would reach the 75% load threshold.
+/// Rehash decision for an open-addressing table insertion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertionPlan {
+    /// Probe the existing table in place.
+    Keep,
+    /// Rehash occupied entries into a fresh table of the given capacity
+    /// (same capacity to clear tombstones, or doubled capacity to grow).
+    Rehash(usize),
+}
+
+/// Decide whether an insertion should probe in place or rehash when
+/// `len + tombstones` reaches the 75% load threshold.
+///
+/// Rehashes at the same capacity when live occupancy is below 50%
+/// (`len < cap / 2`) to clear tombstones without growing, or doubles capacity
+/// otherwise. Returns `None` if doubling would overflow `usize`.
+#[must_use]
+pub const fn insertion_plan(cap: usize, len: usize, tombstones: usize) -> Option<InsertionPlan> {
+    if len.saturating_add(tombstones) >= cap - cap / 4 - 1 {
+        if len < cap / 2 {
+            Some(InsertionPlan::Rehash(cap))
+        } else {
+            match cap.checked_mul(2) {
+                Some(new_cap) => Some(InsertionPlan::Rehash(new_cap)),
+                None => None,
+            }
+        }
+    } else {
+        Some(InsertionPlan::Keep)
+    }
+}
+
+/// Grow when an insertion would reach the 75% load threshold (tombstone-free
+/// compatibility wrapper around [`insertion_plan`]).
 #[must_use]
 pub const fn insertion_capacity(cap: usize, len: usize) -> Option<usize> {
-    if len >= cap - cap / 4 - 1 {
-        cap.checked_mul(2)
-    } else {
-        Some(cap)
+    match insertion_plan(cap, len, 0) {
+        Some(InsertionPlan::Keep) => Some(cap),
+        Some(InsertionPlan::Rehash(new_cap)) => Some(new_cap),
+        None => None,
     }
 }
 

@@ -31,7 +31,7 @@ import {
   FNV_PRIME,
   INITIAL_CAPACITY,
   homeSlot,
-  insertionCapacity,
+  insertionRehashCapacity,
   nextSlot,
 } from "./hash-policy.generated.js";
 
@@ -646,19 +646,23 @@ export function* collectionOperation(
   }
   let staged = table;
   const oldCapacity = table.capacity;
-  const capacity =
+  const rehashCapacity =
     operation === "Insert" || operation === "InsertVacant"
-      ? insertionCapacity(oldCapacity, table.entries.size)
-      : oldCapacity;
-  if (capacity !== oldCapacity) {
-    staged = emptyTable(capacity);
+      ? insertionRehashCapacity(
+          oldCapacity,
+          table.entries.size,
+          table.tombstones.size,
+        )
+      : null;
+  if (rehashCapacity !== null) {
+    staged = emptyTable(rehashCapacity);
     for (const { key, value } of occupiedSlots(table)) {
       const entry = { key, value };
       const hash = yield* selectedValue(pkg, callbacks[0]!, [entry.key]);
       if (hash.kind !== "i64")
         throw new Error("Hash returned a non-integer value");
-      let slot = homeSlot(hash.value, capacity);
-      while (staged.entries.has(slot)) slot = nextSlot(slot, capacity);
+      let slot = homeSlot(hash.value, rehashCapacity);
+      while (staged.entries.has(slot)) slot = nextSlot(slot, rehashCapacity);
       staged.entries.set(slot, entry);
     }
   }

@@ -74,7 +74,10 @@ fn computed_lookup_keys_do_not_allocate_receiver_snapshots() {
         .map(|line| line.trim().parse().expect("allocation count"))
         .collect();
     assert_eq!(counts.len(), 2, "{stdout}");
-    assert!(counts[1] > 0, "named lookups must produce owned values");
+    assert_eq!(
+        counts[1], 0,
+        "steady-state map lookups should reuse the probe pool without heap allocations"
+    );
     assert_eq!(
         counts[0], counts[1],
         "computed keys must not snapshot a receiver that named keys borrow"

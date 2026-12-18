@@ -10,7 +10,7 @@ use super::{
 use crate::owned_value_budget::{self, BackingChange, DetachPermit, ManagedStorage};
 use crate::release_walker::{hew_release_sync, HewReleaseCursor};
 use core::{ffi::c_void, ptr};
-use hew_cabi::hash_policy::{home_slot, insertion_capacity, next_slot};
+use hew_cabi::hash_policy::{home_slot, insertion_plan, next_slot, InsertionPlan};
 use hew_cabi::map::{HewMapProbeStatus, HewValueDropThunk, HewValueLayout};
 use std::sync::atomic::Ordering;
 
@@ -33,6 +33,8 @@ pub struct HewLayoutMapProbe {
     key: *const c_void,
     entries: *mut u8,
     cap: usize,
+    stride: usize,
+    alignment: usize,
     staged: bool,
     rehash_next: usize,
     phase: Phase,
@@ -45,16 +47,10 @@ pub struct HewLayoutMapProbe {
 impl Drop for HewLayoutMapProbe {
     fn drop(&mut self) {
         if self.staged {
-            // SAFETY: the live borrowed map supplies the allocation geometry;
-            // staged bytes still borrow their owners from its unchanged table.
+            // SAFETY: `self.entries` was allocated with `(self.cap, self.stride, self.alignment)`
+            // and borrows its slot payloads from the unchanged table without owning them.
             unsafe {
-                let map = &*self.map;
-                dealloc_layout_entries(
-                    self.entries,
-                    self.cap,
-                    map.stride,
-                    map.key_layout.value.align.max(map.val_layout.align),
-                );
+                dealloc_layout_entries(self.entries, self.cap, self.stride, self.alignment);
             }
         }
     }
@@ -153,6 +149,44 @@ impl HewLayoutMapProbe {
     }
 }
 
+const PROBE_STORAGE: std::alloc::Layout = std::alloc::Layout::new::<HewLayoutMapProbe>();
+
+/// Released map probes each thread keeps for reuse.
+const PROBE_POOL_DEPTH: u32 = 32;
+
+std::thread_local! {
+    static PROBE_POOL: crate::util::TlsPool =
+        const { crate::util::TlsPool::new(PROBE_STORAGE, PROBE_POOL_DEPTH) };
+}
+
+#[expect(
+    clippy::cast_ptr_alignment,
+    reason = "PROBE_STORAGE allocates blocks aligned for HewLayoutMapProbe"
+)]
+fn alloc_probe(probe: HewLayoutMapProbe) -> *mut HewLayoutMapProbe {
+    let raw = crate::util::alloc_block(&PROBE_POOL, |pool| pool, PROBE_STORAGE)
+        .cast::<HewLayoutMapProbe>();
+    if raw.is_null() {
+        std::alloc::handle_alloc_error(PROBE_STORAGE);
+    }
+    // SAFETY: `raw` is an exclusively owned, properly aligned `PROBE_STORAGE` block.
+    unsafe { raw.write(probe) };
+    raw
+}
+
+unsafe fn take_probe(probe: *mut HewLayoutMapProbe) -> HewLayoutMapProbe {
+    // SAFETY: caller transfers unique ownership of a live probe from `alloc_probe`.
+    let value = unsafe { probe.read() };
+    // SAFETY: `value` was moved out; return the raw storage block to the TLS pool.
+    unsafe { crate::util::free_block(&PROBE_POOL, |pool| pool, probe.cast(), PROBE_STORAGE) };
+    value
+}
+
+unsafe fn free_probe(probe: *mut HewLayoutMapProbe) {
+    // SAFETY: caller transfers unique ownership of a live probe from `alloc_probe`.
+    drop(unsafe { take_probe(probe) });
+}
+
 /// Begin a lookup or insertion without invoking a user callback. An insertion
 /// stages any required resize; all original owners remain in the old map.
 ///
@@ -178,25 +212,29 @@ pub unsafe extern "C" fn hew_hashmap_probe_begin(
         return ptr::null_mut();
     }
     // SAFETY: the gate established a live map. Copy geometry before allocating.
-    let (old_entries, old_cap, len, stride, alignment) = unsafe {
+    let (old_entries, old_cap, len, tombstones, stride, alignment) = unsafe {
         (
             (*map).entries,
             (*map).cap,
             (*map).len,
+            (*map).tombstones,
             (*map).stride,
             (*map).key_layout.value.align.max((*map).val_layout.align),
         )
     };
-    let capacity = if inserting == 0 {
-        Some(old_cap)
+    let plan = if inserting == 0 {
+        Some(InsertionPlan::Keep)
     } else {
-        insertion_capacity(old_cap, len)
+        insertion_plan(old_cap, len, tombstones)
     };
-    let Some(cap) = capacity else {
+    let Some(plan) = plan else {
         crate::set_last_error("hew_hashmap_probe_begin: map capacity overflow");
         std::process::abort();
     };
-    let staged = cap != old_cap;
+    let (cap, staged) = match plan {
+        InsertionPlan::Keep => (old_cap, false),
+        InsertionPlan::Rehash(new_cap) => (new_cap, true),
+    };
     let entries = if staged {
         // SAFETY: the map constructor validated this allocation geometry.
         unsafe { alloc_layout_entries(cap, stride, alignment) }
@@ -210,11 +248,13 @@ pub unsafe extern "C" fn hew_hashmap_probe_begin(
     } else {
         Phase::Hash { old_slot: None }
     };
-    Box::into_raw(Box::new(HewLayoutMapProbe {
+    alloc_probe(HewLayoutMapProbe {
         map,
         key,
         entries,
         cap,
+        stride,
+        alignment,
         staged,
         rehash_next: 0,
         phase,
@@ -222,7 +262,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_begin(
         index: 0,
         tombstone: None,
         found: false,
-    }))
+    })
 }
 
 /// # Safety
@@ -314,13 +354,13 @@ pub unsafe extern "C" fn hew_hashmap_probe_submit_eq(probe: *mut HewLayoutMapPro
 pub unsafe extern "C" fn hew_hashmap_probe_free(probe: *mut HewLayoutMapProbe) {
     if !probe.is_null() {
         // SAFETY: the caller transfers the unique probe allocation.
-        drop(unsafe { Box::from_raw(probe) });
+        unsafe { free_probe(probe) };
     }
 }
 
 unsafe fn ready(probe: *mut HewLayoutMapProbe) -> HewLayoutMapProbe {
     // SAFETY: a commit transfers the unique live probe allocation.
-    let probe = unsafe { *Box::from_raw(probe) };
+    let probe = unsafe { take_probe(probe) };
     if !matches!(probe.phase, Phase::Ready) {
         crate::set_last_error("map probe is not ready to commit");
         std::process::abort();
@@ -341,23 +381,22 @@ impl HewLayoutMapProbe {
         }
     }
 
-    unsafe fn publish_resize(&mut self) {
-        if self.staged {
-            // SAFETY: staged bits become the sole owners when their old slot
-            // storage is freed; neither allocation runs any value destructor.
-            unsafe {
-                let map = &mut *self.map;
-                dealloc_layout_entries(
-                    map.entries,
-                    map.cap,
-                    map.stride,
-                    map.key_layout.value.align.max(map.val_layout.align),
-                );
-                map.entries = self.entries;
-                map.cap = self.cap;
-            }
-            self.staged = false;
+    unsafe fn publish_resize(&mut self) -> Option<(*mut u8, usize, usize, usize)> {
+        if !self.staged {
+            return None;
         }
+        // SAFETY: staged bits become the sole owners; caller commits any
+        // managed backing update before deallocating the replaced buffer.
+        let old = unsafe {
+            let map = &mut *self.map;
+            let old = (map.entries, map.cap, self.stride, self.alignment);
+            map.entries = self.entries;
+            map.cap = self.cap;
+            map.tombstones = 0;
+            old
+        };
+        self.staged = false;
+        Some(old)
     }
 }
 
@@ -374,6 +413,7 @@ impl MapWrite {
     unsafe fn prepare(
         slot: *mut *mut HewLayoutHashMap,
         cap: usize,
+        staged: bool,
         checked: bool,
     ) -> Result<Self, i32> {
         // SAFETY: the caller holds a live handle in this exclusive receiver slot.
@@ -387,7 +427,7 @@ impl MapWrite {
                 backing: None,
                 children: None,
             };
-            if checked && (shared || map.cap != cap) {
+            if checked && (shared || staged) {
                 if let Some(owner) = owned_value_budget::current_owner() {
                     let old = if shared {
                         None
@@ -444,9 +484,12 @@ impl MapWrite {
                 // the replacement's identical layout without dropping entries.
                 probe.map = detached;
             } else {
-                probe.publish_resize();
+                let old_entries = probe.publish_resize();
                 if let Some(backing) = self.backing {
                     backing.commit((*probe.map).entries as usize);
+                }
+                if let Some((entries, cap, stride, alignment)) = old_entries {
+                    dealloc_layout_entries(entries, cap, stride, alignment);
                 }
             }
             probe.map
@@ -464,7 +507,7 @@ pub(super) unsafe fn ensure_unique(
         if map.is_null() {
             return Err(hew_cabi::managed::UNDESCRIBED);
         }
-        let plan = MapWrite::prepare(slot, (*map).cap, checked)?;
+        let plan = MapWrite::prepare(slot, (*map).cap, false, checked)?;
         Ok(if plan.shared {
             plan.detach((*map).entries, (*map).cap)
         } else {
@@ -525,6 +568,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_open_slot_checked_layout(
         ptr::copy_nonoverlapping(source_value, value.cast(), map.val_layout.size);
         *slot_state(map.entries, index, map.stride) = TOMBSTONE;
         map.len -= 1;
+        map.tombstones += 1;
         status.write(0);
         true
     }
@@ -562,6 +606,7 @@ pub unsafe extern "C" fn hew_hashmap_refill_slot_layout(
         ptr::copy_nonoverlapping(value.cast(), dest_value, map.val_layout.size);
         *slot_state(map.entries, index, map.stride) = OCCUPIED;
         map.len += 1;
+        map.tombstones -= 1;
     }
 }
 
@@ -698,7 +743,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_remove_take(
     }
     if release_out.is_null() {
         // SAFETY: caller transferred exclusive ownership of `probe`; free it on fail-closed refusal.
-        drop(unsafe { Box::from_raw(probe) });
+        unsafe { free_probe(probe) };
         return false;
     }
     // SAFETY: release_out is writable; clear it before checking remaining preconditions.
@@ -741,6 +786,7 @@ unsafe fn remove(
         }
         *slot_state(map.entries, probe.index, map.stride) = TOMBSTONE;
         map.len -= 1;
+        map.tombstones += 1;
         *release_out = HewReleaseCursor::join(displaced);
     }
     true
@@ -808,8 +854,8 @@ unsafe fn insert(
 ) -> bool {
     // SAFETY: raw glue uses its enclosing materialization permit, if bounded.
     unsafe {
-        let write =
-            MapWrite::prepare(slot, probe.cap, false).unwrap_or_else(|_| std::process::abort());
+        let write = MapWrite::prepare(slot, probe.cap, probe.staged, false)
+            .unwrap_or_else(|_| std::process::abort());
         insert_prepared(probe, value, mode, release_out, None, None, write)
     }
 }
@@ -942,7 +988,11 @@ unsafe fn insert_prepared(
         } else {
             ptr::copy_nonoverlapping(key, destination_key, key_layout.size);
             guard.key_live = false;
-            *slot_state(map.entries, probe.index, stride) = OCCUPIED;
+            let state = slot_state(map.entries, probe.index, stride);
+            if *state == TOMBSTONE {
+                map.tombstones -= 1;
+            }
+            *state = OCCUPIED;
             map.len += 1;
         }
         if value_layout.size > 0 {
@@ -972,7 +1022,7 @@ unsafe fn insert_checked(
     unsafe {
         status.write(0);
         let map = &*(*probe).map;
-        let write = match MapWrite::prepare(slot, (*probe).cap, true) {
+        let write = match MapWrite::prepare(slot, (*probe).cap, (*probe).staged, true) {
             Ok(write) => write,
             Err(error) => {
                 status.write(error);
@@ -1209,7 +1259,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_clone(
     let val_layout = unsafe { (*(*probe).map).val_layout };
     if release_out.is_null() || (value.is_null() && requires_value_pointer(val_layout, true)) {
         // SAFETY: caller transferred exclusive ownership of `probe`; drop it on fail-closed refusal.
-        drop(unsafe { Box::from_raw(probe) });
+        unsafe { free_probe(probe) };
         if !release_out.is_null() {
             // SAFETY: caller provided a writable release output slot.
             unsafe { *release_out = ptr::null_mut() };
@@ -1237,7 +1287,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take(
     let val_layout = unsafe { (*(*probe).map).val_layout };
     if release_out.is_null() || (value.is_null() && requires_value_pointer(val_layout, false)) {
         // SAFETY: caller transferred exclusive ownership of `probe` and any non-null `value`.
-        drop(unsafe { Box::from_raw(probe) });
+        unsafe { free_probe(probe) };
         if !value.is_null() {
             // SAFETY: discharge transferred value owner on fail-closed refusal.
             unsafe {
@@ -1276,7 +1326,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_clone(
     }
     if release_out.is_null() {
         // SAFETY: caller transferred exclusive ownership of `probe`; drop it on fail-closed refusal.
-        drop(unsafe { Box::from_raw(probe) });
+        unsafe { free_probe(probe) };
         return false;
     }
     // SAFETY: a set probe's value descriptor is the plain zero-sized marker.
@@ -1309,7 +1359,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_take(
         unsafe {
             let key_layout = (*(*probe).map).key_layout.value;
             let key = (*probe).key;
-            drop(Box::from_raw(probe));
+            free_probe(probe);
             if !key.is_null() {
                 hew_release_sync(HewReleaseCursor::detached(key.cast_mut(), key_layout));
             }
@@ -1342,7 +1392,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_remove(
     }
     if release_out.is_null() {
         // SAFETY: caller transferred exclusive ownership of `probe`; drop it on fail-closed refusal.
-        drop(unsafe { Box::from_raw(probe) });
+        unsafe { free_probe(probe) };
         return false;
     }
     // SAFETY: the set probe borrows its wrapped map, whose value is plain ZST.
@@ -1769,5 +1819,47 @@ mod tests {
             hew_hashset_free_layout(set);
             assert_eq!(KEY_DROPS.load(Ordering::SeqCst), 2);
         }
+    }
+
+    #[test]
+    fn nested_probes_do_not_alias_and_pool_reclaims_on_thread_exit() {
+        let handle = std::thread::spawn(|| {
+            // SAFETY: each map and key lives for the entire lifetime of its exclusive probe.
+            unsafe {
+                let count = PROBE_POOL_DEPTH as usize + 4;
+                let maps: Vec<*mut HewLayoutHashMap> = (0..count)
+                    .map(|_| {
+                        hew_hashmap_new_with_layout(
+                            &raw const hew_layout_key_i64,
+                            &raw const hew_layout_val_i64,
+                        )
+                    })
+                    .collect();
+                let keys: Vec<i64> = (0..count).map(|i| i as i64).collect();
+                let mut probes = Vec::with_capacity(count);
+                for (&map, key) in maps.iter().zip(&keys) {
+                    let probe = hew_hashmap_probe_begin(map, (key as *const i64).cast(), 0);
+                    assert!(!probe.is_null());
+                    assert!(
+                        !probes.contains(&probe),
+                        "simultaneous probes on the same thread must never alias"
+                    );
+                    probes.push(probe);
+                }
+                for probe in probes {
+                    hew_hashmap_probe_free(probe);
+                }
+                if !cfg!(hew_sanitized) {
+                    let cached = PROBE_POOL.with(crate::util::TlsPool::cached);
+                    assert_eq!(cached, PROBE_POOL_DEPTH);
+                }
+                for map in maps {
+                    hew_hashmap_free_layout(map);
+                }
+            }
+        });
+        handle
+            .join()
+            .expect("probe pool worker thread must exit cleanly");
     }
 }

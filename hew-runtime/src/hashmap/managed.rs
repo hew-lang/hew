@@ -625,4 +625,94 @@ mod tests {
             assert!(hew_hashmap_clear_release(ptr::null_mut()).is_null());
         });
     }
+
+    #[test]
+    fn same_capacity_tombstone_rehash_needs_no_extra_budget_and_updates_backing_identity() {
+        // Initial 16-slot i64->i64 backing costs 16 * (8 + 8) = 256 bytes.
+        // Zero headroom forces same-capacity tombstone rehash to reuse credit cleanly.
+        let owner = ValueOwner::new(Some(256));
+        with_value_owner(&Some(owner.clone()), || {
+            // SAFETY: map, keys, and probes are owned by this test under `owner`.
+            unsafe {
+                let mut status = -1;
+                let mut map = hew_hashmap_new_with_layout_checked(
+                    &raw const hew_layout_key_i64,
+                    &raw const hew_layout_val_i64,
+                    &handle(&MAP),
+                    &raw mut status,
+                );
+                assert_eq!(status, 0);
+                assert_eq!(owner.live_bytes(), 256);
+
+                for key in 0_i64..5 {
+                    insert(&mut map, key);
+                }
+                let mut rehashed = false;
+                for step in 0_i64..40 {
+                    let probe = hew_hashmap_probe_begin(map, (&raw const step).cast(), 0);
+                    loop {
+                        match hew_hashmap_probe_step(probe) {
+                            0 => break,
+                            1 => {
+                                let mut hash = 0;
+                                let mut fault = ptr::null_mut();
+                                assert_eq!(
+                                    hew_layout_key_i64.hash_fn.unwrap()(
+                                        hew_hashmap_probe_left(probe),
+                                        &raw mut hash,
+                                        &raw mut fault,
+                                    ),
+                                    0
+                                );
+                                hew_hashmap_probe_submit_hash(probe, hash);
+                            }
+                            2 => {
+                                let mut eq = false;
+                                let mut fault = ptr::null_mut();
+                                assert_eq!(
+                                    hew_layout_key_i64.eq_fn.unwrap()(
+                                        hew_hashmap_probe_left(probe),
+                                        hew_hashmap_probe_right(probe),
+                                        &raw mut eq,
+                                        &raw mut fault,
+                                    ),
+                                    0
+                                );
+                                hew_hashmap_probe_submit_eq(probe, eq);
+                            }
+                            other => panic!("unexpected probe status {other}"),
+                        }
+                    }
+                    let mut out = 0_i64;
+                    let mut release = ptr::null_mut();
+                    let mut rm_status = -1;
+                    assert!(hew_hashmap_probe_remove_take_checked(
+                        probe,
+                        &raw mut map,
+                        (&raw mut out).cast(),
+                        &raw mut release,
+                        &raw mut rm_status,
+                    ));
+                    assert_eq!(rm_status, 0);
+                    assert_eq!(out, step);
+                    crate::release_walker::hew_release_sync(release);
+
+                    let prev_tombstones = (*map).tombstones;
+                    insert(&mut map, step + 5);
+                    if prev_tombstones > 1 && (*map).tombstones == 0 {
+                        rehashed = true;
+                    }
+                    assert_eq!((*map).cap, LAYOUT_INIT_CAP);
+                    assert_eq!((*map).len, 5);
+                    assert_eq!(owner.live_bytes(), 256);
+                }
+                assert!(
+                    rehashed,
+                    "churn must trigger same-capacity tombstone rehash"
+                );
+                hew_hashmap_free_layout(map);
+                assert_eq!(owner.live_bytes(), 0);
+            }
+        });
+    }
 }

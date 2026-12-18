@@ -1343,6 +1343,7 @@ mod tests {
                 role_kind: 1,
                 spawn: Some(adopt_child),
                 initial_count: 0,
+                unbounded: 0,
                 member_max: 0,
                 name: std::ptr::null(),
                 stop_ns: -1,

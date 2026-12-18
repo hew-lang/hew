@@ -2537,9 +2537,10 @@ fn main() {
 
 Keep the actor handle returned by a successful start. The set is a local
 `Children<Job>` handle that can be wired to a sibling. It has no index or
-`get` operation. Its `len()` changes as members join and leave. A set holds
-up to 1,024 members by default. Explicit sizes range from 1 to 2,147,483,647,
-and the initial count must fit the maximum.
+`get` operation. Its `len()` changes as members join and leave. Without
+`max:`, only the supervisor's available memory limits membership. Explicit
+sizes range from 1 to 2,147,483,647. If you specify both `count:` and
+`max:`, the initial count must fit the maximum.
 
 A start returns `Result<Job, StartError>`. Both `Full(keys)` and
 `Stopping(keys)` return the supplied keys in a sealed value. Calling

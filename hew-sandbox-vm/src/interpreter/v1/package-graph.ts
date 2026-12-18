@@ -324,8 +324,8 @@ export function validatePackageGraph(pkg: PackageV1): void {
   for (const supervisor of supervisors)
     for (const child of supervisor.children) {
       if (child.spawn != null) callable(child.spawn);
-      else require(child.is_set === true, "singleton lacks a constructor");
-      if (child.is_set)
+      else require(child.set_limit != null, "singleton lacks a constructor");
+      if (child.set_limit)
         require("actor" in child.role, "children set must name an actor");
       if ("actor" in child.role) at(actors, child.role.actor, "actor");
       else at(supervisors, child.role.supervisor, "supervisor");
@@ -428,7 +428,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
           operation.child,
           "supervisor child",
         );
-        require(Boolean(spec.is_set) ===
+        require(Boolean(spec.set_limit) ===
           (operation.op !==
             "supervisor_child"), "supervisor operation disagrees with its child declaration");
         if (

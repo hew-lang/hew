@@ -31,6 +31,8 @@ pub struct HewNativeChildSpec {
     pub stop_ns: i64,
     /// Dependency-first rank among declarations; slots retain declaration order.
     pub startup_rank: u32,
+    /// One only for a set declared without `max:`. An explicit zero is invalid.
+    pub unbounded: c_int,
     /// Declared actor interface and codec key, independent of its occupant.
     /// Nested supervisor declarations carry no actor dispatch.
     pub dispatch: Option<HewDispatchFn>,
@@ -41,7 +43,7 @@ pub struct HewNativeChildSpec {
     pub backoff_maximum_ns: i64,
     /// -1 for an empty set, positive for an initial template, zero for a singleton.
     pub initial_count: i64,
-    /// Positive for a set, zero for a singleton.
+    /// Positive for a bounded set, zero otherwise.
     pub member_max: i64,
 }
 
@@ -49,15 +51,22 @@ impl HewNativeChildSpec {
     pub(super) fn valid_size(&self) -> bool {
         match self.role_kind {
             ROLE_KIND_SET => {
-                (1..=i64::from(i32::MAX)).contains(&self.member_max)
-                    && if self.spawn.is_some() {
-                        (1..=self.member_max).contains(&self.initial_count)
-                    } else {
-                        self.initial_count == -1
-                    }
+                let count_limit = match (self.unbounded, self.member_max) {
+                    (1, 0) => i64::from(i32::MAX),
+                    (0, max) if (1..=i64::from(i32::MAX)).contains(&max) => max,
+                    _ => return false,
+                };
+                if self.spawn.is_some() {
+                    (1..=count_limit).contains(&self.initial_count)
+                } else {
+                    self.initial_count == -1
+                }
             }
             ROLE_KIND_ACTOR | ROLE_KIND_SUPERVISOR => {
-                self.initial_count == 0 && self.member_max == 0 && self.spawn.is_some()
+                self.initial_count == 0
+                    && self.unbounded == 0
+                    && self.member_max == 0
+                    && self.spawn.is_some()
             }
             _ => false,
         }
@@ -793,6 +802,7 @@ mod tests {
                     role_kind: ROLE_KIND_ACTOR,
                     spawn: Some(dependent),
                     initial_count: 0,
+                    unbounded: 0,
                     member_max: 0,
                     name: ptr::null(),
                     stop_ns: 0,
@@ -806,6 +816,7 @@ mod tests {
                     role_kind: ROLE_KIND_ACTOR,
                     spawn: Some(prerequisite),
                     initial_count: 0,
+                    unbounded: 0,
                     member_max: 0,
                     name: ptr::null(),
                     stop_ns: 0,
@@ -861,7 +872,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn invalid_initial_count_releases_config_without_spawning() {
+    fn invalid_set_size_releases_config_without_spawning() {
         use super::{native_spawn_for_test, HewNativeChildSpec};
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         static SPAWNS: AtomicUsize = AtomicUsize::new(0);
@@ -894,6 +905,7 @@ mod tests {
             role_kind: super::ROLE_KIND_SET,
             spawn: Some(spawn_child),
             initial_count: 0,
+            unbounded: 0,
             member_max: 0,
             name: ptr::null(),
             stop_ns: 0,
@@ -902,12 +914,27 @@ mod tests {
             backoff_initial_ns: 0,
             backoff_maximum_ns: 0,
         };
-        for (index, count) in [-1, 0, 5, i64::from(i32::MAX) + 1, i64::MAX]
-            .into_iter()
-            .enumerate()
+        let largest = i64::from(i32::MAX);
+        child.initial_count = largest;
+        child.unbounded = 1;
+        assert!(child.valid_size());
+        for (index, (count, max, unbounded)) in [
+            (-1, 4, 0),
+            (0, 4, 0),
+            (5, 4, 0),
+            (1, 0, 0),
+            (1, -1, 0),
+            (1, largest + 1, 0),
+            (largest + 1, 0, 1),
+            (i64::MAX, 0, 1),
+            (1, 4, 1),
+        ]
+        .into_iter()
+        .enumerate()
         {
             child.initial_count = count;
-            child.member_max = 4;
+            child.member_max = max;
+            child.unbounded = unbounded;
             // SAFETY: native spawn adopts this allocation and the valid descriptor;
             // the local fault slot is initially empty and consumed below.
             unsafe {

@@ -140,7 +140,7 @@ for (const withOwner of [false, true]) {
 test("sets supply count and max together and may omit an initial constructor", async () => {
   const bytecode = constructorPackage(true);
   const child = bytecode.supervisors[0].children[0];
-  child.is_set = true;
+  child.set_limit = "bounded";
   delete child.spawn;
   const entry = bytecode.functions[0].blocks[0];
   assert.equal(

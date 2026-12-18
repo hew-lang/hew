@@ -1,0 +1,36 @@
+actor Worker {
+    let id: i64;
+
+    receive fn fail() {
+        panic("restart the group");
+    }
+
+    receive fn read() -> i64 {
+        id
+    }
+}
+
+supervisor Jobs {
+    strategy: one_for_all;
+    child leader: Worker { id: -1 };
+    children workers: Worker { id: 0 } count: 1025;
+}
+
+fn main() {
+    let jobs = spawn Jobs;
+    let members = jobs.workers;
+    println(members.len());
+    let _ = jobs.leader.fail();
+    restarted(jobs.leader);
+    println(members.len());
+    for id in 0..1025 {
+        let worker = spawn jobs.workers { id }.expect("start member");
+        if id == 1024 {
+            println(worker.read().expect("last member"));
+        }
+    }
+    println(members.len());
+    stop(jobs);
+    stopped(jobs);
+    println(members.len());
+}

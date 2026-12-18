@@ -1092,6 +1092,7 @@ export type ServiceOp =
   | "Receive"
   | "ClosePeer"
   | "CloseExport";
+export type SetLimit = "bounded" | "unbounded";
 export type SetValueOp =
   | "New"
   | "CursorNext"
@@ -1137,7 +1138,10 @@ export type SupervisorChild = {
   role: SupervisedRole;
   restart: RestartPolicy;
   stop_ns?: number | null;
-  is_set?: boolean;
+  /**
+   * Absent for a singleton. A bounded set supplies its maximum at construction.
+   */
+  set_limit?: SetLimit;
   /**
    * Construction transfers this child's effective restart delay as an
    * `(initial, maximum)` argument pair after the config, in declaration order.

@@ -149,7 +149,7 @@
                 "start": 291
               },
               "ty": "i64",
-              "value": "1024"
+              "value": "0"
             }
           ],
           "params": [],
@@ -11256,12 +11256,12 @@
     {
       "children": [
         {
-          "is_set": true,
           "name": "workers",
           "restart": "permanent",
           "role": {
             "actor": 0
-          }
+          },
+          "set_limit": "unbounded"
         }
       ],
       "id": 0,

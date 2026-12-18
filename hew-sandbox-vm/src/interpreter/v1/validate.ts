@@ -373,7 +373,8 @@ function checkAdmission(
         const config =
           term.args.length -
           2 *
-            (supervisor?.children.filter((child) => child.is_set).length ?? 0) -
+            (supervisor?.children.filter((child) => child.set_limit).length ??
+              0) -
           2 *
             (supervisor?.children.filter((child) => child.backoff).length ??
               0) -
@@ -383,7 +384,7 @@ function checkAdmission(
           !supervisor ||
           config < 0 ||
           supervisor.children.some((child) => {
-            if (child.spawn == null) return !child.is_set;
+            if (child.spawn == null) return !child.set_limit;
             const params = pkg.functions.find(
               (fn) => fn.id === child.spawn,
             )?.params;
@@ -586,7 +587,7 @@ function checkAdmission(
     if (
       supervisor.children.some((child) =>
         child.spawn == null
-          ? !child.is_set
+          ? !child.set_limit
           : !pkg.functions.some((fn) => fn.id === child.spawn),
       )
     )

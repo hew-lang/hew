@@ -2,8 +2,9 @@
 
 A children set size is out of range or the initial count exceeds the maximum.
 
-Both `count:` and `max:` take values from 1 through 2147483647. The default
-maximum is 1024. The supervisor checks dynamic sizes during construction.
+Both `count:` and `max:` take values from 1 through 2147483647. Without
+`max:`, the set has no count limit. The supervisor checks dynamic sizes
+during construction.
 
 ## Example
 

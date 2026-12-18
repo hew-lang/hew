@@ -961,9 +961,8 @@ impl Checker {
             let max = set
                 .max
                 .as_ref()
-                .map_or(i128::from(DEFAULT_CHILDREN_MAX), |(expr, ty)| {
-                    check("max", expr, ty, ceiling).unwrap_or(ceiling)
-                });
+                .and_then(|(expr, ty)| check("max", expr, ty, ceiling))
+                .unwrap_or(ceiling);
             if let Some((expr, ty)) = &set.count {
                 check("count", expr, ty, max);
             }

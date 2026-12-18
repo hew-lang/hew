@@ -230,7 +230,9 @@ impl HewMemberStart {
             .get_mut(self.declaration)
             .filter(|entry| entry.spec.role_kind == ROLE_KIND_SET)
             .ok_or(Outcome::Stopping)?;
-        if entry.len(&sup.book) + entry.reserved >= entry.spec.member_max {
+        if entry.spec.unbounded == 0
+            && entry.len(&sup.book) + entry.reserved >= entry.spec.member_max
+        {
             return Err(Outcome::Full);
         }
         entry.reserved += 1;

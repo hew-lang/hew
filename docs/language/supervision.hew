@@ -34,6 +34,7 @@
 //!
 //! A set starts empty unless you supply a key template and a count, as in
 //! `children jobs: Worker { id: 0 } count: 4 restart: permanent;`.
+//! Omit `max:` to let membership grow as the supervisor's memory allows.
 //! Keep the handle returned by a start to call that member. The set itself
 //! reports its live membership through `len()` and has no index operation.
 //!

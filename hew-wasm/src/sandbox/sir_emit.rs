@@ -1049,7 +1049,7 @@ impl<'m> Walker<'m> {
                                 stop_deadline,
                                 is_set,
                                 count: _,
-                                max: _,
+                                max,
                                 backoff: _,
                                 spawn,
                             } = child;
@@ -1069,7 +1069,11 @@ impl<'m> Walker<'m> {
                                     hew_sir::SemStopDeadline::Literal(ns) => u64::try_from(ns).ok(),
                                     _ => None,
                                 },
-                                is_set: *is_set,
+                                set_limit: is_set.then_some(if max.is_some() {
+                                    SetLimit::Bounded
+                                } else {
+                                    SetLimit::Unbounded
+                                }),
                                 backoff: supervisor.child_backoff(index).is_some(),
                                 stop_bound: matches!(
                                     stop_deadline,

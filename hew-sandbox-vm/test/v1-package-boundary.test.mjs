@@ -157,7 +157,7 @@ test("a set start requires a set declaration, constructor and failure roles", as
       pkg.supervisors[0].strategy = "simple_one_for_one";
     },
     (pkg) => {
-      pkg.supervisors[0].children[0].is_set = false;
+      delete pkg.supervisors[0].children[0].set_limit;
     },
     (pkg, start) => {
       start.operation.spawn = pkg.functions.length;

@@ -90,7 +90,7 @@ pub use check::{
     TestEntryPlan, TraitObjectLayout, TryConversionKind, TryWidthCastLowering, TyPattern,
     TypeAliasDef, TypeCheckOutput, UserComparisonDispatch, VariantConstructorField,
     VariantConstructorPlan, VariantConstructorValue, VariantDef, VariantMatch, VecHigherOrderOp,
-    VecMethod, WidthCastKind, WidthCastLowering, WritableIndex, DEFAULT_CHILDREN_MAX,
+    VecMethod, WidthCastKind, WidthCastLowering, WritableIndex,
 };
 pub use check::{walk_block, walk_expr, NodeVisitor};
 pub use def_table::{

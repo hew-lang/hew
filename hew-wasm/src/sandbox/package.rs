@@ -397,6 +397,13 @@ pub struct Supervisor {
     pub startup_order: Vec<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SetLimit {
+    Bounded,
+    Unbounded,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct SupervisorChild {
     pub name: String,
@@ -410,8 +417,10 @@ pub struct SupervisorChild {
     #[ts(type = "number | null")]
     #[schemars(range(max = i64::MAX))]
     pub stop_ns: Option<u64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_set: bool,
+    /// Absent for a singleton. A bounded set supplies its maximum at construction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub set_limit: Option<SetLimit>,
     /// Construction transfers this child's effective restart delay as an
     /// `(initial, maximum)` argument pair after the config, in declaration order.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

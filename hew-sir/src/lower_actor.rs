@@ -1454,12 +1454,9 @@ impl Builder<'_, '_> {
                 .children
                 .iter()
                 .filter(|c| c.is_set)
-                .flat_map(|c| {
-                    [
-                        (c.count, -1),
-                        (c.max, i128::from(hew_types::DEFAULT_CHILDREN_MAX)),
-                    ]
-                })
+                // The declaration distinguishes an omitted maximum from an
+                // explicit expression that evaluates to the zero placeholder.
+                .flat_map(|c| [(c.count, -1), (c.max, 0)])
                 .collect(),
             _ => Vec::new(),
         };

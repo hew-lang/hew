@@ -308,8 +308,11 @@ supervisor App(config: AppConfig) {
 #[test]
 fn supervisor_set_sizes_enforce_count_and_max() {
     for (sizes, valid) in [
-        ("{} count: 1024", true),
-        ("{} count: 1025", false),
+        ("{} count: 1025", true),
+        ("{} count: 2147483647", true),
+        ("{} count: 2147483648", false),
+        ("{} count: 0", false),
+        ("{} count: -1", false),
         ("{} count: 2 max: 1", false),
         ("{} max: 2147483647 count: 2147483647", true),
         ("max: 2147483648", false),

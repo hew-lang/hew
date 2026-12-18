@@ -1479,9 +1479,6 @@ pub struct DynMethodCall {
 
 pub use hew_parser::ast::ChildKind;
 
-/// The maximum number of members when a set omits `max:`.
-pub const DEFAULT_CHILDREN_MAX: i64 = 1024;
-
 /// The declaration selected by a supervisor field or member start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildSlot {

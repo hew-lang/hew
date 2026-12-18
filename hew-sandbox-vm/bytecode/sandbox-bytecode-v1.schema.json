@@ -6543,6 +6543,10 @@
       "enum": ["Peer", "Export", "Receive", "ClosePeer", "CloseExport"],
       "type": "string"
     },
+    "SetLimit": {
+      "enum": ["bounded", "unbounded"],
+      "type": "string"
+    },
     "SetValueOp": {
       "description": "Ordinary set operations using the same element and receiver type templates.",
       "enum": [
@@ -6908,9 +6912,6 @@
           },
           "type": "array"
         },
-        "is_set": {
-          "type": "boolean"
-        },
         "name": {
           "type": "string"
         },
@@ -6920,6 +6921,17 @@
         "role": {
           "$ref": "#/$defs/SupervisedRole",
           "description": "The role this child plays, as `{\"actor\": id}` or `{\"supervisor\": id}`."
+        },
+        "set_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SetLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent for a singleton. A bounded set supplies its maximum at construction."
         },
         "spawn": {
           "description": "Absent for an empty set without an initial key template.",

@@ -394,7 +394,7 @@ interface ActorInstance {
 /// stop (matching native).
 interface GroupStop {
   owner: SupervisorInstance;
-  roles: number[];
+  roles: Set<number>;
 }
 
 type StartKeys = Extract<VmValue, { kind: "start_keys" }>;
@@ -402,7 +402,7 @@ type StartKeys = Extract<VmValue, { kind: "start_keys" }>;
 interface ChildDeclaration {
   index: number;
   spec: SupervisorShape["children"][number];
-  maximum: number;
+  maximum: number | null;
   initial: number;
   reserved: number;
   nextMember: number;
@@ -3263,7 +3263,7 @@ class ExecutorV1 {
               id: view.owner,
             });
             const declaration = owner.declarations[view.declaration];
-            if (!declaration?.spec.is_set)
+            if (!declaration?.spec.set_limit)
               throw new Error("children set is missing");
             this.completeShim(act, term, {
               kind: "i64",
@@ -7213,7 +7213,9 @@ class ExecutorV1 {
           (layout) => layout.id === operation.supervisor,
         );
         if (!layout) throw new Error("supervisor descriptor is missing");
-        const setCount = layout.children.filter((child) => child.is_set).length;
+        const setCount = layout.children.filter(
+          (child) => child.set_limit,
+        ).length;
         const configured = args.slice(0, args.length - 2 * setCount);
         // Config, then each backoff child's `(initial, maximum)` pair and each
         // evaluated stop bound, both in declaration order.
@@ -7258,22 +7260,25 @@ class ExecutorV1 {
         const declarations = layout.children.map(
           (spec, index): ChildDeclaration => {
             let initial = 1;
-            let maximum = 1;
-            if (spec.is_set) {
+            let maximum: number | null = 1;
+            if (spec.set_limit) {
               const count = args[size++];
               const max = args[size++];
               if (count?.kind !== "i64" || max?.kind !== "i64")
                 throw new Error("children set requires integer count and max");
+              const unbounded = spec.set_limit === "unbounded";
+              const countLimit = unbounded ? 2147483647n : max.value;
               if (
-                max.value <= 0n ||
-                max.value > 2147483647n ||
+                (unbounded
+                  ? max.value !== 0n
+                  : max.value <= 0n || max.value > 2147483647n) ||
                 (spec.spawn == null
                   ? count.value !== -1n
-                  : count.value <= 0n || count.value > max.value)
+                  : count.value <= 0n || count.value > countLimit)
               )
                 validSize = false;
               initial = spec.spawn == null ? 0 : Number(count.value);
-              maximum = Number(max.value);
+              maximum = unbounded ? null : Number(max.value);
             }
             return {
               spec,
@@ -8621,7 +8626,7 @@ class ExecutorV1 {
     } = owner.book[child]!;
     return "supervisor" in spec.role
       ? `supervisor[${owner.layout.children.slice(0, index).filter((other) => "supervisor" in other.role).length}]`
-      : spec.is_set
+      : spec.set_limit
         ? `${spec.name}[${serial}]`
         : spec.name;
   }
@@ -8828,7 +8833,7 @@ class ExecutorV1 {
     for (const index of this.declarationOrder(owner)) {
       const declaration = owner.declarations[index]!;
       for (let i = 0; i < declaration.initial; ++i) {
-        const child = declaration.spec.is_set ? owner.nextRole++ : index;
+        const child = declaration.spec.set_limit ? owner.nextRole++ : index;
         owner.book[child] = newRoleState(declaration);
         yield child;
       }
@@ -8863,7 +8868,7 @@ class ExecutorV1 {
   ): void {
     const owner = this.supervisorFor({ kind: "supervisor", id: keys.owner });
     const declaration = owner.declarations[keys.declaration];
-    if (!declaration?.spec.is_set)
+    if (!declaration?.spec.set_limit)
       throw new Error("supervised start has no set declaration");
     const refusal = (reason: "StartErrorStopping" | "StartErrorFull") =>
       this.completeShim(
@@ -8887,8 +8892,9 @@ class ExecutorV1 {
     };
     if (stopping()) return refusal("StartErrorStopping");
     if (
+      declaration.maximum !== null &&
       memberCount(owner, declaration) + declaration.reserved >=
-      declaration.maximum
+        declaration.maximum
     )
       return refusal("StartErrorFull");
 
@@ -9018,7 +9024,7 @@ class ExecutorV1 {
     state: RoleState,
   ): void {
     if (
-      !state.declaration.spec.is_set ||
+      !state.declaration.spec.set_limit ||
       state.occupant ||
       state.ruling !== "Gone" ||
       owner.recovering.has(child)
@@ -9105,7 +9111,7 @@ class ExecutorV1 {
         if (stopped) this.finishSupervisorStop(owner);
       },
     );
-    if (declaration.spec.is_set && !declaration.members.has(child))
+    if (declaration.spec.set_limit && !declaration.members.has(child))
       owner.constructor.initialMember = owner.book[child];
   }
 
@@ -10007,7 +10013,7 @@ class ExecutorV1 {
   /// under `rest_for_one`, and the child itself.
   private restartGroup(owner: SupervisorInstance, child: number): number[] {
     const failed = owner.book[child]!.declaration;
-    if (failed.spec.is_set || owner.layout.strategy === "one_for_one")
+    if (failed.spec.set_limit || owner.layout.strategy === "one_for_one")
       return owner.spent.has(child) ? [] : [child];
     return owner.declarations
       .filter(
@@ -10021,10 +10027,10 @@ class ExecutorV1 {
 
   /// `roles` in the order they stop: the reverse of the start order, so a
   /// child stops before the sibling it is wired to.
-  private stopOrder(owner: SupervisorInstance, roles: number[]): number[] {
+  private stopOrder(owner: SupervisorInstance, roles: Set<number>): number[] {
     return this.supervisorStartupOrder(owner)
       .reverse()
-      .filter((index) => roles.includes(index));
+      .filter((index) => roles.has(index));
   }
 
   /// Whether a group restart stopping `actor` takes `role`, at any
@@ -10047,9 +10053,7 @@ class ExecutorV1 {
       const owner = this.roleOwner(level);
       const child = level.child;
       if (
-        groups.some(
-          (group) => group.owner === owner && group.roles.includes(child),
-        )
+        groups.some((group) => group.owner === owner && group.roles.has(child))
       )
         return true;
     }
@@ -10141,12 +10145,12 @@ class ExecutorV1 {
     }
     owner.restarting = [...debts];
     const failures = [{ child, debts }];
-    const affected: number[] = [];
+    const affected = new Set<number>();
     const group: GroupStop = { owner, roles: affected };
     const include = (failed: number) => {
       for (const index of this.restartGroup(owner, failed)) {
-        if (affected.includes(index)) continue;
-        affected.push(index);
+        if (affected.has(index)) continue;
+        affected.add(index);
         // A temporary role, or one whose requested stop keeps it down, stops
         // with the group and does not start again (spec 5.2).
         if (
@@ -10179,7 +10183,7 @@ class ExecutorV1 {
     // within its `stop:` bound, and at once under `stop: 0s`, in reverse
     // start order, including a role a joined crash added.
     const stopped = new Set<number>();
-    const stop = () => {
+    const stop = serialStops(() => {
       // A stop of the supervisor takes over the group's stops from here.
       const index = owner.alive
         ? this.stopOrder(owner, affected).find(
@@ -10189,8 +10193,7 @@ class ExecutorV1 {
       if (index === undefined) {
         owner.joinRestart = null;
         starting = this.supervisorStartupOrder(owner).filter(
-          (candidate) =>
-            affected.includes(candidate) && !owner.spent.has(candidate),
+          (candidate) => affected.has(candidate) && !owner.spent.has(candidate),
         );
         start();
         return;
@@ -10223,7 +10226,7 @@ class ExecutorV1 {
         stop();
       });
       this.checkRestartWaits();
-    };
+    });
     let starting: number[] = [];
     const start = () => {
       if (!owner.alive) {
@@ -10262,7 +10265,7 @@ class ExecutorV1 {
         // A replacement that crashed after its own publication still needs
         // its restart.
         const replaced = (pending: (typeof owner.pendingRestarts)[number]) =>
-          affected.includes(pending.child) &&
+          affected.has(pending.child) &&
           (owner.children.get(pending.child) ?? null) !== pending.incarnation;
         for (const pending of owner.pendingRestarts.filter(replaced)) {
           for (const debt of pending.debts) this.recoverFault(debt);
@@ -10488,11 +10491,11 @@ class ExecutorV1 {
   private finishSupervisorStop(owner: SupervisorInstance): void {
     // The children stop one at a time in reverse start order, so a child
     // wired to a sibling stops before that sibling.
-    const order = this.supervisorStartupOrder(owner).reverse();
-    const next = () => {
+    const order = this.supervisorStartupOrder(owner);
+    const next = serialStops(() => {
       owner.teardownChild = null;
       owner.teardownLeave = undefined;
-      const index = order.shift();
+      const index = order.pop();
       if (index !== undefined) {
         const child = owner.children.get(index) ?? null;
         // The child's end, or the stall that leaves it behind, moves on once.
@@ -10500,7 +10503,7 @@ class ExecutorV1 {
         const done = () => {
           if (moved) return;
           moved = true;
-          if (owner.book[index]?.declaration.spec.is_set) {
+          if (owner.book[index]?.declaration.spec.set_limit) {
             owner.recovering.delete(index);
             this.rule(owner, index, { kind: "ruled", outcome: "declined" });
           }
@@ -10543,7 +10546,7 @@ class ExecutorV1 {
           this.notifyRoles();
         },
       );
-    };
+    });
     next();
   }
 
@@ -11123,7 +11126,7 @@ class ExecutorV1 {
   /// `Cache#4/cache`, the outermost supervisor first.
   private rolePath(owner: SupervisorInstance, child: number): string {
     const spec = owner.book[child]!.declaration.spec;
-    let path = spec.is_set ? this.roleName(owner, child) : spec.name;
+    let path = spec.set_limit ? this.roleName(owner, child) : spec.name;
     for (
       let current: SupervisorInstance | undefined = owner;
       current;
@@ -11305,6 +11308,25 @@ function boundedFailureMessage(message: string): string {
   );
 }
 
+/// A child without hooks can finish inline. Advance those stops on one
+/// stack frame, and let a parked child resume the loop when it finishes.
+function serialStops(step: () => void): () => void {
+  let draining = false;
+  let resumed = false;
+  return () => {
+    if (draining) {
+      resumed = true;
+      return;
+    }
+    draining = true;
+    do {
+      resumed = false;
+      step();
+    } while (resumed);
+    draining = false;
+  };
+}
+
 /// A Gone member frees its place even while its hook drains. Keep the slot
 /// in stop order until that cleanup has completed.
 function memberCount(
@@ -11320,14 +11342,14 @@ function memberCount(
 
 /// An explicit terminate retires a transient member under section 5.1.
 function newRoleState(declaration: ChildDeclaration): RoleState {
-  const { restart: policy, is_set } = declaration.spec;
+  const { restart: policy, set_limit } = declaration.spec;
   return {
     declaration,
     serial: declaration.nextMember++,
     ruling: "Live",
     returnsAfter: [
       restartPolicyRestarts(policy, "Stopped"),
-      !(is_set && policy === "transient") &&
+      !(set_limit && policy === "transient") &&
         restartPolicyRestarts(policy, "Terminated"),
     ],
     occupant: null,

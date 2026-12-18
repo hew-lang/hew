@@ -979,7 +979,7 @@ impl SupervisorErrorKind {
             }
             Self::SetAffineKey => "A restartable children set requires copyable keys.",
             Self::SetSizeType => "A children set's `count:` and `max:` must be integers.",
-            Self::SetSizeRange => "Children set sizes must be between 1 and 2147483647, with `count` at most `max` (default 1024).",
+            Self::SetSizeRange => "Children set sizes must be between 1 and 2147483647, with `count` at most `max` when both are given.",
             Self::IntensityRestarts => {
                 "Supervisor `intensity:` restart budget is negative or out of range."
             }

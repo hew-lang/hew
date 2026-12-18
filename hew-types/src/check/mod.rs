@@ -134,7 +134,7 @@ pub use self::types::{
     TryWidthCastLowering, TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind, TypeDefView,
     UserComparisonDispatch, VariantConstructorField, VariantConstructorPlan,
     VariantConstructorValue, VariantDef, VariantMatch, VecHigherOrderOp, WidthCastKind,
-    WidthCastLowering, WritableIndex, DEFAULT_CHILDREN_MAX,
+    WidthCastLowering, WritableIndex,
 };
 use self::util::{
     collect_unresolved_inference_vars, first_infer_span_in_extern_fn,

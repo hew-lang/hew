@@ -4866,6 +4866,7 @@ const schema19 = {
       enum: ["Peer", "Export", "Receive", "ClosePeer", "CloseExport"],
       type: "string",
     },
+    SetLimit: { enum: ["bounded", "unbounded"], type: "string" },
     SetValueOp: {
       description:
         "Ordinary set operations using the same element and receiver type templates.",
@@ -5151,13 +5152,17 @@ const schema19 = {
           items: { format: "uint", minimum: 0, type: "integer" },
           type: "array",
         },
-        is_set: { type: "boolean" },
         name: { type: "string" },
         restart: { $ref: "#/$defs/RestartPolicy" },
         role: {
           $ref: "#/$defs/SupervisedRole",
           description:
             'The role this child plays, as `{"actor": id}` or `{"supervisor": id}`.',
+        },
+        set_limit: {
+          anyOf: [{ $ref: "#/$defs/SetLimit" }, { type: "null" }],
+          description:
+            "Absent for a singleton. A bounded set supplies its maximum at construction.",
         },
         spawn: {
           description:
@@ -74695,13 +74700,17 @@ const schema111 = {
       items: { format: "uint", minimum: 0, type: "integer" },
       type: "array",
     },
-    is_set: { type: "boolean" },
     name: { type: "string" },
     restart: { $ref: "#/$defs/RestartPolicy" },
     role: {
       $ref: "#/$defs/SupervisedRole",
       description:
         'The role this child plays, as `{"actor": id}` or `{"supervisor": id}`.',
+    },
+    set_limit: {
+      anyOf: [{ $ref: "#/$defs/SetLimit" }, { type: "null" }],
+      description:
+        "Absent for a singleton. A bounded set supplies its maximum at construction.",
     },
     spawn: {
       description: "Absent for an empty set without an initial key template.",
@@ -75114,6 +75123,54 @@ function validate329(
   return errors === 0;
 }
 validate329.evaluated = { dynamicProps: true, dynamicItems: false };
+const schema114 = { enum: ["bounded", "unbounded"], type: "string" };
+function validate331(
+  data,
+  {
+    instancePath = "",
+    parentData,
+    parentDataProperty,
+    rootData = data,
+    dynamicAnchors = {},
+  } = {},
+) {
+  let vErrors = null;
+  let errors = 0;
+  const evaluated0 = validate331.evaluated;
+  if (evaluated0.dynamicProps) {
+    evaluated0.props = undefined;
+  }
+  if (evaluated0.dynamicItems) {
+    evaluated0.items = undefined;
+  }
+  if (typeof data !== "string") {
+    validate331.errors = [
+      {
+        instancePath,
+        schemaPath: "#/type",
+        keyword: "type",
+        params: { type: "string" },
+        message: "must be string",
+      },
+    ];
+    return false;
+  }
+  if (!(data === "bounded" || data === "unbounded")) {
+    validate331.errors = [
+      {
+        instancePath,
+        schemaPath: "#/enum",
+        keyword: "enum",
+        params: { allowedValues: schema114.enum },
+        message: "must be equal to one of the allowed values",
+      },
+    ];
+    return false;
+  }
+  validate331.errors = vErrors;
+  return errors === 0;
+}
+validate331.evaluated = { dynamicProps: false, dynamicItems: false };
 function validate326(
   data,
   {
@@ -75240,16 +75297,16 @@ function validate326(
             var valid0 = true;
           }
           if (valid0) {
-            if (data.is_set !== undefined) {
+            if (data.name !== undefined) {
               const _errs7 = errors;
-              if (typeof data.is_set !== "boolean") {
+              if (typeof data.name !== "string") {
                 validate326.errors = [
                   {
-                    instancePath: instancePath + "/is_set",
-                    schemaPath: "#/properties/is_set/type",
+                    instancePath: instancePath + "/name",
+                    schemaPath: "#/properties/name/type",
                     keyword: "type",
-                    params: { type: "boolean" },
-                    message: "must be boolean",
+                    params: { type: "string" },
+                    message: "must be string",
                   },
                 ];
                 return false;
@@ -75259,72 +75316,125 @@ function validate326(
               var valid0 = true;
             }
             if (valid0) {
-              if (data.name !== undefined) {
+              if (data.restart !== undefined) {
                 const _errs9 = errors;
-                if (typeof data.name !== "string") {
-                  validate326.errors = [
-                    {
-                      instancePath: instancePath + "/name",
-                      schemaPath: "#/properties/name/type",
-                      keyword: "type",
-                      params: { type: "string" },
-                      message: "must be string",
-                    },
-                  ];
-                  return false;
+                if (
+                  !validate327(data.restart, {
+                    instancePath: instancePath + "/restart",
+                    parentData: data,
+                    parentDataProperty: "restart",
+                    rootData,
+                    dynamicAnchors,
+                  })
+                ) {
+                  vErrors =
+                    vErrors === null
+                      ? validate327.errors
+                      : vErrors.concat(validate327.errors);
+                  errors = vErrors.length;
                 }
                 var valid0 = _errs9 === errors;
               } else {
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.restart !== undefined) {
-                  const _errs11 = errors;
+                if (data.role !== undefined) {
+                  const _errs10 = errors;
                   if (
-                    !validate327(data.restart, {
-                      instancePath: instancePath + "/restart",
+                    !validate329(data.role, {
+                      instancePath: instancePath + "/role",
                       parentData: data,
-                      parentDataProperty: "restart",
+                      parentDataProperty: "role",
                       rootData,
                       dynamicAnchors,
                     })
                   ) {
                     vErrors =
                       vErrors === null
-                        ? validate327.errors
-                        : vErrors.concat(validate327.errors);
+                        ? validate329.errors
+                        : vErrors.concat(validate329.errors);
                     errors = vErrors.length;
                   }
-                  var valid0 = _errs11 === errors;
+                  var valid0 = _errs10 === errors;
                 } else {
                   var valid0 = true;
                 }
                 if (valid0) {
-                  if (data.role !== undefined) {
+                  if (data.set_limit !== undefined) {
+                    let data6 = data.set_limit;
+                    const _errs11 = errors;
                     const _errs12 = errors;
+                    let valid2 = false;
+                    const _errs13 = errors;
                     if (
-                      !validate329(data.role, {
-                        instancePath: instancePath + "/role",
+                      !validate331(data6, {
+                        instancePath: instancePath + "/set_limit",
                         parentData: data,
-                        parentDataProperty: "role",
+                        parentDataProperty: "set_limit",
                         rootData,
                         dynamicAnchors,
                       })
                     ) {
                       vErrors =
                         vErrors === null
-                          ? validate329.errors
-                          : vErrors.concat(validate329.errors);
+                          ? validate331.errors
+                          : vErrors.concat(validate331.errors);
                       errors = vErrors.length;
                     }
-                    var valid0 = _errs12 === errors;
+                    var _valid0 = _errs13 === errors;
+                    valid2 = valid2 || _valid0;
+                    const _errs14 = errors;
+                    if (data6 !== null) {
+                      const err0 = {
+                        instancePath: instancePath + "/set_limit",
+                        schemaPath: "#/properties/set_limit/anyOf/1/type",
+                        keyword: "type",
+                        params: { type: "null" },
+                        message: "must be null",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err0];
+                      } else {
+                        vErrors.push(err0);
+                      }
+                      errors++;
+                    }
+                    var _valid0 = _errs14 === errors;
+                    valid2 = valid2 || _valid0;
+                    if (!valid2) {
+                      const err1 = {
+                        instancePath: instancePath + "/set_limit",
+                        schemaPath: "#/properties/set_limit/anyOf",
+                        keyword: "anyOf",
+                        params: {},
+                        message: "must match a schema in anyOf",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err1];
+                      } else {
+                        vErrors.push(err1);
+                      }
+                      errors++;
+                      validate326.errors = vErrors;
+                      return false;
+                    } else {
+                      errors = _errs12;
+                      if (vErrors !== null) {
+                        if (_errs12) {
+                          vErrors.length = _errs12;
+                        } else {
+                          vErrors = null;
+                        }
+                      }
+                    }
+                    var valid0 = _errs11 === errors;
                   } else {
                     var valid0 = true;
                   }
                   if (valid0) {
                     if (data.spawn !== undefined) {
                       let data7 = data.spawn;
-                      const _errs13 = errors;
+                      const _errs16 = errors;
                       if (
                         !(
                           typeof data7 == "number" &&
@@ -75345,7 +75455,7 @@ function validate326(
                         ];
                         return false;
                       }
-                      if (errors === _errs13) {
+                      if (errors === _errs16) {
                         if (typeof data7 == "number" && isFinite(data7)) {
                           if (data7 > 4294967295 || isNaN(data7)) {
                             validate326.errors = [
@@ -75374,13 +75484,13 @@ function validate326(
                           }
                         }
                       }
-                      var valid0 = _errs13 === errors;
+                      var valid0 = _errs16 === errors;
                     } else {
                       var valid0 = true;
                     }
                     if (valid0) {
                       if (data.stop_bound !== undefined) {
-                        const _errs15 = errors;
+                        const _errs18 = errors;
                         if (typeof data.stop_bound !== "boolean") {
                           validate326.errors = [
                             {
@@ -75393,14 +75503,14 @@ function validate326(
                           ];
                           return false;
                         }
-                        var valid0 = _errs15 === errors;
+                        var valid0 = _errs18 === errors;
                       } else {
                         var valid0 = true;
                       }
                       if (valid0) {
                         if (data.stop_ns !== undefined) {
                           let data9 = data.stop_ns;
-                          const _errs17 = errors;
+                          const _errs20 = errors;
                           if (
                             !(
                               typeof data9 == "number" &&
@@ -75423,7 +75533,7 @@ function validate326(
                             ];
                             return false;
                           }
-                          if (errors === _errs17) {
+                          if (errors === _errs20) {
                             if (typeof data9 == "number" && isFinite(data9)) {
                               if (data9 > 9223372036854776000 || isNaN(data9)) {
                                 validate326.errors = [
@@ -75456,7 +75566,7 @@ function validate326(
                               }
                             }
                           }
-                          var valid0 = _errs17 === errors;
+                          var valid0 = _errs20 === errors;
                         } else {
                           var valid0 = true;
                         }
@@ -75489,10 +75599,10 @@ validate326.evaluated = {
   props: {
     backoff: true,
     dependencies: true,
-    is_set: true,
     name: true,
     restart: true,
     role: true,
+    set_limit: true,
     spawn: true,
     stop_bound: true,
     stop_ns: true,
@@ -75500,11 +75610,11 @@ validate326.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema114 = {
+const schema115 = {
   enum: ["one_for_one", "one_for_all", "rest_for_one"],
   type: "string",
 };
-function validate332(
+function validate334(
   data,
   {
     instancePath = "",
@@ -75516,7 +75626,7 @@ function validate332(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate332.evaluated;
+  const evaluated0 = validate334.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -75524,7 +75634,7 @@ function validate332(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate332.errors = [
+    validate334.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -75542,21 +75652,21 @@ function validate332(
       data === "rest_for_one"
     )
   ) {
-    validate332.errors = [
+    validate334.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema114.enum },
+        params: { allowedValues: schema115.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate332.errors = vErrors;
+  validate334.errors = vErrors;
   return errors === 0;
 }
-validate332.evaluated = { dynamicProps: false, dynamicItems: false };
+validate334.evaluated = { dynamicProps: false, dynamicItems: false };
 function validate325(
   data,
   {
@@ -75851,7 +75961,7 @@ function validate325(
                   if (data.strategy !== undefined) {
                     const _errs14 = errors;
                     if (
-                      !validate332(data.strategy, {
+                      !validate334(data.strategy, {
                         instancePath: instancePath + "/strategy",
                         parentData: data,
                         parentDataProperty: "strategy",
@@ -75861,8 +75971,8 @@ function validate325(
                     ) {
                       vErrors =
                         vErrors === null
-                          ? validate332.errors
-                          : vErrors.concat(validate332.errors);
+                          ? validate334.errors
+                          : vErrors.concat(validate334.errors);
                       errors = vErrors.length;
                     }
                     var valid0 = _errs14 === errors;
@@ -75962,7 +76072,7 @@ validate325.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema115 = {
+const schema116 = {
   enum: [
     "Sleep",
     "SleepUntil",
@@ -75989,7 +76099,7 @@ const schema115 = {
   ],
   type: "string",
 };
-function validate335(
+function validate337(
   data,
   {
     instancePath = "",
@@ -76001,7 +76111,7 @@ function validate335(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate335.evaluated;
+  const evaluated0 = validate337.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76009,7 +76119,7 @@ function validate335(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate335.errors = [
+    validate337.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -76046,22 +76156,22 @@ function validate335(
       data === "Select"
     )
   ) {
-    validate335.errors = [
+    validate337.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema115.enum },
+        params: { allowedValues: schema116.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate335.errors = vErrors;
+  validate337.errors = vErrors;
   return errors === 0;
 }
-validate335.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema116 = {
+validate337.evaluated = { dynamicProps: false, dynamicItems: false };
+const schema117 = {
   description:
     "The checker's selection for one `(type, capability)` pair.\n\n`callable` names a user implementation; its absence is the derived\nstructural operation, which the VM performs over its own value\nrepresentation.",
   properties: {
@@ -76090,11 +76200,11 @@ const schema116 = {
   required: ["id", "capability", "ty"],
   type: "object",
 };
-const schema117 = {
+const schema118 = {
   enum: ["Eq", "Hash", "Less", "LessEqual", "Greater", "GreaterEqual"],
   type: "string",
 };
-function validate338(
+function validate340(
   data,
   {
     instancePath = "",
@@ -76106,7 +76216,7 @@ function validate338(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate338.evaluated;
+  const evaluated0 = validate340.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76114,7 +76224,7 @@ function validate338(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate338.errors = [
+    validate340.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -76135,22 +76245,22 @@ function validate338(
       data === "GreaterEqual"
     )
   ) {
-    validate338.errors = [
+    validate340.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
         keyword: "enum",
-        params: { allowedValues: schema117.enum },
+        params: { allowedValues: schema118.enum },
         message: "must be equal to one of the allowed values",
       },
     ];
     return false;
   }
-  validate338.errors = vErrors;
+  validate340.errors = vErrors;
   return errors === 0;
 }
-validate338.evaluated = { dynamicProps: false, dynamicItems: false };
-const schema118 = {
+validate340.evaluated = { dynamicProps: false, dynamicItems: false };
+const schema119 = {
   properties: {
     ordering: {
       anyOf: [{ $ref: "#/$defs/ValueOrderingCapabilities" }, { type: "null" }],
@@ -76165,7 +76275,7 @@ const schema118 = {
   required: ["selected"],
   type: "object",
 };
-const schema119 = {
+const schema120 = {
   properties: {
     greater: {
       format: "uint32",
@@ -76195,7 +76305,7 @@ const schema119 = {
   required: ["less", "less_equal", "greater", "greater_equal"],
   type: "object",
 };
-function validate341(
+function validate343(
   data,
   {
     instancePath = "",
@@ -76207,7 +76317,7 @@ function validate341(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate341.evaluated;
+  const evaluated0 = validate343.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76223,7 +76333,7 @@ function validate341(
         (data.greater === undefined && (missing0 = "greater")) ||
         (data.greater_equal === undefined && (missing0 = "greater_equal"))
       ) {
-        validate341.errors = [
+        validate343.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -76245,7 +76355,7 @@ function validate341(
               isFinite(data0)
             )
           ) {
-            validate341.errors = [
+            validate343.errors = [
               {
                 instancePath: instancePath + "/greater",
                 schemaPath: "#/properties/greater/type",
@@ -76259,7 +76369,7 @@ function validate341(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate341.errors = [
+                validate343.errors = [
                   {
                     instancePath: instancePath + "/greater",
                     schemaPath: "#/properties/greater/maximum",
@@ -76271,7 +76381,7 @@ function validate341(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate341.errors = [
+                  validate343.errors = [
                     {
                       instancePath: instancePath + "/greater",
                       schemaPath: "#/properties/greater/minimum",
@@ -76301,7 +76411,7 @@ function validate341(
                 isFinite(data1)
               )
             ) {
-              validate341.errors = [
+              validate343.errors = [
                 {
                   instancePath: instancePath + "/greater_equal",
                   schemaPath: "#/properties/greater_equal/type",
@@ -76315,7 +76425,7 @@ function validate341(
             if (errors === _errs3) {
               if (typeof data1 == "number" && isFinite(data1)) {
                 if (data1 > 4294967295 || isNaN(data1)) {
-                  validate341.errors = [
+                  validate343.errors = [
                     {
                       instancePath: instancePath + "/greater_equal",
                       schemaPath: "#/properties/greater_equal/maximum",
@@ -76327,7 +76437,7 @@ function validate341(
                   return false;
                 } else {
                   if (data1 < 0 || isNaN(data1)) {
-                    validate341.errors = [
+                    validate343.errors = [
                       {
                         instancePath: instancePath + "/greater_equal",
                         schemaPath: "#/properties/greater_equal/minimum",
@@ -76357,7 +76467,7 @@ function validate341(
                   isFinite(data2)
                 )
               ) {
-                validate341.errors = [
+                validate343.errors = [
                   {
                     instancePath: instancePath + "/less",
                     schemaPath: "#/properties/less/type",
@@ -76371,7 +76481,7 @@ function validate341(
               if (errors === _errs5) {
                 if (typeof data2 == "number" && isFinite(data2)) {
                   if (data2 > 4294967295 || isNaN(data2)) {
-                    validate341.errors = [
+                    validate343.errors = [
                       {
                         instancePath: instancePath + "/less",
                         schemaPath: "#/properties/less/maximum",
@@ -76383,7 +76493,7 @@ function validate341(
                     return false;
                   } else {
                     if (data2 < 0 || isNaN(data2)) {
-                      validate341.errors = [
+                      validate343.errors = [
                         {
                           instancePath: instancePath + "/less",
                           schemaPath: "#/properties/less/minimum",
@@ -76413,7 +76523,7 @@ function validate341(
                     isFinite(data3)
                   )
                 ) {
-                  validate341.errors = [
+                  validate343.errors = [
                     {
                       instancePath: instancePath + "/less_equal",
                       schemaPath: "#/properties/less_equal/type",
@@ -76427,7 +76537,7 @@ function validate341(
                 if (errors === _errs7) {
                   if (typeof data3 == "number" && isFinite(data3)) {
                     if (data3 > 4294967295 || isNaN(data3)) {
-                      validate341.errors = [
+                      validate343.errors = [
                         {
                           instancePath: instancePath + "/less_equal",
                           schemaPath: "#/properties/less_equal/maximum",
@@ -76439,7 +76549,7 @@ function validate341(
                       return false;
                     } else {
                       if (data3 < 0 || isNaN(data3)) {
-                        validate341.errors = [
+                        validate343.errors = [
                           {
                             instancePath: instancePath + "/less_equal",
                             schemaPath: "#/properties/less_equal/minimum",
@@ -76462,7 +76572,7 @@ function validate341(
         }
       }
     } else {
-      validate341.errors = [
+      validate343.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -76474,15 +76584,15 @@ function validate341(
       return false;
     }
   }
-  validate341.errors = vErrors;
+  validate343.errors = vErrors;
   return errors === 0;
 }
-validate341.evaluated = {
+validate343.evaluated = {
   props: { greater: true, greater_equal: true, less: true, less_equal: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-function validate340(
+function validate342(
   data,
   {
     instancePath = "",
@@ -76494,7 +76604,7 @@ function validate340(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate340.evaluated;
+  const evaluated0 = validate342.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76505,7 +76615,7 @@ function validate340(
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
       if (data.selected === undefined && (missing0 = "selected")) {
-        validate340.errors = [
+        validate342.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -76523,7 +76633,7 @@ function validate340(
           let valid1 = false;
           const _errs3 = errors;
           if (
-            !validate341(data0, {
+            !validate343(data0, {
               instancePath: instancePath + "/ordering",
               parentData: data,
               parentDataProperty: "ordering",
@@ -76533,8 +76643,8 @@ function validate340(
           ) {
             vErrors =
               vErrors === null
-                ? validate341.errors
-                : vErrors.concat(validate341.errors);
+                ? validate343.errors
+                : vErrors.concat(validate343.errors);
             errors = vErrors.length;
           }
           var _valid0 = _errs3 === errors;
@@ -76578,7 +76688,7 @@ function validate340(
               vErrors.push(err1);
             }
             errors++;
-            validate340.errors = vErrors;
+            validate342.errors = vErrors;
             return false;
           } else {
             errors = _errs2;
@@ -76606,7 +76716,7 @@ function validate340(
                 isFinite(data1)
               )
             ) {
-              validate340.errors = [
+              validate342.errors = [
                 {
                   instancePath: instancePath + "/selected",
                   schemaPath: "#/properties/selected/type",
@@ -76620,7 +76730,7 @@ function validate340(
             if (errors === _errs6) {
               if (typeof data1 == "number" && isFinite(data1)) {
                 if (data1 > 4294967295 || isNaN(data1)) {
-                  validate340.errors = [
+                  validate342.errors = [
                     {
                       instancePath: instancePath + "/selected",
                       schemaPath: "#/properties/selected/maximum",
@@ -76632,7 +76742,7 @@ function validate340(
                   return false;
                 } else {
                   if (data1 < 0 || isNaN(data1)) {
-                    validate340.errors = [
+                    validate342.errors = [
                       {
                         instancePath: instancePath + "/selected",
                         schemaPath: "#/properties/selected/minimum",
@@ -76653,7 +76763,7 @@ function validate340(
         }
       }
     } else {
-      validate340.errors = [
+      validate342.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -76665,15 +76775,15 @@ function validate340(
       return false;
     }
   }
-  validate340.errors = vErrors;
+  validate342.errors = vErrors;
   return errors === 0;
 }
-validate340.evaluated = {
+validate342.evaluated = {
   props: { ordering: true, selected: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-function validate337(
+function validate339(
   data,
   {
     instancePath = "",
@@ -76685,7 +76795,7 @@ function validate337(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate337.evaluated;
+  const evaluated0 = validate339.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -76700,7 +76810,7 @@ function validate337(
         (data.capability === undefined && (missing0 = "capability")) ||
         (data.ty === undefined && (missing0 = "ty"))
       ) {
-        validate337.errors = [
+        validate339.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -76723,12 +76833,12 @@ function validate337(
             ) &&
             data0 !== null
           ) {
-            validate337.errors = [
+            validate339.errors = [
               {
                 instancePath: instancePath + "/callable",
                 schemaPath: "#/properties/callable/type",
                 keyword: "type",
-                params: { type: schema116.properties.callable.type },
+                params: { type: schema117.properties.callable.type },
                 message: "must be integer,null",
               },
             ];
@@ -76737,7 +76847,7 @@ function validate337(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate337.errors = [
+                validate339.errors = [
                   {
                     instancePath: instancePath + "/callable",
                     schemaPath: "#/properties/callable/maximum",
@@ -76749,7 +76859,7 @@ function validate337(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate337.errors = [
+                  validate339.errors = [
                     {
                       instancePath: instancePath + "/callable",
                       schemaPath: "#/properties/callable/minimum",
@@ -76771,7 +76881,7 @@ function validate337(
           if (data.capability !== undefined) {
             const _errs3 = errors;
             if (
-              !validate338(data.capability, {
+              !validate340(data.capability, {
                 instancePath: instancePath + "/capability",
                 parentData: data,
                 parentDataProperty: "capability",
@@ -76781,8 +76891,8 @@ function validate337(
             ) {
               vErrors =
                 vErrors === null
-                  ? validate338.errors
-                  : vErrors.concat(validate338.errors);
+                  ? validate340.errors
+                  : vErrors.concat(validate340.errors);
               errors = vErrors.length;
             }
             var valid0 = _errs3 === errors;
@@ -76800,7 +76910,7 @@ function validate337(
                   for (let i0 = 0; i0 < len0; i0++) {
                     const _errs6 = errors;
                     if (
-                      !validate340(data2[i0], {
+                      !validate342(data2[i0], {
                         instancePath: instancePath + "/components/" + i0,
                         parentData: data2,
                         parentDataProperty: i0,
@@ -76810,8 +76920,8 @@ function validate337(
                     ) {
                       vErrors =
                         vErrors === null
-                          ? validate340.errors
-                          : vErrors.concat(validate340.errors);
+                          ? validate342.errors
+                          : vErrors.concat(validate342.errors);
                       errors = vErrors.length;
                     }
                     var valid1 = _errs6 === errors;
@@ -76820,7 +76930,7 @@ function validate337(
                     }
                   }
                 } else {
-                  validate337.errors = [
+                  validate339.errors = [
                     {
                       instancePath: instancePath + "/components",
                       schemaPath: "#/properties/components/type",
@@ -76848,7 +76958,7 @@ function validate337(
                     isFinite(data4)
                   )
                 ) {
-                  validate337.errors = [
+                  validate339.errors = [
                     {
                       instancePath: instancePath + "/id",
                       schemaPath: "#/properties/id/type",
@@ -76862,7 +76972,7 @@ function validate337(
                 if (errors === _errs7) {
                   if (typeof data4 == "number" && isFinite(data4)) {
                     if (data4 > 4294967295 || isNaN(data4)) {
-                      validate337.errors = [
+                      validate339.errors = [
                         {
                           instancePath: instancePath + "/id",
                           schemaPath: "#/properties/id/maximum",
@@ -76874,7 +76984,7 @@ function validate337(
                       return false;
                     } else {
                       if (data4 < 0 || isNaN(data4)) {
-                        validate337.errors = [
+                        validate339.errors = [
                           {
                             instancePath: instancePath + "/id",
                             schemaPath: "#/properties/id/minimum",
@@ -76896,7 +77006,7 @@ function validate337(
                 if (data.ty !== undefined) {
                   const _errs9 = errors;
                   if (typeof data.ty !== "string") {
-                    validate337.errors = [
+                    validate339.errors = [
                       {
                         instancePath: instancePath + "/ty",
                         schemaPath: "#/properties/ty/type",
@@ -76916,12 +77026,12 @@ function validate337(
                     let data6 = data.variants;
                     const _errs11 = errors;
                     if (!Array.isArray(data6) && data6 !== null) {
-                      validate337.errors = [
+                      validate339.errors = [
                         {
                           instancePath: instancePath + "/variants",
                           schemaPath: "#/properties/variants/type",
                           keyword: "type",
-                          params: { type: schema116.properties.variants.type },
+                          params: { type: schema117.properties.variants.type },
                           message: "must be array,null",
                         },
                       ];
@@ -76941,7 +77051,7 @@ function validate337(
                               for (let i2 = 0; i2 < len2; i2++) {
                                 const _errs15 = errors;
                                 if (
-                                  !validate340(data7[i2], {
+                                  !validate342(data7[i2], {
                                     instancePath:
                                       instancePath +
                                       "/variants/" +
@@ -76956,8 +77066,8 @@ function validate337(
                                 ) {
                                   vErrors =
                                     vErrors === null
-                                      ? validate340.errors
-                                      : vErrors.concat(validate340.errors);
+                                      ? validate342.errors
+                                      : vErrors.concat(validate342.errors);
                                   errors = vErrors.length;
                                 }
                                 var valid3 = _errs15 === errors;
@@ -76966,7 +77076,7 @@ function validate337(
                                 }
                               }
                             } else {
-                              validate337.errors = [
+                              validate339.errors = [
                                 {
                                   instancePath:
                                     instancePath + "/variants/" + i1,
@@ -76998,7 +77108,7 @@ function validate337(
         }
       }
     } else {
-      validate337.errors = [
+      validate339.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -77010,10 +77120,10 @@ function validate337(
       return false;
     }
   }
-  validate337.errors = vErrors;
+  validate339.errors = vErrors;
   return errors === 0;
 }
-validate337.evaluated = {
+validate339.evaluated = {
   props: {
     callable: true,
     capability: true,
@@ -77025,7 +77135,7 @@ validate337.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema120 = {
+const schema121 = {
   properties: {
     cases: { items: { $ref: "#/$defs/VariantCase" }, type: "array" },
     id: { format: "uint32", maximum: 4294967295, minimum: 0, type: "integer" },
@@ -77401,7 +77511,7 @@ const schema120 = {
   required: ["id", "name", "cases"],
   type: "object",
 };
-const schema121 = {
+const schema122 = {
   properties: {
     fields: { items: { type: "string" }, type: "array" },
     name: { type: "string" },
@@ -77409,7 +77519,7 @@ const schema121 = {
   required: ["name", "fields"],
   type: "object",
 };
-function validate347(
+function validate349(
   data,
   {
     instancePath = "",
@@ -77421,7 +77531,7 @@ function validate347(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate347.evaluated;
+  const evaluated0 = validate349.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -77435,7 +77545,7 @@ function validate347(
         (data.name === undefined && (missing0 = "name")) ||
         (data.fields === undefined && (missing0 = "fields"))
       ) {
-        validate347.errors = [
+        validate349.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -77456,7 +77566,7 @@ function validate347(
               for (let i0 = 0; i0 < len0; i0++) {
                 const _errs3 = errors;
                 if (typeof data0[i0] !== "string") {
-                  validate347.errors = [
+                  validate349.errors = [
                     {
                       instancePath: instancePath + "/fields/" + i0,
                       schemaPath: "#/properties/fields/items/type",
@@ -77473,7 +77583,7 @@ function validate347(
                 }
               }
             } else {
-              validate347.errors = [
+              validate349.errors = [
                 {
                   instancePath: instancePath + "/fields",
                   schemaPath: "#/properties/fields/type",
@@ -77493,7 +77603,7 @@ function validate347(
           if (data.name !== undefined) {
             const _errs5 = errors;
             if (typeof data.name !== "string") {
-              validate347.errors = [
+              validate349.errors = [
                 {
                   instancePath: instancePath + "/name",
                   schemaPath: "#/properties/name/type",
@@ -77511,7 +77621,7 @@ function validate347(
         }
       }
     } else {
-      validate347.errors = [
+      validate349.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -77523,16 +77633,16 @@ function validate347(
       return false;
     }
   }
-  validate347.errors = vErrors;
+  validate349.errors = vErrors;
   return errors === 0;
 }
-validate347.evaluated = {
+validate349.evaluated = {
   props: { fields: true, name: true },
   dynamicProps: false,
   dynamicItems: false,
 };
 const func1 = Object.prototype.hasOwnProperty;
-function validate346(
+function validate348(
   data,
   {
     instancePath = "",
@@ -77544,7 +77654,7 @@ function validate346(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate346.evaluated;
+  const evaluated0 = validate348.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -77559,7 +77669,7 @@ function validate346(
         (data.name === undefined && (missing0 = "name")) ||
         (data.cases === undefined && (missing0 = "cases"))
       ) {
-        validate346.errors = [
+        validate348.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -77580,7 +77690,7 @@ function validate346(
               for (let i0 = 0; i0 < len0; i0++) {
                 const _errs3 = errors;
                 if (
-                  !validate347(data0[i0], {
+                  !validate349(data0[i0], {
                     instancePath: instancePath + "/cases/" + i0,
                     parentData: data0,
                     parentDataProperty: i0,
@@ -77590,8 +77700,8 @@ function validate346(
                 ) {
                   vErrors =
                     vErrors === null
-                      ? validate347.errors
-                      : vErrors.concat(validate347.errors);
+                      ? validate349.errors
+                      : vErrors.concat(validate349.errors);
                   errors = vErrors.length;
                 }
                 var valid1 = _errs3 === errors;
@@ -77600,7 +77710,7 @@ function validate346(
                 }
               }
             } else {
-              validate346.errors = [
+              validate348.errors = [
                 {
                   instancePath: instancePath + "/cases",
                   schemaPath: "#/properties/cases/type",
@@ -77628,7 +77738,7 @@ function validate346(
                 isFinite(data2)
               )
             ) {
-              validate346.errors = [
+              validate348.errors = [
                 {
                   instancePath: instancePath + "/id",
                   schemaPath: "#/properties/id/type",
@@ -77642,7 +77752,7 @@ function validate346(
             if (errors === _errs4) {
               if (typeof data2 == "number" && isFinite(data2)) {
                 if (data2 > 4294967295 || isNaN(data2)) {
-                  validate346.errors = [
+                  validate348.errors = [
                     {
                       instancePath: instancePath + "/id",
                       schemaPath: "#/properties/id/maximum",
@@ -77654,7 +77764,7 @@ function validate346(
                   return false;
                 } else {
                   if (data2 < 0 || isNaN(data2)) {
-                    validate346.errors = [
+                    validate348.errors = [
                       {
                         instancePath: instancePath + "/id",
                         schemaPath: "#/properties/id/minimum",
@@ -77676,7 +77786,7 @@ function validate346(
             if (data.name !== undefined) {
               const _errs6 = errors;
               if (typeof data.name !== "string") {
-                validate346.errors = [
+                validate348.errors = [
                   {
                     instancePath: instancePath + "/name",
                     schemaPath: "#/properties/name/type",
@@ -77705,11 +77815,11 @@ function validate346(
                     for (const key0 in data4) {
                       if (
                         !func1.call(
-                          schema120.properties.runtime_tags.properties,
+                          schema121.properties.runtime_tags.properties,
                           key0,
                         )
                       ) {
-                        validate346.errors = [
+                        validate348.errors = [
                           {
                             instancePath: instancePath + "/runtime_tags",
                             schemaPath:
@@ -77735,7 +77845,7 @@ function validate346(
                             isFinite(data5)
                           )
                         ) {
-                          validate346.errors = [
+                          validate348.errors = [
                             {
                               instancePath:
                                 instancePath +
@@ -77752,7 +77862,7 @@ function validate346(
                         if (errors === _errs11) {
                           if (typeof data5 == "number" && isFinite(data5)) {
                             if (data5 > 4294967295 || isNaN(data5)) {
-                              validate346.errors = [
+                              validate348.errors = [
                                 {
                                   instancePath:
                                     instancePath +
@@ -77770,7 +77880,7 @@ function validate346(
                               return false;
                             } else {
                               if (data5 < 0 || isNaN(data5)) {
-                                validate346.errors = [
+                                validate348.errors = [
                                   {
                                     instancePath:
                                       instancePath +
@@ -77803,7 +77913,7 @@ function validate346(
                               isFinite(data6)
                             )
                           ) {
-                            validate346.errors = [
+                            validate348.errors = [
                               {
                                 instancePath:
                                   instancePath + "/runtime_tags/ActorErrorDead",
@@ -77819,7 +77929,7 @@ function validate346(
                           if (errors === _errs13) {
                             if (typeof data6 == "number" && isFinite(data6)) {
                               if (data6 > 4294967295 || isNaN(data6)) {
-                                validate346.errors = [
+                                validate348.errors = [
                                   {
                                     instancePath:
                                       instancePath +
@@ -77837,7 +77947,7 @@ function validate346(
                                 return false;
                               } else {
                                 if (data6 < 0 || isNaN(data6)) {
-                                  validate346.errors = [
+                                  validate348.errors = [
                                     {
                                       instancePath:
                                         instancePath +
@@ -77870,7 +77980,7 @@ function validate346(
                                 isFinite(data7)
                               )
                             ) {
-                              validate346.errors = [
+                              validate348.errors = [
                                 {
                                   instancePath:
                                     instancePath +
@@ -77887,7 +77997,7 @@ function validate346(
                             if (errors === _errs15) {
                               if (typeof data7 == "number" && isFinite(data7)) {
                                 if (data7 > 4294967295 || isNaN(data7)) {
-                                  validate346.errors = [
+                                  validate348.errors = [
                                     {
                                       instancePath:
                                         instancePath +
@@ -77905,7 +78015,7 @@ function validate346(
                                   return false;
                                 } else {
                                   if (data7 < 0 || isNaN(data7)) {
-                                    validate346.errors = [
+                                    validate348.errors = [
                                       {
                                         instancePath:
                                           instancePath +
@@ -77938,7 +78048,7 @@ function validate346(
                                   isFinite(data8)
                                 )
                               ) {
-                                validate346.errors = [
+                                validate348.errors = [
                                   {
                                     instancePath:
                                       instancePath +
@@ -77958,7 +78068,7 @@ function validate346(
                                   isFinite(data8)
                                 ) {
                                   if (data8 > 4294967295 || isNaN(data8)) {
-                                    validate346.errors = [
+                                    validate348.errors = [
                                       {
                                         instancePath:
                                           instancePath +
@@ -77976,7 +78086,7 @@ function validate346(
                                     return false;
                                   } else {
                                     if (data8 < 0 || isNaN(data8)) {
-                                      validate346.errors = [
+                                      validate348.errors = [
                                         {
                                           instancePath:
                                             instancePath +
@@ -78014,7 +78124,7 @@ function validate346(
                                     isFinite(data9)
                                   )
                                 ) {
-                                  validate346.errors = [
+                                  validate348.errors = [
                                     {
                                       instancePath:
                                         instancePath +
@@ -78034,7 +78144,7 @@ function validate346(
                                     isFinite(data9)
                                   ) {
                                     if (data9 > 4294967295 || isNaN(data9)) {
-                                      validate346.errors = [
+                                      validate348.errors = [
                                         {
                                           instancePath:
                                             instancePath +
@@ -78052,7 +78162,7 @@ function validate346(
                                       return false;
                                     } else {
                                       if (data9 < 0 || isNaN(data9)) {
-                                        validate346.errors = [
+                                        validate348.errors = [
                                           {
                                             instancePath:
                                               instancePath +
@@ -78090,7 +78200,7 @@ function validate346(
                                       isFinite(data10)
                                     )
                                   ) {
-                                    validate346.errors = [
+                                    validate348.errors = [
                                       {
                                         instancePath:
                                           instancePath +
@@ -78113,7 +78223,7 @@ function validate346(
                                         data10 > 4294967295 ||
                                         isNaN(data10)
                                       ) {
-                                        validate346.errors = [
+                                        validate348.errors = [
                                           {
                                             instancePath:
                                               instancePath +
@@ -78131,7 +78241,7 @@ function validate346(
                                         return false;
                                       } else {
                                         if (data10 < 0 || isNaN(data10)) {
-                                          validate346.errors = [
+                                          validate348.errors = [
                                             {
                                               instancePath:
                                                 instancePath +
@@ -78167,7 +78277,7 @@ function validate346(
                                         isFinite(data11)
                                       )
                                     ) {
-                                      validate346.errors = [
+                                      validate348.errors = [
                                         {
                                           instancePath:
                                             instancePath +
@@ -78190,7 +78300,7 @@ function validate346(
                                           data11 > 4294967295 ||
                                           isNaN(data11)
                                         ) {
-                                          validate346.errors = [
+                                          validate348.errors = [
                                             {
                                               instancePath:
                                                 instancePath +
@@ -78208,7 +78318,7 @@ function validate346(
                                           return false;
                                         } else {
                                           if (data11 < 0 || isNaN(data11)) {
-                                            validate346.errors = [
+                                            validate348.errors = [
                                               {
                                                 instancePath:
                                                   instancePath +
@@ -78244,7 +78354,7 @@ function validate346(
                                           isFinite(data12)
                                         )
                                       ) {
-                                        validate346.errors = [
+                                        validate348.errors = [
                                           {
                                             instancePath:
                                               instancePath +
@@ -78267,7 +78377,7 @@ function validate346(
                                             data12 > 4294967295 ||
                                             isNaN(data12)
                                           ) {
-                                            validate346.errors = [
+                                            validate348.errors = [
                                               {
                                                 instancePath:
                                                   instancePath +
@@ -78286,7 +78396,7 @@ function validate346(
                                             return false;
                                           } else {
                                             if (data12 < 0 || isNaN(data12)) {
-                                              validate346.errors = [
+                                              validate348.errors = [
                                                 {
                                                   instancePath:
                                                     instancePath +
@@ -78324,7 +78434,7 @@ function validate346(
                                             isFinite(data13)
                                           )
                                         ) {
-                                          validate346.errors = [
+                                          validate348.errors = [
                                             {
                                               instancePath:
                                                 instancePath +
@@ -78347,7 +78457,7 @@ function validate346(
                                               data13 > 4294967295 ||
                                               isNaN(data13)
                                             ) {
-                                              validate346.errors = [
+                                              validate348.errors = [
                                                 {
                                                   instancePath:
                                                     instancePath +
@@ -78366,7 +78476,7 @@ function validate346(
                                               return false;
                                             } else {
                                               if (data13 < 0 || isNaN(data13)) {
-                                                validate346.errors = [
+                                                validate348.errors = [
                                                   {
                                                     instancePath:
                                                       instancePath +
@@ -78406,7 +78516,7 @@ function validate346(
                                               isFinite(data14)
                                             )
                                           ) {
-                                            validate346.errors = [
+                                            validate348.errors = [
                                               {
                                                 instancePath:
                                                   instancePath +
@@ -78429,7 +78539,7 @@ function validate346(
                                                 data14 > 4294967295 ||
                                                 isNaN(data14)
                                               ) {
-                                                validate346.errors = [
+                                                validate348.errors = [
                                                   {
                                                     instancePath:
                                                       instancePath +
@@ -78451,7 +78561,7 @@ function validate346(
                                                   data14 < 0 ||
                                                   isNaN(data14)
                                                 ) {
-                                                  validate346.errors = [
+                                                  validate348.errors = [
                                                     {
                                                       instancePath:
                                                         instancePath +
@@ -78491,7 +78601,7 @@ function validate346(
                                                 isFinite(data15)
                                               )
                                             ) {
-                                              validate346.errors = [
+                                              validate348.errors = [
                                                 {
                                                   instancePath:
                                                     instancePath +
@@ -78514,7 +78624,7 @@ function validate346(
                                                   data15 > 4294967295 ||
                                                   isNaN(data15)
                                                 ) {
-                                                  validate346.errors = [
+                                                  validate348.errors = [
                                                     {
                                                       instancePath:
                                                         instancePath +
@@ -78536,7 +78646,7 @@ function validate346(
                                                     data15 < 0 ||
                                                     isNaN(data15)
                                                   ) {
-                                                    validate346.errors = [
+                                                    validate348.errors = [
                                                       {
                                                         instancePath:
                                                           instancePath +
@@ -78576,7 +78686,7 @@ function validate346(
                                                   isFinite(data16)
                                                 )
                                               ) {
-                                                validate346.errors = [
+                                                validate348.errors = [
                                                   {
                                                     instancePath:
                                                       instancePath +
@@ -78599,7 +78709,7 @@ function validate346(
                                                     data16 > 4294967295 ||
                                                     isNaN(data16)
                                                   ) {
-                                                    validate346.errors = [
+                                                    validate348.errors = [
                                                       {
                                                         instancePath:
                                                           instancePath +
@@ -78621,7 +78731,7 @@ function validate346(
                                                       data16 < 0 ||
                                                       isNaN(data16)
                                                     ) {
-                                                      validate346.errors = [
+                                                      validate348.errors = [
                                                         {
                                                           instancePath:
                                                             instancePath +
@@ -78662,7 +78772,7 @@ function validate346(
                                                     isFinite(data17)
                                                   )
                                                 ) {
-                                                  validate346.errors = [
+                                                  validate348.errors = [
                                                     {
                                                       instancePath:
                                                         instancePath +
@@ -78688,7 +78798,7 @@ function validate346(
                                                       data17 > 4294967295 ||
                                                       isNaN(data17)
                                                     ) {
-                                                      validate346.errors = [
+                                                      validate348.errors = [
                                                         {
                                                           instancePath:
                                                             instancePath +
@@ -78710,7 +78820,7 @@ function validate346(
                                                         data17 < 0 ||
                                                         isNaN(data17)
                                                       ) {
-                                                        validate346.errors = [
+                                                        validate348.errors = [
                                                           {
                                                             instancePath:
                                                               instancePath +
@@ -78752,7 +78862,7 @@ function validate346(
                                                       isFinite(data18)
                                                     )
                                                   ) {
-                                                    validate346.errors = [
+                                                    validate348.errors = [
                                                       {
                                                         instancePath:
                                                           instancePath +
@@ -78779,7 +78889,7 @@ function validate346(
                                                         data18 > 4294967295 ||
                                                         isNaN(data18)
                                                       ) {
-                                                        validate346.errors = [
+                                                        validate348.errors = [
                                                           {
                                                             instancePath:
                                                               instancePath +
@@ -78801,7 +78911,7 @@ function validate346(
                                                           data18 < 0 ||
                                                           isNaN(data18)
                                                         ) {
-                                                          validate346.errors = [
+                                                          validate348.errors = [
                                                             {
                                                               instancePath:
                                                                 instancePath +
@@ -78846,7 +78956,7 @@ function validate346(
                                                         isFinite(data19)
                                                       )
                                                     ) {
-                                                      validate346.errors = [
+                                                      validate348.errors = [
                                                         {
                                                           instancePath:
                                                             instancePath +
@@ -78873,7 +78983,7 @@ function validate346(
                                                           data19 > 4294967295 ||
                                                           isNaN(data19)
                                                         ) {
-                                                          validate346.errors = [
+                                                          validate348.errors = [
                                                             {
                                                               instancePath:
                                                                 instancePath +
@@ -78897,7 +79007,7 @@ function validate346(
                                                             data19 < 0 ||
                                                             isNaN(data19)
                                                           ) {
-                                                            validate346.errors =
+                                                            validate348.errors =
                                                               [
                                                                 {
                                                                   instancePath:
@@ -78943,7 +79053,7 @@ function validate346(
                                                           isFinite(data20)
                                                         )
                                                       ) {
-                                                        validate346.errors = [
+                                                        validate348.errors = [
                                                           {
                                                             instancePath:
                                                               instancePath +
@@ -78971,7 +79081,7 @@ function validate346(
                                                               4294967295 ||
                                                             isNaN(data20)
                                                           ) {
-                                                            validate346.errors =
+                                                            validate348.errors =
                                                               [
                                                                 {
                                                                   instancePath:
@@ -78996,7 +79106,7 @@ function validate346(
                                                               data20 < 0 ||
                                                               isNaN(data20)
                                                             ) {
-                                                              validate346.errors =
+                                                              validate348.errors =
                                                                 [
                                                                   {
                                                                     instancePath:
@@ -79042,7 +79152,7 @@ function validate346(
                                                             isFinite(data21)
                                                           )
                                                         ) {
-                                                          validate346.errors = [
+                                                          validate348.errors = [
                                                             {
                                                               instancePath:
                                                                 instancePath +
@@ -79072,7 +79182,7 @@ function validate346(
                                                                 4294967295 ||
                                                               isNaN(data21)
                                                             ) {
-                                                              validate346.errors =
+                                                              validate348.errors =
                                                                 [
                                                                   {
                                                                     instancePath:
@@ -79097,7 +79207,7 @@ function validate346(
                                                                 data21 < 0 ||
                                                                 isNaN(data21)
                                                               ) {
-                                                                validate346.errors =
+                                                                validate348.errors =
                                                                   [
                                                                     {
                                                                       instancePath:
@@ -79144,7 +79254,7 @@ function validate346(
                                                               isFinite(data22)
                                                             )
                                                           ) {
-                                                            validate346.errors =
+                                                            validate348.errors =
                                                               [
                                                                 {
                                                                   instancePath:
@@ -79176,7 +79286,7 @@ function validate346(
                                                                   4294967295 ||
                                                                 isNaN(data22)
                                                               ) {
-                                                                validate346.errors =
+                                                                validate348.errors =
                                                                   [
                                                                     {
                                                                       instancePath:
@@ -79201,7 +79311,7 @@ function validate346(
                                                                   data22 < 0 ||
                                                                   isNaN(data22)
                                                                 ) {
-                                                                  validate346.errors =
+                                                                  validate348.errors =
                                                                     [
                                                                       {
                                                                         instancePath:
@@ -79251,7 +79361,7 @@ function validate346(
                                                                 isFinite(data23)
                                                               )
                                                             ) {
-                                                              validate346.errors =
+                                                              validate348.errors =
                                                                 [
                                                                   {
                                                                     instancePath:
@@ -79283,7 +79393,7 @@ function validate346(
                                                                     4294967295 ||
                                                                   isNaN(data23)
                                                                 ) {
-                                                                  validate346.errors =
+                                                                  validate348.errors =
                                                                     [
                                                                       {
                                                                         instancePath:
@@ -79312,7 +79422,7 @@ function validate346(
                                                                       data23,
                                                                     )
                                                                   ) {
-                                                                    validate346.errors =
+                                                                    validate348.errors =
                                                                       [
                                                                         {
                                                                           instancePath:
@@ -79367,7 +79477,7 @@ function validate346(
                                                                   )
                                                                 )
                                                               ) {
-                                                                validate346.errors =
+                                                                validate348.errors =
                                                                   [
                                                                     {
                                                                       instancePath:
@@ -79404,7 +79514,7 @@ function validate346(
                                                                       data24,
                                                                     )
                                                                   ) {
-                                                                    validate346.errors =
+                                                                    validate348.errors =
                                                                       [
                                                                         {
                                                                           instancePath:
@@ -79433,7 +79543,7 @@ function validate346(
                                                                         data24,
                                                                       )
                                                                     ) {
-                                                                      validate346.errors =
+                                                                      validate348.errors =
                                                                         [
                                                                           {
                                                                             instancePath:
@@ -79488,7 +79598,7 @@ function validate346(
                                                                     )
                                                                   )
                                                                 ) {
-                                                                  validate346.errors =
+                                                                  validate348.errors =
                                                                     [
                                                                       {
                                                                         instancePath:
@@ -79526,7 +79636,7 @@ function validate346(
                                                                         data25,
                                                                       )
                                                                     ) {
-                                                                      validate346.errors =
+                                                                      validate348.errors =
                                                                         [
                                                                           {
                                                                             instancePath:
@@ -79555,7 +79665,7 @@ function validate346(
                                                                           data25,
                                                                         )
                                                                       ) {
-                                                                        validate346.errors =
+                                                                        validate348.errors =
                                                                           [
                                                                             {
                                                                               instancePath:
@@ -79611,7 +79721,7 @@ function validate346(
                                                                       )
                                                                     )
                                                                   ) {
-                                                                    validate346.errors =
+                                                                    validate348.errors =
                                                                       [
                                                                         {
                                                                           instancePath:
@@ -79649,7 +79759,7 @@ function validate346(
                                                                           data26,
                                                                         )
                                                                       ) {
-                                                                        validate346.errors =
+                                                                        validate348.errors =
                                                                           [
                                                                             {
                                                                               instancePath:
@@ -79678,7 +79788,7 @@ function validate346(
                                                                             data26,
                                                                           )
                                                                         ) {
-                                                                          validate346.errors =
+                                                                          validate348.errors =
                                                                             [
                                                                               {
                                                                                 instancePath:
@@ -79734,7 +79844,7 @@ function validate346(
                                                                         )
                                                                       )
                                                                     ) {
-                                                                      validate346.errors =
+                                                                      validate348.errors =
                                                                         [
                                                                           {
                                                                             instancePath:
@@ -79772,7 +79882,7 @@ function validate346(
                                                                             data27,
                                                                           )
                                                                         ) {
-                                                                          validate346.errors =
+                                                                          validate348.errors =
                                                                             [
                                                                               {
                                                                                 instancePath:
@@ -79801,7 +79911,7 @@ function validate346(
                                                                               data27,
                                                                             )
                                                                           ) {
-                                                                            validate346.errors =
+                                                                            validate348.errors =
                                                                               [
                                                                                 {
                                                                                   instancePath:
@@ -79857,7 +79967,7 @@ function validate346(
                                                                           )
                                                                         )
                                                                       ) {
-                                                                        validate346.errors =
+                                                                        validate348.errors =
                                                                           [
                                                                             {
                                                                               instancePath:
@@ -79895,7 +80005,7 @@ function validate346(
                                                                               data28,
                                                                             )
                                                                           ) {
-                                                                            validate346.errors =
+                                                                            validate348.errors =
                                                                               [
                                                                                 {
                                                                                   instancePath:
@@ -79924,7 +80034,7 @@ function validate346(
                                                                                 data28,
                                                                               )
                                                                             ) {
-                                                                              validate346.errors =
+                                                                              validate348.errors =
                                                                                 [
                                                                                   {
                                                                                     instancePath:
@@ -79982,7 +80092,7 @@ function validate346(
                                                                             )
                                                                           )
                                                                         ) {
-                                                                          validate346.errors =
+                                                                          validate348.errors =
                                                                             [
                                                                               {
                                                                                 instancePath:
@@ -80020,7 +80130,7 @@ function validate346(
                                                                                 data29,
                                                                               )
                                                                             ) {
-                                                                              validate346.errors =
+                                                                              validate348.errors =
                                                                                 [
                                                                                   {
                                                                                     instancePath:
@@ -80049,7 +80159,7 @@ function validate346(
                                                                                   data29,
                                                                                 )
                                                                               ) {
-                                                                                validate346.errors =
+                                                                                validate348.errors =
                                                                                   [
                                                                                     {
                                                                                       instancePath:
@@ -80107,7 +80217,7 @@ function validate346(
                                                                               )
                                                                             )
                                                                           ) {
-                                                                            validate346.errors =
+                                                                            validate348.errors =
                                                                               [
                                                                                 {
                                                                                   instancePath:
@@ -80145,7 +80255,7 @@ function validate346(
                                                                                   data30,
                                                                                 )
                                                                               ) {
-                                                                                validate346.errors =
+                                                                                validate348.errors =
                                                                                   [
                                                                                     {
                                                                                       instancePath:
@@ -80174,7 +80284,7 @@ function validate346(
                                                                                     data30,
                                                                                   )
                                                                                 ) {
-                                                                                  validate346.errors =
+                                                                                  validate348.errors =
                                                                                     [
                                                                                       {
                                                                                         instancePath:
@@ -80232,7 +80342,7 @@ function validate346(
                                                                                 )
                                                                               )
                                                                             ) {
-                                                                              validate346.errors =
+                                                                              validate348.errors =
                                                                                 [
                                                                                   {
                                                                                     instancePath:
@@ -80270,7 +80380,7 @@ function validate346(
                                                                                     data31,
                                                                                   )
                                                                                 ) {
-                                                                                  validate346.errors =
+                                                                                  validate348.errors =
                                                                                     [
                                                                                       {
                                                                                         instancePath:
@@ -80299,7 +80409,7 @@ function validate346(
                                                                                       data31,
                                                                                     )
                                                                                   ) {
-                                                                                    validate346.errors =
+                                                                                    validate348.errors =
                                                                                       [
                                                                                         {
                                                                                           instancePath:
@@ -80357,7 +80467,7 @@ function validate346(
                                                                                   )
                                                                                 )
                                                                               ) {
-                                                                                validate346.errors =
+                                                                                validate348.errors =
                                                                                   [
                                                                                     {
                                                                                       instancePath:
@@ -80395,7 +80505,7 @@ function validate346(
                                                                                       data32,
                                                                                     )
                                                                                   ) {
-                                                                                    validate346.errors =
+                                                                                    validate348.errors =
                                                                                       [
                                                                                         {
                                                                                           instancePath:
@@ -80424,7 +80534,7 @@ function validate346(
                                                                                         data32,
                                                                                       )
                                                                                     ) {
-                                                                                      validate346.errors =
+                                                                                      validate348.errors =
                                                                                         [
                                                                                           {
                                                                                             instancePath:
@@ -80482,7 +80592,7 @@ function validate346(
                                                                                     )
                                                                                   )
                                                                                 ) {
-                                                                                  validate346.errors =
+                                                                                  validate348.errors =
                                                                                     [
                                                                                       {
                                                                                         instancePath:
@@ -80520,7 +80630,7 @@ function validate346(
                                                                                         data33,
                                                                                       )
                                                                                     ) {
-                                                                                      validate346.errors =
+                                                                                      validate348.errors =
                                                                                         [
                                                                                           {
                                                                                             instancePath:
@@ -80549,7 +80659,7 @@ function validate346(
                                                                                           data33,
                                                                                         )
                                                                                       ) {
-                                                                                        validate346.errors =
+                                                                                        validate348.errors =
                                                                                           [
                                                                                             {
                                                                                               instancePath:
@@ -80607,7 +80717,7 @@ function validate346(
                                                                                       )
                                                                                     )
                                                                                   ) {
-                                                                                    validate346.errors =
+                                                                                    validate348.errors =
                                                                                       [
                                                                                         {
                                                                                           instancePath:
@@ -80645,7 +80755,7 @@ function validate346(
                                                                                           data34,
                                                                                         )
                                                                                       ) {
-                                                                                        validate346.errors =
+                                                                                        validate348.errors =
                                                                                           [
                                                                                             {
                                                                                               instancePath:
@@ -80674,7 +80784,7 @@ function validate346(
                                                                                             data34,
                                                                                           )
                                                                                         ) {
-                                                                                          validate346.errors =
+                                                                                          validate348.errors =
                                                                                             [
                                                                                               {
                                                                                                 instancePath:
@@ -80732,7 +80842,7 @@ function validate346(
                                                                                         )
                                                                                       )
                                                                                     ) {
-                                                                                      validate346.errors =
+                                                                                      validate348.errors =
                                                                                         [
                                                                                           {
                                                                                             instancePath:
@@ -80770,7 +80880,7 @@ function validate346(
                                                                                             data35,
                                                                                           )
                                                                                         ) {
-                                                                                          validate346.errors =
+                                                                                          validate348.errors =
                                                                                             [
                                                                                               {
                                                                                                 instancePath:
@@ -80799,7 +80909,7 @@ function validate346(
                                                                                               data35,
                                                                                             )
                                                                                           ) {
-                                                                                            validate346.errors =
+                                                                                            validate348.errors =
                                                                                               [
                                                                                                 {
                                                                                                   instancePath:
@@ -80857,7 +80967,7 @@ function validate346(
                                                                                           )
                                                                                         )
                                                                                       ) {
-                                                                                        validate346.errors =
+                                                                                        validate348.errors =
                                                                                           [
                                                                                             {
                                                                                               instancePath:
@@ -80895,7 +81005,7 @@ function validate346(
                                                                                               data36,
                                                                                             )
                                                                                           ) {
-                                                                                            validate346.errors =
+                                                                                            validate348.errors =
                                                                                               [
                                                                                                 {
                                                                                                   instancePath:
@@ -80924,7 +81034,7 @@ function validate346(
                                                                                                 data36,
                                                                                               )
                                                                                             ) {
-                                                                                              validate346.errors =
+                                                                                              validate348.errors =
                                                                                                 [
                                                                                                   {
                                                                                                     instancePath:
@@ -80982,7 +81092,7 @@ function validate346(
                                                                                             )
                                                                                           )
                                                                                         ) {
-                                                                                          validate346.errors =
+                                                                                          validate348.errors =
                                                                                             [
                                                                                               {
                                                                                                 instancePath:
@@ -81020,7 +81130,7 @@ function validate346(
                                                                                                 data37,
                                                                                               )
                                                                                             ) {
-                                                                                              validate346.errors =
+                                                                                              validate348.errors =
                                                                                                 [
                                                                                                   {
                                                                                                     instancePath:
@@ -81049,7 +81159,7 @@ function validate346(
                                                                                                   data37,
                                                                                                 )
                                                                                               ) {
-                                                                                                validate346.errors =
+                                                                                                validate348.errors =
                                                                                                   [
                                                                                                     {
                                                                                                       instancePath:
@@ -81107,7 +81217,7 @@ function validate346(
                                                                                               )
                                                                                             )
                                                                                           ) {
-                                                                                            validate346.errors =
+                                                                                            validate348.errors =
                                                                                               [
                                                                                                 {
                                                                                                   instancePath:
@@ -81145,7 +81255,7 @@ function validate346(
                                                                                                   data38,
                                                                                                 )
                                                                                               ) {
-                                                                                                validate346.errors =
+                                                                                                validate348.errors =
                                                                                                   [
                                                                                                     {
                                                                                                       instancePath:
@@ -81174,7 +81284,7 @@ function validate346(
                                                                                                     data38,
                                                                                                   )
                                                                                                 ) {
-                                                                                                  validate346.errors =
+                                                                                                  validate348.errors =
                                                                                                     [
                                                                                                       {
                                                                                                         instancePath:
@@ -81232,7 +81342,7 @@ function validate346(
                                                                                                 )
                                                                                               )
                                                                                             ) {
-                                                                                              validate346.errors =
+                                                                                              validate348.errors =
                                                                                                 [
                                                                                                   {
                                                                                                     instancePath:
@@ -81270,7 +81380,7 @@ function validate346(
                                                                                                     data39,
                                                                                                   )
                                                                                                 ) {
-                                                                                                  validate346.errors =
+                                                                                                  validate348.errors =
                                                                                                     [
                                                                                                       {
                                                                                                         instancePath:
@@ -81299,7 +81409,7 @@ function validate346(
                                                                                                       data39,
                                                                                                     )
                                                                                                   ) {
-                                                                                                    validate346.errors =
+                                                                                                    validate348.errors =
                                                                                                       [
                                                                                                         {
                                                                                                           instancePath:
@@ -81357,7 +81467,7 @@ function validate346(
                                                                                                   )
                                                                                                 )
                                                                                               ) {
-                                                                                                validate346.errors =
+                                                                                                validate348.errors =
                                                                                                   [
                                                                                                     {
                                                                                                       instancePath:
@@ -81395,7 +81505,7 @@ function validate346(
                                                                                                       data40,
                                                                                                     )
                                                                                                   ) {
-                                                                                                    validate346.errors =
+                                                                                                    validate348.errors =
                                                                                                       [
                                                                                                         {
                                                                                                           instancePath:
@@ -81424,7 +81534,7 @@ function validate346(
                                                                                                         data40,
                                                                                                       )
                                                                                                     ) {
-                                                                                                      validate346.errors =
+                                                                                                      validate348.errors =
                                                                                                         [
                                                                                                           {
                                                                                                             instancePath:
@@ -81482,7 +81592,7 @@ function validate346(
                                                                                                     )
                                                                                                   )
                                                                                                 ) {
-                                                                                                  validate346.errors =
+                                                                                                  validate348.errors =
                                                                                                     [
                                                                                                       {
                                                                                                         instancePath:
@@ -81520,7 +81630,7 @@ function validate346(
                                                                                                         data41,
                                                                                                       )
                                                                                                     ) {
-                                                                                                      validate346.errors =
+                                                                                                      validate348.errors =
                                                                                                         [
                                                                                                           {
                                                                                                             instancePath:
@@ -81549,7 +81659,7 @@ function validate346(
                                                                                                           data41,
                                                                                                         )
                                                                                                       ) {
-                                                                                                        validate346.errors =
+                                                                                                        validate348.errors =
                                                                                                           [
                                                                                                             {
                                                                                                               instancePath:
@@ -81607,7 +81717,7 @@ function validate346(
                                                                                                       )
                                                                                                     )
                                                                                                   ) {
-                                                                                                    validate346.errors =
+                                                                                                    validate348.errors =
                                                                                                       [
                                                                                                         {
                                                                                                           instancePath:
@@ -81645,7 +81755,7 @@ function validate346(
                                                                                                           data42,
                                                                                                         )
                                                                                                       ) {
-                                                                                                        validate346.errors =
+                                                                                                        validate348.errors =
                                                                                                           [
                                                                                                             {
                                                                                                               instancePath:
@@ -81674,7 +81784,7 @@ function validate346(
                                                                                                             data42,
                                                                                                           )
                                                                                                         ) {
-                                                                                                          validate346.errors =
+                                                                                                          validate348.errors =
                                                                                                             [
                                                                                                               {
                                                                                                                 instancePath:
@@ -81732,7 +81842,7 @@ function validate346(
                                                                                                         )
                                                                                                       )
                                                                                                     ) {
-                                                                                                      validate346.errors =
+                                                                                                      validate348.errors =
                                                                                                         [
                                                                                                           {
                                                                                                             instancePath:
@@ -81770,7 +81880,7 @@ function validate346(
                                                                                                             data43,
                                                                                                           )
                                                                                                         ) {
-                                                                                                          validate346.errors =
+                                                                                                          validate348.errors =
                                                                                                             [
                                                                                                               {
                                                                                                                 instancePath:
@@ -81799,7 +81909,7 @@ function validate346(
                                                                                                               data43,
                                                                                                             )
                                                                                                           ) {
-                                                                                                            validate346.errors =
+                                                                                                            validate348.errors =
                                                                                                               [
                                                                                                                 {
                                                                                                                   instancePath:
@@ -81857,7 +81967,7 @@ function validate346(
                                                                                                           )
                                                                                                         )
                                                                                                       ) {
-                                                                                                        validate346.errors =
+                                                                                                        validate348.errors =
                                                                                                           [
                                                                                                             {
                                                                                                               instancePath:
@@ -81895,7 +82005,7 @@ function validate346(
                                                                                                               data44,
                                                                                                             )
                                                                                                           ) {
-                                                                                                            validate346.errors =
+                                                                                                            validate348.errors =
                                                                                                               [
                                                                                                                 {
                                                                                                                   instancePath:
@@ -81924,7 +82034,7 @@ function validate346(
                                                                                                                 data44,
                                                                                                               )
                                                                                                             ) {
-                                                                                                              validate346.errors =
+                                                                                                              validate348.errors =
                                                                                                                 [
                                                                                                                   {
                                                                                                                     instancePath:
@@ -81982,7 +82092,7 @@ function validate346(
                                                                                                             )
                                                                                                           )
                                                                                                         ) {
-                                                                                                          validate346.errors =
+                                                                                                          validate348.errors =
                                                                                                             [
                                                                                                               {
                                                                                                                 instancePath:
@@ -82020,7 +82130,7 @@ function validate346(
                                                                                                                 data45,
                                                                                                               )
                                                                                                             ) {
-                                                                                                              validate346.errors =
+                                                                                                              validate348.errors =
                                                                                                                 [
                                                                                                                   {
                                                                                                                     instancePath:
@@ -82049,7 +82159,7 @@ function validate346(
                                                                                                                   data45,
                                                                                                                 )
                                                                                                               ) {
-                                                                                                                validate346.errors =
+                                                                                                                validate348.errors =
                                                                                                                   [
                                                                                                                     {
                                                                                                                       instancePath:
@@ -82107,7 +82217,7 @@ function validate346(
                                                                                                               )
                                                                                                             )
                                                                                                           ) {
-                                                                                                            validate346.errors =
+                                                                                                            validate348.errors =
                                                                                                               [
                                                                                                                 {
                                                                                                                   instancePath:
@@ -82145,7 +82255,7 @@ function validate346(
                                                                                                                   data46,
                                                                                                                 )
                                                                                                               ) {
-                                                                                                                validate346.errors =
+                                                                                                                validate348.errors =
                                                                                                                   [
                                                                                                                     {
                                                                                                                       instancePath:
@@ -82174,7 +82284,7 @@ function validate346(
                                                                                                                     data46,
                                                                                                                   )
                                                                                                                 ) {
-                                                                                                                  validate346.errors =
+                                                                                                                  validate348.errors =
                                                                                                                     [
                                                                                                                       {
                                                                                                                         instancePath:
@@ -82232,7 +82342,7 @@ function validate346(
                                                                                                                 )
                                                                                                               )
                                                                                                             ) {
-                                                                                                              validate346.errors =
+                                                                                                              validate348.errors =
                                                                                                                 [
                                                                                                                   {
                                                                                                                     instancePath:
@@ -82270,7 +82380,7 @@ function validate346(
                                                                                                                     data47,
                                                                                                                   )
                                                                                                                 ) {
-                                                                                                                  validate346.errors =
+                                                                                                                  validate348.errors =
                                                                                                                     [
                                                                                                                       {
                                                                                                                         instancePath:
@@ -82299,7 +82409,7 @@ function validate346(
                                                                                                                       data47,
                                                                                                                     )
                                                                                                                   ) {
-                                                                                                                    validate346.errors =
+                                                                                                                    validate348.errors =
                                                                                                                       [
                                                                                                                         {
                                                                                                                           instancePath:
@@ -82357,7 +82467,7 @@ function validate346(
                                                                                                                   )
                                                                                                                 )
                                                                                                               ) {
-                                                                                                                validate346.errors =
+                                                                                                                validate348.errors =
                                                                                                                   [
                                                                                                                     {
                                                                                                                       instancePath:
@@ -82395,7 +82505,7 @@ function validate346(
                                                                                                                       data48,
                                                                                                                     )
                                                                                                                   ) {
-                                                                                                                    validate346.errors =
+                                                                                                                    validate348.errors =
                                                                                                                       [
                                                                                                                         {
                                                                                                                           instancePath:
@@ -82424,7 +82534,7 @@ function validate346(
                                                                                                                         data48,
                                                                                                                       )
                                                                                                                     ) {
-                                                                                                                      validate346.errors =
+                                                                                                                      validate348.errors =
                                                                                                                         [
                                                                                                                           {
                                                                                                                             instancePath:
@@ -82482,7 +82592,7 @@ function validate346(
                                                                                                                     )
                                                                                                                   )
                                                                                                                 ) {
-                                                                                                                  validate346.errors =
+                                                                                                                  validate348.errors =
                                                                                                                     [
                                                                                                                       {
                                                                                                                         instancePath:
@@ -82520,7 +82630,7 @@ function validate346(
                                                                                                                         data49,
                                                                                                                       )
                                                                                                                     ) {
-                                                                                                                      validate346.errors =
+                                                                                                                      validate348.errors =
                                                                                                                         [
                                                                                                                           {
                                                                                                                             instancePath:
@@ -82549,7 +82659,7 @@ function validate346(
                                                                                                                           data49,
                                                                                                                         )
                                                                                                                       ) {
-                                                                                                                        validate346.errors =
+                                                                                                                        validate348.errors =
                                                                                                                           [
                                                                                                                             {
                                                                                                                               instancePath:
@@ -82607,7 +82717,7 @@ function validate346(
                                                                                                                       )
                                                                                                                     )
                                                                                                                   ) {
-                                                                                                                    validate346.errors =
+                                                                                                                    validate348.errors =
                                                                                                                       [
                                                                                                                         {
                                                                                                                           instancePath:
@@ -82645,7 +82755,7 @@ function validate346(
                                                                                                                           data50,
                                                                                                                         )
                                                                                                                       ) {
-                                                                                                                        validate346.errors =
+                                                                                                                        validate348.errors =
                                                                                                                           [
                                                                                                                             {
                                                                                                                               instancePath:
@@ -82674,7 +82784,7 @@ function validate346(
                                                                                                                             data50,
                                                                                                                           )
                                                                                                                         ) {
-                                                                                                                          validate346.errors =
+                                                                                                                          validate348.errors =
                                                                                                                             [
                                                                                                                               {
                                                                                                                                 instancePath:
@@ -82732,7 +82842,7 @@ function validate346(
                                                                                                                         )
                                                                                                                       )
                                                                                                                     ) {
-                                                                                                                      validate346.errors =
+                                                                                                                      validate348.errors =
                                                                                                                         [
                                                                                                                           {
                                                                                                                             instancePath:
@@ -82770,7 +82880,7 @@ function validate346(
                                                                                                                             data51,
                                                                                                                           )
                                                                                                                         ) {
-                                                                                                                          validate346.errors =
+                                                                                                                          validate348.errors =
                                                                                                                             [
                                                                                                                               {
                                                                                                                                 instancePath:
@@ -82799,7 +82909,7 @@ function validate346(
                                                                                                                               data51,
                                                                                                                             )
                                                                                                                           ) {
-                                                                                                                            validate346.errors =
+                                                                                                                            validate348.errors =
                                                                                                                               [
                                                                                                                                 {
                                                                                                                                   instancePath:
@@ -82857,7 +82967,7 @@ function validate346(
                                                                                                                           )
                                                                                                                         )
                                                                                                                       ) {
-                                                                                                                        validate346.errors =
+                                                                                                                        validate348.errors =
                                                                                                                           [
                                                                                                                             {
                                                                                                                               instancePath:
@@ -82895,7 +83005,7 @@ function validate346(
                                                                                                                               data52,
                                                                                                                             )
                                                                                                                           ) {
-                                                                                                                            validate346.errors =
+                                                                                                                            validate348.errors =
                                                                                                                               [
                                                                                                                                 {
                                                                                                                                   instancePath:
@@ -82924,7 +83034,7 @@ function validate346(
                                                                                                                                 data52,
                                                                                                                               )
                                                                                                                             ) {
-                                                                                                                              validate346.errors =
+                                                                                                                              validate348.errors =
                                                                                                                                 [
                                                                                                                                   {
                                                                                                                                     instancePath:
@@ -82982,7 +83092,7 @@ function validate346(
                                                                                                                             )
                                                                                                                           )
                                                                                                                         ) {
-                                                                                                                          validate346.errors =
+                                                                                                                          validate348.errors =
                                                                                                                             [
                                                                                                                               {
                                                                                                                                 instancePath:
@@ -83020,7 +83130,7 @@ function validate346(
                                                                                                                                 data53,
                                                                                                                               )
                                                                                                                             ) {
-                                                                                                                              validate346.errors =
+                                                                                                                              validate348.errors =
                                                                                                                                 [
                                                                                                                                   {
                                                                                                                                     instancePath:
@@ -83049,7 +83159,7 @@ function validate346(
                                                                                                                                   data53,
                                                                                                                                 )
                                                                                                                               ) {
-                                                                                                                                validate346.errors =
+                                                                                                                                validate348.errors =
                                                                                                                                   [
                                                                                                                                     {
                                                                                                                                       instancePath:
@@ -83107,7 +83217,7 @@ function validate346(
                                                                                                                               )
                                                                                                                             )
                                                                                                                           ) {
-                                                                                                                            validate346.errors =
+                                                                                                                            validate348.errors =
                                                                                                                               [
                                                                                                                                 {
                                                                                                                                   instancePath:
@@ -83145,7 +83255,7 @@ function validate346(
                                                                                                                                   data54,
                                                                                                                                 )
                                                                                                                               ) {
-                                                                                                                                validate346.errors =
+                                                                                                                                validate348.errors =
                                                                                                                                   [
                                                                                                                                     {
                                                                                                                                       instancePath:
@@ -83174,7 +83284,7 @@ function validate346(
                                                                                                                                     data54,
                                                                                                                                   )
                                                                                                                                 ) {
-                                                                                                                                  validate346.errors =
+                                                                                                                                  validate348.errors =
                                                                                                                                     [
                                                                                                                                       {
                                                                                                                                         instancePath:
@@ -83232,7 +83342,7 @@ function validate346(
                                                                                                                                 )
                                                                                                                               )
                                                                                                                             ) {
-                                                                                                                              validate346.errors =
+                                                                                                                              validate348.errors =
                                                                                                                                 [
                                                                                                                                   {
                                                                                                                                     instancePath:
@@ -83270,7 +83380,7 @@ function validate346(
                                                                                                                                     data55,
                                                                                                                                   )
                                                                                                                                 ) {
-                                                                                                                                  validate346.errors =
+                                                                                                                                  validate348.errors =
                                                                                                                                     [
                                                                                                                                       {
                                                                                                                                         instancePath:
@@ -83299,7 +83409,7 @@ function validate346(
                                                                                                                                       data55,
                                                                                                                                     )
                                                                                                                                   ) {
-                                                                                                                                    validate346.errors =
+                                                                                                                                    validate348.errors =
                                                                                                                                       [
                                                                                                                                         {
                                                                                                                                           instancePath:
@@ -83357,7 +83467,7 @@ function validate346(
                                                                                                                                   )
                                                                                                                                 )
                                                                                                                               ) {
-                                                                                                                                validate346.errors =
+                                                                                                                                validate348.errors =
                                                                                                                                   [
                                                                                                                                     {
                                                                                                                                       instancePath:
@@ -83395,7 +83505,7 @@ function validate346(
                                                                                                                                       data56,
                                                                                                                                     )
                                                                                                                                   ) {
-                                                                                                                                    validate346.errors =
+                                                                                                                                    validate348.errors =
                                                                                                                                       [
                                                                                                                                         {
                                                                                                                                           instancePath:
@@ -83424,7 +83534,7 @@ function validate346(
                                                                                                                                         data56,
                                                                                                                                       )
                                                                                                                                     ) {
-                                                                                                                                      validate346.errors =
+                                                                                                                                      validate348.errors =
                                                                                                                                         [
                                                                                                                                           {
                                                                                                                                             instancePath:
@@ -83482,7 +83592,7 @@ function validate346(
                                                                                                                                     )
                                                                                                                                   )
                                                                                                                                 ) {
-                                                                                                                                  validate346.errors =
+                                                                                                                                  validate348.errors =
                                                                                                                                     [
                                                                                                                                       {
                                                                                                                                         instancePath:
@@ -83520,7 +83630,7 @@ function validate346(
                                                                                                                                         data57,
                                                                                                                                       )
                                                                                                                                     ) {
-                                                                                                                                      validate346.errors =
+                                                                                                                                      validate348.errors =
                                                                                                                                         [
                                                                                                                                           {
                                                                                                                                             instancePath:
@@ -83549,7 +83659,7 @@ function validate346(
                                                                                                                                           data57,
                                                                                                                                         )
                                                                                                                                       ) {
-                                                                                                                                        validate346.errors =
+                                                                                                                                        validate348.errors =
                                                                                                                                           [
                                                                                                                                             {
                                                                                                                                               instancePath:
@@ -83607,7 +83717,7 @@ function validate346(
                                                                                                                                       )
                                                                                                                                     )
                                                                                                                                   ) {
-                                                                                                                                    validate346.errors =
+                                                                                                                                    validate348.errors =
                                                                                                                                       [
                                                                                                                                         {
                                                                                                                                           instancePath:
@@ -83645,7 +83755,7 @@ function validate346(
                                                                                                                                           data58,
                                                                                                                                         )
                                                                                                                                       ) {
-                                                                                                                                        validate346.errors =
+                                                                                                                                        validate348.errors =
                                                                                                                                           [
                                                                                                                                             {
                                                                                                                                               instancePath:
@@ -83674,7 +83784,7 @@ function validate346(
                                                                                                                                             data58,
                                                                                                                                           )
                                                                                                                                         ) {
-                                                                                                                                          validate346.errors =
+                                                                                                                                          validate348.errors =
                                                                                                                                             [
                                                                                                                                               {
                                                                                                                                                 instancePath:
@@ -83732,7 +83842,7 @@ function validate346(
                                                                                                                                         )
                                                                                                                                       )
                                                                                                                                     ) {
-                                                                                                                                      validate346.errors =
+                                                                                                                                      validate348.errors =
                                                                                                                                         [
                                                                                                                                           {
                                                                                                                                             instancePath:
@@ -83770,7 +83880,7 @@ function validate346(
                                                                                                                                             data59,
                                                                                                                                           )
                                                                                                                                         ) {
-                                                                                                                                          validate346.errors =
+                                                                                                                                          validate348.errors =
                                                                                                                                             [
                                                                                                                                               {
                                                                                                                                                 instancePath:
@@ -83799,7 +83909,7 @@ function validate346(
                                                                                                                                               data59,
                                                                                                                                             )
                                                                                                                                           ) {
-                                                                                                                                            validate346.errors =
+                                                                                                                                            validate348.errors =
                                                                                                                                               [
                                                                                                                                                 {
                                                                                                                                                   instancePath:
@@ -83857,7 +83967,7 @@ function validate346(
                                                                                                                                           )
                                                                                                                                         )
                                                                                                                                       ) {
-                                                                                                                                        validate346.errors =
+                                                                                                                                        validate348.errors =
                                                                                                                                           [
                                                                                                                                             {
                                                                                                                                               instancePath:
@@ -83895,7 +84005,7 @@ function validate346(
                                                                                                                                               data60,
                                                                                                                                             )
                                                                                                                                           ) {
-                                                                                                                                            validate346.errors =
+                                                                                                                                            validate348.errors =
                                                                                                                                               [
                                                                                                                                                 {
                                                                                                                                                   instancePath:
@@ -83924,7 +84034,7 @@ function validate346(
                                                                                                                                                 data60,
                                                                                                                                               )
                                                                                                                                             ) {
-                                                                                                                                              validate346.errors =
+                                                                                                                                              validate348.errors =
                                                                                                                                                 [
                                                                                                                                                   {
                                                                                                                                                     instancePath:
@@ -83982,7 +84092,7 @@ function validate346(
                                                                                                                                             )
                                                                                                                                           )
                                                                                                                                         ) {
-                                                                                                                                          validate346.errors =
+                                                                                                                                          validate348.errors =
                                                                                                                                             [
                                                                                                                                               {
                                                                                                                                                 instancePath:
@@ -84020,7 +84130,7 @@ function validate346(
                                                                                                                                                 data61,
                                                                                                                                               )
                                                                                                                                             ) {
-                                                                                                                                              validate346.errors =
+                                                                                                                                              validate348.errors =
                                                                                                                                                 [
                                                                                                                                                   {
                                                                                                                                                     instancePath:
@@ -84049,7 +84159,7 @@ function validate346(
                                                                                                                                                   data61,
                                                                                                                                                 )
                                                                                                                                               ) {
-                                                                                                                                                validate346.errors =
+                                                                                                                                                validate348.errors =
                                                                                                                                                   [
                                                                                                                                                     {
                                                                                                                                                       instancePath:
@@ -84107,7 +84217,7 @@ function validate346(
                                                                                                                                               )
                                                                                                                                             )
                                                                                                                                           ) {
-                                                                                                                                            validate346.errors =
+                                                                                                                                            validate348.errors =
                                                                                                                                               [
                                                                                                                                                 {
                                                                                                                                                   instancePath:
@@ -84145,7 +84255,7 @@ function validate346(
                                                                                                                                                   data62,
                                                                                                                                                 )
                                                                                                                                               ) {
-                                                                                                                                                validate346.errors =
+                                                                                                                                                validate348.errors =
                                                                                                                                                   [
                                                                                                                                                     {
                                                                                                                                                       instancePath:
@@ -84174,7 +84284,7 @@ function validate346(
                                                                                                                                                     data62,
                                                                                                                                                   )
                                                                                                                                                 ) {
-                                                                                                                                                  validate346.errors =
+                                                                                                                                                  validate348.errors =
                                                                                                                                                     [
                                                                                                                                                       {
                                                                                                                                                         instancePath:
@@ -84232,7 +84342,7 @@ function validate346(
                                                                                                                                                 )
                                                                                                                                               )
                                                                                                                                             ) {
-                                                                                                                                              validate346.errors =
+                                                                                                                                              validate348.errors =
                                                                                                                                                 [
                                                                                                                                                   {
                                                                                                                                                     instancePath:
@@ -84270,7 +84380,7 @@ function validate346(
                                                                                                                                                     data63,
                                                                                                                                                   )
                                                                                                                                                 ) {
-                                                                                                                                                  validate346.errors =
+                                                                                                                                                  validate348.errors =
                                                                                                                                                     [
                                                                                                                                                       {
                                                                                                                                                         instancePath:
@@ -84299,7 +84409,7 @@ function validate346(
                                                                                                                                                       data63,
                                                                                                                                                     )
                                                                                                                                                   ) {
-                                                                                                                                                    validate346.errors =
+                                                                                                                                                    validate348.errors =
                                                                                                                                                       [
                                                                                                                                                         {
                                                                                                                                                           instancePath:
@@ -84357,7 +84467,7 @@ function validate346(
                                                                                                                                                   )
                                                                                                                                                 )
                                                                                                                                               ) {
-                                                                                                                                                validate346.errors =
+                                                                                                                                                validate348.errors =
                                                                                                                                                   [
                                                                                                                                                     {
                                                                                                                                                       instancePath:
@@ -84395,7 +84505,7 @@ function validate346(
                                                                                                                                                       data64,
                                                                                                                                                     )
                                                                                                                                                   ) {
-                                                                                                                                                    validate346.errors =
+                                                                                                                                                    validate348.errors =
                                                                                                                                                       [
                                                                                                                                                         {
                                                                                                                                                           instancePath:
@@ -84424,7 +84534,7 @@ function validate346(
                                                                                                                                                         data64,
                                                                                                                                                       )
                                                                                                                                                     ) {
-                                                                                                                                                      validate346.errors =
+                                                                                                                                                      validate348.errors =
                                                                                                                                                         [
                                                                                                                                                           {
                                                                                                                                                             instancePath:
@@ -84516,7 +84626,7 @@ function validate346(
                       }
                     }
                   } else {
-                    validate346.errors = [
+                    validate348.errors = [
                       {
                         instancePath: instancePath + "/runtime_tags",
                         schemaPath: "#/properties/runtime_tags/type",
@@ -84537,7 +84647,7 @@ function validate346(
         }
       }
     } else {
-      validate346.errors = [
+      validate348.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -84549,15 +84659,15 @@ function validate346(
       return false;
     }
   }
-  validate346.errors = vErrors;
+  validate348.errors = vErrors;
   return errors === 0;
 }
-validate346.evaluated = {
+validate348.evaluated = {
   props: { cases: true, id: true, name: true, runtime_tags: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema122 = {
+const schema123 = {
   properties: {
     id: { format: "uint32", maximum: 4294967295, minimum: 0, type: "integer" },
     slots: { items: { $ref: "#/$defs/VtableSlot" }, type: "array" },
@@ -84565,7 +84675,7 @@ const schema122 = {
   required: ["id", "slots"],
   type: "object",
 };
-const schema123 = {
+const schema124 = {
   properties: {
     callee: {
       format: "uint32",
@@ -84590,7 +84700,7 @@ const schema123 = {
   required: ["slot", "method", "callee", "receiver"],
   type: "object",
 };
-function validate351(
+function validate353(
   data,
   {
     instancePath = "",
@@ -84602,7 +84712,7 @@ function validate351(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate351.evaluated;
+  const evaluated0 = validate353.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -84618,7 +84728,7 @@ function validate351(
         (data.callee === undefined && (missing0 = "callee")) ||
         (data.receiver === undefined && (missing0 = "receiver"))
       ) {
-        validate351.errors = [
+        validate353.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -84640,7 +84750,7 @@ function validate351(
               isFinite(data0)
             )
           ) {
-            validate351.errors = [
+            validate353.errors = [
               {
                 instancePath: instancePath + "/callee",
                 schemaPath: "#/properties/callee/type",
@@ -84654,7 +84764,7 @@ function validate351(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate351.errors = [
+                validate353.errors = [
                   {
                     instancePath: instancePath + "/callee",
                     schemaPath: "#/properties/callee/maximum",
@@ -84666,7 +84776,7 @@ function validate351(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate351.errors = [
+                  validate353.errors = [
                     {
                       instancePath: instancePath + "/callee",
                       schemaPath: "#/properties/callee/minimum",
@@ -84688,7 +84798,7 @@ function validate351(
           if (data.method !== undefined) {
             const _errs3 = errors;
             if (typeof data.method !== "string") {
-              validate351.errors = [
+              validate353.errors = [
                 {
                   instancePath: instancePath + "/method",
                   schemaPath: "#/properties/method/type",
@@ -84729,7 +84839,7 @@ function validate351(
               if (data.receiver_handback !== undefined) {
                 const _errs6 = errors;
                 if (typeof data.receiver_handback !== "boolean") {
-                  validate351.errors = [
+                  validate353.errors = [
                     {
                       instancePath: instancePath + "/receiver_handback",
                       schemaPath: "#/properties/receiver_handback/type",
@@ -84756,7 +84866,7 @@ function validate351(
                       isFinite(data4)
                     )
                   ) {
-                    validate351.errors = [
+                    validate353.errors = [
                       {
                         instancePath: instancePath + "/slot",
                         schemaPath: "#/properties/slot/type",
@@ -84770,7 +84880,7 @@ function validate351(
                   if (errors === _errs8) {
                     if (typeof data4 == "number" && isFinite(data4)) {
                       if (data4 > 4294967295 || isNaN(data4)) {
-                        validate351.errors = [
+                        validate353.errors = [
                           {
                             instancePath: instancePath + "/slot",
                             schemaPath: "#/properties/slot/maximum",
@@ -84782,7 +84892,7 @@ function validate351(
                         return false;
                       } else {
                         if (data4 < 0 || isNaN(data4)) {
-                          validate351.errors = [
+                          validate353.errors = [
                             {
                               instancePath: instancePath + "/slot",
                               schemaPath: "#/properties/slot/minimum",
@@ -84806,7 +84916,7 @@ function validate351(
         }
       }
     } else {
-      validate351.errors = [
+      validate353.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -84818,10 +84928,10 @@ function validate351(
       return false;
     }
   }
-  validate351.errors = vErrors;
+  validate353.errors = vErrors;
   return errors === 0;
 }
-validate351.evaluated = {
+validate353.evaluated = {
   props: {
     callee: true,
     method: true,
@@ -84832,7 +84942,7 @@ validate351.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-function validate350(
+function validate352(
   data,
   {
     instancePath = "",
@@ -84844,7 +84954,7 @@ function validate350(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate350.evaluated;
+  const evaluated0 = validate352.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -84858,7 +84968,7 @@ function validate350(
         (data.id === undefined && (missing0 = "id")) ||
         (data.slots === undefined && (missing0 = "slots"))
       ) {
-        validate350.errors = [
+        validate352.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -84880,7 +84990,7 @@ function validate350(
               isFinite(data0)
             )
           ) {
-            validate350.errors = [
+            validate352.errors = [
               {
                 instancePath: instancePath + "/id",
                 schemaPath: "#/properties/id/type",
@@ -84894,7 +85004,7 @@ function validate350(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate350.errors = [
+                validate352.errors = [
                   {
                     instancePath: instancePath + "/id",
                     schemaPath: "#/properties/id/maximum",
@@ -84906,7 +85016,7 @@ function validate350(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate350.errors = [
+                  validate352.errors = [
                     {
                       instancePath: instancePath + "/id",
                       schemaPath: "#/properties/id/minimum",
@@ -84935,7 +85045,7 @@ function validate350(
                 for (let i0 = 0; i0 < len0; i0++) {
                   const _errs5 = errors;
                   if (
-                    !validate351(data1[i0], {
+                    !validate353(data1[i0], {
                       instancePath: instancePath + "/slots/" + i0,
                       parentData: data1,
                       parentDataProperty: i0,
@@ -84945,8 +85055,8 @@ function validate350(
                   ) {
                     vErrors =
                       vErrors === null
-                        ? validate351.errors
-                        : vErrors.concat(validate351.errors);
+                        ? validate353.errors
+                        : vErrors.concat(validate353.errors);
                     errors = vErrors.length;
                   }
                   var valid1 = _errs5 === errors;
@@ -84955,7 +85065,7 @@ function validate350(
                   }
                 }
               } else {
-                validate350.errors = [
+                validate352.errors = [
                   {
                     instancePath: instancePath + "/slots",
                     schemaPath: "#/properties/slots/type",
@@ -84974,7 +85084,7 @@ function validate350(
         }
       }
     } else {
-      validate350.errors = [
+      validate352.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -84986,10 +85096,10 @@ function validate350(
       return false;
     }
   }
-  validate350.errors = vErrors;
+  validate352.errors = vErrors;
   return errors === 0;
 }
-validate350.evaluated = {
+validate352.evaluated = {
   props: { id: true, slots: true },
   dynamicProps: false,
   dynamicItems: false,
@@ -86193,7 +86303,7 @@ function validate52(
                                                           const _errs72 =
                                                             errors;
                                                           if (
-                                                            !validate335(
+                                                            !validate337(
                                                               data37[i16],
                                                               {
                                                                 instancePath:
@@ -86211,9 +86321,9 @@ function validate52(
                                                           ) {
                                                             vErrors =
                                                               vErrors === null
-                                                                ? validate335.errors
+                                                                ? validate337.errors
                                                                 : vErrors.concat(
-                                                                    validate335.errors,
+                                                                    validate337.errors,
                                                                   );
                                                             errors =
                                                               vErrors.length;
@@ -86271,7 +86381,7 @@ function validate52(
                                                             const _errs75 =
                                                               errors;
                                                             if (
-                                                              !validate337(
+                                                              !validate339(
                                                                 data39[i17],
                                                                 {
                                                                   instancePath:
@@ -86289,9 +86399,9 @@ function validate52(
                                                             ) {
                                                               vErrors =
                                                                 vErrors === null
-                                                                  ? validate337.errors
+                                                                  ? validate339.errors
                                                                   : vErrors.concat(
-                                                                      validate337.errors,
+                                                                      validate339.errors,
                                                                     );
                                                               errors =
                                                                 vErrors.length;
@@ -86354,7 +86464,7 @@ function validate52(
                                                               const _errs78 =
                                                                 errors;
                                                               if (
-                                                                !validate346(
+                                                                !validate348(
                                                                   data41[i18],
                                                                   {
                                                                     instancePath:
@@ -86373,9 +86483,9 @@ function validate52(
                                                                 vErrors =
                                                                   vErrors ===
                                                                   null
-                                                                    ? validate346.errors
+                                                                    ? validate348.errors
                                                                     : vErrors.concat(
-                                                                        validate346.errors,
+                                                                        validate348.errors,
                                                                       );
                                                                 errors =
                                                                   vErrors.length;
@@ -86441,7 +86551,7 @@ function validate52(
                                                                 const _errs81 =
                                                                   errors;
                                                                 if (
-                                                                  !validate350(
+                                                                  !validate352(
                                                                     data43[i19],
                                                                     {
                                                                       instancePath:
@@ -86460,9 +86570,9 @@ function validate52(
                                                                   vErrors =
                                                                     vErrors ===
                                                                     null
-                                                                      ? validate350.errors
+                                                                      ? validate352.errors
                                                                       : vErrors.concat(
-                                                                          validate350.errors,
+                                                                          validate352.errors,
                                                                         );
                                                                   errors =
                                                                     vErrors.length;
@@ -86572,8 +86682,8 @@ validate52.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-export const validCodecShape: ValidateFunction = validate355;
-const schema124 = {
+export const validCodecShape: ValidateFunction = validate357;
+const schema125 = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   description:
     "The compiler's structural plan, with child indices preserving recursion.",
@@ -86617,7 +86727,7 @@ const schema124 = {
   title: "Shape",
   type: "object",
 };
-const schema125 = {
+const schema126 = {
   oneOf: [
     { enum: ["Unit", "Bool", "Char", "String", "Bytes"], type: "string" },
     {
@@ -86788,7 +86898,7 @@ const schema125 = {
     },
   ],
 };
-const schema126 = {
+const schema127 = {
   properties: {
     flags: {
       format: "uint32",
@@ -86802,7 +86912,7 @@ const schema126 = {
   required: ["name", "flags"],
   type: "object",
 };
-function validate357(
+function validate359(
   data,
   {
     instancePath = "",
@@ -86814,7 +86924,7 @@ function validate357(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate357.evaluated;
+  const evaluated0 = validate359.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -86828,7 +86938,7 @@ function validate357(
         (data.name === undefined && (missing0 = "name")) ||
         (data.flags === undefined && (missing0 = "flags"))
       ) {
-        validate357.errors = [
+        validate359.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -86850,7 +86960,7 @@ function validate357(
               isFinite(data0)
             )
           ) {
-            validate357.errors = [
+            validate359.errors = [
               {
                 instancePath: instancePath + "/flags",
                 schemaPath: "#/properties/flags/type",
@@ -86864,7 +86974,7 @@ function validate357(
           if (errors === _errs1) {
             if (typeof data0 == "number" && isFinite(data0)) {
               if (data0 > 4294967295 || isNaN(data0)) {
-                validate357.errors = [
+                validate359.errors = [
                   {
                     instancePath: instancePath + "/flags",
                     schemaPath: "#/properties/flags/maximum",
@@ -86876,7 +86986,7 @@ function validate357(
                 return false;
               } else {
                 if (data0 < 0 || isNaN(data0)) {
-                  validate357.errors = [
+                  validate359.errors = [
                     {
                       instancePath: instancePath + "/flags",
                       schemaPath: "#/properties/flags/minimum",
@@ -86898,7 +87008,7 @@ function validate357(
           if (data.name !== undefined) {
             const _errs3 = errors;
             if (typeof data.name !== "string") {
-              validate357.errors = [
+              validate359.errors = [
                 {
                   instancePath: instancePath + "/name",
                   schemaPath: "#/properties/name/type",
@@ -86926,12 +87036,12 @@ function validate357(
                 ) &&
                 data2 !== null
               ) {
-                validate357.errors = [
+                validate359.errors = [
                   {
                     instancePath: instancePath + "/tag",
                     schemaPath: "#/properties/tag/type",
                     keyword: "type",
-                    params: { type: schema126.properties.tag.type },
+                    params: { type: schema127.properties.tag.type },
                     message: "must be integer,null",
                   },
                 ];
@@ -86940,7 +87050,7 @@ function validate357(
               if (errors === _errs5) {
                 if (typeof data2 == "number" && isFinite(data2)) {
                   if (data2 < 0 || isNaN(data2)) {
-                    validate357.errors = [
+                    validate359.errors = [
                       {
                         instancePath: instancePath + "/tag",
                         schemaPath: "#/properties/tag/minimum",
@@ -86961,7 +87071,7 @@ function validate357(
         }
       }
     } else {
-      validate357.errors = [
+      validate359.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -86973,15 +87083,15 @@ function validate357(
       return false;
     }
   }
-  validate357.errors = vErrors;
+  validate359.errors = vErrors;
   return errors === 0;
 }
-validate357.evaluated = {
+validate359.evaluated = {
   props: { flags: true, name: true, tag: true },
   dynamicProps: false,
   dynamicItems: false,
 };
-function validate356(
+function validate358(
   data,
   {
     instancePath = "",
@@ -86993,7 +87103,7 @@ function validate356(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate356.evaluated;
+  const evaluated0 = validate358.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -87032,7 +87142,7 @@ function validate356(
       instancePath,
       schemaPath: "#/oneOf/0/enum",
       keyword: "enum",
-      params: { allowedValues: schema125.oneOf[0].enum },
+      params: { allowedValues: schema126.oneOf[0].enum },
       message: "must be equal to one of the allowed values",
     };
     if (vErrors === null) {
@@ -88488,7 +88598,7 @@ function validate356(
                                           if (len2 > 0) {
                                             const _errs68 = errors;
                                             if (
-                                              !validate357(data18[0], {
+                                              !validate359(data18[0], {
                                                 instancePath:
                                                   instancePath +
                                                   "/Record/" +
@@ -88502,9 +88612,9 @@ function validate356(
                                             ) {
                                               vErrors =
                                                 vErrors === null
-                                                  ? validate357.errors
+                                                  ? validate359.errors
                                                   : vErrors.concat(
-                                                      validate357.errors,
+                                                      validate359.errors,
                                                     );
                                               errors = vErrors.length;
                                             }
@@ -88749,7 +88859,7 @@ function validate356(
                                             if (len4 > 0) {
                                               const _errs78 = errors;
                                               if (
-                                                !validate357(data22[0], {
+                                                !validate359(data22[0], {
                                                   instancePath:
                                                     instancePath +
                                                     "/Variant/" +
@@ -88763,9 +88873,9 @@ function validate356(
                                               ) {
                                                 vErrors =
                                                   vErrors === null
-                                                    ? validate357.errors
+                                                    ? validate359.errors
                                                     : vErrors.concat(
-                                                        validate357.errors,
+                                                        validate359.errors,
                                                       );
                                                 errors = vErrors.length;
                                               }
@@ -88794,7 +88904,7 @@ function validate356(
                                                       "#/oneOf/10/properties/Variant/items/prefixItems/1/type",
                                                     keyword: "type",
                                                     params: {
-                                                      type: schema125.oneOf[10]
+                                                      type: schema126.oneOf[10]
                                                         .properties.Variant
                                                         .items.prefixItems[1]
                                                         .type,
@@ -89363,7 +89473,7 @@ function validate356(
       vErrors.push(err90);
     }
     errors++;
-    validate356.errors = vErrors;
+    validate358.errors = vErrors;
     return false;
   } else {
     errors = _errs0;
@@ -89375,12 +89485,12 @@ function validate356(
       }
     }
   }
-  validate356.errors = vErrors;
+  validate358.errors = vErrors;
   evaluated0.props = props0;
   return errors === 0;
 }
-validate356.evaluated = { dynamicProps: true, dynamicItems: false };
-function validate355(
+validate358.evaluated = { dynamicProps: true, dynamicItems: false };
+function validate357(
   data,
   {
     instancePath = "",
@@ -89392,7 +89502,7 @@ function validate355(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate355.evaluated;
+  const evaluated0 = validate357.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -89410,7 +89520,7 @@ function validate355(
         (data.variants === undefined && (missing0 = "variants")) ||
         (data.grouped_payloads === undefined && (missing0 = "grouped_payloads"))
       ) {
-        validate355.errors = [
+        validate357.errors = [
           {
             instancePath,
             schemaPath: "#/required",
@@ -89440,13 +89550,13 @@ function validate355(
                   ) &&
                   data1 !== null
                 ) {
-                  validate355.errors = [
+                  validate357.errors = [
                     {
                       instancePath: instancePath + "/aggregates/" + i0,
                       schemaPath: "#/properties/aggregates/items/type",
                       keyword: "type",
                       params: {
-                        type: schema124.properties.aggregates.items.type,
+                        type: schema125.properties.aggregates.items.type,
                       },
                       message: "must be integer,null",
                     },
@@ -89456,7 +89566,7 @@ function validate355(
                 if (errors === _errs3) {
                   if (typeof data1 == "number" && isFinite(data1)) {
                     if (data1 > 4294967295 || isNaN(data1)) {
-                      validate355.errors = [
+                      validate357.errors = [
                         {
                           instancePath: instancePath + "/aggregates/" + i0,
                           schemaPath: "#/properties/aggregates/items/maximum",
@@ -89468,7 +89578,7 @@ function validate355(
                       return false;
                     } else {
                       if (data1 < 0 || isNaN(data1)) {
-                        validate355.errors = [
+                        validate357.errors = [
                           {
                             instancePath: instancePath + "/aggregates/" + i0,
                             schemaPath: "#/properties/aggregates/items/minimum",
@@ -89488,7 +89598,7 @@ function validate355(
                 }
               }
             } else {
-              validate355.errors = [
+              validate357.errors = [
                 {
                   instancePath: instancePath + "/aggregates",
                   schemaPath: "#/properties/aggregates/type",
@@ -89515,7 +89625,7 @@ function validate355(
                 for (let i1 = 0; i1 < len1; i1++) {
                   const _errs7 = errors;
                   if (typeof data2[i1] !== "boolean") {
-                    validate355.errors = [
+                    validate357.errors = [
                       {
                         instancePath: instancePath + "/grouped_payloads/" + i1,
                         schemaPath: "#/properties/grouped_payloads/items/type",
@@ -89532,7 +89642,7 @@ function validate355(
                   }
                 }
               } else {
-                validate355.errors = [
+                validate357.errors = [
                   {
                     instancePath: instancePath + "/grouped_payloads",
                     schemaPath: "#/properties/grouped_payloads/type",
@@ -89559,7 +89669,7 @@ function validate355(
                   for (let i2 = 0; i2 < len2; i2++) {
                     const _errs11 = errors;
                     if (typeof data4[i2] !== "string") {
-                      validate355.errors = [
+                      validate357.errors = [
                         {
                           instancePath: instancePath + "/names/" + i2,
                           schemaPath: "#/properties/names/items/type",
@@ -89576,7 +89686,7 @@ function validate355(
                     }
                   }
                 } else {
-                  validate355.errors = [
+                  validate357.errors = [
                     {
                       instancePath: instancePath + "/names",
                       schemaPath: "#/properties/names/type",
@@ -89603,7 +89713,7 @@ function validate355(
                     for (let i3 = 0; i3 < len3; i3++) {
                       const _errs15 = errors;
                       if (
-                        !validate356(data6[i3], {
+                        !validate358(data6[i3], {
                           instancePath: instancePath + "/nodes/" + i3,
                           parentData: data6,
                           parentDataProperty: i3,
@@ -89613,8 +89723,8 @@ function validate355(
                       ) {
                         vErrors =
                           vErrors === null
-                            ? validate356.errors
-                            : vErrors.concat(validate356.errors);
+                            ? validate358.errors
+                            : vErrors.concat(validate358.errors);
                         errors = vErrors.length;
                       }
                       var valid4 = _errs15 === errors;
@@ -89623,7 +89733,7 @@ function validate355(
                       }
                     }
                   } else {
-                    validate355.errors = [
+                    validate357.errors = [
                       {
                         instancePath: instancePath + "/nodes",
                         schemaPath: "#/properties/nodes/type",
@@ -89651,7 +89761,7 @@ function validate355(
                       isFinite(data8)
                     )
                   ) {
-                    validate355.errors = [
+                    validate357.errors = [
                       {
                         instancePath: instancePath + "/root",
                         schemaPath: "#/properties/root/type",
@@ -89665,7 +89775,7 @@ function validate355(
                   if (errors === _errs16) {
                     if (typeof data8 == "number" && isFinite(data8)) {
                       if (data8 < 0 || isNaN(data8)) {
-                        validate355.errors = [
+                        validate357.errors = [
                           {
                             instancePath: instancePath + "/root",
                             schemaPath: "#/properties/root/minimum",
@@ -89702,13 +89812,13 @@ function validate355(
                             ) &&
                             data10 !== null
                           ) {
-                            validate355.errors = [
+                            validate357.errors = [
                               {
                                 instancePath: instancePath + "/variants/" + i4,
                                 schemaPath: "#/properties/variants/items/type",
                                 keyword: "type",
                                 params: {
-                                  type: schema124.properties.variants.items
+                                  type: schema125.properties.variants.items
                                     .type,
                                 },
                                 message: "must be integer,null",
@@ -89719,7 +89829,7 @@ function validate355(
                           if (errors === _errs20) {
                             if (typeof data10 == "number" && isFinite(data10)) {
                               if (data10 > 4294967295 || isNaN(data10)) {
-                                validate355.errors = [
+                                validate357.errors = [
                                   {
                                     instancePath:
                                       instancePath + "/variants/" + i4,
@@ -89736,7 +89846,7 @@ function validate355(
                                 return false;
                               } else {
                                 if (data10 < 0 || isNaN(data10)) {
-                                  validate355.errors = [
+                                  validate357.errors = [
                                     {
                                       instancePath:
                                         instancePath + "/variants/" + i4,
@@ -89758,7 +89868,7 @@ function validate355(
                           }
                         }
                       } else {
-                        validate355.errors = [
+                        validate357.errors = [
                           {
                             instancePath: instancePath + "/variants",
                             schemaPath: "#/properties/variants/type",
@@ -89781,7 +89891,7 @@ function validate355(
         }
       }
     } else {
-      validate355.errors = [
+      validate357.errors = [
         {
           instancePath,
           schemaPath: "#/type",
@@ -89793,10 +89903,10 @@ function validate355(
       return false;
     }
   }
-  validate355.errors = vErrors;
+  validate357.errors = vErrors;
   return errors === 0;
 }
-validate355.evaluated = {
+validate357.evaluated = {
   props: {
     aggregates: true,
     grouped_payloads: true,

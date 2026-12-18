@@ -246,6 +246,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                                 )
                                 .into(),
                         ),
+                        (
+                            runtime_abi::native_child_spec::UNBOUNDED,
+                            self.ctx
+                                .i32_type()
+                                .const_int(u64::from(child.is_set && child.max.is_none()), false)
+                                .into(),
+                        ),
                         (runtime_abi::native_child_spec::DISPATCH, dispatch.into()),
                         (
                             runtime_abi::native_child_spec::BACKOFF_INITIAL_NS,
@@ -1353,7 +1360,7 @@ mod abi_tests {
     use hew_runtime::supervisor::HewNativeChildSpec;
     use std::mem::{align_of, offset_of, size_of};
 
-    fn fields() -> [(usize, usize); 11] {
+    fn fields() -> [(usize, usize); 12] {
         [
             (
                 offset_of!(HewNativeChildSpec, restart_policy),
@@ -1378,6 +1385,10 @@ mod abi_tests {
             (
                 offset_of!(HewNativeChildSpec, startup_rank),
                 field_size(|spec: &HewNativeChildSpec| &spec.startup_rank),
+            ),
+            (
+                offset_of!(HewNativeChildSpec, unbounded),
+                field_size(|spec: &HewNativeChildSpec| &spec.unbounded),
             ),
             (
                 offset_of!(HewNativeChildSpec, dispatch),

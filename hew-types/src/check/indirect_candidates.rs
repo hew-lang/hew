@@ -466,6 +466,15 @@ impl Checker {
         {
             self.constrain_formals(&candidates, &key);
         }
+        if self.deferred_body.is_some() {
+            for candidate in &candidates.known {
+                if let CallableCandidate::Closure(site) = candidate {
+                    self.effect_graph
+                        .constrained_closures
+                        .insert(super::effects::EffectBody::Closure(site.clone()));
+                }
+            }
+        }
         self.indirect_call_candidates.insert(key, candidates);
     }
 
@@ -668,6 +677,10 @@ impl Checker {
             Some(MethodCallRewrite::GeneratorNext { .. })
         );
         if generator
+            || matches!(
+                self.method_call_rewrites.get(&key),
+                Some(MethodCallRewrite::RecordFnFieldCall { .. })
+            )
             || matches!(
                 self.selected_callable_target(span),
                 Some(

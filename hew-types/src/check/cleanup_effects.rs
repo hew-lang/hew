@@ -696,7 +696,7 @@ fn cleanup_targets(
                 effects.push(CleanupTarget::Callable {
                     ty: ty.clone(),
                     candidates,
-                })
+                });
             }
             Ty::Var(_) if whole && unknown => effects.push(CleanupTarget::Unknown(ty.clone())),
             Ty::Tuple(fields) => {

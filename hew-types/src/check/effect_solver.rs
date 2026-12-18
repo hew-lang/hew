@@ -879,6 +879,16 @@ impl<'a> EffectSolver<'a> {
                     &mut self.values.borrow_mut(),
                 );
             }
+            if matches!(
+                obligation.slot,
+                super::ObligationSlot::Callable(_) | super::ObligationSlot::Dyn { .. }
+            ) {
+                instance.values = self.checker.transparent_environment(
+                    &obligation.body,
+                    instance.values,
+                    &mut self.values.borrow_mut(),
+                );
+            }
             let body = self.intern(instance);
             let captures = obligation.once.then(|| {
                 let mut instance =
@@ -1234,6 +1244,59 @@ impl<'a> EffectSolver<'a> {
         }
     }
 
+    fn callback_dependencies(
+        &self,
+        candidates: &super::super::IndirectCallCandidates,
+        site: Option<&SpanKey>,
+        application: Application<'_>,
+        name: &str,
+        result: &mut Dependencies,
+    ) {
+        // Storage, fork and defer constraints are discharged on the incoming
+        // argument edges. Do not blame a wrapper for the same wait.
+        if !candidates.may_be_unknown && !candidates.known.is_empty() && candidates.known.iter().all(|candidate| matches!(candidate, CallableCandidate::Formal(id) if self.graph.constrained.contains_key(id))) {
+            return;
+        }
+        let (origins, complete) = self.checker.resolve_callable_values(
+            candidates,
+            application.values,
+            &mut self.values.borrow_mut(),
+            Some(self.graph),
+        );
+        if !complete {
+            result.suspends(name);
+        }
+        for origin in origins {
+            let body = match origin.candidate {
+                CallableCandidate::Declaration(id) => EffectBody::Declaration(id),
+                CallableCandidate::Closure(key) => EffectBody::Closure(key),
+                _ => {
+                    result.suspends(name);
+                    continue;
+                }
+            };
+            let mut instance = Self::instance(
+                &body,
+                application.types,
+                application.unknown,
+                EffectScope::Full,
+            );
+            instance.values = if let Some(site) = site {
+                let value_types = self.body_value_types(&body, application.types);
+                self.checker.callable_environment(
+                    &body,
+                    Some(site),
+                    (&value_types, origin.actuals),
+                    None,
+                    &mut self.values.borrow_mut(),
+                )
+            } else {
+                origin.actuals
+            };
+            result.body(instance, name);
+        }
+    }
+
     fn callee_dependencies(
         &self,
         site: &EffectCallSite,
@@ -1254,7 +1317,11 @@ impl<'a> EffectSolver<'a> {
                 .callable_body()
                 .clone()
         }) {
-            Some(Ty::Function { capabilities, .. }) => {
+            Some(Ty::Function {
+                capabilities,
+                params,
+                ..
+            }) => {
                 if capabilities.wait == crate::CallableWait::Parameter {
                     let Some(candidates) = site
                         .authored_span()
@@ -1263,38 +1330,43 @@ impl<'a> EffectSolver<'a> {
                         result.suspends(&invocation.name);
                         return;
                     };
-                    let (origins, complete) = self.checker.resolve_callable_values(
+                    self.callback_dependencies(
                         candidates,
-                        values,
-                        &mut self.values.borrow_mut(),
-                        Some(self.graph),
+                        site.authored_span(),
+                        application,
+                        &invocation.name,
+                        result,
                     );
-                    if !complete || origins.is_empty() {
-                        result.suspends(&invocation.name);
-                    }
-                    for origin in origins {
-                        let body = match origin.candidate {
-                            CallableCandidate::Declaration(id) => EffectBody::Declaration(id),
-                            CallableCandidate::Closure(key) => EffectBody::Closure(key),
-                            _ => {
-                                result.suspends(&invocation.name);
-                                continue;
-                            }
-                        };
-                        let mut instance =
-                            Self::instance(&body, actuals, unknown, EffectScope::Full);
-                        let value_types = self.body_value_types(&body, actuals);
-                        instance.values = self.checker.callable_environment(
-                            &body,
-                            site.authored_span(),
-                            (&value_types, origin.actuals),
-                            None,
-                            &mut self.values.borrow_mut(),
-                        );
-                        result.body(instance, &invocation.name);
-                    }
                 } else if capabilities.wait == crate::CallableWait::Suspends {
                     result.suspends(&invocation.name);
+                } else if let Some(key) = site.authored_span() {
+                    // A stored function guarantees its own effect. Its
+                    // transparent parameters still contribute at application.
+                    for (slot, param) in params.iter().enumerate() {
+                        if param
+                            .ty
+                            .callable_signature()
+                            .is_none_or(|(caps, _, _)| caps.wait != crate::CallableWait::Parameter)
+                        {
+                            continue;
+                        }
+                        let Some(argument) = self
+                            .checker
+                            .generic_trait_call_arguments
+                            .get(key)
+                            .and_then(|args| args.iter().find(|arg| arg.slot == slot))
+                        else {
+                            result.suspends(&invocation.name);
+                            continue;
+                        };
+                        self.callback_dependencies(
+                            &argument.candidates,
+                            None,
+                            application,
+                            &invocation.name,
+                            result,
+                        );
+                    }
                 }
             }
             Some(Ty::Closure {

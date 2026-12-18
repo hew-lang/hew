@@ -713,7 +713,11 @@ impl Checker {
         // (return, panic, break) shouldn't constrain the match result type.
         if !matches!(arm_ty, Ty::Never | Ty::Error) {
             *result_ty = Some(if let Some(previous) = result_ty.take() {
-                if previous.contains_callable() || arm_ty.contains_callable() {
+                // Contextual arms have already been checked against this
+                // contract. Only inferred joins need a common capability set.
+                if resolved_expected.is_none_or(|ty| matches!(ty, Ty::Var(_) | Ty::Error))
+                    && (previous.contains_callable() || arm_ty.contains_callable())
+                {
                     self.unify_branches(&previous, &arm_ty, span)
                 } else {
                     previous
@@ -881,6 +885,9 @@ impl Checker {
             self.record_generator_callback(span);
         }
         let owner = super::effects::EffectBody::Closure(key.clone());
+        if is_fork_body {
+            self.effect_graph.constrained_closures.insert(owner.clone());
+        }
         if is_fork_body || is_actor_body {
             self.record_constructed_effect_body(&owner);
         }

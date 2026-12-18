@@ -59,6 +59,81 @@ fn generic_nowait_selection_uses_function_value_specializations() {
 }
 
 #[test]
+fn closure_storage_and_defer_constrain_captured_callbacks_at_the_caller() {
+    for helper in [
+        "fn wrap(f: fn[clone]() -> i64) -> fn() -> i64 { move || f() + 1 }",
+        "fn wrap(f: fn[clone]() -> i64) -> Vec<fn() -> i64> { [move || f()] }",
+        "fn wrap(f: fn[clone]() -> i64) { let g = move || f(); defer g(); }",
+    ] {
+        let source = format!(
+            "{helper} fn work() -> i64 {{ sleep(1ms); 2 }} fn main() {{ let _ = wrap(work); }}"
+        );
+        let output = check_source(&source);
+        assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(&source[error.span.clone()], "work", "{error:?}");
+        assert!(
+            error
+                .notes
+                .iter()
+                .any(|(span, _, _)| span.end <= helper.len()),
+            "{error:?}"
+        );
+        assert!(!error.message.contains("write `fn[suspends]`"));
+        assert!(check_source(&source.replace("sleep(1ms);", ""))
+            .errors
+            .is_empty());
+    }
+}
+
+#[test]
+fn forked_parameter_invocation_constrains_both_spellings() {
+    for form in ["fork f()", "fork { f() }"] {
+        let source = format!("fn helper(f: fn[clone, send]() -> i64) -> i64 {{ let t = {form}; await t }} fn work() -> i64 {{ sleep(1ms); 1 }} fn main() {{ println(helper(work)); }}");
+        let output = check_source(&source);
+        assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(&source[error.span.clone()], "work");
+        assert!(!error.notes.is_empty());
+    }
+}
+
+#[test]
+fn higher_order_storage_bounds_the_implementation_and_keeps_arguments_transparent() {
+    let source = r"
+        fn invoke(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+        fn pure(x: i64) -> i64 { x + 1 }
+        type B { f: fn(fn(i64) -> i64, i64) -> i64; }
+        fn main() { let b = B { f: invoke }; defer println(b.f(pure, 1)); }
+    ";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let checked = source
+        .replace("fn main()", "#[nowait] fn main()")
+        .replace("defer ", "");
+    let output = check_source(&checked);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let waiting = checked.replace("x + 1", "sleep(1ms); x + 1");
+    let output = check_source(&waiting);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert!(output.errors[0].message.contains("nowait"));
+    let bad = source.replace("{ f(x) }", "{ sleep(1ms); f(x) }");
+    assert_eq!(check_source(&bad).errors.len(), 1);
+}
+
+#[test]
+fn joined_values_report_the_failing_branch_once() {
+    let source = "fn h(f: fn[nowait]() -> i64) -> i64 { f() } fn pure() -> i64 { 1 } fn work() -> i64 { sleep(1ms); 2 } fn main() { let c = true; println(h(if c { work } else { pure })); }";
+    let output = check_source(source);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert_eq!(&source[output.errors[0].span.clone()], "work");
+    let source="fn main() { let r = Rc.new(1); let n = 1; let g: fn[send]() -> i64 = match n { 1 => move || r.get(), _ => || 0 }; let t = fork g(); println(await t); }";
+    let output = check_source(source);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert!(output.errors[0].message.contains("capture `r`"));
+}
+
+#[test]
 fn no_wait_diagnostics_name_the_contract_and_preserve_written_effects() {
     let output = check_source("#[nowait] gen fn g() -> i64 { sleep(1ms); yield 1; } fn main() {}");
     assert!(

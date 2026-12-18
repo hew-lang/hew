@@ -29,6 +29,9 @@ pub struct ClosureInstanceKey {
 pub struct CallableTargets {
     pub known: Vec<CallableId>,
     pub may_be_unknown: bool,
+    /// A higher-order call can have a stricter effect than its possible
+    /// targets. The application includes the actual callback arguments.
+    pub application: Option<hew_types::check::effects::SuspensionEffect>,
 }
 
 impl CallableTargets {
@@ -38,6 +41,14 @@ impl CallableTargets {
     /// # Errors
     /// An open set with an unbounded suspension effect cannot run during cleanup.
     pub fn deferred_callees(&self, ty: &ResolvedTy) -> Result<&[CallableId], &'static str> {
+        if let Some(effect) = self.application {
+            return match effect {
+                hew_types::check::effects::SuspensionEffect::Never => Ok(&[]),
+                hew_types::check::effects::SuspensionEffect::MaySuspend => {
+                    Err("defer indirect call may suspend")
+                }
+            };
+        }
         if (self.may_be_unknown || self.known.is_empty())
             && !callable_parts(ty).is_ok_and(|(_, _, capabilities)| {
                 !matches!(
@@ -57,6 +68,7 @@ impl Default for CallableTargets {
         Self {
             known: Vec::new(),
             may_be_unknown: true,
+            application: None,
         }
     }
 }

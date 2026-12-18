@@ -1646,3 +1646,50 @@ fn an_integer_pattern_and_a_float_fallback_conflict_at_the_float() {
         }
     );
 }
+
+#[test]
+fn regex_object_diagnostics_show_the_fields() {
+    for (body, display) in [("m.nope", false), ("{ println(m); m.x }", true)] {
+        let source = format!(
+            r#"fn f(s: string) -> string {{
+            match s {{ re"(?P<x>a)(?P<y>b)?" as m => {body}, _ => "" }}
+        }}"#
+        );
+        let (errors, _) = parse_and_check(&source);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let error = &errors[0];
+        assert!(
+            error
+                .message
+                .contains("regex match object { x: string, y: Option<string> }"),
+            "{error:?}"
+        );
+        if display {
+            assert!(
+                error.suggestions.iter().any(|help| help.contains("field")),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn incompatible_regex_object_alternatives_report_only_the_shape_mismatch() {
+    let (errors, _) = parse_and_check(
+        r#"fn f(s: string) -> string {
+        match s { re"(?P<x>a)" as m | re"(?P<x>b)?" as m => m.x, _ => "" }
+    }"#,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let error = &errors[0];
+    assert_eq!(error.kind, TypeErrorKind::OrPatternBindingMismatch);
+    for ty in ["string", "Option<string>"] {
+        assert!(
+            error
+                .notes
+                .iter()
+                .any(|(_, note, _)| note.contains(&format!("x: {ty}"))),
+            "{error:?}"
+        );
+    }
+}

@@ -5662,6 +5662,11 @@ in every match gives a `string` field. For example, `(?P<x>a*)` can capture
 gives `Some("")` and a skipped group gives `None`. You can return the
 captured strings or pass them to another function.
 
+Regex alternatives separated by `|` can bind the same object when their
+named fields have the same names and types. The groups can appear in
+different orders. For example, `re"^(?P<x>a)$" as m | re"^(?P<x>b)$" as m`
+makes `m.x` available for either match.
+
 ### Regex captures — `capture` / `find_all` / `find_all_submatch`
 
 ```hew

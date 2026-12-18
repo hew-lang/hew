@@ -645,6 +645,10 @@ impl Checker {
                      type or remove the use"
                         .to_string(),
                 ]
+            } else if marker == Some(MarkerTrait::Display)
+                && self.is_regex_match_object(resolved_arg)
+            {
+                vec!["render the named fields of the regex match object individually".to_owned()]
             } else if required_by.is_some() && marker == Some(MarkerTrait::Display) {
                 let shown = resolved_arg.user_facing();
                 vec![format!(

@@ -1,0 +1,11 @@
+[[case]]
+id = "machine-regex-bindings"
+intent = "Each generated evaluator gives regex bindings in the guard and body their own identities."
+source = "cases/machine-regex-bindings.hew"
+suites = ["acceptance"]
+timeout_seconds = 35
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "Idle\nab\n"
+exit = 0

@@ -4,7 +4,7 @@ use super::{
     ArmResolution, Checker, PatternKind, PayloadBinding, ScrutineeRead, Span, SpanKey, Ty, TypeDef,
     TypeDefKind, TypeErrorKind,
 };
-use crate::{DeclarationKind, DeclarationOccurrence, NominalId, TypeHead};
+use crate::{DeclarationKind, DeclarationOccurrence, NominalHead, NominalId, TypeHead};
 use hew_parser::ast::{Ident, Spanned};
 
 impl Checker {
@@ -15,6 +15,7 @@ impl Checker {
         binding: Option<&Spanned<Ident>>,
         ty: &Ty,
         span: &Span,
+        alternative: Option<&Ty>,
     ) {
         if !matches!(ty, Ty::String | Ty::Var(_) | Ty::Error) {
             self.report_error(
@@ -62,7 +63,30 @@ impl Checker {
                     fields.push((name.to_owned(), capture_ty));
                 }
                 if let Some((name, definition)) = binding {
-                    let object = self.regex_match_type(definition, fields);
+                    // Each alternative uses the first record's layout, but its
+                    // own engine indices (including any unnamed groups).
+                    let object = if let Some((object, indices)) = alternative.and_then(|object| {
+                        let record = self.head_type_def(object.head()?)?;
+                        if record.fields.len() != fields.len() {
+                            return None;
+                        }
+                        let indices = record
+                            .field_order
+                            .iter()
+                            .map(|name| {
+                                let index = fields.iter().position(|(field, ty)| {
+                                    field == name && ty == &record.fields[name]
+                                })?;
+                                Some(group_indices[index])
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        Some((object.clone(), indices))
+                    }) {
+                        group_indices = indices;
+                        object
+                    } else {
+                        self.regex_match_type(definition, fields)
+                    };
                     self.env
                         .define_with_span(*name, object.clone(), false, definition.clone());
                     self.record_local_resolution(*name, definition);
@@ -95,6 +119,16 @@ impl Checker {
         );
     }
 
+    pub(super) fn is_regex_match_object(&self, ty: &Ty) -> bool {
+        self.pending_pattern_resolutions.values().any(|resolution| {
+            matches!(resolution.pattern_kind, PatternKind::Regex { .. })
+                && resolution
+                    .payload_bindings
+                    .first()
+                    .is_some_and(|binding| &binding.ty == ty)
+        })
+    }
+
     /// Use the binding occurrence as the record identity. Its internal path
     /// cannot be spelled in source. Ordinary record lookup, layout and drop
     /// then share the same ordered field table.
@@ -110,6 +144,12 @@ impl Checker {
             .declare(occurrence, Ident::new("RegexMatch"), None, path.clone())
             .expect("a regex binding owns one synthetic record");
         let nominal = NominalId::of_declaration(id);
+        let members = fields
+            .iter()
+            .map(|(name, ty)| format!("{name}: {}", ty.user_facing()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let spelling = format!("regex match object {{ {members} }}");
         self.type_defs.insert(
             nominal,
             TypeDef {
@@ -126,6 +166,9 @@ impl Checker {
                 is_indirect: false,
             },
         );
-        Ty::named_head(TypeHead::of_declaration(&self.defs, nominal), Vec::new())
+        Ty::named_head(
+            TypeHead::Nominal(NominalHead::new(nominal, &spelling)),
+            Vec::new(),
+        )
     }
 }

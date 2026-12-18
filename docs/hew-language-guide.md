@@ -1222,13 +1222,15 @@ fn finish() {
 
 fn main() {
     with_cleanup(|| println("working"), finish);
-    let jobs: Vec<fn[send]() -> i64> = [|| 42];
-    let child = fork { jobs[0]() };
-    println(await child);
+    let base = 40;
+    let job: fn[send]() -> i64 = move || base + 2;
+    let child = fork job();
+    assert(await child == 42);
 }
 ```
 
-Write `fn[send]` for callbacks that cross into a task or actor. Use
+Write `fn[send]` for callbacks that cross into a task or actor. Here the
+child can run `job` because its only capture, `base`, is sendable. Use
 `fn[send, suspends]` to store a sendable callback that may wait. A function
 with no captures is sendable. A closure is sendable when every capture is
 `Send`. If you capture an `Rc`, the checker reports the error where you

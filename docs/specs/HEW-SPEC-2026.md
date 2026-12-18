@@ -4701,8 +4701,8 @@ Actor message handlers provide rich typing context:
 actor Calculator {
     var result: i64 = 0;
 
-    // receive fn signature provides context for message arguments
-    receive fn apply_operation(op: fn(i64, i64) -> i64, value: i64) {
+    // The callback crosses an actor boundary, so it must be sendable.
+    receive fn apply_operation(op: fn[send](i64, i64) -> i64, value: i64) {
         result = op(result, value);
     }
 

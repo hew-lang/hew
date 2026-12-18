@@ -756,17 +756,23 @@ fn deferred_callees(
         SemTerminator::ValueCall { ty, capability, .. } => {
             capability_callees(callees, ty, *capability)?;
         }
-        SemTerminator::DynCall { method, effect, .. } => {
+        SemTerminator::DynCall {
+            method,
+            effect,
+            signature,
+            ..
+        } => {
             if *effect == hew_types::check::SlotEffect::Suspends {
                 return Err("the dynamic method is declared fn[suspends]");
             }
-            for slot in module
-                .vtables
-                .iter()
-                .flat_map(|table| &table.slots)
-                .filter(|slot| slot.method == *method)
-            {
-                callees.push(slot.callee);
+            // The checker proves a plain slot at erasure and constrains
+            // callback arguments at dispatch. The body alone loses that fact.
+            if !signature.has_transparent_callback() {
+                for slot in module.vtables.iter().flat_map(|table| &table.slots) {
+                    if slot.method == *method {
+                        callees.push(slot.callee);
+                    }
+                }
             }
         }
         SemTerminator::IndirectCall {

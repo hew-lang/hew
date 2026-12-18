@@ -922,14 +922,19 @@ impl Builder<'_, '_> {
     /// Parameter transfer follows the same rule the implementations were
     /// admitted under, so the verifier can compare this boundary against every
     /// table that erases into the receiver's trait object.
-    pub(super) fn dyn_dispatch_signature(
+    fn dyn_dispatch_signature(
         &mut self,
-        args: &[HirExpr],
+        signature: &hew_types::FnSig,
         return_ty: &ResolvedTy,
     ) -> Result<SemSignature, SirLoweringError> {
-        let mut params = Vec::with_capacity(args.len());
-        for arg in args {
-            let ty = self.ty(&arg.ty);
+        let mut params = Vec::with_capacity(signature.params.len());
+        for param in &signature.params {
+            // The slot supplies the erased type. A closure argument can have
+            // a different environment and stronger capabilities at each call.
+            let ty = ResolvedTy::from_ty(&param.ty).map_err(|error| {
+                SirLoweringError::from(format!("unresolved trait-object parameter: {error:?}"))
+            })?;
+            let ty = self.ty(&ty);
             self.service.require_type_facts(&ty)?;
             let own = OwnKind::of_ty(&ty, self.service.checked_facts.rows())?;
             params.push(SemAbiParam {
@@ -989,10 +994,8 @@ impl Builder<'_, '_> {
         };
         let mut loans = Vec::new();
         let return_ty = self.ty(&expr.ty);
-        let dispatch = self.dyn_dispatch_signature(args, &return_ty)?;
-        // The slot's receiver mode is the trait declaration's, published in
-        // the layout the erasure filled; no implementer's value class enters.
-        let layouts = &self.service.module.trait_object_layouts;
+        // Receiver access and callback types both come from the checked trait slot.
+        let layouts = std::sync::Arc::clone(&self.service.module.trait_object_layouts);
         let layout_slot = layouts
             .get(&receiver.ty)
             .or_else(|| layouts.get(&self.ty(&receiver.ty)))
@@ -1003,6 +1006,7 @@ impl Builder<'_, '_> {
                     receiver.ty.user_facing()
                 ))
             })?;
+        let dispatch = self.dyn_dispatch_signature(&layout_slot.signature, &return_ty)?;
         let decision = match layout_slot.receiver {
             hew_types::DynReceiver::Consume => crate::BoundaryDecision::Move,
             hew_types::DynReceiver::BorrowMut => crate::BoundaryDecision::BorrowMut,

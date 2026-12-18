@@ -1188,12 +1188,26 @@ type returned by that call.
 A callback parameter such as `f: fn(i64) -> i64` accepts both ordinary and
 waiting functions. Calling `f` contributes the wait of the argument supplied
 at that call. Writing `fn[suspends]` on the parameter gives the same result.
-A callback that the function never calls contributes no wait.
+A callback that the function never calls contributes no wait. The same
+parameter rule applies inside a stored function type. For example, a field
+of type `fn(fn(i64) -> i64, i64) -> i64` can hold a function that simply
+calls its first argument. Calling the field with a waiting argument can wait.
+
+If a helper forks its callback with `fork f()` or `fork { f() }`, the caller
+must supply a non-waiting callback. The same requirement applies when a
+helper captures and calls the callback in a closure it returns as a
+non-waiting value or invokes during `defer`. Through `dyn`, pass a non-waiting
+callback unless the trait declares the method `fn[suspends]`. A direct call
+to the implementation still takes its effect from the callback.
 
 Use `fn[nowait]` when the callback must finish without waiting, as in a
 deferred action. Put `#[nowait]` on a function or generator to check the whole
-body, including its callbacks. A stored callback in a field, collection,
-return type or annotated binding can wait only if you write `fn[suspends]`.
+body, including its callbacks. Creating a generator is lazy. Pulling a value
+with `for` or `.next()` and releasing the generator take the wait effect of
+the producer with the arguments you supplied.
+
+A stored callback in a field, collection, return type or annotated binding
+can wait only if you write `fn[suspends]`.
 
 ```hew
 fn with_cleanup(work: fn(), cleanup: fn[nowait]()) {

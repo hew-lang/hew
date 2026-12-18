@@ -1501,6 +1501,7 @@ pub(crate) fn verify_terminator(
         }
         PhysicalTerminator::DynCall {
             access,
+            nonwaiting_application: _,
             is_resumable: _,
             receiver,
             word,

@@ -196,3 +196,30 @@ fn shared_tables_require_the_checked_predicate_and_concrete_recipe() {
             if reason.contains("concrete clone recipe")
     )));
 }
+
+#[test]
+fn dyn_dispatch_erases_the_callback_at_the_slot_boundary() {
+    let module = lower(include_str!(
+        "../../tests/core-acceptance/cases/dyn-callable-parameters.hew"
+    ));
+    assert_eq!(verify_module(&module), Vec::new());
+}
+
+#[test]
+fn a_plain_dyn_slot_requires_a_non_waiting_callback_at_the_call() {
+    let source = r"
+        trait Apply { fn apply(self, f: fn()); }
+        type Runner {}
+        impl Apply for Runner { fn apply(self, f: fn()) { f() } }
+        fn work() { sleep(1ms); }
+        fn exercise(runner: dyn Apply) { runner.apply(work); }
+        fn main() { exercise(Runner {}); }
+    ";
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let checked = Checker::new(ModuleRegistry::new(Vec::new())).check_program(&parsed.program);
+    assert_eq!(checked.errors.len(), 1, "{:?}", checked.errors);
+    let error = &checked.errors[0];
+    assert_eq!(&source[error.span.clone()], "work", "{error:?}");
+    assert!(error.message.contains("sleep"), "{error:?}");
+}

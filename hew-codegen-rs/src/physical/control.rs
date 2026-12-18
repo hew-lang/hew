@@ -166,6 +166,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             PhysicalTerminator::DynCall {
                 access,
+                nonwaiting_application: _,
                 is_resumable,
                 receiver,
                 word,

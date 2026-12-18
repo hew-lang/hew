@@ -153,8 +153,13 @@ fn register_native_child(
             role_state(child.restart_policy)
         }
         .with_stop_bound(child.stop_ns);
+        let state = if member.is_some() {
+            state.for_member()
+        } else {
+            state
+        };
         if vacated.is_some() {
-            book.replace_temporary(index, state);
+            book.replace_member(index, state);
             s.child_specs[index] = spec;
         } else {
             book.declare(false, state);
@@ -176,7 +181,7 @@ pub(super) struct NativeDeclaration {
     pub(super) slots: Vec<usize>,
     pub(super) reserved: i64,
     next_member: u64,
-    // Only temporary slots can be recycled. Their handles are direct tokens.
+    // Retired slots can be reused within this declaration.
     vacant: Vec<usize>,
 }
 
@@ -208,9 +213,7 @@ impl SupervisorRoster {
         let declaration = &mut self.declarations[spec.member?];
         spec.native_spawn.take()?;
         declaration.slots.retain(|&index| index != slot);
-        if spec.restart_policy == RESTART_TEMPORARY {
-            declaration.vacant.push(slot);
-        }
+        declaration.vacant.push(slot);
         spec.release_name();
         spec.circuit_breaker.release_stats();
         spec.circuit_breaker.crash_times = std::collections::VecDeque::new();
@@ -467,7 +470,13 @@ pub unsafe extern "C" fn hew_supervisor_native_role_wait_new(
     role_kind: c_int,
 ) -> *mut crate::actor_native::HewNativeActorWait {
     // SAFETY: registration retains the caller's live descriptor.
-    unsafe { crate::actor_native::role_wait(owner, slot, role_kind == ROLE_KIND_SUPERVISOR, waker) }
+    unsafe {
+        crate::actor_native::role_wait(
+            owner,
+            Slot::new(slot, role_kind == ROLE_KIND_SUPERVISOR),
+            waker,
+        )
+    }
 }
 
 /// Copy a nested incarnation identity while the caller pins its owner.

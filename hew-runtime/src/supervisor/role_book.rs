@@ -66,6 +66,9 @@ impl Occupant {
 /// One declared role.
 #[derive(Debug)]
 pub(crate) struct RoleState {
+    /// A set member's role token is its generation across restarts. An
+    /// unpublished member or one held by direct handles has no role yet.
+    member: Option<HewLocalPidId>,
     ruling: Ruling,
     /// Whether the restart kind brings the role back after an end of each
     /// kind: `[stopped, terminated, crashed]`. Fixed at declaration.
@@ -102,6 +105,7 @@ pub(crate) struct RoleState {
 impl RoleState {
     pub(crate) fn new(returns_after: [bool; 3]) -> Self {
         Self {
+            member: None,
             ruling: Ruling::Live,
             returns_after,
             occupant: None,
@@ -116,6 +120,11 @@ impl RoleState {
             stop_ns: -1,
             stop: None,
         }
+    }
+
+    pub(super) fn for_member(mut self) -> Self {
+        self.member = Some(HewLocalPidId::INVALID);
+        self
     }
 
     /// The role with its child's declared `stop:` bound.
@@ -527,21 +536,40 @@ fn settle_at_delay(state: &mut RoleState, cause: EndCause) -> bool {
 pub(crate) struct Slot {
     pub(crate) index: u32,
     pub(crate) nested: bool,
+    /// Only handle-based access carries a generation. Internal supervisor
+    /// events already address the current occupant by incarnation.
+    generation: HewLocalPidId,
 }
 
 impl Slot {
     pub(crate) const fn actor(index: u32) -> Self {
-        Self {
-            index,
-            nested: false,
-        }
+        Self::new(index, false)
     }
 
     pub(crate) const fn nested(index: u32) -> Self {
+        Self::new(index, true)
+    }
+
+    pub(crate) const fn new(index: u32, nested: bool) -> Self {
         Self {
             index,
-            nested: true,
+            nested,
+            generation: HewLocalPidId::INVALID,
         }
+    }
+
+    pub(crate) const fn through(mut self, token: HewLocalPidId) -> Self {
+        self.generation = token;
+        self
+    }
+
+    pub(crate) fn retired_end(self) -> Option<crate::monitor::TerminalMonitorReason> {
+        crate::lifetime::local_handles::retired_member_end(self.generation)
+    }
+
+    fn matches(self, state: &RoleState) -> bool {
+        self.generation == HewLocalPidId::INVALID
+            || state.member.is_none_or(|member| member == self.generation)
     }
 }
 
@@ -572,7 +600,9 @@ impl Roles {
         } else {
             &self.actors
         };
-        roles.get(slot.index as usize)
+        roles
+            .get(slot.index as usize)
+            .filter(|state| slot.matches(state))
     }
 
     /// Whether a crash's restart is still settling for any role: a role
@@ -591,7 +621,9 @@ impl Roles {
         } else {
             &mut self.actors
         };
-        roles.get_mut(slot.index as usize)
+        roles
+            .get_mut(slot.index as usize)
+            .filter(|state| slot.matches(state))
     }
 }
 
@@ -683,10 +715,27 @@ impl RoleBook {
         u32::try_from(list.len() - 1).unwrap_or(u32::MAX)
     }
 
-    /// A temporary member carries its direct incarnation token. After
-    /// retirement no handle can project its former actor slot.
-    pub(super) fn replace_temporary(&self, index: usize, state: RoleState) {
-        self.roles.lock_or_recover().actors[index] = state;
+    /// Bind a stable handle to this member before returning it to the caller.
+    pub(super) fn bind_member(&self, index: usize, token: HewLocalPidId) {
+        self.roles.lock_or_recover().actors[index].member = Some(token);
+    }
+
+    /// Recycle a spent slot. An outstanding handle retains only its terminal
+    /// observation, never the replacement's role, completion or control.
+    pub(super) fn replace_member(&self, index: usize, state: RoleState) {
+        let mut roles = self.roles.lock_or_recover();
+        roles.unpublish_member(index);
+        let old = &roles.actors[index];
+        if let Some(token) = old.member.filter(|token| *token != HewLocalPidId::INVALID) {
+            let ended = old
+                .latest
+                .as_ref()
+                .and_then(|target| target.completion.end())
+                .or(old.ended)
+                .unwrap_or_else(crate::monitor::TerminalMonitorReason::stopped);
+            crate::lifetime::local_handles::retire_current_member_role(token, ended);
+        }
+        roles.actors[index] = state;
     }
 
     /// Remove actor role `index`, moving the last role into its place, as the

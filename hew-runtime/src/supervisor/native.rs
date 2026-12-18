@@ -1342,8 +1342,12 @@ mod tests {
     }
 
     fn empty_set(max: i64) -> HewLocalPidId {
+        empty_set_with_policy(max, RESTART_TEMPORARY)
+    }
+
+    fn empty_set_with_policy(max: i64, restart_policy: c_int) -> HewLocalPidId {
         let set = HewNativeChildSpec {
-            restart_policy: RESTART_TEMPORARY,
+            restart_policy,
             role_kind: ROLE_KIND_SET,
             spawn: None,
             initial_count: -1,
@@ -1372,6 +1376,60 @@ mod tests {
         };
         assert!(fault.is_null());
         owner
+    }
+
+    #[test]
+    fn transient_retirement_bounds_roster_scans_and_role_storage() {
+        let _runtime = crate::runtime_test_guard();
+        let baseline = local_handles::current_supervisor_identity_counts_for_test();
+        let owner = empty_set_with_policy(1, RESTART_TRANSIENT);
+        let pin = local_handles::pin_current_supervisor(owner).unwrap();
+        let parent = pin.supervisor();
+        // SAFETY: the pin retains the supervisor for this registration loop.
+        let sup = unsafe { &*parent };
+        let mut stale = HewLocalPidId::INVALID;
+        for generation in 0..4_000 {
+            // Exercise the same registration and decline paths as a start
+            // and a terminal end, without scheduling a child in between.
+            let identity = {
+                let mut roster = sup.roster.lock_or_recover();
+                let index = roster.register_member(&sup.book, 0, begin_child).unwrap();
+                assert_eq!(roster.child_specs.len(), 1, "identity scan bound");
+                assert_eq!(roster.children.len(), 1);
+                assert_eq!(index, 0);
+                roster.declarations[0].slots.push(index);
+                roster.child_specs[index].identity
+            };
+            let token = local_handles::current_supervisor_role_owner(
+                local_handles::hew_actor_handle_retain(owner),
+                0,
+                local_handles::SupervisorRoleKind::Actor,
+            );
+            sup.book.bind_member(0, token);
+            assert_ne!(token, stale);
+            if generation == 0 {
+                stale = token;
+            } else {
+                let (_, old) = local_handles::current_actor_role_owner_slot(stale).unwrap();
+                assert!(sup.book.read(|roles| roles.get(old).is_none()));
+                assert_eq!(
+                    local_handles::current_supervisor_identity_counts_for_test().1,
+                    baseline.1 + 2,
+                    "only the held tombstone and current role survive"
+                );
+                local_handles::hew_actor_handle_release(token);
+            }
+            mark_child_spec_spent(parent, identity);
+        }
+        local_handles::hew_actor_handle_release(stale);
+        drop(pin);
+        // SAFETY: the supervisor is live and has no active children.
+        unsafe { hew_supervisor_stop(parent) };
+        local_handles::hew_actor_handle_release(owner);
+        assert_eq!(
+            local_handles::current_supervisor_identity_counts_for_test(),
+            baseline
+        );
     }
 
     fn suspended_start(

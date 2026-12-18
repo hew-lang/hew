@@ -180,38 +180,27 @@ pub(super) unsafe fn ruling_at(sup: *mut HewSupervisor, slot: Slot) -> (Ruling, 
     (over.unwrap_or(own), own)
 }
 
-/// Read the role `slot` under `owner` (a nested role when `nested`) from the
+/// Read the role `slot` under `owner` from the
 /// books on its path. `waker`, when given, is registered on each of them.
 fn read_role(
     owner: crate::lifetime::local_handles::HewLocalPidId,
-    slot: u32,
-    nested: bool,
+    slot: Slot,
     waker: Option<&Arc<crate::wake::OwnedWaker>>,
 ) -> Result<RoleView, Ruling> {
     let (root, path) = crate::lifetime::local_handles::current_role_path(owner)
         .ok_or(Ruling::Gone(ChildSlotReason::SupervisorShutdown))?;
-    role_book::view(
-        &root.book,
-        root.token,
-        &path,
-        Slot {
-            index: slot,
-            nested,
-        },
-        waker,
-    )
-    .ok_or(Ruling::Gone(ChildSlotReason::UnknownSlot))
+    role_book::view(&root.book, root.token, &path, slot, waker)
+        .ok_or(Ruling::Gone(ChildSlotReason::UnknownSlot))
 }
 
 /// Read role `slot` under `owner` for an observer, registering `waker` on
 /// every book on its path.
 pub(crate) fn role_view(
     owner: crate::lifetime::local_handles::HewLocalPidId,
-    slot: u32,
-    nested: bool,
+    slot: Slot,
     waker: Option<&Arc<crate::wake::OwnedWaker>>,
 ) -> Option<RoleView> {
-    read_role(owner, slot, nested, waker).ok()
+    read_role(owner, slot, waker).ok()
 }
 
 /// Classify actor role `key` of `sup` for the raw lookup ABIs, by its
@@ -258,7 +247,7 @@ pub(crate) fn role_ruling(
     slot: u32,
     nested: bool,
 ) -> Ruling {
-    read_role(owner, slot, nested, None).map_or_else(|ruling| ruling, |view| view.ruling)
+    read_role(owner, Slot::new(slot, nested), None).map_or_else(|ruling| ruling, |view| view.ruling)
 }
 
 /// The ruling of the actor role `token` names, with the incarnation in its
@@ -267,10 +256,9 @@ pub(crate) fn role_ruling(
 pub(crate) fn actor_role_ruling(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) -> (Ruling, Option<ActorIncarnation>) {
-    use crate::lifetime::local_handles::{current_actor_role_owner_slot, SupervisorRoleKind};
+    use crate::lifetime::local_handles::current_actor_role_owner_slot;
     match current_actor_role_owner_slot(token) {
-        Some((owner, slot, SupervisorRoleKind::Actor)) => match read_role(owner, slot, false, None)
-        {
+        Some((owner, slot)) if !slot.nested => match read_role(owner, slot, None) {
             Ok(view) => (view.ruling, live_occupant(&view)),
             Err(ruling) => (ruling, None),
         },
@@ -325,16 +313,16 @@ fn role_resolve_current_child(
     key: u32,
     record_ask_error: bool,
 ) -> Result<ActorIncarnation, i32> {
-    role_slot(token, key).map_err(|reason| role_refuse(reason, key, record_ask_error))
+    role_slot(token, Slot::actor(key)).map_err(|reason| role_refuse(reason, key, record_ask_error))
 }
 
 /// Read one stable-role slot: its occupant, or the classified ruling it
 /// answers when the slot is vacant.
 fn role_slot(
     token: crate::lifetime::local_handles::HewLocalPidId,
-    key: u32,
+    slot: Slot,
 ) -> Result<ActorIncarnation, u8> {
-    let view = read_role(token, key, false, None).map_err(|ruling| ruling.reason() as u8)?;
+    let view = read_role(token, slot, None).map_err(|ruling| ruling.reason() as u8)?;
     #[cfg(test)]
     fire_role_ask_submit_gap_hook();
     live_occupant(&view).ok_or_else(|| {
@@ -390,13 +378,13 @@ pub(crate) fn current_actor_role(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) -> RoleOccupant {
     let stopped = RoleOccupant::Vacant(crate::monitor::TerminalMonitorReason::stopped());
-    let Some((owner, slot, crate::lifetime::local_handles::SupervisorRoleKind::Actor)) =
-        crate::lifetime::local_handles::current_actor_role_owner_slot(token)
+    let Some((owner, slot)) = crate::lifetime::local_handles::current_actor_role_owner_slot(token)
+        .filter(|(_, slot)| !slot.nested)
     else {
         return stopped;
     };
-    let Ok(view) = read_role(owner, slot, false, None) else {
-        return stopped;
+    let Ok(view) = read_role(owner, slot, None) else {
+        return slot.retired_end().map_or(stopped, RoleOccupant::Vacant);
     };
     if let Some(occupant) = view.occupant.as_ref() {
         if let Some(actor) = occupant.actor() {
@@ -428,8 +416,8 @@ pub(crate) fn current_actor_role(
 pub(crate) fn current_actor_role_identity(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) -> Option<ActorIncarnation> {
-    let (owner, slot, kind) = crate::lifetime::local_handles::current_actor_role_owner_slot(token)?;
-    if kind != crate::lifetime::local_handles::SupervisorRoleKind::Actor {
+    let (owner, slot) = crate::lifetime::local_handles::current_actor_role_owner_slot(token)?;
+    if slot.nested {
         return None;
     }
     role_slot(owner, slot).ok()
@@ -442,7 +430,7 @@ pub(crate) fn apply_effects(sup: *mut HewSupervisor, slot: Slot, effects: role_b
     end_held(effects.end);
     if effects.cancel_restart && !slot.nested {
         // SAFETY: callers keep `sup` live.
-        unsafe { cancel_armed_restart(sup, slot.index) };
+        unsafe { cancel_armed_restart(sup, slot) };
     }
 }
 
@@ -480,7 +468,7 @@ pub(crate) fn role_request(
     slot: Slot,
     cause: crate::actor_native::EndCause,
 ) {
-    let Ok(view) = read_role(owner, slot.index, slot.nested, None) else {
+    let Ok(view) = read_role(owner, slot, None) else {
         return;
     };
     if view.ruling != view.own {
@@ -854,8 +842,8 @@ pub(crate) fn actor_role_export_metadata(
     if !actor_role_authority_live(root) {
         return None;
     }
-    let (owner, slot, kind) = crate::lifetime::local_handles::current_actor_role_owner_slot(token)?;
-    if kind != crate::lifetime::local_handles::SupervisorRoleKind::Actor {
+    let (owner, slot) = crate::lifetime::local_handles::current_actor_role_owner_slot(token)?;
+    if slot.nested {
         return None;
     }
     let pin = crate::lifetime::local_handles::pin_current_supervisor(owner)?;
@@ -866,7 +854,10 @@ pub(crate) fn actor_role_export_metadata(
     if unsafe { supervisor_ending(sup) } {
         return None;
     }
-    let dispatch = roster.child_specs.get(slot as usize)?.dispatch?;
+    // SAFETY: the same pin keeps the role book live. The roster guard
+    // prevents recycling between this generation check and the metadata read.
+    unsafe { &(*sup).book }.read(|roles| roles.get(slot).map(|_| ()))?;
+    let dispatch = roster.child_specs.get(slot.index as usize)?.dispatch?;
     Some((root, dispatch as usize))
 }
 
@@ -884,7 +875,7 @@ fn role_ask_refuse_retired(
     ));
     // Nothing was admitted because the pin refused before enqueueing, so the
     // role's ruling and the incarnation that retired classify the refusal.
-    let view = read_role(token, key, false, None).map_or_else(
+    let view = read_role(token, Slot::actor(key), None).map_or_else(
         |ruling| (ruling, None),
         |view| (view.ruling, live_occupant(&view)),
     );
@@ -1154,8 +1145,7 @@ pub unsafe extern "C" fn hew_supervisor_get_child_circuit_state(
 /// check so an idle observer cannot prevent supervisor teardown.
 pub struct HewNativeRestartWait {
     owner: crate::lifetime::local_handles::HewLocalPidId,
-    slot: u32,
-    nested: bool,
+    slot: Slot,
     waker: Arc<crate::wake::OwnedWaker>,
 }
 
@@ -1164,7 +1154,6 @@ impl std::fmt::Debug for HewNativeRestartWait {
         f.debug_struct("HewNativeRestartWait")
             .field("owner", &self.owner)
             .field("slot", &self.slot)
-            .field("nested", &self.nested)
             .finish_non_exhaustive()
     }
 }
@@ -1181,18 +1170,28 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_new(
     role_kind: c_int,
     waker: *const crate::wake::HewWaker,
 ) -> *mut HewNativeRestartWait {
+    // SAFETY: forwarded descriptor contract.
+    unsafe {
+        restart_wait(
+            owner,
+            Slot::new(slot, role_kind == ROLE_KIND_SUPERVISOR),
+            waker,
+        )
+    }
+}
+
+unsafe fn restart_wait(
+    owner: crate::lifetime::local_handles::HewLocalPidId,
+    slot: Slot,
+    waker: *const crate::wake::HewWaker,
+) -> *mut HewNativeRestartWait {
     cabi_guard!(waker.is_null(), ptr::null_mut());
     // SAFETY: the caller keeps its wake descriptor live during retention.
     let waker = Arc::new(unsafe { crate::wake::OwnedWaker::retain(&*waker) });
     // Register before the first readiness check: every book on the role's
     // path wakes it.
-    let _ = read_role(owner, slot, role_kind == ROLE_KIND_SUPERVISOR, Some(&waker));
-    Box::into_raw(Box::new(HewNativeRestartWait {
-        owner,
-        slot,
-        nested: role_kind == ROLE_KIND_SUPERVISOR,
-        waker,
-    }))
+    let _ = read_role(owner, slot, Some(&waker));
+    Box::into_raw(Box::new(HewNativeRestartWait { owner, slot, waker }))
 }
 
 /// Wait for the stable role carried by an ordinary actor handle.
@@ -1204,28 +1203,11 @@ pub unsafe extern "C" fn hew_actor_restart_wait_new(
     token: crate::lifetime::local_handles::HewLocalPidId,
     waker: *const crate::wake::HewWaker,
 ) -> *mut HewNativeRestartWait {
-    use crate::lifetime::local_handles::{
-        current_actor_role_owner_slot, HewLocalPidId, SupervisorRoleKind,
-    };
-    cabi_guard!(waker.is_null(), ptr::null_mut());
-    let (owner, slot, kind) = current_actor_role_owner_slot(token).unwrap_or((
-        HewLocalPidId::INVALID,
-        0,
-        SupervisorRoleKind::Actor,
-    ));
+    use crate::lifetime::local_handles::{current_actor_role_owner_slot, HewLocalPidId};
+    let (owner, slot) =
+        current_actor_role_owner_slot(token).unwrap_or((HewLocalPidId::INVALID, Slot::actor(0)));
     // SAFETY: the caller retains the forwarded descriptor through registration.
-    unsafe {
-        hew_supervisor_native_restart_wait_new(
-            owner,
-            slot,
-            if kind == SupervisorRoleKind::Supervisor {
-                ROLE_KIND_SUPERVISOR
-            } else {
-                ROLE_KIND_ACTOR
-            },
-            waker,
-        )
-    }
+    unsafe { restart_wait(owner, slot, waker) }
 }
 
 /// Return 0 while the selected role is returning, or 1 once its ruling is
@@ -1245,7 +1227,7 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
     cabi_guard!(wait.is_null(), 1);
     // SAFETY: the caller owns the wait until it is freed.
     let wait = unsafe { &*wait };
-    let ruling = read_role(wait.owner, wait.slot, wait.nested, Some(&wait.waker))
+    let ruling = read_role(wait.owner, wait.slot, Some(&wait.waker))
         .map_or_else(|ruling| ruling, |view| view.ruling);
     if !matches!(ruling, Ruling::Returning(_)) {
         return 1;
@@ -1266,14 +1248,14 @@ fn role_path(
     crate::lifetime::local_handles::HewLocalPidId,
     Vec<(crate::lifetime::local_handles::HewLocalPidId, u32)>,
 )> {
-    use crate::lifetime::local_handles::{current_actor_role_owner_slot, SupervisorRoleKind};
+    use crate::lifetime::local_handles::current_actor_role_owner_slot;
     let mut root = owner;
     let mut path = Vec::new();
-    while let Some((parent, parent_slot, kind)) = current_actor_role_owner_slot(root) {
-        if kind != SupervisorRoleKind::Supervisor {
+    while let Some((parent, parent_slot)) = current_actor_role_owner_slot(root) {
+        if !parent_slot.nested {
             return None;
         }
-        path.push((root, parent_slot));
+        path.push((root, parent_slot.index));
         root = parent;
     }
     path.reverse();
@@ -1300,7 +1282,7 @@ fn restart_wait_on_own_stop(
     }
     groups
         .iter()
-        .any(|group| group.takes(sup, wait.slot, wait.nested))
+        .any(|group| group.takes(sup, wait.slot.index, wait.slot.nested))
         .then_some(owner)
 }
 

@@ -305,11 +305,13 @@ impl HewMemberStart {
         let result = if temporary {
             local_handles::hew_actor_handle_retain(token)
         } else {
-            local_handles::current_supervisor_role_owner(
+            let role = local_handles::current_supervisor_role_owner(
                 local_handles::hew_actor_handle_retain(sup.local_pid_id),
                 u32::try_from(index).expect("actor slot fits i32"),
                 local_handles::SupervisorRoleKind::Actor,
-            )
+            );
+            sup.book.bind_member(index, role);
+            role
         };
         Some(result)
     }

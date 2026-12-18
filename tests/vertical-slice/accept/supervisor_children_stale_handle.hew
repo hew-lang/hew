@@ -1,3 +1,5 @@
+import std.link_monitor.{DownReason};
+
 actor Worker {
     let value: i64;
     receive fn id() -> i64 {
@@ -16,12 +18,23 @@ fn main() {
     terminate(stale);
     stopped(stale);
     println(farm.workers.len());
+    for i in 0..2048 {
+        let worker = spawn farm.workers { value: i }.expect("transient worker");
+        terminate(worker);
+        stopped(worker);
+    }
     let active = spawn farm.workers { value: 8 }.expect("next worker");
     match stale.id() {
         .Err(.Dead) => println("retired"),
         _ => panic("retired role resolved to another member"),
     }
+    match stopped(stale) {
+        DownReason.Terminated => println("terminated"),
+        _ => panic("retired handle lost its original end"),
+    }
     stop(stale);
+    terminate(stale);
+    println(farm.workers.len());
     println(active.id().expect("replacement remains live"));
     stop(farm);
     stopped(farm);

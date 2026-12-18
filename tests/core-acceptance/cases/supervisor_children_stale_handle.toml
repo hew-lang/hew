@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor_children_stale_handle"
-intent = "Terminating a transient member retires its identity, even when a new member fills the set."
+intent = "Across repeated transient slot reuse, a retired handle answers Dead and keeps its own end without affecting the next member."
 source = "../vertical-slice/accept/supervisor_children_stale_handle.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ engines = ["threads", "driver", "wasi", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "0\nretired\n8\n"
+stdout = "0\nretired\nterminated\n1\n8\n"
 exit = 0

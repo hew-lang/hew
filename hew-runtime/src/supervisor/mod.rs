@@ -2661,13 +2661,17 @@ fn child_stop_ns(sup: *mut HewSupervisor, index: usize) -> i64 {
 /// # Safety
 ///
 /// `sup` is live.
-pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, index: u32) {
+pub(super) unsafe fn cancel_armed_restart(sup: *mut HewSupervisor, slot: Slot) {
     // SAFETY: forwarded from this function's contract.
-    let identity = unsafe { &(*sup).roster }
-        .lock_or_recover()
-        .child_specs
-        .get(index as usize)
-        .map(|spec| spec.identity);
+    let owner = unsafe { &*sup };
+    let identity = {
+        let roster = owner.roster.lock_or_recover();
+        // A member may have retired since the request was ruled.
+        owner.book.read(|roles| {
+            roles.get(slot)?;
+            Some(roster.child_specs.get(slot.index as usize)?.identity)
+        })
+    };
     if let Some(identity) = identity {
         mark_child_spec_spent(sup, identity);
         // SAFETY: as above.

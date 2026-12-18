@@ -1010,10 +1010,11 @@ pub extern "C" fn hew_local_pid_supervisor_stop(
 /// Request a graceful supervisor stop without waiting for whole-tree release.
 #[no_mangle]
 pub extern "C" fn hew_supervisor_stop_native(token: crate::lifetime::local_handles::HewLocalPidId) {
-    if let Some((owner, slot, crate::lifetime::local_handles::SupervisorRoleKind::Supervisor)) =
+    if let Some((owner, slot)) =
         crate::lifetime::local_handles::current_actor_role_owner_slot(token)
+            .filter(|(_, slot)| slot.nested)
     {
-        hew_supervisor_native_role_request(owner, slot, 0);
+        hew_supervisor_native_role_request(owner, slot.index, 0);
         return;
     }
     if hold_stop_for_restart(token) {
@@ -1027,10 +1028,11 @@ pub extern "C" fn hew_supervisor_stop_native(token: crate::lifetime::local_handl
 pub extern "C" fn hew_supervisor_terminate_native(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) {
-    if let Some((owner, slot, crate::lifetime::local_handles::SupervisorRoleKind::Supervisor)) =
+    if let Some((owner, slot)) =
         crate::lifetime::local_handles::current_actor_role_owner_slot(token)
+            .filter(|(_, slot)| slot.nested)
     {
-        hew_supervisor_native_role_request(owner, slot, 1);
+        hew_supervisor_native_role_request(owner, slot.index, 1);
         return;
     }
     // A terminate is never held: it cuts the restart it meets (spec 5.3).

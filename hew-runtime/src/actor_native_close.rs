@@ -576,10 +576,10 @@ pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId
 /// A role token addresses the request to the role (spec 5.10.3, rule 5); a
 /// direct handle, or `self`, to its incarnation.
 fn request_end_through(token: local_handles::HewLocalPidId, cause: EndCause) {
-    if let Some((owner, slot, local_handles::SupervisorRoleKind::Actor)) =
-        local_handles::current_actor_role_owner_slot(token)
+    if let Some((owner, slot)) =
+        local_handles::current_actor_role_owner_slot(token).filter(|(_, slot)| !slot.nested)
     {
-        crate::supervisor::role_request(owner, crate::supervisor::Slot::actor(slot), cause);
+        crate::supervisor::role_request(owner, slot, cause);
         return;
     }
     if let Some(pin) = live_actors::pin_actor(token) {
@@ -597,6 +597,8 @@ pub struct HewNativeActorWait {
     completion: Option<Arc<NativeActorCompletion>>,
     imported: crate::platform::host_io::ImportedWaitOperation,
     pub(crate) target: live_actors::ActorIncarnation,
+    /// The end of a retired set member whose slot has since been reused.
+    retired: Option<crate::monitor::TerminalMonitorReason>,
     /// For `stopped(role)`: the role's book and slot, read again after every
     /// write while a request is held for the incarnation that returns.
     role: Option<(Arc<crate::supervisor::RoleBook>, crate::supervisor::Slot)>,
@@ -627,6 +629,7 @@ pub(crate) unsafe fn wait_from_target(
         completion,
         imported: crate::platform::host_io::ImportedWaitOperation::NONE,
         target: actor,
+        retired: None,
         role: None,
         waker,
     }))
@@ -640,15 +643,19 @@ pub(crate) unsafe fn wait_from_target(
 /// The caller keeps the descriptor live during retention.
 pub(crate) unsafe fn role_wait(
     owner: local_handles::HewLocalPidId,
-    slot: u32,
-    nested: bool,
+    slot: crate::supervisor::Slot,
     waker: *const HewWaker,
 ) -> *mut HewNativeActorWait {
     // SAFETY: forwarded from this function's contract.
     let retained = Arc::new(unsafe { OwnedWaker::retain(&*waker) });
-    let Some(view) = crate::supervisor::role_view(owner, slot, nested, Some(&retained)) else {
-        // SAFETY: forwarded from this function's contract.
-        return unsafe { wait_from_target(None, waker) };
+    let Some(view) = crate::supervisor::role_view(owner, slot, Some(&retained)) else {
+        // SAFETY: the caller retains the descriptor and the newly created
+        // wait is uniquely owned until returned.
+        return unsafe {
+            let wait = wait_from_target(None, waker);
+            (*wait).retired = slot.retired_end();
+            wait
+        };
     };
     let target = stopped_target(&view);
     // SAFETY: as above.
@@ -656,13 +663,7 @@ pub(crate) unsafe fn role_wait(
     if view.held {
         // SAFETY: `wait_from_target` returns a fresh, uniquely owned wait.
         unsafe {
-            (*wait).role = Some((
-                view.book,
-                crate::supervisor::Slot {
-                    index: slot,
-                    nested,
-                },
-            ));
+            (*wait).role = Some((view.book, slot));
         }
     }
     wait
@@ -712,20 +713,14 @@ pub unsafe extern "C" fn hew_actor_wait_new(
             completion: Some(completion),
             imported,
             target: live_actors::ActorIncarnation::NONE,
+            retired: None,
             role: None,
             waker: owned,
         }));
     }
-    if let Some((owner, slot, kind)) = local_handles::current_actor_role_owner_slot(token) {
+    if let Some((owner, slot)) = local_handles::current_actor_role_owner_slot(token) {
         // SAFETY: the caller retains the descriptor during role resolution.
-        return unsafe {
-            crate::supervisor::hew_supervisor_native_role_wait_new(
-                owner,
-                slot,
-                waker,
-                i32::from(kind == local_handles::SupervisorRoleKind::Supervisor),
-            )
-        };
+        return unsafe { role_wait(owner, slot, waker) };
     }
     // The identity retains its completion after the actor allocation is
     // reclaimed, so a late wait still reads the incarnation's own result.
@@ -760,11 +755,16 @@ pub unsafe extern "C" fn hew_actor_wait_poll(wait: *const HewNativeActorWait) ->
         // A wake is spent once raised: register again before reading, so the
         // write that clears the hold is not missed.
         book.register(&wait.waker);
-        let (held, latest) = book.read(|roles| {
-            roles.get(*slot).map_or((false, None), |state| {
-                (state.is_held(), state.latest().cloned())
+        let (held, latest) = book
+            .read(|roles| {
+                roles
+                    .get(*slot)
+                    .map(|state| (state.is_held(), state.latest().cloned()))
             })
-        });
+            .unwrap_or_else(|| {
+                wait.retired = slot.retired_end();
+                (false, None)
+            });
         if held {
             return 0;
         }
@@ -843,6 +843,7 @@ pub unsafe extern "C" fn hew_actor_wait_end(
                 .then(|| crate::monitor::recorded_end(wait.target.actor_id()))
                 .flatten()
         })
+        .or(wait.retired)
         .unwrap_or_else(crate::monitor::TerminalMonitorReason::stopped);
     let reason = crate::monitor::DownReason::from(end.end);
     if !crash_kind.is_null() {
@@ -931,6 +932,7 @@ mod tests {
                 completion: Some(completion),
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
                 target: live_actors::ActorIncarnation::NONE,
+                retired: None,
                 role: None,
                 waker,
             }));
@@ -1041,6 +1043,7 @@ mod tests {
                 completion: Some(completion),
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
                 target: live_actors::ActorIncarnation::NONE,
+                retired: None,
                 role: None,
                 waker: Arc::new(waker),
             }));
@@ -1170,6 +1173,7 @@ mod tests {
                 completion: Some(completion),
                 imported: crate::platform::host_io::ImportedWaitOperation::NONE,
                 target: live_actors::ActorIncarnation::NONE,
+                retired: None,
                 role: None,
                 waker: Arc::new(waker),
             }));
@@ -1203,6 +1207,7 @@ mod tests {
             completion: Some(completion.clone()),
             imported: crate::platform::host_io::ImportedWaitOperation::NONE,
             target: live_actors::ActorIncarnation::NONE,
+            retired: None,
             role: None,
             waker: Arc::new(waker),
         }));
@@ -1239,6 +1244,7 @@ mod tests {
             completion: Some(completion),
             imported: crate::platform::host_io::ImportedWaitOperation::NONE,
             target: live_actors::ActorIncarnation::NONE,
+            retired: None,
             role: None,
             waker: Arc::new(waker),
         }));

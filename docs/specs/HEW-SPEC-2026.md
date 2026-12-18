@@ -4637,7 +4637,7 @@ helper. The same closure is refused wherever else a `Send` value is required:
 as a message argument, an actor field or a `T: Send` type argument.
 
 ```hew,ignore
-fn first_ok<T: Send, E: Send>(calls: Vec<fn[send, suspends]() -> Result<T, E>>) -> Result<T, Vec<E>> {
+fn first_ok<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>) -> Result<T, Vec<E>> {
     // forks each call; accepted because every element is `fn[send]`
 }
 ```

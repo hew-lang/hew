@@ -1950,14 +1950,8 @@ impl Checker {
                     }
                 }
 
-                // Index targets (`obj[k] = rhs`) synthesize in assignment
-                // context so the target type is the element/value type the RHS
-                // must match — for `HashMap<K, V>` this is the bare `V` (a read
-                // would instead yield `Option<V>`), and the checker records the
-                // `hew_hashmap_insert_layout` runtime call at the index span.
-                // Synthesizing the target must not read it as a value: an
-                // assignment overwrites the place, so a moved-out place is
-                // exactly what a re-initialization is allowed to name.
+                // A plain assignment may initialize a moved-out place. Compound
+                // assignment also needs a valid read of the old value.
                 self.place_write_depth += usize::from(op.is_none());
                 let target_ty = match &target.0 {
                     Expr::Index { object, index } => {
@@ -1965,7 +1959,11 @@ impl Checker {
                             object,
                             index,
                             &target.1,
-                            IndexContext::AssignTarget,
+                            if op.is_some() {
+                                IndexContext::ReadWrite
+                            } else {
+                                IndexContext::Write
+                            },
                         );
                         // `synthesize_index` is called directly here (not via the
                         // `synthesize` dispatch tail), so stamp `expr_types` for

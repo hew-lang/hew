@@ -2076,20 +2076,13 @@ pub(super) struct ActorFieldInfo {
     pub deferred: bool,
 }
 
-/// Position context for `synthesize_index` (`obj[k]`).
-///
-/// The result type and recorded runtime call differ between a read (`let x =
-/// m[k]`) and an assignment target (`m[k] = v`).  For `HashMap<K, V>` a read
-/// yields `Option<V>` and records `hew_hashmap_get_layout`, while an assignment
-/// target yields the bare `V` (the RHS checks against `V`) and records
-/// `hew_hashmap_insert_layout`.  Other receivers (Vec, string, bytes) are
-/// context-insensitive and ignore this flag.
+/// A compound target must support both reading the old element and
+/// writing its replacement, with one evaluation of the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum IndexContext {
-    /// `obj[k]` appearing in value position (read).
     Read,
-    /// `obj[k]` appearing as the target of an assignment (`obj[k] = rhs`).
-    AssignTarget,
+    Write,
+    ReadWrite,
 }
 
 /// Checker-owned type-shape annotation for an assignment target.

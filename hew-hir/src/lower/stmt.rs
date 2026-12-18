@@ -842,10 +842,7 @@ impl LowerCtx<'_> {
             self.capture_compound_place_indices(&mut read_receiver, &mut receiver, &mut statements);
             statements.push(capture);
             let read = self.make_expr(
-                HirExprKind::Index {
-                    container: Box::new(read_receiver),
-                    index: Box::new(read_key),
-                },
+                self.index_read_kind(read_receiver, read_key, &target.1),
                 value_ty.clone(),
                 IntentKind::Read,
                 target.1.clone(),

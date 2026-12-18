@@ -1786,8 +1786,10 @@ impl Checker {
         span: &Span,
         ctx: IndexContext,
     ) -> Ty {
+        let reads = ctx != IndexContext::Write;
+        let writes = ctx != IndexContext::Read;
         let obj_ty = self.synthesize(&object.0, &object.1);
-        if ctx == IndexContext::AssignTarget && self.subst.resolve(&obj_ty) == Ty::String {
+        if writes && self.subst.resolve(&obj_ty) == Ty::String {
             self.report_error(
                 TypeErrorKind::StringIndexAssign,
                 span,
@@ -1859,7 +1861,7 @@ impl Checker {
         let resolved_obj = self.subst.resolve(&obj_ty);
         if let Some((_, child_ty)) = resolved_obj.as_supervisor_pool() {
             self.check_numeric_index(&index.0, &index.1);
-            if ctx == IndexContext::AssignTarget {
+            if writes {
                 self.report_error(
                     TypeErrorKind::InvalidOperation,
                     span,
@@ -1882,7 +1884,7 @@ impl Checker {
                     .filter_map(|bound| bound.trait_id)
                     .any(|trait_id| self.bound_provides(trait_id, index_trait))
                 {
-                    if ctx == IndexContext::AssignTarget {
+                    if writes {
                         self.report_trait_index_assignment(span);
                         return Ty::Error;
                     }
@@ -1910,7 +1912,7 @@ impl Checker {
                 span,
                 Some(index_trait),
             ) {
-                if ctx == IndexContext::AssignTarget {
+                if writes {
                     self.report_trait_index_assignment(span);
                     return Ty::Error;
                 }
@@ -1934,7 +1936,7 @@ impl Checker {
                 ..
             } if !args.is_empty() => {
                 self.check_numeric_index(&index.0, &index.1);
-                if matches!(ctx, IndexContext::Read) {
+                if reads {
                     // An element with no clone is read as a loan of the
                     // slot the vector still owns, never copied out.
                     match self.vec_iteration_element_mode(&args[0], span) {
@@ -1953,7 +1955,7 @@ impl Checker {
                         crate::RuntimeCallFamily::Vector(crate::VecValueOp::Set),
                     ),
                 );
-                if matches!(ctx, IndexContext::AssignTarget) {
+                if writes {
                     self.record_resolved_vec_call("set", &args[0], span);
                 }
                 args[0].clone()
@@ -1992,7 +1994,7 @@ impl Checker {
                 }
                 // The trapping read clones the value out of its slot; the
                 // write only moves one in.
-                if ctx == IndexContext::Read
+                if reads
                     && !self.validate_collection_value_clone_type(
                         &val_ty,
                         BuiltinType::HashMap,
@@ -2009,18 +2011,10 @@ impl Checker {
                         crate::RuntimeCallFamily::Map(crate::runtime_call::MapValueOp::Insert),
                     ),
                 );
-                match ctx {
-                    // Trapping bare-`V` read: no `.get` resolved call; MIR's
-                    // `Index` node owns the `hew_hashmap_get_clone_layout` trap
-                    // lowering.
-                    IndexContext::Read => val_ty,
-                    // Write target: record the `hew_hashmap_insert_layout` call
-                    // at the index span (the same one `m.insert(k, v)` emits).
-                    IndexContext::AssignTarget => {
-                        self.record_resolved_hashmap_call("insert", &key_ty, &val_ty, span);
-                        val_ty
-                    }
+                if writes {
+                    self.record_resolved_hashmap_call("insert", &key_ty, &val_ty, span);
                 }
+                val_ty
             }
             // `s[i]` over `string` returns a `char`
             // at a scalar offset in O(1), fault on OOB. Index is i64. The
@@ -2046,7 +2040,7 @@ impl Checker {
             Ty::Named { head, args } => {
                 if self.width_dependent_receiver(&resolved_obj, "at") {
                     if let Some(trait_id) = self.lang_trait(crate::LangItem::Index) {
-                        if ctx == IndexContext::AssignTarget {
+                        if writes {
                             self.report_trait_index_assignment(span);
                             return Ty::Error;
                         }
@@ -2064,7 +2058,7 @@ impl Checker {
                     .lang_trait(crate::LangItem::Index)
                     .filter(|index_trait| self.type_satisfies_trait(&resolved_obj, *index_trait))
                 {
-                    if ctx == IndexContext::AssignTarget {
+                    if writes {
                         self.report_trait_index_assignment(span);
                         return Ty::Error;
                     }
@@ -2109,7 +2103,7 @@ impl Checker {
                     ),
                 );
                 self.check_numeric_index(&index.0, &index.1);
-                if matches!(ctx, IndexContext::Read) {
+                if reads {
                     match self.vec_iteration_element_mode(elem, span) {
                         Some(super::types::VecIterationMode::Borrow) => {
                             self.borrowed_element_index_reads

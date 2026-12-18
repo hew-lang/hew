@@ -1,0 +1,11 @@
+[[case]]
+id = "arithmetic-resource-vector"
+intent = "Indexed addition borrows the old resource once and closes each owned value exactly once."
+source = "cases/arithmetic-resource-vector.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "index\nclose 10\nclose 5\n15\nclose 15\n"
+exit = 0

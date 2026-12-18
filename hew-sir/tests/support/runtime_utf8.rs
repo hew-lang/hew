@@ -162,6 +162,7 @@ pub(super) fn decode_module() -> SemModule {
         type_facts.insert(TypeInstanceKey(ty), row);
     }
     let mut module = SemModule {
+        nonwaiting_applications: std::collections::BTreeSet::new(),
         c_abi: hew_types::c_abi::SourceCAbi::default(),
         coverage: hew_sir::CoveragePlan::default(),
         offloads: Vec::new(),

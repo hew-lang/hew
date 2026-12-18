@@ -2,7 +2,7 @@
 // apart a parameter it borrows.
 pub type Job {
     name: string;
-    run: fn() -> string;
+    run: fn[send]() -> string;
 }
 
 actor Worker {

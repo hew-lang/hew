@@ -3191,9 +3191,10 @@ impl Checker {
                         .iter()
                         .map(|parameter| {
                             parameter.map(|te| {
-                                self.resolve_type_expr_tracking_holes_with_context(
+                                let ty = self.resolve_type_expr_tracking_holes_with_context(
                                     te, hole_vars, context,
-                                )
+                                );
+                                self.callback_parameter(ty, &te.1, false)
                             })
                         })
                         .collect(),

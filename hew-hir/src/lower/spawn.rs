@@ -52,7 +52,12 @@ impl LowerCtx<'_> {
 
         let mut lowered_args = args
             .iter()
-            .map(|(name, expr)| (name.to_string(), self.lower_expr(expr, IntentKind::Read)))
+            .map(|(name, expr)| {
+                (
+                    name.to_string(),
+                    self.lower_expr(expr, self.actor_message_arg_intent(&expr.1)),
+                )
+            })
             .collect::<Vec<_>>();
         let ty = if let Some(ty) = self
             .checked_expr_type(&self.mk_key(&span))
@@ -244,6 +249,7 @@ impl LowerCtx<'_> {
                 );
             };
             captures.push(HirLambdaCapture {
+                acquisition: fact.acquisition,
                 binding,
                 name: fact.name.clone(),
                 ty,
@@ -557,7 +563,10 @@ impl LowerCtx<'_> {
                     node: self.ids.node(),
                     site: self.ids.site(),
                     ty: capture.ty.clone(),
-                    intent: IntentKind::Consume,
+                    intent: match capture.acquisition {
+                        hew_types::ClosureCaptureAcquisition::Snapshot => IntentKind::Read,
+                        hew_types::ClosureCaptureAcquisition::Move => IntentKind::Consume,
+                    },
                     kind: HirExprKind::BindingRef {
                         name: capture.name.clone(),
                         resolved: ResolvedRef::Binding(capture.binding),

@@ -4229,7 +4229,8 @@ mod tests {
             ]);
             f.params[0].ty = ResolvedTy::Function {
                 capabilities: hew_types::CallableCapabilities {
-                    suspends: false,
+                    send: false,
+                    wait: hew_types::CallableWait::Omitted,
                     call: match decision {
                         BoundaryDecision::BorrowMut => hew_types::CallableCallMode::Var,
                         BoundaryDecision::Move => hew_types::CallableCallMode::Once,

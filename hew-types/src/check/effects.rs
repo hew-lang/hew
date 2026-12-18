@@ -3,9 +3,8 @@
 //! A body suspends when it awaits, forks, selects or calls something that
 //! suspends. A call takes its effect from its target: a declaration or closure
 //! contributes its body, a runtime family its static contract, and a call
-//! through a value the callee's type. A written `fn` type suspends only when
-//! spelled `fn[suspends]`; a closure or named function flowing into a written
-//! type that never suspends is an obligation checked once every body is known.
+//! through a parameter depends on its supplied value. Stored slots bound
+//! the invocation effect. Discharge their obligations once every body is known.
 
 use crate::error::ActorMethodRefusal;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -274,6 +273,15 @@ struct SuspensionObligation {
 pub(super) enum MethodContract {
     ResourceClose,
     RuntimeHook,
+    Nowait,
+    Interceptor,
+}
+
+/// A wait witness can be in a different file from the supplied argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WaitSite {
+    span: Span,
+    source_module: Option<String>,
 }
 
 /// The written boundary a body is supplied to.
@@ -281,6 +289,8 @@ pub(super) enum MethodContract {
 enum ObligationSlot {
     /// A callable type that never suspends, as the user wrote it.
     Callable(String),
+    NowaitArgument(String),
+    Callback(WaitSite),
     /// A method called by implicit language operations.
     Method(MethodContract),
     /// A trait-object slot whose trait method is not `fn[suspends]`:
@@ -294,6 +304,10 @@ enum ObligationSlot {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct EffectGraph {
+    pub(super) argument_sites: HashMap<(SpanKey, usize), SpanKey>,
+    constrained: HashMap<TypeBindingId, WaitSite>,
+    intrinsic_sites: HashMap<EffectBody, WaitSite>,
+    pub(super) spawn_moves: HashSet<SpanKey>,
     pub(super) send_obligations: HashMap<SpanKey, Vec<SendObligation>>,
     pub builtin_suspensions: HashSet<CallTarget>,
     pub current_body: Option<EffectBody>,
@@ -408,7 +422,7 @@ impl Checker {
         };
         let key = SpanKey::in_module(span, self.current_module_idx);
         let owner = self.effect_graph.current_body.clone();
-        let source_module = self.current_module.clone();
+        let source_module = self.current_diagnostic_source_module();
         if plan.into_iter.is_some() {
             self.effect_graph.calls.insert(
                 EffectCallSite::ForIntoIter(key.clone()),
@@ -469,6 +483,17 @@ impl Checker {
         match &branch.0 {
             Expr::Call { function, args, .. } => {
                 if let Some(ty) = self.callee_value_type(function) {
+                    // Forking a callback constrains the callee. A callback
+                    // carried as data to another worker keeps its own contract.
+                    if matches!(ty.callable_body(), Ty::Function { capabilities, .. } if capabilities.wait == crate::CallableWait::Parameter)
+                    {
+                        let candidates =
+                            self.callable_candidates_for_expr(&function.0, &function.1);
+                        self.constrain_formals(
+                            &candidates,
+                            &SpanKey::in_module(&function.1, self.current_module_idx),
+                        );
+                    }
                     self.check_fork_transfer(&function.0, &function.1, &ty);
                 }
                 for arg in args {
@@ -622,7 +647,7 @@ impl Checker {
             diagnostic_span: None,
             ty,
             candidates,
-            source_module: self.current_module.clone(),
+            source_module: self.current_diagnostic_source_module(),
             acquisition,
         });
     }
@@ -643,7 +668,7 @@ impl Checker {
             diagnostic_span: Some(error_span.clone()),
             ty,
             candidates: self.callable_candidates_for_expr(expr, span),
-            source_module: self.current_module.clone(),
+            source_module: self.current_diagnostic_source_module(),
             acquisition,
         });
     }
@@ -672,11 +697,11 @@ impl Checker {
             required: crate::traits::MarkerTrait::Send,
             context: "fork",
             key,
-            send_in_scope: false,
+            send_in_scope: !ty.contains_inferred_generator() && self.type_is_send(&ty),
             diagnostic_span: None,
             ty: ty.clone(),
             candidates,
-            source_module: self.current_module.clone(),
+            source_module: self.current_diagnostic_source_module(),
             acquisition,
         });
         if matches!(ty, Ty::Borrow { .. }) {
@@ -787,15 +812,36 @@ impl Checker {
         }
     }
 
-    pub(super) fn require_non_suspending_method(
+    pub(super) fn require_function_contract(
         &mut self,
-        declaration: crate::DefId,
+        fd: &hew_parser::ast::FnDecl,
+        body: &EffectBody,
+    ) {
+        for attr in &fd.attributes {
+            let contract = match attr.name.as_str() {
+                "nowait" => MethodContract::Nowait,
+                "intercept" => MethodContract::Interceptor,
+                _ => continue,
+            };
+            self.require_no_wait(body.clone(), &fd.fn_span, contract);
+        }
+    }
+
+    pub(super) fn require_no_wait(
+        &mut self,
+        body: EffectBody,
         span: &Span,
         contract: MethodContract,
     ) {
+        let owner = match (&body, contract) {
+            (EffectBody::Declaration(id) | EffectBody::Generator(id), MethodContract::Nowait) => {
+                Some(EffectBody::Declaration(*id))
+            }
+            _ => None,
+        };
         self.effect_graph.obligations.push(SuspensionObligation {
-            body: EffectBody::Declaration(declaration),
-            owner: None,
+            body,
+            owner,
             once: false,
             key: SpanKey::in_module(span, self.current_module_idx),
             slot: ObligationSlot::Method(contract),
@@ -816,7 +862,10 @@ impl Checker {
             actual_resolved.callable_body(),
         ) {
             (Ty::Function { capabilities, .. }, Ty::Closure { identity, .. }) => {
-                if !capabilities.suspends {
+                if matches!(
+                    capabilities.wait,
+                    crate::CallableWait::Omitted | crate::CallableWait::Nowait
+                ) {
                     self.record_plain_callable_obligation(
                         identity.clone(),
                         expected,
@@ -825,7 +874,12 @@ impl Checker {
                     );
                 }
             }
-            (Ty::Function { capabilities, .. }, Ty::Function { .. }) if !capabilities.suspends => {
+            (Ty::Function { capabilities, .. }, Ty::Function { .. })
+                if matches!(
+                    capabilities.wait,
+                    crate::CallableWait::Omitted | crate::CallableWait::Nowait
+                ) =>
+            {
                 let key = SpanKey::in_module(span, self.current_module_idx);
                 let candidates = self
                     .expression_value_candidates
@@ -836,6 +890,10 @@ impl Checker {
                     let body = match candidate {
                         super::CallableCandidate::Declaration(id) => EffectBody::Declaration(id),
                         super::CallableCandidate::Closure(key) => EffectBody::Closure(key),
+                        super::CallableCandidate::Formal(formal) => {
+                            self.constrain_formal(formal, &key);
+                            continue;
+                        }
                         _ => continue,
                     };
                     self.record_plain_callable_obligation(
@@ -866,13 +924,20 @@ impl Checker {
         once: bool,
         span: &Span,
     ) {
-        let slot = ObligationSlot::Callable(expected.user_facing().to_string());
-        if self
-            .effect_graph
-            .obligations
-            .iter()
-            .any(|owed| owed.body == body && owed.slot == slot)
+        let written = expected.user_facing().to_string();
+        let slot = if expected
+            .callable_signature()
+            .is_some_and(|(capabilities, _, _)| capabilities.wait == crate::CallableWait::Nowait)
         {
+            ObligationSlot::NowaitArgument(written)
+        } else {
+            ObligationSlot::Callable(written)
+        };
+        if self.effect_graph.obligations.iter().any(|owed| {
+            owed.body == body
+                && owed.slot == slot
+                && owed.key == SpanKey::in_module(span, self.current_module_idx)
+        }) {
             return;
         }
         self.effect_graph.obligations.push(SuspensionObligation {
@@ -881,7 +946,7 @@ impl Checker {
             once,
             key: SpanKey::in_module(span, self.current_module_idx),
             slot,
-            source_module: self.current_module.clone(),
+            source_module: self.current_diagnostic_source_module(),
         });
     }
 
@@ -1038,7 +1103,10 @@ impl Checker {
                         Some(MethodCallRewrite::BuiltinVecHigherOrder { op, .. }) => args
                             .get(usize::from(*op == super::VecHigherOrderOp::Fold))
                             .and_then(|arg| {
-                                let (_, span) = arg.expr();
+                                let (value, span) = arg.expr();
+                                let candidates = self.callable_candidates_for_expr(value, span);
+                                self.indirect_call_candidates
+                                    .insert(key.clone(), candidates);
                                 self.expr_types
                                     .get(&SpanKey::in_module(span, self.current_module_idx))
                                     .cloned()
@@ -1065,7 +1133,7 @@ impl Checker {
             };
             self.record_invocation_effect(span, receiver, callee, format!("{name}(...)"));
         }
-        self.record_intrinsic_suspension(expr);
+        self.record_intrinsic_suspension(expr, &key);
     }
 
     /// Publish the body ownership and effect edge of a checked invocation.
@@ -1091,7 +1159,7 @@ impl Checker {
                 receiver,
                 callee,
                 name,
-                source_module: self.current_module.clone(),
+                source_module: self.current_diagnostic_source_module(),
             },
         );
     }
@@ -1137,7 +1205,7 @@ impl Checker {
     /// Task joins and structured child teardown suspend independently of the
     /// child callable's own effect. Awaiting an ordinary call instead takes
     /// its effect from the invocation edge.
-    fn record_intrinsic_suspension(&mut self, expr: &Expr) {
+    fn record_intrinsic_suspension(&mut self, expr: &Expr, key: &SpanKey) {
         let witness = match expr {
             Expr::Await(inner)
                 if !matches!(inner.0, Expr::Call { .. } | Expr::MethodCall { .. }) =>
@@ -1150,6 +1218,13 @@ impl Checker {
             Expr::ScopeDeadline { .. } => "scope within",
             _ => return,
         };
+        if let Some(body) = &self.effect_graph.current_body {
+            let site = self.wait_site(key);
+            self.effect_graph
+                .intrinsic_sites
+                .entry(body.clone())
+                .or_insert(site);
+        }
         self.mark_body_suspends(witness);
     }
 
@@ -1295,6 +1370,113 @@ impl Checker {
         substitutions
     }
 
+    fn wait_site(&self, key: &SpanKey) -> WaitSite {
+        WaitSite {
+            span: key.start..key.end,
+            source_module: self.current_diagnostic_source_module(),
+        }
+    }
+
+    fn constrain_formal(&mut self, id: TypeBindingId, key: &SpanKey) {
+        let site = self.wait_site(key);
+        self.effect_graph.constrained.entry(id).or_insert(site);
+    }
+
+    pub(super) fn constrain_formals(
+        &mut self,
+        candidates: &super::IndirectCallCandidates,
+        origin: &SpanKey,
+    ) {
+        for candidate in &candidates.known {
+            if let super::CallableCandidate::Formal(id) = candidate {
+                self.constrain_formal(*id, origin);
+            }
+        }
+    }
+
+    /// A storage or transfer requirement travels backwards through argument
+    /// edges. Each formal enters the worklist once, even in a recursive group.
+    fn propagate_callback_constraints(
+        &mut self,
+        flows: &HashMap<SpanKey, Vec<super::CallableArgumentFlow>>,
+    ) {
+        if self.effect_graph.constrained.is_empty() {
+            return;
+        }
+        let mut incoming = HashMap::new();
+        for (site, arguments) in flows {
+            let offset = arguments
+                .len()
+                .saturating_sub(self.pending_callable_arguments[site].arguments.len());
+            for (slot, argument) in arguments.iter().skip(offset).enumerate() {
+                if let Some(key) = self.effect_graph.argument_sites.get(&(site.clone(), slot)) {
+                    incoming
+                        .entry(argument.formal)
+                        .or_insert_with(Vec::new)
+                        .push((key.clone(), site, &argument.candidates));
+                }
+            }
+        }
+        let mut pending: Vec<_> = self.effect_graph.constrained.keys().copied().collect();
+        pending.sort_by_key(|binding| binding.0);
+        for edges in incoming.values_mut() {
+            edges.sort_by_key(|(key, _, _)| (key.module_idx, key.start));
+        }
+        while let Some(formal) = pending.pop() {
+            let origin = self.effect_graph.constrained[&formal].clone();
+            for (key, site, candidates) in incoming.remove(&formal).unwrap_or_default() {
+                let call = self
+                    .effect_graph
+                    .calls
+                    .get(&EffectCallSite::Authored(site.clone()));
+                let source_module = call.and_then(|c| c.source_module.clone());
+                let owner = call.and_then(|c| c.owner.clone());
+                if matches!(self.expr_types.get(&key).map(Ty::callable_body), Some(Ty::Function { capabilities, .. }) if capabilities.wait == crate::CallableWait::Suspends)
+                {
+                    let mut error = crate::error::TypeError::new(
+                        crate::error::TypeErrorKind::InvalidOperation,
+                        key.start..key.end,
+                        "a waiting callback cannot fill a non-waiting slot",
+                    )
+                    .with_note_source(
+                        origin.span.clone(),
+                        "this use requires a non-waiting callback",
+                        origin.source_module.clone(),
+                    );
+                    error.source_module = source_module;
+                    self.errors.push(error);
+                    continue;
+                }
+                for candidate in &candidates.known {
+                    let body = match candidate {
+                        super::CallableCandidate::Formal(parent) => {
+                            if let std::collections::hash_map::Entry::Vacant(entry) =
+                                self.effect_graph.constrained.entry(*parent)
+                            {
+                                entry.insert(origin.clone());
+                                pending.push(*parent);
+                            }
+                            continue;
+                        }
+                        super::CallableCandidate::Declaration(id) => EffectBody::Declaration(*id),
+                        super::CallableCandidate::Closure(site) => {
+                            EffectBody::Closure(site.clone())
+                        }
+                        _ => continue,
+                    };
+                    self.effect_graph.obligations.push(SuspensionObligation {
+                        body,
+                        owner: owner.clone(),
+                        key: key.clone(),
+                        source_module: source_module.clone(),
+                        once: false,
+                        slot: ObligationSlot::Callback(origin.clone()),
+                    });
+                }
+            }
+        }
+    }
+
     fn finish_fork_transfers(
         &mut self,
         graph: &EffectGraph,
@@ -1363,20 +1545,15 @@ impl Checker {
                     acquisition: *acquisition,
                 },
             );
-            // An uninstantiated generic declaration has no callback value to
-            // inspect yet. Keep its transfer fact unproved; checking a caller
-            // supplies the actual origins and must discharge the requirement.
-            let deferred = *context == "fork"
-                && matches!(ty.callable_body(), Ty::Function { .. })
-                && !candidates.may_be_unknown
-                && matches!(candidates.known.as_slice(), [super::CallableCandidate::Formal(formal)]
-                if !flows.values().flatten().any(|flow| flow.formal == *formal)
-                    && self.callable_formals.iter().any(|(owner, formals)| {
-                        formals.contains(formal)
-                            && matches!(owner, EffectBody::Declaration(declaration)
-                                if self.fn_sigs.get(declaration).is_some_and(|signature| !signature.type_params.is_empty()))
-                    }));
-            if !proven(*required) && !deferred && !deferred_generator_send {
+            if !proven(*required) && !deferred_generator_send {
+                // A callback slot can already have diagnosed the exact capture.
+                if self.errors.iter().any(|error| {
+                    error.kind == crate::error::TypeErrorKind::InvalidSend
+                        && error.span == (key.start..key.end)
+                        && error.source_module == *source_module
+                }) {
+                    continue;
+                }
                 let mut error = crate::error::TypeError::new(
                     crate::error::TypeErrorKind::InvalidSend,
                     diagnostic_span.clone().unwrap_or(key.start..key.end),
@@ -1414,6 +1591,7 @@ impl Checker {
         &mut self,
         flows: &HashMap<SpanKey, Vec<super::CallableArgumentFlow>>,
     ) -> SuspensionEffects {
+        self.propagate_callback_constraints(flows);
         let graph = std::mem::take(&mut self.effect_graph);
         let memo = self
             .finalization_memo
@@ -1598,9 +1776,21 @@ impl Checker {
                 _ => "closure".to_string(),
             };
             let message = match &obligation.slot {
-                ObligationSlot::Method(MethodContract::RuntimeHook) => format!(
-                    "{subject} suspends via `{witness}`. A runtime hook cannot wait"
+                ObligationSlot::Method(MethodContract::Nowait) => {
+                    format!("{subject} suspends via `{witness}`. A #[nowait] function cannot wait")
+                }
+                ObligationSlot::Method(MethodContract::Interceptor) => {
+                    format!("{subject} suspends via `{witness}`. An interceptor cannot wait")
+                }
+                ObligationSlot::Callback(_) => format!(
+                    "{subject} suspends via `{witness}`. This use requires a non-waiting callback"
                 ),
+                ObligationSlot::NowaitArgument(slot) => format!(
+                    "{subject} suspends via `{witness}`. A callback for `{slot}` cannot wait"
+                ),
+                ObligationSlot::Method(MethodContract::RuntimeHook) => {
+                    format!("{subject} suspends via `{witness}`. A runtime hook cannot wait")
+                }
                 ObligationSlot::Method(MethodContract::ResourceClose) => format!(
                     "{subject} suspends via `{witness}`. Move the wait to an explicit operation before cleanup"
                 ),
@@ -1613,7 +1803,7 @@ impl Checker {
                      declared `fn[suspends]`"
                 ),
             };
-            for (key, source_module, _) in failures {
+            for (key, source_module, witness) in failures {
                 // Distinct coercion sites in one generic body can discharge at
                 // the same failing call instance. They are separate solver
                 // obligations but describe one source diagnostic there.
@@ -1638,10 +1828,48 @@ impl Checker {
                     message.clone(),
                 );
                 error.source_module = source_module;
+                if let ObligationSlot::Callback(origin) = &obligation.slot {
+                    error = error.with_note_source(
+                        origin.span.clone(),
+                        "this use requires a non-waiting callback",
+                        origin.source_module.clone(),
+                    );
+                }
+                if let Some(site) = graph.intrinsic_sites.get(&obligation.body) {
+                    error = error.with_note_source(
+                        site.span.clone(),
+                        "this operation can wait",
+                        site.source_module.clone(),
+                    );
+                } else if let Some((site, call)) = graph
+                    .calls
+                    .iter()
+                    .filter(|(_, call)| {
+                        call.owner.as_ref() == Some(&obligation.body) && call.name == witness
+                    })
+                    .min_by_key(|(site, _)| site.diagnostic_span().start)
+                {
+                    let span = site.diagnostic_span();
+                    error = error.with_note_source(
+                        span.start..span.end,
+                        "this call can wait",
+                        call.source_module.clone(),
+                    );
+                }
                 self.errors.push(error);
             }
         }
         self.finish_fork_transfers(&graph, &mut output, flows);
+        for site in graph.spawn_moves {
+            output.fork_transfers.insert(
+                site,
+                ForkTransferFact {
+                    is_send: false,
+                    is_sync: false,
+                    acquisition: crate::ClosureCaptureAcquisition::Move,
+                },
+            );
+        }
         // Both transfer checks append exact generator producers. Finalize the
         // complete list together so a literal instance names its concrete frame.
         for requirements in output.send_obligations.values_mut() {

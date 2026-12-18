@@ -227,17 +227,19 @@ impl Checker {
             },
             target => Ty::Function {
                 capabilities: CallableCapabilities {
-                    suspends: self.effect_graph.builtin_suspensions.contains(&target)
-                        || lifecycle.is_some_and(|operation| operation.lifecycle_suspends())
-                        || matches!(
-                            target,
-                            super::CallTarget::Runtime(
-                                crate::RuntimeCallFamily::ActorLink
-                                    | crate::RuntimeCallFamily::ActorMonitor
+                    wait: crate::CallableWait::inferred(
+                        self.effect_graph.builtin_suspensions.contains(&target)
+                            || lifecycle.is_some_and(|operation| operation.lifecycle_suspends())
+                            || matches!(
+                                target,
+                                super::CallTarget::Runtime(
+                                    crate::RuntimeCallFamily::ActorLink
+                                        | crate::RuntimeCallFamily::ActorMonitor
+                                )
                             )
-                        )
-                        || matches!(&target, super::CallTarget::Runtime(family)
+                            || matches!(&target, super::CallTarget::Runtime(family)
                             if family.is_async_suspending().is_some()),
+                    ),
                     ..CallableCapabilities::FUNCTION_ITEM
                 },
                 params,
@@ -729,7 +731,7 @@ impl Checker {
             } else {
                 ClosureCaptureConsumption::Retained
             };
-            fact.is_send = self.registry.implements_marker(&fact.ty, MarkerTrait::Send);
+            fact.is_send = self.type_is_send(&fact.ty);
             fact.is_sync = self.registry.is_sync(&fact.ty);
             let snapshot = self.capture_snapshot_support(&fact.ty);
             // Acquiring the capture, by move or by snapshot, is its use in the
@@ -827,7 +829,8 @@ impl Checker {
                     }
                     SnapshotSupport::Unavailable => false,
                 }),
-            suspends: false,
+            send: captures.iter().all(|fact| fact.is_send),
+            wait: crate::CallableWait::Omitted,
         }
     }
     /// Single checker authority for how a capture or boundary operand acquires
@@ -1372,7 +1375,8 @@ impl Checker {
                 let capabilities = CallableCapabilities {
                     call: lc.call.max(rc.call),
                     clone: lc.clone && rc.clone,
-                    suspends: lc.suspends || rc.suspends,
+                    send: lc.send && rc.send,
+                    wait: lc.wait.join(rc.wait),
                 };
                 let params = lp
                     .iter()

@@ -35,23 +35,13 @@ pub enum CloneKind {
 
 /// The `Send` verdict for one type instance.
 ///
-/// **The wrong reading is made unrepresentable** (the type-fact contract): this is not a `bool`,
-/// and every `Closure`-keyed row carries [`Self::DeferredToClosureFacts`], so a
-/// consumer asking `type_facts[closure_key].send` for a yes/no gets a value it
-/// cannot use without going to `closure_facts`. Two closures with identical
-/// capture types and opposite capture modes are one type instance and need
-/// opposite facts, so the mode-agnostic answer is always wrong for a closure.
-///
-/// This type deliberately has no `Deref`, no `Into<bool>`, no `unwrap_or` and
-/// no other accessor that would hand back a plain `bool`.
+/// Callable types include the checked capture guarantee. Only an inferred
+/// generator still needs a separate frame proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SendFact {
     Known(bool),
     /// An inferred generator requires a concrete producer-frame proof.
     DeferredToGeneratorFacts,
-    /// A `Closure` row: the fact lives in `closure_facts`, keyed per closure
-    /// expression rather than per type.
-    DeferredToClosureFacts,
 }
 
 /// The key of every per-type fact table.
@@ -1886,9 +1876,6 @@ impl TypeFactService {
         if ty.generator_parts().is_some() {
             return SendFact::DeferredToGeneratorFacts;
         }
-        if matches!(ty.callable_body(), ResolvedTy::Closure { .. }) {
-            return SendFact::DeferredToClosureFacts;
-        }
         let components = match ty {
             ResolvedTy::Named { head, .. }
                 if self
@@ -1921,13 +1908,11 @@ impl TypeFactService {
                         .map(|row| row.send)
                 })
                 .collect();
-            if facts.len() == components.len() && !facts.contains(&SendFact::Known(false)) {
-                if facts.contains(&SendFact::DeferredToGeneratorFacts) {
-                    return SendFact::DeferredToGeneratorFacts;
-                }
-                if facts.contains(&SendFact::DeferredToClosureFacts) {
-                    return SendFact::DeferredToClosureFacts;
-                }
+            if facts.len() == components.len()
+                && !facts.contains(&SendFact::Known(false))
+                && facts.contains(&SendFact::DeferredToGeneratorFacts)
+            {
+                return SendFact::DeferredToGeneratorFacts;
             }
         }
         SendFact::Known(
@@ -1980,7 +1965,8 @@ impl TypeFacts {
     ) -> Self {
         let send = match ty.callable_body() {
             ty if ty.generator_parts().is_some() => SendFact::DeferredToGeneratorFacts,
-            ResolvedTy::Closure { .. } => SendFact::DeferredToClosureFacts,
+            ResolvedTy::Closure { capabilities, .. }
+            | ResolvedTy::Function { capabilities, .. } => SendFact::Known(capabilities.send),
             ResolvedTy::TraitObject { traits } => SendFact::Known(traits.iter().any(|bound| {
                 bound.trait_id.and_then(crate::DefTable::as_predicate)
                     == Some(crate::Predicate::Send)
@@ -2486,7 +2472,9 @@ fn main() {}"#,
     fn closure_over(captures: Vec<ResolvedTy>) -> ResolvedTy {
         ResolvedTy::Closure {
             capabilities: crate::CallableCapabilities {
-                suspends: false,
+                send: captures
+                    .iter()
+                    .all(|ty| crate::traits::TraitRegistry::new().is_send(&ty.to_ty())),
                 clone: captures.iter().all(|capture| {
                     matches!(
                         facts(capture).0,
@@ -2971,32 +2959,20 @@ fn main() {}"#,
         }
     }
 
-    /// the type-fact contract: `send` is unrepresentable as a plain `bool` for a `Closure` key.
     #[test]
-    fn a_closure_row_defers_its_send_fact() {
-        let decls = declarations();
-        let context = ClassContext::new(&decls);
-        let closure = closure_over(vec![ResolvedTy::I64]);
-        // Even when the caller hands in a decided fact, the closure row refuses
-        // it: the mode-agnostic answer is wrong for a `BorrowMut` capture.
-        let facts = TypeFacts::of_type(
-            &closure,
-            &context,
-            SendFact::Known(true),
-            false,
-            false,
-            false,
-        )
-        .expect("a closure has a class");
-        assert_eq!(SendFact::DeferredToClosureFacts, facts.send);
-
-        // A consumer cannot read a `bool` out of it: the only way to a yes/no
-        // is an explicit match that must name the deferral arm.
-        let read_as_bool = match facts.send {
-            SendFact::Known(value) => Some(value),
-            SendFact::DeferredToClosureFacts | SendFact::DeferredToGeneratorFacts => None,
-        };
-        assert_eq!(None, read_as_bool);
+    fn erased_callables_retain_exactly_the_written_send_capability() {
+        let mut service = TypeFactService::new(TypeFactContext::default(), BTreeMap::new());
+        for send in [false, true] {
+            let ty = ResolvedTy::Function {
+                capabilities: crate::CallableCapabilities {
+                    send,
+                    ..Default::default()
+                },
+                params: Vec::new(),
+                ret: Box::new(ResolvedTy::Unit),
+            };
+            assert_eq!(service.require(&ty).unwrap().send, SendFact::Known(send));
+        }
     }
 
     /// An ordinary row keeps the decided fact, so the deferral is not a
@@ -3020,13 +2996,13 @@ fn main() {}"#,
     #[test]
     fn authored_and_later_structural_rows_share_capability_construction() {
         let closure = closure_over(vec![ResolvedTy::I64]);
-        let deferred_tuple = ResolvedTy::Tuple(vec![ResolvedTy::I64, closure.clone()]);
+        let callback_tuple = ResolvedTy::Tuple(vec![ResolvedTy::I64, closure.clone()]);
         let clone_none_tuple =
             ResolvedTy::Tuple(vec![ResolvedTy::CancellationToken, ResolvedTy::String]);
 
         let mut authored = TypeFactService::new(TypeFactContext::default(), BTreeMap::new());
-        let authored_deferred = authored
-            .require(&deferred_tuple)
+        let authored_callback = authored
+            .require(&callback_tuple)
             .expect("checker-order tuple facts");
         let authored_clone_none = authored
             .require(&clone_none_tuple)
@@ -3043,15 +3019,15 @@ fn main() {}"#,
                 .require(&component)
                 .expect("specialization component facts");
         }
-        let specialized_deferred = specialized
-            .require(&deferred_tuple)
+        let specialized_callback = specialized
+            .require(&callback_tuple)
             .expect("specialized tuple facts");
         let specialized_clone_none = specialized
             .require(&clone_none_tuple)
             .expect("specialized tuple facts");
 
-        assert_eq!(authored_deferred, specialized_deferred);
-        assert_eq!(SendFact::DeferredToClosureFacts, authored_deferred.send);
+        assert_eq!(authored_callback, specialized_callback);
+        assert_eq!(SendFact::Known(true), authored_callback.send);
         assert_eq!(authored_clone_none, specialized_clone_none);
         assert_eq!(CloneKind::None, authored_clone_none.clone);
     }

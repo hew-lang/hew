@@ -18,6 +18,19 @@ use hew_parser::ast::Ident;
 use hew_parser::ast::WireMetadata;
 
 impl Checker {
+    fn register_opaque_handle(&mut self, declaration: crate::NominalId) {
+        self.opaque_type_ids.insert(declaration);
+        let head = self.head_of_declaration(declaration);
+        if !self.is_stdlib_source
+            && !self
+                .current_module
+                .as_ref()
+                .is_some_and(|module| self.canonical_std_module_sources.contains(module))
+        {
+            self.registry.user_handles.insert(head);
+        }
+    }
+
     pub(super) fn refresh_handle_bearing_structs(&mut self) {
         // Tracked for testing: callers can assert this stays O(1) after the
         // deferred-refresh fix (see `ensure_handle_bearing_fresh`).
@@ -1258,7 +1271,7 @@ impl Checker {
             self.open_enums.insert(declaration);
         }
         if td.is_opaque {
-            self.opaque_type_ids.insert(declaration);
+            self.register_opaque_handle(declaration);
         }
         let kind = match td.kind {
             TypeDeclKind::Struct => TypeDefKind::Struct,
@@ -1559,7 +1572,7 @@ impl Checker {
             self.open_enums.insert(declaration);
         }
         if td.is_opaque {
-            self.opaque_type_ids.insert(declaration);
+            self.register_opaque_handle(declaration);
         }
 
         let kind = match td.kind {

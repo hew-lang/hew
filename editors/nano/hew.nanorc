@@ -51,7 +51,7 @@ color green "\<(let|var|const|fn|macro|import|pub|package|indirect|enum)\>"
 color green "\<(trait|impl|type|extern|gen|where|as|mut)\>"
 
 # Callable qualifiers
-color green "\<fn[[:space:]]*\[[[:space:]]*(var|clone|once|suspends)([[:space:]]*,[[:space:]]*(var|clone|once|suspends))*[[:space:]]*\]"
+color green "\<fn[[:space:]]*\[[[:space:]]*(var|clone|nowait|once|send|suspends)([[:space:]]*,[[:space:]]*(var|clone|nowait|once|send|suspends))*[[:space:]]*\]"
 
 # Actor & concurrency
 color brightgreen "\<(actor|fork|spawn|receive|init|move)\>"
@@ -71,8 +71,8 @@ color green "\<(dyn|unsafe|is)\>"
 
 # Contextual words
 color green "\<(always|backoff|clone|coalesce|completion|emit|emits|fails|fallback|intensity)\>"
-color green "\<(mailbox|overflow|parallel|reenter|suspends|wired_to|within|block|drop_new|drop_old)\>"
-color green "\<(fail|repeated)\>"
+color green "\<(mailbox|nowait|overflow|parallel|reenter|send|suspends|wired_to|within|block)\>"
+color green "\<(drop_new|drop_old|fail|repeated)\>"
 
 # Types — primitives
 color brightblue "\<(i8|i16|i32|i64|u8|u16|u32|u64|isize|usize)\>"

@@ -6,7 +6,7 @@ fn inc(x: i64) -> i64 {
 }
 
 actor Worker {
-    receive fn carry(f: fn(i64) -> i64) {}
+    receive fn carry(f: fn[send](i64) -> i64) {}
 }
 
 fn send_local(pid: Worker) {

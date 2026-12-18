@@ -458,7 +458,14 @@ fn relate_types(
             },
         ) => {
             let capabilities_match = if weaken {
-                bc.call <= ac.call && (!ac.clone || bc.clone) && (!bc.suspends || ac.suspends)
+                bc.call <= ac.call
+                    && (!ac.clone || bc.clone)
+                    && (!ac.send || bc.send)
+                    && (bc.wait != crate::CallableWait::Suspends
+                        || matches!(
+                            ac.wait,
+                            crate::CallableWait::Suspends | crate::CallableWait::Parameter
+                        ))
             } else {
                 ac == bc
             };

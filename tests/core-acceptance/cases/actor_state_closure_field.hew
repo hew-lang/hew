@@ -10,14 +10,14 @@ impl Ticket {
 }
 
 actor Worker {
-    var callback: fn(i64) -> i64 = |value: i64| value;
+    var callback: fn[send](i64) -> i64 = |value: i64| value;
     receive fn apply(value: i64) -> i64 {
         callback(value)
     }
     receive fn configure() {
-        let held = Rc.new(Ticket { id: 5 });
+        let held = Ticket { id: 5 };
         callback = move |value: i64| {
-            assert(held.strong_count() > 0);
+            assert(held.id == 5);
             value + 40
         };
     }

@@ -460,10 +460,13 @@ impl Checker {
 
     pub(super) fn record_indirect_call_candidates(&mut self, span: &Span, callee: &Spanned<Expr>) {
         let candidates = self.callable_candidates_for_expr(&callee.0, &callee.1);
-        self.indirect_call_candidates.insert(
-            SpanKey::in_module(span, self.current_module_idx),
-            candidates,
-        );
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        if self.deferred_body.is_some()
+            && matches!(self.callee_value_type(callee).as_ref().map(crate::Ty::callable_body), Some(crate::Ty::Function { capabilities, .. }) if capabilities.wait == crate::CallableWait::Parameter)
+        {
+            self.constrain_formals(&candidates, &key);
+        }
+        self.indirect_call_candidates.insert(key, candidates);
     }
 
     /// Implicit failure edges without replayed defers retain an opaque output.
@@ -618,6 +621,24 @@ impl Checker {
         actuals
     }
 
+    fn record_callback_sites(&mut self, key: &SpanKey, args: &[CallArg]) {
+        let slots = self.call_argument_slots.get(key);
+        for (index, arg) in args.iter().enumerate() {
+            let (_, span) = arg.expr();
+            let supplied = SpanKey::in_module(span, self.current_module_idx);
+            if self
+                .expr_types
+                .get(&supplied)
+                .is_some_and(|ty| ty.callable_signature().is_some())
+            {
+                self.effect_graph.argument_sites.insert(
+                    (key.clone(), slots.map_or(index, |slots| slots[index])),
+                    supplied,
+                );
+            }
+        }
+    }
+
     /// Capture supplied and defaulted actuals after checking selected this
     /// call's exact declaration. Formal IDs may be registered later; the
     /// completed table joins them at the output boundary.
@@ -641,6 +662,7 @@ impl Checker {
             )
         });
         let arguments = self.call_argument_value_sources(args, &key);
+        self.record_callback_sites(&key, args);
         let generator = matches!(
             self.method_call_rewrites.get(&key),
             Some(MethodCallRewrite::GeneratorNext { .. })

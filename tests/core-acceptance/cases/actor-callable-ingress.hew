@@ -1,6 +1,6 @@
 actor Calculator {
     var result: i64 = 0;
-    receive fn apply_operation(op: fn(i64, i64) -> i64, value: i64) {
+    receive fn apply_operation(op: fn[send](i64, i64) -> i64, value: i64) {
         result = op(result, value);
     }
     receive fn value() -> i64 {
@@ -10,13 +10,13 @@ actor Calculator {
 
 actor Worker {
     var current: string = "initial";
-    receive fn apply(op: fn(string) -> string, value: string) {
+    receive fn apply(op: fn[send](string) -> string, value: string) {
         current = op(value);
     }
     receive fn value() -> string {
         current
     }
-    receive gen fn labels(op: fn(i64) -> string, count: i64) -> string {
+    receive gen fn labels(op: fn[send](i64) -> string, count: i64) -> string {
         for index in 0 .. count {
             yield op(index);
         }
@@ -25,7 +25,7 @@ actor Worker {
 
 actor Transform<T> {
     var current: T;
-    receive fn apply(op: fn(T) -> T, value: T) {
+    receive fn apply(op: fn[send](T) -> T, value: T) {
         current = op(value);
     }
     receive fn get() -> T {

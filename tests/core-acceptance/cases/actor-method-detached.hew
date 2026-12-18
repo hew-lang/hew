@@ -121,7 +121,7 @@ fn run_once(consume var f: fn[var, clone]() -> i64) -> i64 {
 }
 
 actor Sink {
-    receive fn accept(f: fn() -> i64) {
+    receive fn accept(f: fn[send]() -> i64) {
         println(f());
     }
 }
@@ -135,11 +135,11 @@ fn main() {
     let _ = (counter.direct(), other());
 }
 
-fn to_sink(sink: Sink, f: fn() -> i64) {
+fn to_sink(sink: Sink, f: fn[send]() -> i64) {
     let _ = sink.accept(f);
 }
 
-fn forward(sink: Sink, f: fn() -> i64) {
+fn forward(sink: Sink, f: fn[send]() -> i64) {
     to_sink(sink, f);
 }
 
@@ -148,7 +148,7 @@ fn invoke(f: fn[suspends]() -> i64) -> i64 {
 }
 
 actor Worker {
-    let job: fn() -> i64;
+    let job: fn[send]() -> i64;
     receive fn run() -> i64 { job() }
 }
 

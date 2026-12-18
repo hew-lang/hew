@@ -1183,6 +1183,43 @@ reference types too, such as `fn(Worker, Worker) -> bool`. Generalization
 applies to directly bound literals; a call used as an initializer keeps the
 type returned by that call.
 
+### Callbacks that wait or cross a task boundary
+
+A callback parameter such as `f: fn(i64) -> i64` accepts both ordinary and
+waiting functions. Calling `f` contributes the wait of the argument supplied
+at that call. Writing `fn[suspends]` on the parameter gives the same result.
+A callback that the function never calls contributes no wait.
+
+Use `fn[nowait]` when the callback must finish without waiting, as in a
+deferred action. Put `#[nowait]` on a function or generator to check the whole
+body, including its callbacks. A stored callback in a field, collection,
+return type or annotated binding can wait only if you write `fn[suspends]`.
+
+```hew
+fn with_cleanup(work: fn(), cleanup: fn[nowait]()) {
+    defer cleanup();
+    work();
+}
+
+#[nowait]
+fn finish() {
+    println("done");
+}
+
+fn main() {
+    with_cleanup(|| println("working"), finish);
+    let jobs: Vec<fn[send]() -> i64> = [|| 42];
+    let child = fork { jobs[0]() };
+    println(await child);
+}
+```
+
+Write `fn[send]` for callbacks that cross into a task or actor. Use
+`fn[send, suspends]` to store a sendable callback that may wait. A function
+with no captures is sendable. A closure is sendable when every capture is
+`Send`. If you capture an `Rc`, the checker reports the error where you
+supply the closure. Capture the owned value you need instead.
+
 ### A `var` parameter is the callee's own copy
 
 ```hew
@@ -5734,10 +5771,11 @@ opacity does not make a handle freely copyable or remove cleanup obligations.
 A resource's close method consumes its receiver and returns unit. Fallible
 completion is a separate operation whose result the caller handles.
 
-Supported local actor boundaries may transfer owned resources. Remote messages
-need serializable data, not process-local handles. Consult the particular
-module's declaration instead of assuming every opaque type has the same copy,
-release or actor-admission behaviour.
+A user-defined opaque handle has one owner. You can move it or its owning
+wrapper into an actor at `spawn`. After that transfer, use the actor to
+operate on the handle. Every local alias refers to the same transferred
+resource. A handle cannot satisfy `T: Send`, cross into a forked task or
+travel in a local or remote message.
 
 ### Pipes — `sink.send(x)` / `stream.recv()`
 
@@ -6010,9 +6048,9 @@ A complete response provides `status()` / `body()` / `header(name)` /
 `content_type()`. The server side uses `parse_request`, returning
 `Result<Option<Request>, RequestError>`, then reads `method()` / `path()` /
 `header(name)` from a complete request. `response_text` / `response_json` build
-replies with checked `BuildError` results. The `Listener` / `Connection` handles must be
-handler LOCALS — an opaque handle in actor state is rejected by the
-supervisor-restart clone gate. Full client+server program (two routes):
+replies with checked `BuildError` results. A handler can open its own `Listener` or `Connection`.
+An actor can also own a handle passed at construction. A supervisor that
+needs to restart a child must be able to recreate its inputs. Full client+server program (two routes):
 [`examples/net/http_await_service.hew`](../examples/net/http_await_service.hew)
 (run with `HEW_WORKERS=1` to exercise serving and fetching on one worker).
 

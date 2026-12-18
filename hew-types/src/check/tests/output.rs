@@ -2045,7 +2045,9 @@ fn incomplete_origin_propagates_across_element_and_field_reads_to_fail_closed() 
         output.errors
     );
 
-    let pure_source = source.replace("d.make()", "|| 2");
+    let pure_source = source
+        .replace("d.make()", "|| 2")
+        .replace("f: fn()", "f: fn[send]()");
     let pure_output = check_source(&pure_source);
     assert!(pure_output.errors.is_empty(), "{:#?}", pure_output.errors);
 }

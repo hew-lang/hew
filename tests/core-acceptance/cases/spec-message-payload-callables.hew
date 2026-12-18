@@ -10,7 +10,7 @@ gen fn countdown(from: i64) -> i64 {
 }
 
 actor Runner {
-    receive fn apply(f: fn(i64) -> i64, value: i64) -> i64 {
+    receive fn apply(f: fn[send](i64) -> i64, value: i64) -> i64 {
         f(value)
     }
 

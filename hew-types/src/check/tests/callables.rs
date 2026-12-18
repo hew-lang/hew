@@ -277,8 +277,10 @@ fn callable_parameter_and_result_signatures_remain_invariant() {
         ),
         ("fn() -> fn() -> i64", "fn() -> fn[clone]() -> i64"),
         ("fn(i64) -> i64", "fn(i32) -> i64"),
-        ("fn() -> i64", "fn[suspends]() -> i64"),
-        ("fn(fn() -> i64) -> i64", "fn(fn[suspends]() -> i64) -> i64"),
+        (
+            "fn(fn[nowait]() -> i64) -> i64",
+            "fn(fn[suspends]() -> i64) -> i64",
+        ),
     ] {
         let source =
             format!("fn accept(f: {expected}) {{}} fn forward(f: {actual}) {{ accept(f); }}");
@@ -1051,7 +1053,7 @@ fn callable_parameter_ownership_requires_an_exact_match() {
 #[test]
 fn consuming_lambda_parameters_are_explicit_or_inherit_the_expected_mode() {
     for expression in ["|consume f: fn[once]() -> i64| f()", "|f| f()"] {
-        let source = format!("fn main() {{ let invoke: fn(consume fn[once]() -> i64) -> i64 = {expression}; invoke(|| 7); }}");
+        let source = format!("fn main() {{ let invoke: fn[suspends](consume fn[once]() -> i64) -> i64 = {expression}; invoke(|| 7); }}");
         let output = check_source(&source);
         assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
         assert!(output.expr_types.values().any(|ty| matches!(ty, Ty::Closure { params, .. } if params.first().is_some_and(|parameter| parameter.ownership == crate::ParameterOwnership::Consume))));
@@ -1064,7 +1066,7 @@ fn consuming_lambda_parameters_are_explicit_or_inherit_the_expected_mode() {
 fn lambda_parameters_keep_the_ordinary_borrow_contract() {
     for source in [
         "fn main() { let invoke = |f: fn[once]() -> i64| f(); }",
-        "fn main() { let invoke: fn(fn[once]() -> i64) -> i64 = |f| f(); }",
+        "fn main() { let invoke: fn[suspends](fn[once]() -> i64) -> i64 = |f| f(); }",
     ] {
         let output = check_source(source);
         assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);

@@ -521,10 +521,18 @@ fn refine(module: &SemModule, ty: &ResolvedTy, mut value: Capability) -> Capabil
         .type_facts
         .get(&TypeInstanceKey(ty.clone()))
         .map(|facts| facts.send);
-    let deferred = matches!(
-        fact,
-        Some(SendFact::DeferredToClosureFacts | SendFact::DeferredToGeneratorFacts)
-    );
+    // Erasure changes transfer rights independently of the evidence for
+    // invoking this callback and inspecting the value it returns.
+    if matches!(ty.callable_body(), ResolvedTy::Closure { .. }) {
+        return value;
+    }
+    if matches!(ty.callable_body(), ResolvedTy::Function { .. }) {
+        if let Some(concrete) = &mut value.concrete {
+            concrete.safe = fact == Some(SendFact::Known(true));
+        }
+        return value;
+    }
+    let deferred = matches!(fact, Some(SendFact::DeferredToGeneratorFacts));
     if let ResolvedTy::Tuple(fields) = ty {
         if deferred {
             if let Some(concrete) = &mut value.concrete {
@@ -556,7 +564,7 @@ fn refine(module: &SemModule, ty: &ResolvedTy, mut value: Capability) -> Capabil
     } else if fact == Some(SendFact::Known(true)) {
         return Capability::known();
     }
-    if deferred || matches!(ty.callable_body(), ResolvedTy::Function { .. }) {
+    if deferred {
         value
     } else {
         Capability::from_concrete(ConcreteCapability {

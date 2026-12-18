@@ -6,7 +6,9 @@
     reason = "grammar-area submodules share the parent parser namespace via the split"
 )]
 use super::*;
-use crate::ast::{CallableCallMode, CallableCapabilities, CallableParameter, ParameterOwnership};
+use crate::ast::{
+    CallableCallMode, CallableCapabilities, CallableParameter, CallableWait, ParameterOwnership,
+};
 
 impl Parser<'_> {
     fn parse_callable_parameter(
@@ -74,17 +76,37 @@ impl Parser<'_> {
                     self.advance_contextual_keyword();
                     capabilities.clone = true;
                 }
-                Some(Token::Identifier("suspends")) => {
-                    if capabilities.suspends {
-                        self.error_at("duplicate callable `suspends` qualifier".into(), span);
+                Some(Token::Identifier("send")) => {
+                    if capabilities.send {
+                        self.error_at("duplicate callable `send` qualifier".into(), span);
                         return None;
                     }
                     self.advance_contextual_keyword();
-                    capabilities.suspends = true;
+                    capabilities.send = true;
+                }
+                Some(Token::Identifier(word @ ("suspends" | "nowait"))) => {
+                    let wait = if *word == "suspends" {
+                        CallableWait::Suspends
+                    } else {
+                        CallableWait::Nowait
+                    };
+                    if capabilities.wait == wait {
+                        self.error_at(format!("duplicate callable `{word}` qualifier"), span);
+                        return None;
+                    }
+                    if capabilities.wait != CallableWait::Omitted {
+                        self.error_at(
+                            "callable type permits only one of `suspends` and `nowait`".into(),
+                            span,
+                        );
+                        return None;
+                    }
+                    self.advance_contextual_keyword();
+                    capabilities.wait = wait;
                 }
                 _ => {
                     self.error_at(
-                        "expected callable qualifier `var`, `once`, `clone` or `suspends`".into(),
+                        "expected callable qualifier `var`, `once`, `clone`, `send`, `nowait` or `suspends`".into(),
                         span,
                     );
                     return None;

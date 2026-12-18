@@ -1907,6 +1907,7 @@ pub struct HirMatchArmBinding {
 /// weak so the actor does not retain itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirLambdaCapture {
+    pub acquisition: hew_types::ClosureCaptureAcquisition,
     pub binding: BindingId,
     /// A `Weak` capture's name is the lambda's own `let` name.
     pub name: String,

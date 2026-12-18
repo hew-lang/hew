@@ -764,6 +764,7 @@ impl FunctionLowerer<'_> {
             } => self.lower_variant_switch(*shape, scrutinee, arms),
             checked @ SemTerminator::CheckedBinary { .. } => self.lower_checked_binary(checked),
             SemTerminator::Call {
+                id,
                 callee,
                 args,
                 result,
@@ -772,6 +773,11 @@ impl FunctionLowerer<'_> {
                 handback,
                 ..
             } => Ok(PhysicalTerminator::Call {
+                nonwaiting_application: self.module.nonwaiting_applications.contains(&(
+                    self.function.callable,
+                    *id,
+                    *callee,
+                )),
                 handback: handback
                     .as_ref()
                     .map(|handback| self.value(handback.id))

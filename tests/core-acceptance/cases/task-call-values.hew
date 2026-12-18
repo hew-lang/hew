@@ -14,7 +14,7 @@ impl Bump for Counter {
 }
 
 type Job {
-    run: fn[suspends](i64) -> i64;
+    run: fn[send, suspends](i64) -> i64;
 }
 
 fn work(value: i64) -> i64 {

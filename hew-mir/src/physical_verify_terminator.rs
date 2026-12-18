@@ -1720,6 +1720,7 @@ pub(crate) fn verify_terminator(
             normal,
             unwind,
             handback,
+            ..
         } => {
             let callee = callable_for(module, *callee)?;
             if handback.is_some() != callee.receiver_handback

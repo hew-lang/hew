@@ -3,7 +3,7 @@ import std.net;
 
 actor Worker {
     #[wire]
-    receive fn carry(f: fn(i64) -> i64) {}
+    receive fn carry(f: fn[send](i64) -> i64) {}
 }
 
 fn offer(peer: net.PeerSession, target: Worker) {

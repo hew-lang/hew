@@ -854,7 +854,7 @@ fn borrowed_callable_weakening_preserves_parameter_ownership() {
         fn apply(callback: fn[suspends](i64) -> i64, value: i64) -> i64 {
             callback(value)
         }
-        fn reuse(callback: fn(i64) -> i64) -> i64 {
+        fn reuse(callback: fn[send](i64) -> i64) -> i64 {
             apply(callback, 1) + callback(2)
         }
         fn main() -> i64 { reuse(increment) }
@@ -869,8 +869,8 @@ fn borrowed_callable_weakening_preserves_parameter_ownership() {
         .flat_map(hew_sir::SemBlock::operations_mut)
         .filter(|operation| matches!(operation.kind, SemOpKind::BeginBorrow { .. }))
         .flat_map(|operation| &mut operation.results)
-        .find(|result| matches!(&result.ty, hew_types::ResolvedTy::Function { capabilities, .. } if capabilities.suspends))
-        .expect("weakening to suspends must retain a borrow");
+        .find(|result| matches!(&result.ty, hew_types::ResolvedTy::Function { capabilities, .. } if !capabilities.send))
+        .expect("forgetting Send must retain a borrow");
     let hew_types::ResolvedTy::Function { params, .. } = &mut result.ty else {
         unreachable!()
     };

@@ -992,7 +992,10 @@ impl Checker {
             .params
             .iter()
             .skip(skip)
-            .map(|p| self.resolve_registered_annotation_ty(&p.ty, &mut hole_vars))
+            .map(|p| {
+                let ty = self.resolve_registered_annotation_ty(&p.ty, &mut hole_vars);
+                self.callable_parameter_type(ty, &p.ty.1, fd)
+            })
             .collect();
         let declared_return = fd.return_type.as_ref().map_or(Ty::Unit, |ret| {
             self.resolve_registered_annotation_ty(ret, &mut hole_vars)
@@ -2119,7 +2122,10 @@ impl Checker {
         let params: Vec<Ty> = fd
             .params
             .iter()
-            .map(|p| self.resolve_registered_annotation_ty(&p.ty, &mut hole_vars))
+            .map(|p| {
+                let ty = self.resolve_registered_annotation_ty(&p.ty, &mut hole_vars);
+                self.callable_parameter_type(ty, &p.ty.1, fd)
+            })
             .collect();
         let declared_return = fd.return_type.as_ref().map_or(Ty::Unit, |ret| {
             self.resolve_registered_annotation_ty(ret, &mut hole_vars)

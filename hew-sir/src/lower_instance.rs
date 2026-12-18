@@ -1260,10 +1260,7 @@ impl<'a> InstanceService<'a> {
                     }
                     _ => match self.checked_facts.require(&ty).map(|facts| facts.send) {
                         Ok(hew_types::SendFact::Known(true)) => {}
-                        Ok(
-                            hew_types::SendFact::DeferredToGeneratorFacts
-                            | hew_types::SendFact::DeferredToClosureFacts,
-                        ) => {
+                        Ok(hew_types::SendFact::DeferredToGeneratorFacts) => {
                             if let Ok((_, fields)) = self.checked_facts.record_fields(&ty) {
                                 pending.extend(fields.into_iter().map(|(_, ty)| ty));
                             } else {
@@ -2178,6 +2175,7 @@ impl<'a> InstanceService<'a> {
         }
         let mut semantic = SemModule {
             c_abi: callable_facts.checked.c_abi.clone(),
+            nonwaiting_applications: callable_facts.nonwaiting_applications,
             coverage: crate::CoveragePlan::new(),
             structural_display,
             debug,

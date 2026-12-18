@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-cleanup-failure"
+intent = "A declared error already delivered ends the stream. A fault during producer cleanup crashes the actor without delivering a second terminal item."
+source = "cases/actor-stream-cleanup-failure.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "7\nbad\n"
+exit = 1

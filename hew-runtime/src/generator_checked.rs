@@ -27,12 +27,16 @@ use std::sync::{Arc, Mutex};
 /// Registering the next consumer and taking readiness use the same lock, so a
 /// completion cannot be lost while a generator moves between invocation owners.
 #[derive(Debug, Default)]
-struct WakeRelay {
+pub(crate) struct WakeRelay {
     inner: Mutex<(bool, Option<OwnedWaker>)>,
 }
 
 impl WakeRelay {
-    fn descriptor(this: &Arc<Self>) -> HewWaker {
+    pub(crate) fn observe(&self, waker: &OwnedWaker) {
+        self.inner.lock_or_recover().1 = Some(waker.clone());
+    }
+
+    pub(crate) fn descriptor(this: &Arc<Self>) -> HewWaker {
         unsafe extern "C" fn wake(context: *mut c_void) {
             // A nested generator often wakes another relay. Retain and walk
             // those consumers rather than adding a native frame per generator.

@@ -1,7 +1,6 @@
 //! Checked mailbox capacity waits retain the source message until admission.
 
 use super::*;
-use hew_runtime::actor_native::HewSubmitStatus;
 
 impl<'ctx> FunctionEmitter<'_, 'ctx> {
     pub(super) fn emit_actor_observation_wait(
@@ -234,36 +233,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }
         self.builder.position_at_end(complete);
         self.free_handle("hew_supervisor_native_restart_wait_free", wait)
-    }
-
-    pub(super) fn new_actor_wait_edge(
-        &self,
-        target: BasicMetadataValueEnum<'ctx>,
-        operation: u64,
-    ) -> CodegenResult<PointerValue<'ctx>> {
-        let state = self.waiting_state()?;
-        let ptr = self.ctx.ptr_type(AddressSpace::default());
-        let target_data = self.target_data;
-        let size_ty = self.ctx.ptr_sized_int_type(target_data, None);
-        let new = get_or_declare_external(
-            self.llvm,
-            "hew_actor_wait_edge_new",
-            ptr.fn_type(
-                &[ptr.into(), size_ty.into(), self.ctx.i32_type().into()],
-                false,
-            ),
-        )?;
-        Ok(call_value(
-            &self.builder,
-            new,
-            &[
-                state.into(),
-                target,
-                self.ctx.i32_type().const_int(operation, false).into(),
-            ],
-            "actor.wait.edge",
-        )?
-        .into_pointer_value())
     }
 
     pub(super) fn new_actor_wait_edge_for_call(
@@ -1028,144 +997,5 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             refusal.as_basic_value().into_int_value(),
             dropped.as_basic_value().into_int_value(),
         ))
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "waiting send carries optional inline wrapper plus protocol metadata"
-    )]
-    pub(super) fn emit_actor_send_wait(
-        &self,
-        request: &CallArgs<'ctx>,
-        inline_wrapper: Option<PointerValue<'ctx>>,
-        release: PointerValue<'ctx>,
-        payload_layout: PointerValue<'ctx>,
-        source: StorageId,
-        unwind: Option<&PhysicalEdge>,
-        obligated: bool,
-    ) -> CodegenResult<IntValue<'ctx>> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("waiting submission needs a resumable invocation".into())
-        })?;
-        let ptr = self.ctx.ptr_type(AddressSpace::default());
-        let target = self.target_data;
-        let size_ty = self.ctx.ptr_sized_int_type(target, None);
-        let wake = get_or_declare_external(
-            self.llvm,
-            "hew_coro_state_waker",
-            ptr.fn_type(&[ptr.into()], false),
-        )?;
-        let waker = call_value(&self.builder, wake, &[frame.state.into()], "send.waker")?;
-        let new = get_or_declare_external(
-            self.llvm,
-            if inline_wrapper.is_some() {
-                "hew_actor_send_wait_new_inline"
-            } else {
-                "hew_actor_send_wait_new"
-            },
-            ptr.fn_type(
-                &[
-                    size_ty.into(),
-                    self.ctx.i32_type().into(),
-                    ptr.into(),
-                    size_ty.into(),
-                    ptr.into(),
-                    ptr.into(),
-                    ptr.into(),
-                    self.ctx.i32_type().into(),
-                    ptr.into(),
-                    ptr.into(),
-                ],
-                false,
-            ),
-        )?;
-        let edge = self.new_actor_wait_edge(request.values()[0], 1)?;
-        let cycle = self.ctx.append_basic_block(self.value, "send.cycle.fault");
-        let stamp = self.sender_stamp()?;
-        let mut args = request.clone();
-        args.push(waker);
-        args.push(release);
-        args.push(self.ctx.i32_type().const_int(u64::from(obligated), false));
-        args.lend(stamp);
-        args.push(payload_layout);
-        let wait = args
-            .value(&self.builder, new, "send.wait")?
-            .into_pointer_value();
-        coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, stamp)?;
-        if let Some(wrapper) = inline_wrapper {
-            coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, wrapper)?;
-        }
-        let poll = self.ctx.append_basic_block(self.value, "send.poll");
-        let inspect = self.ctx.append_basic_block(self.value, "send.inspect");
-        let pending = self.ctx.append_basic_block(self.value, "send.pending");
-        let complete = self.ctx.append_basic_block(self.value, "send.complete");
-        let cancelled = self.ctx.append_basic_block(self.value, "send.cancelled");
-        let destroyed = self
-            .ctx
-            .append_basic_block(self.value, "send.invalid.destroy");
-        self.builder
-            .build_unconditional_branch(poll)
-            .llvm_ctx("poll waiting send")?;
-        self.builder.position_at_end(poll);
-        self.prepare_actor_wait_edge(edge)?;
-        let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
-        let cancelled_now = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                cancellation,
-                self.ctx.i32_type().const_zero(),
-                "send.cancel.requested",
-            )
-            .llvm_ctx("inspect sender cancellation")?;
-        self.builder
-            .build_conditional_branch(cancelled_now, cancelled, inspect)
-            .llvm_ctx("select sender cancellation")?;
-        self.builder.position_at_end(inspect);
-        let status = self.state_value("hew_actor_send_wait_poll", wait)?;
-        let waiting = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                status,
-                super::actor::submit_status(self.ctx, HewSubmitStatus::Pending),
-                "send.waiting",
-            )
-            .llvm_ctx("inspect capacity readiness")?;
-        self.builder
-            .build_conditional_branch(waiting, pending, complete)
-            .llvm_ctx("select capacity readiness")?;
-        self.builder.position_at_end(pending);
-        self.check_actor_wait_cycle(edge, cycle)?;
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Named(HewTurnWait::Unnamed),
-            poll,
-            destroyed,
-        )?;
-        self.builder.position_at_end(destroyed);
-        self.reject_invalid_task_state()?;
-        // Both failing exits record their fault and share one release.
-        let mut join = self.exit_join("send.release");
-        self.builder.position_at_end(cancelled);
-        self.initialize_cancellation_fault()?;
-        self.leave(&mut join, suspend::EXIT_UNWIND)?;
-        self.builder.position_at_end(cycle);
-        self.initialize_actor_cycle_fault(edge)?;
-        self.leave(&mut join, suspend::EXIT_UNWIND)?;
-        self.enter_join(&join)?;
-        self.free_handle("hew_actor_wait_edge_free", edge)?;
-        self.free_handle("hew_actor_send_wait_free", wait)?;
-        self.discard_pending_message(source)?;
-        if let Some(unwind) = unwind {
-            self.emit_edge(unwind)?;
-        } else {
-            self.emit_propagate_fault()?;
-        }
-        self.builder.position_at_end(complete);
-        self.free_handle("hew_actor_send_wait_free", wait)?;
-        self.free_handle("hew_actor_wait_edge_free", edge)?;
-        Ok(status)
     }
 }

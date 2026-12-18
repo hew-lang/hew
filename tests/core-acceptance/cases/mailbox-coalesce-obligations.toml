@@ -1,6 +1,6 @@
 [[case]]
 id = "mailbox-coalesce-obligations"
-intent = "Exact string-key replacement and drop_old preserve queued completion and stream requests, distinguish handlers, and close every displaced resource once, and attribute cleanup faults to the receiver."
+intent = "Exact string-key replacement and drop_old preserve queued completion requests before a lazy stream starts, distinguish handlers, and close every displaced resource once, and attribute cleanup faults to the receiver."
 source = "cases/mailbox-coalesce-obligations.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

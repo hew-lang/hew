@@ -725,9 +725,9 @@ struct LowerCtx<'checked> {
     yield_ok_coercions: &'checked std::collections::HashSet<SpanKey>,
     /// See `TypeCheckOutput::failing_generators`.
     failing_generators: &'checked std::collections::HashSet<SpanKey>,
-    /// The item type, `Result<Y, E>`, of the failing generator whose body is
+    /// The item contract of the failing generator whose body is
     /// being lowered; `None` in any other body, nested callables included.
-    failing_generator_item: Option<ResolvedTy>,
+    failing_generator_item: Option<recovery::FailingGenerator>,
     result_return_coercions: &'checked HashMap<SpanKey, hew_types::ResultReturnKind>,
     recovery_kinds: &'checked HashMap<SpanKey, hew_types::check::RecoveryKind>,
     chain_values: Vec<HirExpr>,

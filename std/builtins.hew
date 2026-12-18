@@ -548,6 +548,26 @@ pub enum CallOutcome {
 }
 
 impl<E, Req> ActorError<E, Req> {
+    /// Extract the handler's declared failure, preserving the request or
+    /// crash information on every other outcome.
+    pub fn split(consume self) -> Result<E, ActorError<Never, Req>> {
+        match self {
+            .Failed(error) => .Ok(error),
+            .Rejected(failure) => .Err(.Rejected(failure)),
+            .Trapped(info) => .Err(.Trapped(info)),
+            .Refused => .Err(.Refused),
+            .Dead => .Err(.Dead),
+            .TimedOut => .Err(.TimedOut),
+            .NodeNotRunning => .Err(.NodeNotRunning),
+            .RoutingFailed => .Err(.RoutingFailed),
+            .EncodeFailed => .Err(.EncodeFailed),
+            .ConnectionDropped => .Err(.ConnectionDropped),
+            .Partition => .Err(.Partition),
+            .MessageTooLarge => .Err(.MessageTooLarge),
+            .Restarting => .Err(.Restarting),
+        }
+    }
+
     /// Whether any interceptor or the handler ran for this call.
     pub fn outcome(self) -> CallOutcome {
         match self {

@@ -1,6 +1,7 @@
 //! Raw typed Pipe slot images. Content channels keep their existing byte
 //! envelopes; a typed Pipe never serializes strings or bytes on actor handoff.
 
+use super::actor_result::{ActorResult, ReadDeadline, Terminal};
 use super::{ChannelCore, NativeRegistration};
 use crate::owned_value_budget::{current_owner, transfer, ManagedStorage, ValueOwner};
 use crate::wake::OwnedWaker;
@@ -16,12 +17,30 @@ use std::sync::Arc;
 pub(super) struct State {
     pub(super) width: u64,
     owner: Option<ValueOwner>,
-    binding: Option<transfer::DestinationBinding>,
+    pub(super) binding: Option<transfer::DestinationBinding>,
     frozen: Option<usize>,
     prepared_children: bool,
-    active: bool,
+    pub(super) active: bool,
     transfer_wakes: Vec<OwnedWaker>,
     root_live: bool,
+    pub(super) producer: Option<Box<super::actor::Producer>>,
+}
+
+impl State {
+    /// The pending request and the obligation to release a running producer
+    /// follow the reader through the same transfer as the buffered items.
+    unsafe fn transfer_reader(&mut self, visitor: *const HewManagedStorageVisitor, bound: bool) {
+        // SAFETY: the caller is committing the active transfer.
+        self.owner = unsafe { transfer::destination_owner(visitor) };
+        // SAFETY: the same visitor carries the receiving turn.
+        self.binding = unsafe { transfer::destination_binding(visitor) };
+        if let Some(producer) = &mut self.producer {
+            producer.transfer_owner(self.owner.clone());
+            if bound {
+                producer.rebind(self.binding.as_ref().map(|binding| binding.actor_turn));
+            }
+        }
+    }
 }
 
 impl ChannelCore {
@@ -54,6 +73,7 @@ impl ChannelCore {
             active: false,
             transfer_wakes: Vec::new(),
             root_live: true,
+            producer: None,
         });
         core
     }
@@ -154,6 +174,7 @@ impl ChannelCore {
             let mut walk_children = true;
             let slots = {
                 let mut inner = self.locked();
+                let bound = inner.actor_stream_cancellation.is_some();
                 let state = inner.typed.as_mut().expect("typed Pipe descriptor");
                 if matches!(
                     kind,
@@ -181,8 +202,7 @@ impl ChannelCore {
                     walk_children = state.prepared_children;
                 }
                 if kind == HewManagedWalkKind::CommitTransfer {
-                    state.owner = transfer::destination_owner(visitor);
-                    state.binding = transfer::destination_binding(visitor);
+                    state.transfer_reader(visitor, bound);
                 }
                 if walk_children {
                     inner
@@ -197,6 +217,15 @@ impl ChannelCore {
                     Vec::new()
                 }
             };
+            if walk_children {
+                let inner = self.locked();
+                if let Some(producer) = inner.typed.as_ref().and_then(|s| s.producer.as_ref()) {
+                    let status = producer.visit(visitor);
+                    if status != 0 {
+                        return status;
+                    }
+                }
+            }
             for (layout, slot) in slots {
                 let status = visit_value(&layout, slot, visitor);
                 if status != 0 {
@@ -433,7 +462,18 @@ impl TypedWrite {
         if let Some(backing) = self.backing.take() {
             backing.commit(Arc::as_ptr(&self.core) as usize);
         }
-        self.core.locked().queue.push_back(QueueItem::Typed(slot));
+        {
+            let mut inner = self.core.locked();
+            if let Some(ActorResult::Pending(_, is_error)) = inner.actor_result {
+                // SAFETY: the core pins its result descriptor and this fresh
+                // committed image. The generated test only loads its tag.
+                if unsafe { is_error(slot.as_ptr()) } != 0 {
+                    // The declared error is final even if cleanup also faults.
+                    inner.actor_result = Some(ActorResult::Ended);
+                }
+            }
+            inner.queue.push_back(QueueItem::Typed(slot));
+        }
         self.accepted = true;
         self.reserved = false;
         self.core.finish_typed_activity();
@@ -589,32 +629,26 @@ pub(crate) struct TypedRead {
     slot: Option<Slot>,
     owner: Option<ValueOwner>,
     watch: Option<Box<WatchRead>>,
+    terminal: Option<Terminal>,
+    deadline: ReadDeadline,
+    pub(crate) wait: super::actor::ReadWait,
 }
 impl TypedRead {
-    #[expect(
-        clippy::unnecessary_box_returns,
-        reason = "The acquired receipt address is its stable ledger identity."
-    )]
     pub(crate) fn new(core: Arc<ChannelCore>, waker: Arc<OwnedWaker>) -> Box<Self> {
         Self::unobserved(core, Some(waker))
     }
-    #[expect(
-        clippy::unnecessary_box_returns,
-        reason = "The acquired receipt address is its stable ledger identity."
-    )]
-    fn unobserved(core: Arc<ChannelCore>, waker: Option<Arc<OwnedWaker>>) -> Box<Self> {
+    pub(crate) fn unobserved(core: Arc<ChannelCore>, waker: Option<Arc<OwnedWaker>>) -> Box<Self> {
         Box::new(Self {
             core,
             waker,
             slot: None,
             owner: None,
             watch: None,
+            terminal: None,
+            deadline: ReadDeadline::default(),
+            wait: super::actor::ReadWait::new(std::ptr::null()),
         })
     }
-    #[expect(
-        clippy::unnecessary_box_returns,
-        reason = "The reserved transfer points into this receipt until take or cancellation."
-    )]
     pub(crate) fn watch(
         core: Arc<ChannelCore>,
         layout: HewValueLayout,
@@ -629,14 +663,54 @@ impl TypedRead {
         }));
         read
     }
-    pub(crate) fn failure_code(&self) -> Option<i32> {
+    fn failure_code(&self) -> Option<i32> {
+        if Self::refused(&self.core.locked()) {
+            return Some(crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED);
+        }
         self.watch.as_ref().and_then(|watch| watch.failure)
     }
+
+    fn refused(inner: &super::Inner) -> bool {
+        inner.actor_result.is_none()
+            && inner
+                .typed
+                .as_ref()
+                .and_then(|s| s.producer.as_ref())
+                .is_some_and(|p| p.refused)
+    }
     pub(crate) fn poll(&mut self) -> i32 {
+        if self
+            .core
+            .locked()
+            .typed
+            .as_ref()
+            .is_some_and(|state| state.producer.is_some())
+        {
+            let fallback;
+            let waker = if let Some(waker) = &self.waker {
+                waker.as_ref()
+            } else {
+                fallback = crate::wake::blocking::Readiness::new().1;
+                &fallback
+            };
+            if self.deadline.expired(&self.core, waker) {
+                self.core.expire_actor_read();
+            }
+            self.wait.prepare(self.core.start_actor_read(waker));
+            let status = self.poll_queue();
+            if status != 0 || self.waker.is_none() {
+                self.core.end_actor_read(status == 2);
+            }
+            return status;
+        }
+        self.poll_queue()
+    }
+
+    fn poll_queue(&mut self) -> i32 {
         if let Some(watch) = &mut self.watch {
             return watch.poll(self.waker.as_ref().expect("live state observer"));
         }
-        if self.slot.is_some() {
+        if self.slot.is_some() || self.terminal.is_some() {
             return 1;
         }
         let (slot, owner, old, width) = {
@@ -651,7 +725,15 @@ impl TypedRead {
                 return 0;
             }
             if inner.queue.is_empty() {
-                if inner.sink_fault {
+                if let Some(terminal) = inner
+                    .actor_result
+                    .as_mut()
+                    .and_then(ActorResult::take_ready)
+                {
+                    self.terminal = Some(terminal);
+                    return 1;
+                }
+                if inner.sink_fault || Self::refused(&inner) {
                     return 3;
                 }
                 if inner.sink_closed || inner.stream_closed {
@@ -700,12 +782,23 @@ impl TypedRead {
         self.core.finish_typed_activity();
         1
     }
-    pub(crate) fn fault_message(&self) -> Option<String> {
-        let faulted = self.core.locked().sink_fault;
-        faulted.then(|| self.core.fault_message())
+    pub(crate) fn fault(&self) -> *mut crate::fault::HewFault {
+        if let Some(code) = self.failure_code() {
+            return crate::fault::hew_fault_new(code);
+        }
+        let message = if self.core.locked().sink_fault {
+            self.core.fault_message()
+        } else {
+            "typed stream failed".to_owned()
+        };
+        Box::into_raw(Box::new(crate::fault::HewFault::with_message(
+            crate::internal::types::HEW_TRAP_USER_PANIC,
+            message,
+        )))
     }
 
     pub(crate) fn cancel(&mut self) {
+        self.core.end_actor_read(false);
         if let Some(watch) = &mut self.watch {
             watch.cancel();
         }
@@ -718,6 +811,12 @@ impl TypedRead {
         if let Some(watch) = &mut self.watch {
             // SAFETY: forwarded from this successful take.
             return unsafe { watch.take(out) };
+        }
+        if let Some(terminal) = self.terminal.take() {
+            // SAFETY: this receipt retains the core and its code root. The
+            // caller provides the exact output type of this actor pipe.
+            unsafe { terminal.take(out) };
+            return true;
         }
         let Some(slot) = self.slot.take() else {
             return false;
@@ -817,6 +916,7 @@ impl ChannelCore {
     /// Close admission, then await the one unpublished sender without holding
     /// the queue lock across provider abort, cleanup or scheduler notification.
     pub(crate) fn prepare_typed_close(&self, waker: Option<OwnedWaker>) -> bool {
+        self.retire_actor_stream();
         let (ready, writers, reader, actor_stream_cancellation, notify_foreign) = {
             let mut inner = self.locked();
             inner.stream_closed = true;
@@ -893,6 +993,7 @@ impl ChannelCore {
 
     pub(crate) fn close_typed_sync(&self) {
         use crate::release_walker::HewReleaseCursor;
+        let request = self.take_actor_request();
         if !self.prepare_typed_close(None) {
             crate::channel_common::abort_elem_witness(
                 "typed Pipe close",
@@ -905,7 +1006,7 @@ impl ChannelCore {
         // SAFETY: the queue's current account and pinned images move to this cursor.
         unsafe {
             (*cursor).set_value_owner(self.typed_owner());
-            crate::release_walker::hew_release_sync(cursor);
+            crate::release_walker::hew_release_sync(HewReleaseCursor::join([request, cursor]));
         }
     }
 
@@ -943,6 +1044,12 @@ impl ChannelCore {
                 _ => unreachable!(),
             }
         }
+        if let Some(terminal) = read.terminal.take() {
+            let slot = self.content_slot();
+            // SAFETY: this fresh aligned slot has the pipe's exact result layout.
+            unsafe { terminal.take(slot.as_ptr()) };
+            read.slot = Some(slot);
+        }
         let slot = read.slot.as_ref().expect("received typed image");
         // SAFETY: encoding borrows the exact live value; its original typed
         // ownership then follows the ordinary receiving cleanup recipe.
@@ -960,6 +1067,16 @@ impl ChannelCore {
 }
 
 impl ChannelCore {
+    fn content_slot(&self) -> Slot {
+        let layout = self
+            .locked()
+            .elem_layout
+            .expect("typed Pipe element layout");
+        let zero = vec![0_u8; layout.size];
+        // SAFETY: the caller initializes the representation before publication.
+        unsafe { Slot::copy_image(layout, zero.as_ptr().cast()) }
+    }
+
     /// Legacy foreign content writers create a typed image only at this
     /// explicit boundary. Generated source uses the borrowing checked writer.
     pub(crate) fn typed_content_send(self: &Arc<Self>, content: &[u8]) {
@@ -970,13 +1087,8 @@ impl ChannelCore {
                 "a bounded invocation requires the checked typed operation",
             );
         }
-        let layout = self
-            .locked()
-            .elem_layout
-            .expect("typed Pipe element layout");
-        let zero = vec![0_u8; layout.size];
-        // SAFETY: the representation is initialized by decode before publication.
-        let slot = unsafe { Slot::copy_image(layout, zero.as_ptr().cast()) };
+        let slot = self.content_slot();
+        let layout = slot.layout;
         // SAFETY: decode initializes fresh aligned storage of this exact descriptor.
         if unsafe {
             crate::channel_common::decode_elem_envelope(
@@ -1147,6 +1259,57 @@ mod tests {
             )
         };
         (write, ready)
+    }
+
+    #[test]
+    fn expired_actor_read_delivers_one_timeout_before_eof() {
+        unsafe extern "C" fn write_status(
+            out: *mut c_void,
+            status: i32,
+            _: *const c_void,
+            _: *const c_void,
+        ) {
+            // SAFETY: the test supplies a writable i64 output slot.
+            unsafe { out.cast::<i64>().write(i64::from(status)) };
+        }
+        unsafe extern "C" fn no_error(_: *const c_void) -> i32 {
+            0
+        }
+        // SAFETY: the plain layout uses a static descriptor and no callbacks.
+        let core = unsafe { ChannelCore::new_typed(1, layout(false)) };
+        let observer = waker();
+        let mut deadline = ReadDeadline::default();
+        let _context = crate::execution_context::TestExecutionContext::install(
+            crate::execution_context::HewExecutionContext {
+                request_deadline: crate::request_deadline::RequestDeadline::from_raw(0),
+                ..Default::default()
+            },
+        );
+        assert!(!deadline.expired(&core, &observer), "ordinary pipe");
+        core.locked().actor_result = Some(ActorResult::Pending(write_status, no_error));
+        assert!(deadline.expired(&core, &observer));
+        assert_eq!(
+            core.poll_recv_ready(&observer),
+            0,
+            "observation is not a read"
+        );
+        core.expire_actor_read();
+        assert_eq!(core.poll_recv_ready(&observer), 1);
+        let mut read = TypedRead::new(core.clone(), observer.clone());
+        assert_eq!(read.poll(), 1);
+        assert_eq!(read.poll(), 1);
+        let mut outcome = 0_i64;
+        // SAFETY: the registered status writer initializes this i64 exactly once.
+        assert!(unsafe { read.take((&raw mut outcome).cast()) });
+        assert_eq!(
+            outcome,
+            i64::from(crate::internal::types::AskError::Timeout as i32)
+        );
+        // A late cleanup fault cannot reopen the terminal result slot.
+        core.fault_close(7);
+        assert_eq!(core.poll_recv_ready(&observer), 2);
+        assert_eq!(read.poll(), 2);
+        core.close_typed_sync();
     }
 
     #[test]

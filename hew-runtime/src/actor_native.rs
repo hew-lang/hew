@@ -218,6 +218,10 @@ pub unsafe extern "C" fn hew_actor_coro_finish(
     } else {
         None
     };
+    // SAFETY: the invocation owns its bound pipe until state teardown.
+    if let Some(binding) = unsafe { &*state }.execution().actor_stream.as_ref() {
+        binding.core.finish_actor_stream_result(fault.as_deref());
+    }
     let actor_state = &actor.checked_invocation;
     if actor_state
         .compare_exchange(

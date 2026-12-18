@@ -929,6 +929,17 @@ impl<'m> Walker<'m> {
             .collect()
     }
 
+    fn handler_result_shape(&self, handler: &hew_sir::SemActorHandler) -> Option<u32> {
+        let result = handler
+            .stream
+            .as_ref()
+            .filter(|_| handler.declared_failure)
+            .unwrap_or(&handler.return_ty);
+        self.module
+            .variant_shape_for_type(result)
+            .map(|shape| shape.id.0)
+    }
+
     /// Project each demanded actor. Every callable becomes a function index,
     /// so the VM reaches a handler the way it reaches any other body.
     fn actors(&self) -> Result<Vec<Actor>, EmitError> {
@@ -1001,10 +1012,7 @@ impl<'m> Walker<'m> {
                                     }
                                     Some(hew_sir::SemFailureDisplay::Identity) | None => None,
                                 },
-                                result_shape: self
-                                    .module
-                                    .variant_shape_for_type(&handler.return_ty)
-                                    .map(|shape| shape.id.0),
+                                result_shape: self.handler_result_shape(handler),
                                 reply: self.managed_ids.get(&handler.return_ty).copied(),
                             })
                         })

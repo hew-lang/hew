@@ -150,6 +150,10 @@ impl ActorStreamCancellation {
         }
     }
 
+    pub(crate) fn acknowledge(&self) {
+        self.retained.waker.wake();
+    }
+
     pub(crate) fn close_reader(&self) {
         self.reader_closed.store(true, Ordering::Release);
         self.retained.cancel(ACTOR_STREAM_READER_CLOSED_REASON);

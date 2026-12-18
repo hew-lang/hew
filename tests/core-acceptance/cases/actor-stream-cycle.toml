@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-cycle"
+intent = "Calling a producer after one item or a nonblocking pull and before EOF crashes the consumer with both actor identities."
+source = "cases/actor-stream-cycle.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "local actor wait cycle at ask: 2 -> 1 -> 2\nlocal actor wait cycle at ask: 3 -> 1 -> 3\n"
+exit = 1

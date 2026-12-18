@@ -390,7 +390,6 @@ pub(super) fn semantic_callables(
                             ..
                         }
                         | hew_sir::ActorOperation::AwaitRestarted(_)
-                        | hew_sir::ActorOperation::StreamStart { .. }
                         | hew_sir::ActorOperation::CallStart(_),
                     ..
                 } => {
@@ -685,7 +684,6 @@ pub(super) fn terminator_dependencies(
                     ..
                 }
                 | hew_sir::ActorOperation::AwaitRestarted(_)
-                | hew_sir::ActorOperation::StreamStart { .. }
                 | hew_sir::ActorOperation::CallStart(_),
             ..
         } => {

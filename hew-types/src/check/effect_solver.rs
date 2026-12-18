@@ -1547,16 +1547,19 @@ impl<'a> EffectSolver<'a> {
                 ) => self.callee_dependencies(site, invocation, application, result),
                 Some(MethodCallRewrite::GeneratorNext { .. }) => result.suspends(&invocation.name),
                 Some(_) => {}
-                None => {
-                    if !matches!(
-                        site.authored_span()
-                            .and_then(|key| self.checker.actor_method_dispatch.get(key)),
-                        Some(super::super::ActorMethodKind::Message { .. })
-                    ) {
-                        result.suspends(&invocation.name);
-                    }
-                }
+                None if self.actor_request_is_lazy(site) => {}
+                None => result.suspends(&invocation.name),
             },
         }
+    }
+
+    /// Constructing a stream does not submit its request until the first pull.
+    fn actor_request_is_lazy(&self, site: &EffectCallSite) -> bool {
+        use super::super::ActorMethodKind;
+        matches!(
+            site.authored_span()
+                .and_then(|key| self.checker.actor_method_dispatch.get(key)),
+            Some(ActorMethodKind::Message { .. } | ActorMethodKind::StreamProducer(..))
+        )
     }
 }

@@ -619,7 +619,7 @@ impl HewActorWaitEdge {
         // any walk. A retired one never blocks: waits on it fail.
         let blocked = |target| {
             LiveTurns
-                .with_turn(target, |turn| turn.handler.is_pending())
+                .with_turn(target, ActorTurn::blocked)
                 .unwrap_or_else(|| remote::is_remote(target))
         };
         if !self.targets().all(blocked) {
@@ -663,6 +663,7 @@ impl HewActorWaitEdge {
             0 => "ask",
             1 => "mailbox wait",
             2 => "actor termination wait",
+            5 => "stream read",
             _ => "select",
         };
         let path = set
@@ -717,7 +718,7 @@ pub(crate) fn ready(actor: ActorIncarnation) {
 /// A step that cannot fault may have left `actor`'s turn stuck. Resume a wait
 /// of the cycle that closed, if it did: that wait's next poll checks again and
 /// faults.
-fn report_closed(actor: ActorIncarnation) {
+pub(crate) fn report_closed(actor: ActorIncarnation) {
     if refuted(actor, &LiveTurns) || ClosedSet::from(actor, &LiveTurns).is_none() {
         // The step may instead have left the turn waiting on another node.
         remote::start(actor);
@@ -842,13 +843,12 @@ pub(crate) fn select_alternatives(targets: Vec<ActorIncarnation>) -> *mut HewAct
 }
 
 #[inline]
-fn new_edge(
-    state: *const HewCoroState,
+pub(crate) fn new_edge(
+    state: &HewCoroState,
     target: Option<ActorIncarnation>,
     operation: i32,
 ) -> *mut HewActorWaitEdge {
-    // SAFETY: the caller holds its invocation state throughout construction.
-    let execution = unsafe { &*state }.execution();
+    let execution = state.execution();
     match target.filter(|target| !target.is_none()) {
         Some(target) if Current::registers(execution) => {
             HewActorWaitEdge::alloc(Some(target), Box::default(), operation)
@@ -872,8 +872,9 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new(
     if !Current::registers(unsafe { &*state }.execution()) {
         return ptr::null_mut();
     }
+    // SAFETY: the invocation remains live through edge construction.
     new_edge(
-        state,
+        unsafe { &*state },
         local_handles::resolve_current_actor(target),
         operation,
     )
@@ -896,7 +897,8 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new_for_call(
         return ptr::null_mut();
     };
     if call.target.is_some() {
-        return new_edge(state, call.target, operation);
+        // SAFETY: the invocation remains live through edge construction.
+        return new_edge(unsafe { &*state }, call.target, operation);
     }
     // SAFETY: the caller holds its invocation state throughout construction.
     if !Current::registers(unsafe { &*state }.execution()) {
@@ -925,7 +927,7 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new_for_wait(
     operation: i32,
 ) -> *mut HewActorWaitEdge {
     // SAFETY: the caller retains this wait until the edge is created.
-    new_edge(state, Some(unsafe { &*wait }.target), operation)
+    unsafe { new_edge(&*state, Some((*wait).target), operation) }
 }
 
 /// Arm before checking the operation predicate, closing registration/wake races.
@@ -1105,4 +1107,35 @@ mod tests;
 /// Whether a selection is polling its arms on this thread.
 pub(crate) fn selecting() -> bool {
     !SELECTING.get().is_null()
+}
+
+/// One reader owns the obligation to release a producer's turn. The slot
+/// is separate from the producer's execution wait, since it gates subsequent
+/// messages even while the body can still yield more items.
+#[derive(Debug)]
+pub(crate) struct StreamRelease(ActorIncarnation, u64);
+
+impl StreamRelease {
+    pub(crate) fn install(producer: ActorIncarnation, reader: ActorIncarnation) -> Option<Self> {
+        if producer.is_none() || reader.is_none() {
+            return None;
+        }
+        with_turn(producer, |turn| {
+            let slot = &turn.stream_release;
+            let seq = slot.install(&Wait {
+                primary: Some(reader),
+                shielded: true,
+                ..Wait::default()
+            });
+            slot.prepare(seq);
+            slot.try_mark_pending(seq);
+            Self(producer, seq)
+        })
+    }
+}
+
+impl Drop for StreamRelease {
+    fn drop(&mut self) {
+        let _ = with_turn(self.0, |turn| turn.stream_release.retire(self.1));
+    }
 }

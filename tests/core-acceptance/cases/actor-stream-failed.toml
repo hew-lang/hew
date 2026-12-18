@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-failed"
+intent = "A failing actor stream wraps yields in Ok, returns one Failed item for the declared error and reaches a clean end."
+source = "cases/actor-stream-failed.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "failed\n"
+exit = 0

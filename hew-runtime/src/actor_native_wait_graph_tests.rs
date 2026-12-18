@@ -891,3 +891,26 @@ fn a_callback_between_task_wait_polls_cannot_lose_both_probes() {
     worker.finish(Some(x));
     while actors.scheduler.pop_global().is_some() {}
 }
+
+#[test]
+fn stream_release_follows_the_reader_and_excludes_a_pending_read() {
+    let actors = Actors::install(3);
+    let [producer, first, next] = [0, 1, 2].map(|i| actors.incarnation(i));
+    let [source, reader, receiver] = [0, 1, 2].map(|i| actors.handler(i));
+    let mut ask = Edge::ask(producer);
+    let lease = StreamRelease::install(producer, first);
+    assert!(reader.pend(&mut ask));
+    drop(lease);
+    let lease = StreamRelease::install(producer, next);
+    assert!(!reader.pend(&mut ask));
+    assert!(receiver.pend(&mut Edge::ask(producer)));
+    drop(lease);
+
+    // The producer can satisfy a pending read. It cannot answer a second
+    // message until the reader releases the turn.
+    let mut read = Edge::new(5, &[producer]);
+    assert!(!receiver.pend(&mut read));
+    assert!(source.pend(&mut Edge::ask(next)));
+    ready(next);
+    assert!(!source.pend(&mut Edge::ask(next)));
+}

@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-trapped"
+intent = "The consumer receives the producer's owned crash information once after prior yields and continues through EOF. The unsupervised producer crash accounts for the process status."
+source = "cases/actor-stream-trapped.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "trapped\n"
+exit = 1

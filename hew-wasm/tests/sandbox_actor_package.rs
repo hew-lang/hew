@@ -1496,6 +1496,22 @@ fn generator_refusals_match_native_source_contracts() {
 }
 
 #[test]
+fn actor_streams_hold_the_turn_and_report_one_terminal_outcome() {
+    for name in [
+        "actor-stream-lazy",
+        "actor-stream-failed",
+        "actor-stream-trapped",
+        "actor-stream-split",
+        "actor-stream-cleanup-failure",
+        "actor-stream-cycle",
+        "actor-stream-read-cycle",
+        "actor-stream-transfer",
+    ] {
+        assert_native_manifest(name, hew_compile::SourceSet::in_memory());
+    }
+}
+
+#[test]
 fn shared_native_manifests_execute_with_matching_results() {
     for name in [
         "machine-deep-handshake",

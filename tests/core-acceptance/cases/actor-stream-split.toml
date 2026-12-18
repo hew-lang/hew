@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-split"
+intent = "A propagated error takes the declared edge, explicit Result data continues, and split erases only the declared failure from a delivery error."
+source = "cases/actor-stream-split.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "dead\n"
+exit = 0

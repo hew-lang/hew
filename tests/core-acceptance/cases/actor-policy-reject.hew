@@ -77,9 +77,14 @@ fn main() {
     }
     // Dropping another rejection must release its original owned string.
     let _abandoned = refusing.echo("drop\0me".to_upper());
-    let retained = match refusing.echo("retry\0me".to_upper()) {
-        .Err(ActorError.Rejected(failure)) => failure.message,
+    let reason = match refusing.echo("retry\0me".to_upper()) {
+        .Err(error) => error,
         _ => panic("the full mailbox accepted the retained request"),
+    };
+    // Erasing the declared error must preserve the original retry payload.
+    let retained = match reason.split() {
+        .Err(ActorError.Rejected(failure)) => failure.message,
+        _ => panic("the rejection lost its request"),
     };
     let orphaned = match refusing.echo("terminal\0origin".to_upper()) {
         .Err(ActorError.Rejected(failure)) => failure,

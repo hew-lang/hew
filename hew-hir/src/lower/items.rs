@@ -834,7 +834,7 @@ impl LowerCtx<'_> {
         let failing = self
             .failing_generators
             .contains(&self.mk_key(&func.fn_span))
-            .then(|| yield_ty.clone());
+            .then(|| super::recovery::FailingGenerator::Local(yield_ty.clone()));
         let enclosing_failing = std::mem::replace(&mut self.failing_generator_item, failing);
         let gen_body = self.with_current_return_type(gen_return_ty.clone(), |ctx| {
             ctx.lower_block(&func.body, &gen_return_ty)

@@ -1,0 +1,26 @@
+actor Producer {
+    var count: i64 = 0;
+    receive gen fn values() -> i64 {
+        count += 1;
+        yield count;
+    }
+    receive fn current() -> i64 {
+        count
+    }
+}
+
+#[nowait]
+fn open(producer: Producer) -> Stream<i64> {
+    producer.values()
+}
+
+fn main() {
+    let producer = spawn Producer;
+    let values = open(producer);
+    println(producer.current().expect("before pull"));
+    assert(values.recv().expect("first") == 1);
+    assert(values.recv().is_none());
+    println(producer.current().expect("after end"));
+    stop(producer);
+    stopped(producer);
+}

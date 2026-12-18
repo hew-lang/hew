@@ -337,7 +337,17 @@ type TurnWait =
   | { kind: "sleep"; wakesAtMs: number }
   | { kind: "reply" | "stream" | "io" | "task" };
 
+interface ActorStream {
+  refused?: boolean;
+  reader: ActorInstance | null;
+  target?: ActorInstance;
+  reading: boolean;
+  acknowledged: boolean;
+  release?: () => void;
+}
+
 interface ActorInstance {
+  stream?: ActorStream;
   readonly handle: ActorHandle;
   budget?: ManagedBudget;
   stateLease?: ManagedLease;
@@ -837,10 +847,15 @@ class ExecutorV1 {
   private readonly scheduler: FrameScheduler;
   private readonly ids: DeterministicIds;
   private readonly actors = new ActorRegistry<ActorInstance>();
+  private readonly actorStreams = new WeakMap<object, ActorStream>();
   private readonly turns = new ActorTurns<ActorInstance>(
     (context) =>
       (this.running && this.current.context.turn === context) ||
       this.scheduler.isReady(context.id),
+    (actor) =>
+      actor.stream && !actor.stream.reading && !actor.stream.acknowledged
+        ? (actor.stream.reader ?? undefined)
+        : undefined,
   );
   private readonly supervisors = new Map<string, SupervisorInstance>();
   private readonly roles = new Map<string, RoleSlot>();
@@ -1606,6 +1621,8 @@ class ExecutorV1 {
       this.generatorStreams.has(value.channelId)
     )
       return;
+    const stream = this.actorStreams.get(this.pipes.identity(value));
+    if (stream) stream.reader = actor;
     const budget = actor?.budget;
     this.pipes.bind(
       value,
@@ -1904,16 +1921,15 @@ class ExecutorV1 {
           };
         }
         const graph = this.pipes.managedRetained(value);
-        return {
-          identity: graph.identity,
-          bytes: 0n,
-          children: graph.queued.map((item) => ({
-            value: item.value,
-            type: row.children[0]!,
-            slots: true,
-            identity: item,
-          })),
-        };
+        const children: ManagedRoot[] = graph.queued.map((item) => ({
+          value: item.value,
+          type: row.children[0]!,
+          slots: true,
+          identity: item,
+        }));
+        if (graph.request)
+          children.push({ ...typed(graph.request), slots: true });
+        return { identity: graph.identity, bytes: 0n, children };
       }
       default:
         throw new HeapExceeded();
@@ -4771,23 +4787,53 @@ class ExecutorV1 {
           }
         }
         let cancelWait = () => {};
+        let cancelDeadline: (() => void) | undefined;
         let releaseEnvelope = () => {};
         const wake = this.park(
           act,
           term,
-          () => cancelWait(),
+          () => {
+            if (producer) producer.reading = false;
+            cancelDeadline?.();
+            cancelWait();
+          },
           undefined,
           () => releaseEnvelope(),
         );
+        const producer = this.actorStreams.get(this.pipes.identity(stream));
+        if (producer) {
+          producer.reader = act.context.actor;
+          producer.reading = true;
+          const deadline = act.context.requestDeadline;
+          if (deadline !== undefined && this.pipes.awaitsStreamResult(stream)) {
+            const expire = () => this.pipes.expireStreamResult(stream);
+            if (deadline <= this.trace.virtualTimeMs) expire();
+            else cancelDeadline = this.scheduler.at(deadline, expire);
+          }
+          this.pipes.start(stream);
+        }
         cancelWait = this.pipes.receive(
           stream,
           term.detail.park,
           (value, fault, released) => {
+            cancelDeadline?.();
             releaseEnvelope = released ?? (() => {});
-            if (fault !== null) wake(UNIT, { kind: "panic", message: fault });
+            if (producer?.refused)
+              wake(UNIT, {
+                kind: "panic",
+                actorSendFailed: true,
+                message: "actor stream admission is closed",
+              });
+            else if (fault !== null)
+              wake(UNIT, { kind: "panic", message: fault });
             else wake(option(value));
           },
         );
+        if (producer && act.context.parked) {
+          this.parkInTurn(act, "stream read", [producer.target], [], (fault) =>
+            wake(UNIT, fault),
+          );
+        }
         return;
       }
       case "Await": {
@@ -4896,6 +4942,11 @@ class ExecutorV1 {
             this.taskFor(source),
           );
         let cancelTimer: (() => void) | undefined;
+        const deadline = act.context.requestDeadline;
+        const expired = (stream: VmValue) =>
+          deadline !== undefined &&
+          deadline <= this.trace.virtualTimeMs &&
+          this.pipes.awaitsStreamResult(stream);
         const choose = () => {
           const ready: Array<{ index: number; order: number }> = [];
           for (const [index, value] of sources.entries()) {
@@ -4908,7 +4959,7 @@ class ExecutorV1 {
                 ? adapter.pending !== null ||
                   adapter.generator.done ||
                   adapter.closed
-                : this.pipes.readable(value);
+                : this.pipes.readable(value) || expired(value);
               if (readable) ready.push({ index, order: 0 });
             } else {
               const task = this.taskFor(value);
@@ -4941,7 +4992,26 @@ class ExecutorV1 {
             if (adapter) {
               adapter.observers.add(choose);
               unwatch.push(() => adapter.observers.delete(choose));
-            } else unwatch.push(this.pipes.observe(value, choose));
+            } else {
+              const producer = this.actorStreams.get(
+                this.pipes.identity(value),
+              );
+              if (producer && value.remaining !== 0n) {
+                producer.reader = act.context.actor;
+                producer.reading = true;
+                unwatch.push(() => {
+                  producer.reading = false;
+                });
+                if (
+                  deadline !== undefined &&
+                  this.pipes.awaitsStreamResult(value) &&
+                  !expired(value)
+                )
+                  unwatch.push(this.scheduler.at(deadline, choose));
+                if (!expired(value)) this.pipes.start(value);
+              }
+              unwatch.push(this.pipes.observe(value, choose));
+            }
           } else {
             const task = this.taskFor(value);
             task.changed.push(choose);
@@ -5294,8 +5364,12 @@ class ExecutorV1 {
     for (const source of sources) {
       if (source.kind === "stream") {
         const adapter = this.generatorStreams.get(source.channelId);
-        if (!adapter) timed = true;
-        else producers.push(adapter.generator);
+        if (adapter) producers.push(adapter.generator);
+        else {
+          const producer = this.actorStreams.get(this.pipes.identity(source));
+          if (producer) targets.push(producer.target);
+          else timed = true;
+        }
       } else {
         const task = this.taskFor(source);
         if (task.close) targets.push(task.actorTarget);
@@ -7024,70 +7098,39 @@ class ExecutorV1 {
       case "stream_start": {
         const [target, payload] = args;
         const fields = fieldsOf(payload!);
-        this.running = false;
-        let withdrawn = false;
-        let wake: ((complete: () => void) => void) | null = null;
-        let removeWait = () => {};
-        const wait = (
-          waiters: Array<() => void> | Set<() => void>,
-          actor?: ActorInstance,
-        ) => {
-          removeWait = this.onCallReady(waiters, admit);
-          wake ??= this.parkCall(act, term, (done) => {
-            withdrawn = true;
-            removeWait();
-            this.closeValueAsync(
-              payload!,
-              null,
-              done,
-              act.context.actor,
-              act.rcOwner,
-            );
-          });
-          if (act.context.parked) {
-            act.context.turn!.state = "outside";
-            if (actor)
-              this.parkInTurn(
-                act,
-                "mailbox wait",
-                [actor],
-                [],
-                act.context.cancel,
-              );
-          }
+        this.prepareStreamResult(
+          fields.at(-1)!,
+          operation.actor,
+          operation.message,
+        );
+        const sink = fields.at(-1)!;
+        const stream: ActorStream = {
+          reader: act.context.actor,
+          reading: false,
+          acknowledged: false,
         };
-        const finish = (complete: () => void) => {
-          if (wake) wake(complete);
-          else {
-            complete();
-            this.resumeContext(act.context, () => this.runFrame(act));
-          }
+        this.actorStreams.set(this.pipes.identity(sink), stream);
+        let withdrawn = false;
+        let removeWait = () => {};
+        const wait = (waiters: Array<() => void> | Set<() => void>) => {
+          removeWait = this.onCallReady(waiters, admit);
+        };
+        const discard = (reason: string) => {
+          stream.refused = !this.pipes.awaitsStreamResult(sink);
+          this.pipes.submitted(sink);
+          this.closeValueAsync(
+            payload!,
+            reason,
+            (fault) => {
+              if (fault && stream.reader) this.crashActor(stream.reader, fault);
+            },
+            stream.reader,
+          );
         };
         const admit = () => {
           if (withdrawn) return;
-          // A refused root stream call has no outcome to report it through.
           if (this.refusesRootCall(act.context, target!)) {
-            this.closeValueAsync(
-              payload!,
-              null,
-              (fault) =>
-                finish(() =>
-                  this.raiseFault(
-                    act,
-                    combineFaults(
-                      {
-                        kind: "panic",
-                        actorSendFailed: true,
-                        message: "actor stream admission is closed",
-                      },
-                      fault,
-                    )!,
-                    term.unwind,
-                  ),
-                ),
-              act.context.actor,
-              act.rcOwner,
-            );
+            discard("actor stream admission is closed");
             return;
           }
           // A role on its way back with its slot vacant takes the stream
@@ -7115,29 +7158,15 @@ class ExecutorV1 {
             return;
           }
           const actor = this.actorFor(target!);
+          stream.target = actor;
           if (!actor.alive || actor.closing) {
-            const message = "stream producer is closed";
-            this.closeValueAsync(
-              payload!,
-              message,
-              (fault) =>
-                finish(() =>
-                  this.raiseFault(
-                    act,
-                    combineFaults({ kind: "panic", message }, fault)!,
-                    term.unwind,
-                  ),
-                ),
-              act.context.actor,
-              act.rcOwner,
-              act,
-            );
+            discard("stream producer is closed");
           } else {
             if (
               actor.layout.mailbox_capacity != null &&
               actor.mailbox.length >= actor.layout.mailbox_capacity
             ) {
-              wait(actor.admission, actor);
+              wait(actor.admission);
               return;
             }
             const handler = actor.layout.handlers.find(
@@ -7156,20 +7185,10 @@ class ExecutorV1 {
                 { kind: "trap", trap: "heap_exceeded" },
                 handler,
               );
-              this.closeValueAsync(
-                payload!,
-                error.message,
-                (fault) =>
-                  finish(() => {
-                    if (fault) this.raiseFault(act, fault, term.unwind);
-                    else this.completeShim(act, term, UNIT);
-                  }),
-                act.context.actor,
-                act.rcOwner,
-                act,
-              );
+              discard(error.message);
               return;
             }
+            this.pipes.submitted(sink);
             actor.mailbox.push({
               managedLease,
               caller,
@@ -7182,10 +7201,22 @@ class ExecutorV1 {
               complete: (_value, _error, drained) => drained?.(null),
             });
             this.dispatchActor(actor);
-            finish(() => this.completeShim(act, term, UNIT));
           }
         };
-        admit();
+        this.pipes.deferStart(
+          sink,
+          payload!,
+          admit,
+          () => {
+            withdrawn = true;
+            removeWait();
+          },
+          () => {
+            stream.acknowledged = true;
+            stream.release?.();
+          },
+        );
+        this.completeShim(act, term, UNIT);
         return;
       }
       case "call_start": {
@@ -8258,7 +8289,60 @@ class ExecutorV1 {
     for (const timer of [...actor.timers]) timer.cancel();
   }
 
+  private streamResult(result: number, reason: string, fault?: Fault): VmValue {
+    const row = (this.pkg.managed_types ?? []).find(
+      (row) => row.kind === "variant" && row.shape === result,
+    );
+    if (!row || row.kind !== "variant")
+      throw new Error("actor stream lacks its result descriptor");
+    const tag = runtimeTag(this.pkg.variants[result]!, "ResultErr");
+    const type = row.cases[tag]?.[0];
+    if (type == null) throw new Error("actor stream lacks its error type");
+    const error = this.managed.row(type);
+    if (error.kind !== "variant")
+      throw new Error("actor stream error must be a variant");
+    return this.completion(result, error.shape, null, reason, fault);
+  }
+
+  private prepareStreamResult(
+    sink: VmValue,
+    actor: number,
+    message: number,
+  ): void {
+    const handler = this.pkg.actors
+      ?.find((row) => row.id === actor)
+      ?.handlers.find((row) => row.message_id === message);
+    if (handler?.fallible)
+      this.pipes.prepareStreamResult(
+        sink,
+        this.streamResult(handler.result_shape!, "Dead"),
+        this.streamResult(handler.result_shape!, "TimedOut"),
+        runtimeTag(this.pkg.variants[handler.result_shape!]!, "ResultErr"),
+      );
+  }
+
+  private finishStreamResult(
+    sink: VmValue,
+    handler?: ActorMessage["handler"],
+    fault?: Fault,
+  ): void {
+    let item: VmValue | undefined;
+    if (handler?.fallible && fault) {
+      const reason =
+        fault.kind === "trap" &&
+        fault.trap === "actor_refused" &&
+        !fault.secondary?.length
+          ? "Refused"
+          : fault.kind === "panic" && fault.cancelled
+            ? "Dead"
+            : "Trapped";
+      item = this.streamResult(handler.result_shape!, reason, fault);
+    }
+    this.pipes.finishStreamResult(sink, item);
+  }
+
   private bindActorStream(context: FrameContext, sink: VmValue): () => void {
+    this.pipes.bindStreamResult(sink);
     let unwatch = () => {};
     let active = true;
     const detach = () => {
@@ -8444,6 +8528,10 @@ class ExecutorV1 {
 
   private dispatchActor(actor: ActorInstance): void {
     if (actor.mailbox.length > 0) actor.firstMainTurn = false;
+    if (actor.closing && actor.stream?.release) {
+      actor.stream.release();
+      return;
+    }
     if (actor.busy || !actor.alive || actor.drainingMailbox) return;
     if (actor.disposals.length > 0) {
       actor.busy = true;
@@ -8646,6 +8734,10 @@ class ExecutorV1 {
         actor_id: actor.id,
         handler: message.handler.name,
       });
+      if (sink) {
+        actor.stream = this.actorStreams.get(this.pipes.identity(sink));
+        this.turns.producerStarted(actor);
+      }
       let unwatchStream = () => {};
       const frame = this.activate(
         this.functionAt(message.handler.callable),
@@ -8671,6 +8763,7 @@ class ExecutorV1 {
               actor.crashing.trap === "heap_exceeded"
             ) {
               const fault = actor.crashing;
+              if (sink) this.finishStreamResult(sink, message.handler, fault);
               this.closeValueAsync(
                 value,
                 this.faultText(fault),
@@ -8695,10 +8788,19 @@ class ExecutorV1 {
               return;
             }
             const drained = (fault: Fault | null) => {
+              if (sink) this.finishStreamResult(sink);
               released();
-              actor.busy = false;
-              if (fault) this.crashActor(actor, fault, message.handler);
-              else this.dispatchActor(actor);
+              const stream = actor.stream;
+              const resume = () => {
+                if (stream) stream.release = undefined;
+                actor.stream = undefined;
+                actor.busy = false;
+                if (fault) this.crashActor(actor, fault, message.handler);
+                else this.dispatchActor(actor);
+              };
+              if (stream && !stream.acknowledged && !actor.closing && !fault)
+                stream.release = resume;
+              else resume();
             };
             // A turn whose cancellation was latched and never observed, as
             // during a shielded abandonment action, completes cancelled even
@@ -8794,6 +8896,8 @@ class ExecutorV1 {
           failed: (fault) => {
             this.host.observe.completedTurn();
             unwatchStream();
+            if (sink) this.finishStreamResult(sink, message.handler, fault);
+            actor.stream = undefined;
             actor.active = null;
             actor.turn = null;
             actor.busy = false;

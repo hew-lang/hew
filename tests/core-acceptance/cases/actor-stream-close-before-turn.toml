@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-stream-close-before-turn"
-intent = "Closing an actor stream while its accepted message waits behind a gated handler releases the queued argument exactly once without starting the producer."
+intent = "Closing an actor stream before its first pull while the actor is busy releases the captured argument exactly once without starting the producer."
 source = "cases/actor-stream-close-before-turn.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15

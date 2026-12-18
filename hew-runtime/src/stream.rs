@@ -2077,8 +2077,10 @@ pub unsafe extern "C" fn hew_stream_release_begin(
     if let Some(core) = unsafe { stream.as_ref() }.and_then(HewStream::typed_core) {
         let cursor = HewReleaseCursor::new(vec![ReleaseItem::Stream { stream }]);
         // SAFETY: this fresh cursor exclusively owns the provider's terminal drain.
-        unsafe { (*cursor).set_value_owner(core.typed_owner()) };
-        return cursor;
+        unsafe {
+            (*cursor).set_value_owner(core.typed_owner());
+            return HewReleaseCursor::join([core.take_actor_request(), cursor]);
+        }
     }
     // SAFETY: the consuming boundary uniquely retains this provider and its stable backing.
     if let Some(backing) = unsafe { stream.as_mut() }.and_then(|stream| stream.inner.generator()) {
@@ -2709,6 +2711,20 @@ pub unsafe extern "C" fn hew_stream_try_next_layout(
     // SAFETY: stream is valid and exclusively borrowed per caller contract.
     let item = unsafe {
         if (*stream).exhausted() {
+            return 0;
+        }
+        if let Some(core) = (*stream).typed_core() {
+            // Like recv, move the typed item or construct the terminal result
+            // directly in the caller's slot, without a content codec.
+            let mut read = crate::channel_core::typed::TypedRead::unobserved(core, None);
+            match read.poll() {
+                1 => {
+                    (*stream).received();
+                    return i32::from(read.take(out));
+                }
+                3 => *fault_out = read.fault(),
+                _ => {}
+            }
             return 0;
         }
         if let Some(generator) = (*stream).inner.generator() {

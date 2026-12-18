@@ -712,6 +712,51 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_actor_stream_poll_release( *mut HewCoroState, *const HewFault, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_stream_poll_release( *mut HewCoroState, *const HewFault, ) -> i32"
+      },
+      "symbol": "hew_actor_stream_poll_release"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "length-or-count",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_actor_stream_request( local_handles::HewLocalPidId, i32, *mut c_void, usize, mailbox::HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, *mut HewSink, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_stream_request( local_handles::HewLocalPidId, i32, *mut c_void, usize, mailbox::HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, *mut HewSink, ) -> i32"
+      },
+      "symbol": "hew_actor_stream_request"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_actor_stream_result( *mut HewSink, ResultWriter, ResultIsError, )",
+        "wasm32-wasip1": "fn hew_actor_stream_result( *mut HewSink, ResultWriter, ResultIsError, )"
+      },
+      "symbol": "hew_actor_stream_result"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
       "extent": "length-or-count",
       "nul": "not-applicable",
       "ownership": "unmeasured",

@@ -1197,7 +1197,8 @@ mod tests {
                 "stale false-positive metric name not reserved by hew-runtime::observe: {name}"
             );
         }
-        assert_eq!(RESERVED_RENDERED_METRIC_NAMES.len(), 58);
+        assert_eq!(RESERVED_RENDERED_METRIC_NAMES.len(), 59);
+        assert!(validate_metric_name("collection.detaches_total").is_some());
         assert!(
             !hew_runtime::observe::rendered_name_collides_with_builtin(
                 "actor_turns_by_handler_total"

@@ -953,7 +953,7 @@ fn mark_trap(state: &mut State) {
 
 /// Releases, and the moves and plain copies that hand a failing `var self`
 /// method's receiver back to its caller.
-fn is_cleanup(op: &crate::SemOp) -> bool {
+fn is_cleanup(op: &crate::SemOp, handback: bool) -> bool {
     matches!(
         op.kind,
         SemOpKind::EndBorrow { .. }
@@ -962,10 +962,19 @@ fn is_cleanup(op: &crate::SemOp) -> bool {
             | SemOpKind::Abandon { .. }
             | SemOpKind::EndLifetime { .. }
             | SemOpKind::LoadTake { .. }
-            | SemOpKind::StoreInit { .. }
-            | SemOpKind::AggregateMake { .. }
             | SemOpKind::Destructure { .. }
     ) || is_plain_copy(op)
+        || (handback
+            && matches!(
+                op.kind,
+                SemOpKind::StoreInit { .. } | SemOpKind::AggregateMake { .. }
+            ))
+}
+
+fn cleanup_start(ops: &[crate::SemOp], handback: bool) -> usize {
+    ops.iter()
+        .rposition(|op| !is_cleanup(op, handback))
+        .map_or(0, |index| index + 1)
 }
 
 /// A copy of a place that owns nothing: it cannot fail, so a fault edge may
@@ -1027,12 +1036,7 @@ pub(crate) fn cleanup_suffixes(function: &SemFunction) -> BTreeMap<BlockId, usiz
                 _ => false,
             };
             if terminal {
-                let start = block
-                    .ops
-                    .iter()
-                    .rposition(|op| !is_cleanup(op))
-                    .map_or(0, |index| index + 1);
-                suffixes.insert(block.id, start);
+                suffixes.insert(block.id, cleanup_start(&block.ops, true));
             }
         }
         if suffixes.len() == before {
@@ -2374,6 +2378,18 @@ impl<'a> Flow<'a> {
         lifetimes: &mut PlaceLifetimes,
         mut debug: Option<&mut DebugRecorder<'_>>,
     ) {
+        // An existing fault may rebuild a receiver and return it to its
+        // place. A direct trap on an ordinary path has no such handback.
+        // A store there ends the contiguous suffix of implicit releases.
+        let trap_start = if cleanup_exit != 0 && cleanup_exit & ORDINARY == 0 {
+            self.cleanup_suffixes.get(&id).copied()
+        } else if cleanup_exit == ORDINARY
+            && matches!(self.blocks[&id].terminator, SemTerminator::Trap { .. })
+        {
+            Some(cleanup_start(operations, false))
+        } else {
+            None
+        };
         for (index, op) in operations.iter().enumerate() {
             if let Some(debug) = debug.as_deref_mut() {
                 debug.record(index, state);
@@ -2402,7 +2418,11 @@ impl<'a> Flow<'a> {
             if let SemOpKind::EndLifetime { place } = &op.kind {
                 self.require_unreserved(id, PlaceBase::Place(*place), state, emit);
             }
-            let cleanup = self.cleanup_mode(id, index, &op.kind, state, cleanup_exit);
+            let cleanup = self.cleanup_mode(
+                &op.kind,
+                state,
+                trap_start.is_some_and(|start| index >= start),
+            );
             if matches!(
                 op.kind,
                 SemOpKind::EndLifetime { .. }
@@ -2541,25 +2561,11 @@ impl<'a> Flow<'a> {
         }
     }
 
-    fn cleanup_mode(
-        &self,
-        id: BlockId,
-        index: usize,
-        kind: &SemOpKind,
-        state: &State,
-        cleanup_exit: u8,
-    ) -> CleanupMode {
+    fn cleanup_mode(&self, kind: &SemOpKind, state: &State, trap_cleanup: bool) -> CleanupMode {
         if matches!(kind, SemOpKind::Abandon { .. }) {
             return CleanupMode::Abandon;
         }
-        if self
-            .cleanup_suffixes
-            .get(&id)
-            .is_some_and(|&start| index >= start)
-            && ((cleanup_exit != 0 && cleanup_exit & ORDINARY == 0)
-                || (cleanup_exit == ORDINARY
-                    && matches!(self.blocks[&id].terminator, SemTerminator::Trap { .. })))
-        {
+        if trap_cleanup {
             CleanupMode::Trap
         } else if state.receiver_return
             && state

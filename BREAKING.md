@@ -183,6 +183,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 - `IoError.Other` and `NetError.Other` are removed. An unclassified OS
   error is a `Message` carrying the error number and the OS description.
 
+- `HashMap.update` takes `fn(consume V) -> V`. Change explicit callback
+  types and write `|consume value| ...` for closures. A missing key still
+  skips the callback and returns `.None`.
+
 ### Behaviour changes
 
 - `Request.header(name)` and `Response.header(name)` reject empty or
@@ -257,6 +261,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   payload and yields an unnamed value that a wildcard or an irrefutable
   binding matches. Encoding that value, or letting it reach a known-only
   match inside the declaring package, raises a recoverable fault. Closed wire enums still refuse unknown tags.
+- If an `update` callback faults after taking the value, the key is absent
+  on recovery; a fault before the transfer leaves the map unchanged. A
+  compound write such as `m[k] += x` faults when its right side removes the
+  key, instead of reinserting it.
 
 ### Native, ABI and wire changes
 

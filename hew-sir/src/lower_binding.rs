@@ -44,9 +44,12 @@ impl Builder<'_, '_> {
         kind: SemOpKind,
         provenance: Provenance,
     ) -> Result<(), SirLoweringError> {
-        if let SemOpKind::EndBorrow { borrow } = &kind {
+        let writeback = if let SemOpKind::EndBorrow { borrow } = &kind {
             self.live_loans.remove(&borrow.value);
-        }
+            self.indexed_receiver_loans.get(&borrow.value).cloned()
+        } else {
+            None
+        };
         let operation = SemOp {
             id: crate::OpId(self.ops),
             results: Vec::new(),
@@ -55,6 +58,9 @@ impl Builder<'_, '_> {
         };
         self.append_op(operation)?;
         self.ops += 1;
+        if let Some((owner, path)) = writeback {
+            self.publish_indexed_path(path, owner, &Provenance::Synthesized)?;
+        }
         Ok(())
     }
 

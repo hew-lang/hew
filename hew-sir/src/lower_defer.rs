@@ -943,6 +943,16 @@ impl Builder<'_, '_> {
         // The planned steps end these loans; no deferred body lowered on
         // this path may treat them as its own.
         self.argument_receiver_loans.truncate(loan_floor);
+        // A prepared call may still hold an element out of its collection.
+        // Join its scope and return the element before planning which owners
+        // remain to destroy or which seats an enclosing handler can observe.
+        if steps.iter().any(|step| {
+            matches!(step, super::cleanup::ExitStep::EndLoan(loan) if self.indexed_receiver_loans.contains_key(loan))
+        }) {
+            for step in steps.drain(..) {
+                self.emit_exit_step(&step, true)?;
+            }
+        }
         if self.callable.signature.hands_back_receiver() {
             // A `var self` method that fails hands its receiver, as last
             // written, back to the caller instead of releasing it. The drain

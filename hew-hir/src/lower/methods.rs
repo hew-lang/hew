@@ -518,8 +518,11 @@ impl LowerCtx<'_> {
         }
         // A trait method has a dynamic target. Copying the carrier has a value rewrite.
         if let Some(dyn_call) = self.dyn_trait_method_calls.get(&key).cloned() {
-            let receiver_intent =
-                self.method_receiver_intent(&key, dyn_call.signature.consumes_receiver);
+            let receiver_intent = self.method_receiver_intent(
+                &key,
+                dyn_call.signature.consumes_receiver
+                    || dyn_call.signature.requires_mutable_receiver,
+            );
             let lowered_receiver = self.lower_expr(receiver, receiver_intent);
             let lowered_args = self.lower_call_args(args, &span);
             // Result type comes from the checker's expr_types side-table

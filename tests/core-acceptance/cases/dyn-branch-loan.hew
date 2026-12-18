@@ -1,0 +1,26 @@
+trait Counter {
+    fn read(self) -> i64;
+}
+
+type Count {
+    n: i64;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+}
+
+type Holder {
+    c: dyn Counter;
+}
+
+fn main() {
+    var p: Vec<Holder> = Vec.new();
+    p.push(Holder { c: Count { n: 2 } });
+    var q: Vec<Holder> = Vec.new();
+    q.push(Holder { c: Count { n: 3 } });
+    let x = if true { p[0] } else { q[0] };
+    println(x.c.read());
+}

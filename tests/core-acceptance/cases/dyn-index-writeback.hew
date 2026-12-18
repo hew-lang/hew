@@ -1,0 +1,109 @@
+trait Counter {
+    fn read(self) -> i64;
+    fn bump(var self);
+    fn[suspends] step(var self, fail: bool) -> i64;
+    fn take(consume self) -> i64;
+}
+
+type Count {
+    n: i64;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn bump(var self) {
+        self.n = self.n + 1;
+    }
+    fn step(var self, fail: bool) -> i64 {
+        let amount = fork {
+            1
+        };
+        self.n = self.n + await amount;
+        if fail {
+            panic("after mutation");
+        }
+        self.n
+    }
+    fn take(consume self) -> i64 {
+        self.n
+    }
+}
+
+type Row {
+    items: Vec<dyn (Counter + Clone + Send + Sync)>;
+}
+
+actor Holder {
+    var items: Vec<dyn (Counter + Clone)> = Vec.new();
+    receive fn change() -> i64 {
+        self.items.push(Count { n: 7 });
+        self.items[0].bump();
+        self.items[0].read()
+    }
+}
+
+fn change_copy<T: Counter + Clone>(var items: Vec<T>) -> i64 {
+    items[0].bump();
+    items[0].read()
+}
+
+fn main() {
+    let original: dyn (Counter + Clone + Send + Sync) = Count { n: 1 };
+    var items: Vec<dyn (Counter + Clone + Send + Sync)> = Vec.new();
+    items.push(original);
+    items.push(original);
+    let snapshot = items;
+    items[0].bump();
+    items[0].bump();
+    assert(items[0].read() == 3);
+    assert(items[1].read() == 1);
+    assert(snapshot[0].read() == 1);
+    assert(change_copy(items) == 4);
+    assert(items[0].take() == 3);
+    assert(items[0].read() == 3);
+    var entries: HashMap<string, dyn (Counter + Clone + Send + Sync)> = HashMap.new();
+    entries.insert("a", original);
+    let saved = entries;
+    entries["a"].bump();
+    assert(entries["a"].read() == 2);
+    assert(saved["a"].read() == 1);
+    var rows: Vec<Row> = Vec.new();
+    rows.push(Row { items: items });
+    rows[0].items[1].bump();
+    assert(rows[0].items[1].read() == 2);
+    assert(items[1].read() == 1);
+    assert(items[1].step(false) == 2);
+    assert(items[1].read() == 2);
+    let recovered = scope {
+        items[1].step(true);
+        false
+    } handle failure { true };
+    assert(recovered);
+    assert(items[1].read() == 3);
+    let answer = select {
+        n from items[1].step(false) => n,
+    };
+    assert(answer == 4);
+    assert(items[1].read() == 4);
+    let caught = scope {
+        select {
+            n from items[1].step(true) => n,
+        }
+    } handle failure { -1 };
+    assert(caught == -1);
+    assert(items[1].read() == 5);
+    let prepared = select {
+        n from items[0].take() => n,
+    };
+    assert(prepared == 3);
+    assert(items[0].read() == 3);
+    assert(original.read() == 1);
+    let owner = spawn Holder;
+    assert(owner.change().expect("first") == 8);
+    assert(owner.change().expect("second") == 9);
+    stop(owner);
+    stopped(owner);
+    println("stored");
+}

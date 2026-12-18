@@ -76,6 +76,20 @@ impl Builder<'_, '_> {
         else {
             return Err("prepared mutable call requires its checked method".into());
         };
+        if let Some(target) = self.instantiated_dyn_target(&receiver.ty, call_target)? {
+            return self
+                .lower_dyn_call_in_scope(
+                    expr,
+                    receiver,
+                    &target,
+                    args,
+                    evaluation_order,
+                    true,
+                    Some(scope),
+                    loans,
+                )?
+                .ok_or_else(|| "prepared mutable dispatch has no task".into());
+        }
         let ty = self.ty(&receiver.ty);
         let callee = self.resolve_mutable_callee(expr, call_target, target, &ty)?;
         let mut signature = callee.signature;
@@ -135,6 +149,21 @@ impl Builder<'_, '_> {
         else {
             return Err("mutable method lowering requires a var-self call".into());
         };
+        if let Some(target) = self.instantiated_dyn_target(&receiver.ty, call_target)? {
+            let required = self.ty(&expr.ty) != ResolvedTy::Unit;
+            return match self.lower_dyn_call(
+                expr,
+                receiver,
+                &target,
+                args,
+                evaluation_order,
+                required,
+            )? {
+                Some(value) => Ok(value),
+                None if !required => self.emit(expr, SemOpKind::ConstUnit),
+                None => Err("mutable dispatch produced no value".into()),
+            };
+        }
         let receiver_ty = self.ty(receiver_ty);
         if receiver_ty.generator_parts().is_some()
             && self.service.callable_facts.is_iterator_next(call_target)
@@ -356,6 +385,28 @@ impl Builder<'_, '_> {
         })
     }
 
+    /// Indexed receivers leave their collection only after argument evaluation.
+    /// All aliases of the enclosing owner must have been snapshotted first.
+    pub(super) fn acquire_indexed_receiver(
+        &mut self,
+        path: WritablePath,
+        arguments: &mut [BoundaryOperand],
+        loans: &mut Vec<ValueId>,
+        provenance: &Provenance,
+    ) -> Result<(ValueId, Writeback), SirLoweringError> {
+        let owner = match self.whole_owner_root(&path.base)? {
+            Some(root) => root,
+            None => self
+                .owned_projection(&path.base)?
+                .ok_or(SirLoweringError::from(
+                    "indexed receiver has no owning seat",
+                ))?,
+        };
+        let root = self.place_borrow_root(owner)?;
+        self.snapshot_arguments_rooted_at(root, arguments, loans, provenance)?;
+        self.acquire_indexed_path(path, provenance)
+    }
+
     /// Take, copy or open the receiver's place for the call, and name where
     /// the receiver returns to.
     #[allow(
@@ -374,17 +425,8 @@ impl Builder<'_, '_> {
     ) -> Result<(ValueId, ReceiverSeat), SirLoweringError> {
         let place = &path.base;
         if Self::path_is_indexed(&path) {
-            // The element is read out of its collection, so arguments that
-            // borrow the collection are snapshotted first.
-            let owner = match self.whole_owner_root(place)? {
-                Some(root) => root,
-                None => self.owned_projection(place)?.ok_or(SirLoweringError::from(
-                    "indexed receiver has no owning seat",
-                ))?,
-            };
-            let root = self.place_borrow_root(owner)?;
-            self.snapshot_arguments_rooted_at(root, arguments, loans, provenance)?;
-            let (value, writeback) = self.acquire_indexed_path(path, provenance)?;
+            let (value, writeback) =
+                self.acquire_indexed_receiver(path, arguments, loans, provenance)?;
             if staged {
                 // Machine transitions alone keep their old value on failure.
                 self.slot_recovery = Some((value, writeback.clone()));

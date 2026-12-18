@@ -150,6 +150,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             deferred_initialized: BTreeSet::new(),
             seats: super::deferred::SeatState::default(),
             slot_recovery: None,
+            indexed_receiver_loans: HashMap::new(),
             scope_parks: BTreeMap::new(),
             stream_sink,
             receiver_seat: None,

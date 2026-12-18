@@ -1187,6 +1187,17 @@ impl Builder<'_, '_> {
             lower_initial_value_transfer(self, body, "selected arm result", OwnedBindingUse::Copy)?
         };
         let value = self.coerce_value(value, result_ty, Provenance::Site(body.site))?;
+        // The join transfers an independent result. An arm's interior loan
+        // instead depends on that path's owner and cannot become an owner
+        // merely by entering a block parameter.
+        if self.value_own_kind(value) == Some(OwnKind::Guaranteed) {
+            return Err(SirLoweringError::Ownership {
+                kind: crate::SirOwnershipError::ConsumeBorrowed,
+                message: "this branch returns a borrowed value; read it inside the branch or return an owned copy".into(),
+                span: Some(body.span.clone()),
+                detail: None,
+            });
+        }
         Ok(Some(Operand { value }))
     }
 

@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-index-writeback"
+intent = "Indexed mutable dispatch restores vector, map, nested and actor slots across calls, suspension and faults. Consuming a copy preserves its source."
+source = "cases/dyn-index-writeback.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "stored\n"
+exit = 0

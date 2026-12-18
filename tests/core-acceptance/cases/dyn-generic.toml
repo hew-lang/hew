@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-generic"
+intent = "A generic trait bound dispatches through the plain or shared receiver vtable."
+source = "cases/dyn-generic.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "1\n2\n"
+exit = 0

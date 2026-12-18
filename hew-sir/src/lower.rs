@@ -2452,6 +2452,9 @@ struct Builder<'hir, 'service> {
     /// Current value and open ancestors while checking a deeper projection
     /// or computing a compound replacement. The root is unavailable until refill.
     slot_recovery: Option<(ValueId, writable::Writeback)>,
+    /// Ending the exclusive receiver loan, after the invocation has drained,
+    /// returns its owner through these indexed slots on every outgoing path.
+    indexed_receiver_loans: HashMap<ValueId, (ValueId, writable::Writeback)>,
     /// The fault park each deferred action's cleanup scope uses.
     scope_parks: BTreeMap<crate::DeferScopeId, crate::FaultParkId>,
     /// A stream producer body: the caller's sink it yields into and the

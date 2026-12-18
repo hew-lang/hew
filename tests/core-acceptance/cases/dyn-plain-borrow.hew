@@ -19,6 +19,10 @@ impl Count {
 fn main() {
     var values: Vec<dyn Counter> = Vec.new();
     values.push(Count { n: 42 });
+    let loan = {
+        values[0]
+    };
+    assert(loan.read() == 42);
     match values.get(0) {
         .Some(item) => assert(item.read() == 42),
         .None => panic("missing value"),

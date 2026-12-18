@@ -51,3 +51,21 @@ fn inherited_arithmetic_requires_a_declared_impl() {
         .iter()
         .any(|hint| hint.contains("impl Add for Score")));
 }
+
+#[test]
+fn affine_map_compound_borrows_only_its_target() {
+    let source = r"
+        #[resource]
+        type R { n: i64; }
+        impl R { fn close(consume self) {} }
+        impl Add for R { fn add(self, other: R) -> R { R { n: self.n + other.n } } }
+        fn main() {
+            var entries: HashMap<i64, R> = HashMap.new();
+            entries[0] += entries[1];
+        }";
+    let output = check_source(source);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    let error = &output.errors[0];
+    assert!(error.message.contains("E_ELEMENT_NO_COPY"), "{error:?}");
+    assert_eq!(&source[error.span.clone()], "entries[1]");
+}

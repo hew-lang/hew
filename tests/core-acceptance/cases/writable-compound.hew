@@ -1,0 +1,38 @@
+type Row {
+    values: HashMap<string, Vec<i64>>;
+}
+
+fn note(label: string, i: i64) -> i64 {
+    println(label);
+    i
+}
+
+fn main() {
+    var rows = [Row { values: HashMap.new() }];
+    rows[0].values.insert("even", [2, 4]);
+    let saved = rows;
+    rows[note("row", 0)].values["even"][note("element", 1)] += note("value", 2);
+    rows[0].values["even"][0] += rows[0].values["even"][1];
+    assert(rows[0].values["even"] == [8, 6]);
+    assert(saved[0].values["even"] == [2, 4]);
+    let bad_index = scope {
+        rows[0].values["even"][note("bounds", 2)] += note("unexpected", 1);
+        false
+    } handle failure { true };
+    assert(bad_index);
+    let bad_operand = scope {
+        rows[0].values["even"][0] /= note("zero", 0);
+        false
+    } handle failure { true };
+    assert(bad_operand);
+    let missing = scope {
+        rows[0].values["missing"].push(1);
+        false
+    } handle failure { true };
+    assert(missing);
+    assert(rows[0].values["even"] == [8, 6]);
+    var text = ["x".to_upper()];
+    text[0] += text[0];
+    assert(text[0] == "XX");
+    println("whole");
+}

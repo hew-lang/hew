@@ -1,0 +1,50 @@
+#[resource]
+type Ticket {
+    name: string;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(self.name);
+    }
+}
+
+type Row {
+    ticket: Ticket;
+    count: i64;
+}
+
+fn detail(failure: ScopeFailure) -> string {
+    match failure {
+        .Deadline { .. } => "unexpected deadline",
+        .Fault { message } => message,
+    }
+}
+
+fn key() -> i64 {
+    println("key");
+    0
+}
+
+fn main() {
+    var rows = [Row { ticket: Ticket { name: "closed" }, count: 7 }];
+    let read = scope {
+        let x = rows[5].count;
+        f"unexpected {x}"
+    } handle failure { detail(failure) };
+    println(read);
+    let write = scope {
+        rows[5].count += 1;
+        "unexpected write"
+    } handle failure { detail(failure) };
+    println(write);
+    rows[key()].count -= 1;
+    var grid: Vec<Vec<Row>> = [];
+    grid.push(rows);
+    let nested = scope {
+        grid[0][5].count *= 2;
+        "unexpected nested write"
+    } handle failure { detail(failure) };
+    println(nested);
+    assert(grid[0][0].count == 6);
+}

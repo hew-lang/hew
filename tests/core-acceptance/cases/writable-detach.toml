@@ -1,0 +1,14 @@
+[[case]]
+id = "writable-detach"
+intent = "Repeated vector, record field and map writes preserve snapshots across the first shared write."
+source = "cases/writable-detach.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = "0\n6\n0\n6\n"
+exit = 0

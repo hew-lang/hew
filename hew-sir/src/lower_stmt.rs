@@ -130,12 +130,17 @@ impl Builder<'_, '_> {
                     self.lower_function_return(value.as_ref(), false)?;
                 }
                 HirStmtKind::Assign {
+                    compound,
                     target,
                     value,
                     first_store,
                 } => {
                     let outer = self.current_span.replace(statement.span.clone());
-                    self.lower_assignment(target, value, *first_store)?;
+                    if let Some(op) = compound {
+                        self.lower_indexed_compound(target, *op, value)?;
+                    } else {
+                        self.lower_assignment(target, value, *first_store)?;
+                    }
                     self.current_span = outer;
                 }
                 HirStmtKind::Destructure { value, fields } => {
@@ -369,13 +374,12 @@ impl Builder<'_, '_> {
                 Provenance::Site(value.site),
             )?;
             let provenance = Provenance::Site(target.site);
-            let (container, root) = self.stage_indexed_base(&path.base, &provenance)?;
-            let (old, writeback) =
-                self.acquire_indexed_path(path, container, root, false, &provenance)?;
+            let (old, writeback) = self.acquire_indexed_path(path, &provenance)?;
+            self.publish_indexed_path(writeback, replacement, &provenance)?;
             if self.owned_live.contains_key(&old) {
                 self.emit_destroy(old)?;
             }
-            return self.publish_indexed_path(writeback, replacement, &provenance);
+            return Ok(());
         }
         let place = path.base;
         let replacement = lower_initial_value_transfer(

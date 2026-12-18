@@ -48,6 +48,66 @@ fn lower_source(source: &str) -> SemModule {
 }
 
 #[test]
+fn held_map_slots_are_private_and_refill_on_both_push_edges() {
+    let module = lower_source(
+        r"
+fn main() {
+    var rows: HashMap<i64, Vec<i64>> = HashMap.new();
+    rows.insert(17, [1]);
+    rows[17].push(2);
+}
+",
+    );
+    let function = module
+        .functions
+        .iter()
+        .find(|function| module.defs.path(function.declaration) == "main")
+        .unwrap();
+    let opened = function
+        .blocks
+        .iter()
+        .find_map(|block| match &block.terminator {
+            SemTerminator::RtCall {
+                family: RuntimeCallFamily::Map(MapValueOp::OpenSlot),
+                normal,
+                ..
+            } => Some(normal.target),
+            _ => None,
+        })
+        .expect("map extraction");
+    let position = function.blocks[opened.0 as usize].ops[1].results[0].id;
+    let mut refills = 0;
+    let mut push = false;
+    for block in &function.blocks {
+        let mut changed = function.clone();
+        let SemTerminator::RtCall { family, args, .. } =
+            &mut changed.blocks[block.id.0 as usize].terminator
+        else {
+            continue;
+        };
+        match *family {
+            RuntimeCallFamily::Map(MapValueOp::RefillSlot) => {
+                // Position and key have identical types. Even the fault
+                // handback must put the exact pair back in its own map.
+                args[1].operand.value = args[2].operand.value;
+                refills += 1;
+            }
+            RuntimeCallFamily::Vector(VecValueOp::Push) if block.id == opened => {
+                args[1].operand.value = position;
+                push = true;
+            }
+            _ => continue,
+        }
+        let errors = hew_sir::verify_function_in_module(&module, &changed);
+        assert!(errors.iter().any(|error| matches!(
+            &error.kind, hew_sir::SirDiagnosticKind::InvalidTerminator { reason } if reason.contains("slot")
+        )), "{errors:?}");
+    }
+    assert!(push);
+    assert_eq!(refills, 2);
+}
+
+#[test]
 fn generic_impl_can_mutate_its_local_record_field() {
     lower_source(
         r#"type Store<T> {

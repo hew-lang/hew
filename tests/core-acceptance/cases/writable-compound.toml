@@ -1,0 +1,11 @@
+[[case]]
+id = "writable-compound"
+intent = "Nested compound writes check each target before evaluating the right operand, isolate overlapping reads and restore all ancestors on failure."
+source = "cases/writable-compound.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "row\nelement\nvalue\nbounds\nzero\nwhole\n"
+exit = 0

@@ -720,6 +720,10 @@ pub enum PhysicalVectorOp {
     Len,
     Contains,
     Index,
+    OpenSlot {
+        result: PhysicalAggregateId,
+    },
+    RefillSlot,
     Get {
         result: PhysicalVariantId,
     },
@@ -759,6 +763,7 @@ impl PhysicalVectorOp {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalMapOp {
     New,
+    IndexBorrow,
     CursorNext {
         result: PhysicalVariantId,
     },
@@ -774,6 +779,14 @@ pub enum PhysicalMapOp {
     },
     ContainsKey,
     Insert,
+    OpenSlot {
+        result: PhysicalAggregateId,
+    },
+    TryOpenSlot {
+        result: PhysicalAggregateId,
+        value: PhysicalVariantId,
+    },
+    RefillSlot,
     Remove {
         result: PhysicalAggregateId,
         value: PhysicalVariantId,

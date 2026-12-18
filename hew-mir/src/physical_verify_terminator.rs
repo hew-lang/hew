@@ -4,13 +4,13 @@ use super::{
     actor_signature, aggregate_glue, apply_edge, call_successors, call_successors_with_handback,
     callable, callable_for, consume_if_owned, defer, define, extern_param_carrier, generators,
     initialized, partial, runtime_param_carrier, runtime_receiver_release, semantic_type_facts,
-    storage, variant_glue, vector_glue, verify_map_call, verify_set_call, verify_value_recipe,
-    verify_vector_call, wire, ArgumentTransfer, BTreeSet, BlockId, BorrowDependents, BuiltinType,
-    CloneAction, FaultState, FlowState, InitState, OwnKind, PhysicalBlock, PhysicalEdge,
-    PhysicalError, PhysicalFunction, PhysicalModule, PhysicalRepr, PhysicalRuntimeCarrier,
-    PhysicalSelectSource, PhysicalTerminator, PhysicalValueRecipe, ResolvedTy, ReturnTransfer,
-    RuntimeArgumentEffect, RuntimeCallFamily, RuntimeResultEffect, SemParamPassing, StorageId,
-    StorageOrigin, ValueCapability,
+    storage, variant_glue, vector_glue, verify_map_call, verify_set_call, verify_slot_carrier,
+    verify_value_recipe, verify_vector_call, wire, ArgumentTransfer, BTreeSet, BlockId,
+    BorrowDependents, BuiltinType, CloneAction, FaultState, FlowState, InitState, OwnKind,
+    PhysicalBlock, PhysicalEdge, PhysicalError, PhysicalFunction, PhysicalModule, PhysicalRepr,
+    PhysicalRuntimeCarrier, PhysicalSelectSource, PhysicalTerminator, PhysicalValueRecipe,
+    ResolvedTy, ReturnTransfer, RuntimeArgumentEffect, RuntimeCallFamily, RuntimeResultEffect,
+    SemParamPassing, StorageId, StorageOrigin, ValueCapability,
 };
 
 #[allow(
@@ -757,7 +757,7 @@ pub(crate) fn terminator_successors(
                 .semantic_contract()
                 .is_some_and(hew_types::RuntimeSemanticContract::preserves_inputs_on_failure)
                 .then(|| state.clone());
-            if state.fault != FaultState::None {
+            if state.fault != FaultState::None && !action.family.is_slot_refill() {
                 return Err(PhysicalError::new(format!(
                     "physical bb{} issues a runtime call while an earlier fault is active",
                     block.0
@@ -2368,6 +2368,7 @@ pub(crate) fn verify_terminator(
                     }
                 }
             }
+            verify_slot_carrier(*action)?;
             match action.carrier {
                 PhysicalRuntimeCarrier::Vector { operation, glue } => {
                     if matches!(action.family, RuntimeCallFamily::Array(_))

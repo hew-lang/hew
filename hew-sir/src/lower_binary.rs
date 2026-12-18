@@ -63,7 +63,18 @@ impl Builder<'_, '_> {
                 Some((value, facts)) => StepLeft::Value(*value, facts),
             };
             let value = if let Some(dispatch) = step.dispatch {
-                self.lower_arithmetic_call(whole, dispatch, left, &step.right)?
+                let (expr, prefix) = match left {
+                    StepLeft::Expr(expr) => (expr, None),
+                    StepLeft::Value(value, expr) => (expr, Some(value)),
+                };
+                self.lower_arithmetic_call(
+                    whole,
+                    dispatch,
+                    expr,
+                    prefix,
+                    &step.right,
+                    prefix.as_slice(),
+                )?
             } else {
                 self.lower_binary_step(whole, step.op, left, &step.right)?
             };
@@ -78,22 +89,26 @@ impl Builder<'_, '_> {
 
     /// Pass the receiver first while evaluating in source order. A prefix
     /// value can occupy either parameter, as in `a * b * money()`.
-    fn lower_arithmetic_call(
+    pub(super) fn lower_arithmetic_call(
         &mut self,
         whole: &HirExpr,
         dispatch: hew_types::ArithmeticDispatch,
-        left: StepLeft<'_>,
+        left: &HirExpr,
+        prefix: Option<ValueId>,
         right: &HirExpr,
+        intermediates: &[ValueId],
     ) -> Result<ValueId, SirLoweringError> {
-        let (left, prefix) = match left {
-            StepLeft::Expr(expr) => (expr, None),
-            StepLeft::Value(value, expr) => (expr, Some((usize::from(dispatch.reversed), value))),
-        };
-        let (receiver, other, order) = if dispatch.reversed {
+        let prefix = prefix.map(|value| (usize::from(dispatch.reversed), value));
+        let (receiver, other, mut order) = if dispatch.reversed {
             (right, left, [1, 0])
         } else {
             (left, right, [0, 1])
         };
+        // A prefix is already evaluated. Start its call loan only after
+        // the right operand succeeds, so a fault there can restore the slot.
+        if prefix.is_some() {
+            order.reverse();
+        }
         let self_ty = self.ty(&receiver.ty);
         let scale = dispatch.scaling.then(|| self.ty(&other.ty));
         let callee = self.service.resolve_static_trait_call(
@@ -115,7 +130,6 @@ impl Builder<'_, '_> {
             &mut loans,
             prefix,
         )?;
-        let temporary = prefix.map(|(_, value)| value);
         self.finish_user_call(
             super::PreparedCallee::Direct {
                 target: callee.id,
@@ -124,7 +138,7 @@ impl Builder<'_, '_> {
             callee.signature,
             arguments,
             &loans,
-            temporary.as_slice(),
+            intermediates,
             true,
             None,
         )?

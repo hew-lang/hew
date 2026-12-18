@@ -406,6 +406,7 @@ impl LowerCtx<'_> {
             node: self.ids.node(),
             span: span.clone(),
             kind: HirStmtKind::Assign {
+                compound: None,
                 target,
                 value: Box::new(next_byte),
                 first_store: false,

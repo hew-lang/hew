@@ -1387,7 +1387,10 @@ class ExecutorV1 {
         value.kind === "string" ||
         value.kind === "map"
       )
-        value.storageChanged = () => this.managed.produced({ value, type });
+        value.storageChanged = (detached = false) => {
+          this.managed.produced({ value, type });
+          if (detached) this.host.observe.collectionDetached();
+        };
     }
     if (
       value.kind === "rc" &&

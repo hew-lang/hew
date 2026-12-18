@@ -897,7 +897,9 @@ impl Builder<'_, '_> {
 
     fn lower_fault_exit(&mut self) -> Result<(), SirLoweringError> {
         let saved = self.control_state();
-        self.restore_indexed_containers()?;
+        if let Some((leaf, writeback)) = self.slot_recovery.take() {
+            self.recover_indexed_path(writeback, leaf)?;
+        }
         self.drain = super::Drain::FaultPending;
         let boundary = self
             .defer_bodies

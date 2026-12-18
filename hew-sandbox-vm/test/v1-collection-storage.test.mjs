@@ -568,3 +568,80 @@ for (const n of [32, 128]) {
     assert.equal(inner.owners, 0);
   });
 }
+
+test("vector refill preserves the backing and logical order after a front removal", () => {
+  const first = stringValue("moved");
+  const last = stringValue("last");
+  const value = vector([int(0), first, last]);
+  const storage = vectorStorage(value);
+  takeVectorEnd(value, false);
+  const [, opened] = collection("Vector", "OpenSlot", [value, int(0)]).fields;
+  assert.equal(opened.fields[1], first);
+  assert.equal(vectorLength(value), 1);
+  assert.equal(vectorElement(value, 0), last);
+  collection("Vector", "RefillSlot", [value, ...opened.fields]);
+  assert.equal(vectorStorage(value), storage);
+  assert.deepEqual(releaseVector(value), [first, last]);
+  first.release();
+  last.release();
+});
+
+test("a failed open leaves the shared backing and its owners intact", () => {
+  const value = vector([int(1)]);
+  const alias = cloneValue(value);
+  assert.throws(
+    () => collection("Vector", "OpenSlot", [value, int(1)]),
+    /out of bounds/,
+  );
+  assert.equal(vectorStorage(value), vectorStorage(alias));
+  assert.deepEqual(releaseVector(alias), []);
+  assert.deepEqual(releaseVector(value), [int(1)]);
+
+  const map = collection("Map", "New", []);
+  collection("Map", "Insert", [map, int(1), int(2)]);
+  const copy = cloneValue(map);
+  const [, missing] = collection("Map", "TryOpenSlot", [map, int(2)]).fields;
+  assert.equal(missing.tag, 1);
+  assert.throws(
+    () => collection("Map", "OpenSlot", [map, int(2)]),
+    /key not found/,
+  );
+  assert.equal(map.storage, copy.storage);
+  assert.deepEqual(releaseMap(map), []);
+  assert.deepEqual(releaseMap(copy), [{ slot: 1, key: int(1), value: int(2) }]);
+});
+
+test("map extraction waits for the probe and refill makes no callbacks", () => {
+  const map = collection("Map", "New", []);
+  const key = int(1);
+  const value = vector([int(2)]);
+  collection("Map", "Insert", [map, key, value]);
+  const probe = collectionOperation(
+    { value_capabilities: [{ callable: 3 }, { callable: 4 }] },
+    { handler: "collection", family: "Map", operation: "OpenSlot" },
+    [map, int(1)],
+    [0, 1],
+  );
+  assert.equal(probe.next().value.callee, 3);
+  assert.equal(map.storage.entries.size, 1);
+  assert.equal(probe.next(int(1)).value.callee, 4);
+  assert.equal(map.storage.entries.size, 1);
+  const [, opened] = probe.next({ kind: "bool", value: true }).value.fields;
+  assert.equal(map.storage.entries.size, 0);
+  assert.equal(opened.fields[1], key);
+  assert.equal(opened.fields[2], value);
+  const refill = collectionOperation(
+    { value_capabilities: [] },
+    { handler: "collection", family: "Map", operation: "RefillSlot" },
+    [map, ...opened.fields],
+    [],
+  );
+  assert.deepEqual(refill.next(), { done: true, value: map });
+  assert.equal(map.storage.tombstones.size, 0);
+  const [, other] = collection("Map", "TryOpenSlot", [map, int(1)]).fields;
+  assert.equal(other.payload[0].fields[2], value);
+  // On a callback fault the callee cleans up the element, and the caller
+  // owns only the original key and the now vacant table.
+  assert.deepEqual(releaseMap(map), []);
+  assert.deepEqual(releaseVector(value), [int(2)]);
+});

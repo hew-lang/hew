@@ -4082,7 +4082,10 @@ fn collection_updates_require_the_declared_generic_bounds() {
                 "factory: fn() -> V",
                 "values.get_or_insert_with(key, factory)",
             ),
-            ("transform: fn(V) -> V", "values.update(key, transform)"),
+            (
+                "transform: fn(consume V) -> V",
+                "values.update(key, transform)",
+            ),
         ] {
             let source = format!(
                 "fn missing<{parameters}>(var values: HashMap<K, V>, consume key: K, {callback}) {{ let _ = {call}; }} fn main() {{}}"

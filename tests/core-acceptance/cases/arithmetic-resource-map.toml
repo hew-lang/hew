@@ -1,0 +1,11 @@
+[[case]]
+id = "arithmetic-resource-map"
+intent = "Indexed addition borrows the occupied map value and closes the displaced resource, right operand and replacement once each."
+source = "cases/arithmetic-resource-map.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "close 7\nclose 1\nclose 8\n"
+exit = 0

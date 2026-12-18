@@ -1,0 +1,68 @@
+// All keys collide. The callback trace exposes any second probe on refill,
+// and equal queries carry a different label from the original stored key.
+type Key {
+    id: i64;
+    label: string;
+}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        println(f"hash {self.label}");
+        if self.label == "hash fault" {
+            panic("failed before equality");
+        }
+        0
+    }
+}
+
+impl Eq for Key {
+    fn eq(self, other: Key) -> bool {
+        println(f"eq {self.label} {other.label}");
+        if other.label == "eq fault" {
+            panic("failed before transfer");
+        }
+        self.id == other.id
+    }
+}
+
+fn main() {
+    var entries: HashMap<Key, Vec<i64>> = HashMap.new();
+    entries.insert(Key { id: 1, label: "stored" }, [1, 2]);
+    let saved = entries;
+    entries[Key { id: 1, label: "push" }].push(3);
+    let updated = entries.update(Key { id: 1, label: "grow" }, |consume old| {
+        var grown = old;
+        grown.push(4);
+        grown
+    });
+    assert(updated.expect("updated") == [1, 2, 3, 4]);
+    assert(entries.keys()[0].label == "stored");
+    assert(saved.values()[0] == [1, 2]);
+    let miss = entries.update(Key { id: 2, label: "absent" }, |consume old| {
+        panic("missing key reached the callback");
+        old
+    });
+    assert(miss.is_none());
+    for label in ["hash fault", "eq fault"] {
+        let failed = scope {
+            let _ = entries.update(Key { id: 1, label: label }, |consume old| {
+                println("unexpected transfer");
+                old
+            });
+            false
+        } handle failure { true };
+        assert(failed);
+        assert(entries.values()[0] == [1, 2, 3, 4]);
+    }
+    let failed = scope {
+        let _ = entries.update(Key { id: 1, label: "consume" }, |consume old| {
+            println("transferred");
+            panic("failed after transfer");
+            old
+        });
+        false
+    } handle failure { true };
+    assert(failed);
+    assert(entries.len() == 0);
+    println("absent after transfer");
+}

@@ -73,6 +73,19 @@ fn vector_results_are_exact_for_every_operation() {
             optional.clone(),
         ),
         (
+            VecValueOp::OpenSlot,
+            vec![values.clone(), ResolvedTy::I64],
+            ResolvedTy::Tuple(vec![
+                values.clone(),
+                ResolvedTy::Tuple(vec![ResolvedTy::I64, element.clone()]),
+            ]),
+        ),
+        (
+            VecValueOp::RefillSlot,
+            vec![values.clone(), ResolvedTy::I64, element.clone()],
+            values.clone(),
+        ),
+        (
             VecValueOp::Set,
             vec![values.clone(), ResolvedTy::I64, element],
             values.clone(),
@@ -99,6 +112,10 @@ fn vector_results_are_exact_for_every_operation() {
 
 #[test]
 fn vector_read_contracts_never_publish_an_interior_owner() {
+    assert!(RuntimeCallFamily::Vector(VecValueOp::IndexBorrow)
+        .semantic_contract()
+        .unwrap()
+        .propagates_fault());
     assert_eq!(
         RuntimeCallFamily::Vector(VecValueOp::Index)
             .semantic_contract()

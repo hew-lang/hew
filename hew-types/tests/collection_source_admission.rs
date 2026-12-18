@@ -31,22 +31,24 @@ fn unbounded_element_cannot_escape_through_the_private_cursor_read() {
 }
 
 #[test]
-fn only_std_cursors_can_read_physical_collection_slots() {
+fn only_std_builtins_can_access_physical_collection_slots() {
     for (ty, constructor, method) in [
         ("Vec<i64>", "[]", "cursor_is_unique()"),
         ("Vec<i64>", "[]", "cursor_read(0)"),
         ("HashSet<i64>", "HashSet.new()", "cursor_next(0)"),
         ("HashMap<i64, i64>", "HashMap.new()", "cursor_next(0)"),
+        ("HashMap<i64, i64>", "HashMap.new()", "try_open_slot(0)"),
+        ("HashMap<i64, i64>", "HashMap.new()", "refill_slot(0, 1, 2)"),
     ] {
         let result = check(&format!(
-            "fn main() {{ let items: {ty} = {constructor}; items.{method}; }}"
+            "fn main() {{ var items: {ty} = {constructor}; items.{method}; }}"
         ));
         assert!(
             result
                 .errors
                 .iter()
                 .any(|error| error.kind == TypeErrorKind::UndefinedMethod),
-            "private cursor operation {ty}.{method} must be hidden: {:?}",
+            "private slot operation {ty}.{method} must be hidden: {:?}",
             result.errors
         );
     }
@@ -511,4 +513,26 @@ fn shared_generic_type_graph_preserves_collection_and_clone_admission() {
         "generic substitutions must retain the embedded callable refusal: {:#?}",
         output.errors,
     );
+}
+
+#[test]
+fn only_map_indices_on_the_writable_path_avoid_the_copy_requirement() {
+    let source = r"
+#[resource]
+type Ticket { id: i64; }
+impl Ticket { fn close(consume self) {} }
+type Row { ticket: Ticket; count: i64; values: Vec<i64>; }
+fn main() {
+    var rows: HashMap<i64, Row> = HashMap.new();
+    rows[0].count += 1;
+    rows[0].values.push(2);
+    rows[0].values.push(rows[1].count);
+}
+";
+    let output = check(source);
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    let error = &output.errors[0];
+    assert!(error.message.contains("E_ELEMENT_NO_COPY"), "{error:?}");
+    assert_eq!(&source[error.span.clone()], "rows[1]");
+    check_ok("fn read<V: Clone>(rows: HashMap<i64, V>) -> V { rows[0] } fn main() {}");
 }

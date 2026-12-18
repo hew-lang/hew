@@ -38,9 +38,9 @@ pub use monomorph::{
 pub use node::{
     ExternProvenance, HirActorDecl, HirActorInit, HirActorMethod, HirActorReceiveFn,
     HirActorStateGuard, HirBinaryResult, HirBinaryStep, HirBinding, HirBlock, HirCaptureKind,
-    HirClosureCapture, HirConst, HirDestructureField, HirDestructureSelector, HirExpr, HirExprKind,
-    HirExternFn, HirField, HirFn, HirGenCapture, HirInterpolationSegment, HirItem,
-    HirLambdaCapture, HirLifecycleHook, HirLifecycleHookKind, HirLiteral, HirLiteralTest,
+    HirClosureCapture, HirCompoundOp, HirConst, HirDestructureField, HirDestructureSelector,
+    HirExpr, HirExprKind, HirExternFn, HirField, HirFn, HirGenCapture, HirInterpolationSegment,
+    HirItem, HirLambdaCapture, HirLifecycleHook, HirLifecycleHookKind, HirLiteral, HirLiteralTest,
     HirMatchArm, HirMatchArmBinding, HirMatchArmPredicate, HirModule, HirPayloadPredicate,
     HirPayloadVariantPredicate, HirRangeAdapter, HirRecordDecl, HirRegexLiteral, HirRestartPolicy,
     HirSelect, HirSelectArm, HirSelectArmKind, HirSelectionOrder, HirSessionBinding,

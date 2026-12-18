@@ -11,4 +11,6 @@ pub enum ArrayValueOp {
     Index,
     IndexBorrow,
     Set,
+    OpenSlot,
+    RefillSlot,
 }

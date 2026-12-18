@@ -688,9 +688,8 @@ pub struct TypeCheckOutput {
     /// determine signedness of compound-assignment arithmetic instead of
     /// re-deriving it from the AST.
     pub assign_target_shapes: HashMap<SpanKey, AssignTargetShape>,
-    /// Read and replacement operations for a writable collection element.
-    pub indexed_place_operations:
-        HashMap<SpanKey, (crate::RuntimeCallFamily, crate::RuntimeCallFamily)>,
+    /// Storage protocols for checked indexed projections.
+    pub indexed_place_operations: HashMap<SpanKey, WritableIndex>,
     pub errors: Vec<TypeError>,
     pub warnings: Vec<TypeError>,
     /// Canonical record names (unqualified, matching the codegen thunk naming
@@ -2037,6 +2036,36 @@ pub enum ActorStateGuard {
     Exclusive,
 }
 
+/// The storage protocol of one checked projection. Reads keep their own
+/// borrow or copy policy. A writable slot instead transfers its payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WritableIndex {
+    Vector,
+    Array,
+    Map,
+    Bytes,
+}
+
+impl WritableIndex {
+    /// Opening checks the index and detaches a shared backing before taking
+    /// the element. Refill consumes the same backing and physical position.
+    /// A byte has no owner and can be replaced directly.
+    #[must_use]
+    pub fn slot(self) -> Option<(crate::RuntimeCallFamily, crate::RuntimeCallFamily)> {
+        use crate::runtime_call::{ArrayValueOp, MapValueOp, VecValueOp};
+        use crate::RuntimeCallFamily::{Array, Map, Vector};
+        Some(match self {
+            Self::Vector => (Vector(VecValueOp::OpenSlot), Vector(VecValueOp::RefillSlot)),
+            Self::Array => (
+                Array(ArrayValueOp::OpenSlot),
+                Array(ArrayValueOp::RefillSlot),
+            ),
+            Self::Map => (Map(MapValueOp::OpenSlot), Map(MapValueOp::RefillSlot)),
+            Self::Bytes => return None,
+        })
+    }
+}
+
 /// Checker-owned classification of an assignment target.
 ///
 /// Populated once during `check_stmt` for `Stmt::Assign` and threaded through
@@ -2076,8 +2105,9 @@ pub(super) struct ActorFieldInfo {
     pub deferred: bool,
 }
 
-/// A compound target must support both reading the old element and
-/// writing its replacement, with one evaluation of the index.
+/// A compound write borrows the old value in its open slot. A plain
+/// index may still become part of a writable projection when its
+/// enclosing assignment or mutable method is resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum IndexContext {
     Read,
@@ -2690,11 +2720,13 @@ pub(super) struct DeferredHashMapAdmission {
     pub(super) type_param_bounds: ParamBounds,
 }
 
-/// A map value or set element copy obligation deferred until inference settles.
+/// A map value or set element copy obligation deferred until inference and
+/// the enclosing receiver mode are settled.
 /// Copying projections, cloning and snapshot iteration share this obligation.
 /// Drained with the collection admission checks.
 #[derive(Debug, Clone)]
 pub(super) struct DeferredCollectionValueCopy {
+    pub(super) type_param_bounds: ParamBounds,
     pub(super) span: Span,
     pub(super) val_ty: Ty,
     pub(super) collection: BuiltinType,
@@ -3921,8 +3953,7 @@ pub struct Checker {
     pub(super) field_shorthand_values: Vec<Span>,
     pub(super) assign_target_kinds: HashMap<SpanKey, AssignTargetKind>,
     pub(super) assign_target_shapes: HashMap<SpanKey, AssignTargetShape>,
-    pub(super) indexed_place_operations:
-        HashMap<SpanKey, (crate::RuntimeCallFamily, crate::RuntimeCallFamily)>,
+    pub(super) indexed_place_operations: HashMap<SpanKey, WritableIndex>,
     /// Diagnostic-only stack-allocation hints accumulated by `classify_stack_hints`.
     /// Surfaced through `TypeCheckOutput::stack_hints` and consumed by the CLI's
     /// `--show-stack-hints` printer. See [`StackHint`].

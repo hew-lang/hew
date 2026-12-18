@@ -2,12 +2,109 @@
 
 use super::{
     aggregate_glue, capability, clone_action_for_type, destroy_action_for_type, map_glue, set_glue,
-    variant_glue, vector_glue, ActorOperation, BTreeMap, CallableId, OwnKind, PhysicalAggregateId,
-    PhysicalCallable, PhysicalError, PhysicalGlueIds, PhysicalMapId, PhysicalMapOp, PhysicalModule,
-    PhysicalSetId, PhysicalSetOp, PhysicalValueRecipe, PhysicalVariantId, PhysicalVectorGlue,
-    PhysicalVectorId, PhysicalVectorOp, ResolvedTy, SemModule, SemParamPassing, SemTerminator,
-    TypeInstanceKey, ValueCapability,
+    variant_glue, vector_glue, ActorOperation, ArrayValueOp, BTreeMap, CallableId, MapValueOp,
+    OwnKind, PhysicalAggregateId, PhysicalCallable, PhysicalError, PhysicalGlueIds, PhysicalMapId,
+    PhysicalMapOp, PhysicalModule, PhysicalRuntimeAction, PhysicalRuntimeCarrier, PhysicalSetId,
+    PhysicalSetOp, PhysicalValueRecipe, PhysicalVariantId, PhysicalVectorGlue, PhysicalVectorId,
+    PhysicalVectorOp, ResolvedTy, RuntimeCallFamily, SemModule, SemParamPassing, SemTerminator,
+    TypeInstanceKey, ValueCapability, VecValueOp,
 };
+
+/// Refill has the same vector operands as ordinary replacement but can
+/// neither release the old slot nor detach. Check both directions so a
+/// forged carrier cannot turn one operation into the other.
+pub(crate) fn verify_slot_carrier(action: PhysicalRuntimeAction) -> Result<(), PhysicalError> {
+    use PhysicalRuntimeCarrier::{Map, Vector};
+    use RuntimeCallFamily as F;
+    let matches = match action.carrier {
+        Vector {
+            operation: PhysicalVectorOp::OpenSlot { .. },
+            ..
+        } => matches!(
+            action.family,
+            F::Vector(VecValueOp::OpenSlot) | F::Array(ArrayValueOp::OpenSlot)
+        ),
+        Vector {
+            operation: PhysicalVectorOp::RefillSlot,
+            ..
+        } => matches!(
+            action.family,
+            F::Vector(VecValueOp::RefillSlot) | F::Array(ArrayValueOp::RefillSlot)
+        ),
+        Map {
+            operation: PhysicalMapOp::OpenSlot { .. },
+            ..
+        } => action.family == F::Map(MapValueOp::OpenSlot),
+        Map {
+            operation: PhysicalMapOp::TryOpenSlot { .. },
+            ..
+        } => action.family == F::Map(MapValueOp::TryOpenSlot),
+        Map {
+            operation: PhysicalMapOp::RefillSlot,
+            ..
+        } => action.family == F::Map(MapValueOp::RefillSlot),
+        _ => !matches!(
+            action.family,
+            F::Vector(VecValueOp::OpenSlot | VecValueOp::RefillSlot)
+                | F::Array(ArrayValueOp::OpenSlot | ArrayValueOp::RefillSlot)
+                | F::Map(MapValueOp::OpenSlot | MapValueOp::TryOpenSlot | MapValueOp::RefillSlot)
+        ),
+    };
+    if !matches {
+        return Err(PhysicalError::new(
+            "indexed slot operation has a foreign physical carrier",
+        ));
+    }
+    Ok(())
+}
+
+/// The semantic signature already binds the pair to this receiver and its
+/// exact slot payload. Check that code generation uses those same layouts.
+fn verify_open_slot(
+    module: &PhysicalModule,
+    pair: PhysicalAggregateId,
+    optional: Option<PhysicalVariantId>,
+    result: &ResolvedTy,
+) -> Result<(), PhysicalError> {
+    let pair = aggregate_glue(module, pair)?;
+    let ResolvedTy::Tuple(fields) = result else {
+        return Err(PhysicalError::new(
+            "slot extraction requires a receiver and a payload",
+        ));
+    };
+    if &pair.ty != result
+        || pair.own != OwnKind::Owned
+        || pair.fields.len() != 2
+        || !pair.fields.iter().map(|field| &field.ty).eq(fields)
+    {
+        return Err(PhysicalError::new(
+            "slot extraction has a foreign result descriptor",
+        ));
+    }
+    if let Some(optional) = optional {
+        let descriptor = variant_glue(module, optional)?;
+        let ResolvedTy::Named { args, .. } = &fields[1] else {
+            return Err(PhysicalError::new(
+                "optional slot extraction requires an Option",
+            ));
+        };
+        if descriptor.ty != fields[1]
+            || descriptor.is_indirect
+            || descriptor.variants.len() != 2
+            || !descriptor.variants[0]
+                .fields
+                .iter()
+                .map(|field| &field.ty)
+                .eq(args)
+            || !descriptor.variants[1].fields.is_empty()
+        {
+            return Err(PhysicalError::new(
+                "slot extraction has a foreign optional descriptor",
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// A removal returns the receiver and the element it took.
 pub(crate) fn verify_vector_pair_result(
@@ -93,7 +190,11 @@ pub(crate) fn verify_vector_call(
         | PhysicalVectorOp::TakeFirst { result: tuple } => {
             verify_vector_pair_result(module, tuple, glue, result)?;
         }
+        PhysicalVectorOp::OpenSlot { result: pair } => {
+            verify_open_slot(module, pair, None, result)?;
+        }
         PhysicalVectorOp::New
+        | PhysicalVectorOp::RefillSlot
         | PhysicalVectorOp::IsUnique
         | PhysicalVectorOp::Len
         | PhysicalVectorOp::Index
@@ -197,6 +298,15 @@ pub(crate) fn verify_map_call(
         PhysicalMapOp::Get { result: option } | PhysicalMapOp::GetBorrow { result: option } => {
             verify_optional_value(module, option, result, &glue.value)?;
         }
+        PhysicalMapOp::OpenSlot { result: pair } => {
+            verify_open_slot(module, pair, None, result)?;
+        }
+        PhysicalMapOp::TryOpenSlot {
+            result: pair,
+            value,
+        } => {
+            verify_open_slot(module, pair, Some(value), result)?;
+        }
         PhysicalMapOp::Remove {
             result: pair,
             value: option,
@@ -224,8 +334,10 @@ pub(crate) fn verify_map_call(
             }
         }
         PhysicalMapOp::New
+        | PhysicalMapOp::RefillSlot
         | PhysicalMapOp::Len
         | PhysicalMapOp::Index
+        | PhysicalMapOp::IndexBorrow
         | PhysicalMapOp::ContainsKey
         | PhysicalMapOp::Insert
         | PhysicalMapOp::Clear

@@ -1883,6 +1883,14 @@ fn check_function_with_context(
             );
         }
     }
+    if diagnostics.is_empty() {
+        if let Err(reason) = slots::verify(defs, function, &cfg) {
+            diagnostics.push(diag(
+                function,
+                SirDiagnosticKind::InvalidTerminator { reason },
+            ));
+        }
+    }
     let mut lifetimes = None;
     if let Ok(projections) = projections {
         let analysis = crate::lifetime::verify(
@@ -5429,6 +5437,14 @@ pub(crate) fn defer_drain_suffix(
         | SemTerminator::FinishDefer { .. }
         | SemTerminator::CleanupDispatch { .. }
         | SemTerminator::RecoverFault { .. } => true,
+        // A failed mutable call returns its receiver through exactly the
+        // slots it opened. Only their infallible continuation can drain.
+        SemTerminator::RtCall {
+            family,
+            normal,
+            unwind: crate::CallUnwind::NotApplicable,
+            ..
+        } if family.is_slot_refill() => defer_drain_suffix(normal.target, blocks, visiting),
         SemTerminator::Goto(edge) => defer_drain_suffix(edge.target, blocks, visiting),
         SemTerminator::Branch {
             then_target,
@@ -5675,6 +5691,9 @@ impl<'a> FailurePaths<'a> {
                     pending.push(Step::Enter(fault.target));
                 }
                 SemTerminator::Goto(next) => pending.push(Step::Enter(next.target)),
+                SemTerminator::RtCall { family, normal, .. } if family.is_slot_refill() => {
+                    pending.push(Step::Enter(normal.target));
+                }
                 SemTerminator::Branch {
                     then_target,
                     else_target,
@@ -5707,6 +5726,7 @@ impl<'a> FailurePaths<'a> {
 
 #[cfg(test)]
 mod failure_path_tests;
+mod slots;
 
 struct VariantVerifyContext<'a> {
     defs: &'a hew_types::DefTable,

@@ -1,0 +1,57 @@
+import std.observe;
+
+fn detaches() -> i64 {
+    observe.read("collection.detaches_total").expect("enable the hot tier")
+}
+
+type Row {
+    vals: Vec<i64>;
+}
+
+fn exercise(n: i64) {
+    var grid: Vec<Vec<i64>> = [[1, 2]];
+    var rows: Vec<Row> = [Row { vals: [3, 4] }];
+    var m: HashMap<i64, Vec<i64>> = HashMap.new();
+    m.insert(7, [5, 6]);
+    let unique = detaches();
+    for x in 0..n {
+        grid[0].push(x);
+        rows[0].vals.push(x);
+        m[7].push(x);
+    }
+    println(detaches() - unique);
+    let before_grid = grid;
+    let before_rows = rows;
+    let before_map = m;
+    let shared = detaches();
+    for x in 0..n {
+        grid[0].push(x);
+    }
+    assert(detaches() - shared == 2);
+    for x in 0..n {
+        rows[0].vals.push(x);
+    }
+    assert(detaches() - shared == 4);
+    for x in 0..n {
+        m[7].push(x);
+    }
+    println(detaches() - shared);
+    let before_update = detaches();
+    let _ = m.update(7, |consume list| {
+        var grown = list;
+        grown.push(7);
+        grown
+    });
+    assert(detaches() == before_update);
+    assert(before_grid[0].len() == n + 2);
+    assert(before_rows[0].vals.len() == n + 2);
+    assert(before_map[7].len() == n + 2);
+    assert(grid[0].len() == n * 2 + 2);
+    assert(rows[0].vals.len() == n * 2 + 2);
+    assert(m[7].len() == n * 2 + 3);
+}
+
+fn main() {
+    exercise(16);
+    exercise(64);
+}

@@ -1418,6 +1418,55 @@ pub unsafe extern "C-unwind" fn hew_vec_remove_at_owned(
     }
 }
 
+/// Move an element out of private storage, filling its place with the last
+/// element. This keeps the live range contiguous for cancellation and release.
+/// The saved logical index is independent of the target pointer width.
+///
+/// # Safety
+/// The caller has checked bounds and made the vector unique. `out` is a
+/// disjoint writable slot for one element.
+#[no_mangle]
+pub unsafe extern "C" fn hew_vec_open_slot(v: *mut HewVec, index: i64, out: *mut c_void) {
+    // SAFETY: only the checked element and the last live element move.
+    unsafe {
+        if !hew_vec_is_unique(v) || out.is_null() {
+            std::process::abort();
+        }
+        let v = &mut *v;
+        let index = checked_index(index, v.len).unwrap_or_else(|| std::process::abort());
+        let slot = v.data.add(index * v.elem_size);
+        ptr::copy_nonoverlapping(slot, out.cast(), v.elem_size);
+        v.len -= 1;
+        if index != v.len {
+            ptr::copy_nonoverlapping(v.data.add(v.len * v.elem_size), slot, v.elem_size);
+        }
+    }
+}
+
+/// Return the displaced tail element to its original position, then transfer
+/// the updated element back into the saved slot. No growth is necessary.
+///
+/// # Safety
+/// `v` and `index` match an open slot with no intervening access. The
+/// disjoint typed input transfers one element.
+#[no_mangle]
+pub unsafe extern "C" fn hew_vec_refill_slot(v: *mut HewVec, index: i64, value: *const c_void) {
+    // SAFETY: open reserved the last slot by shortening the live range.
+    unsafe {
+        if !hew_vec_is_unique(v) || value.is_null() || (*v).len >= (*v).cap - (*v).front {
+            std::process::abort();
+        }
+        let v = &mut *v;
+        let index = checked_index(index, v.len + 1).unwrap_or_else(|| std::process::abort());
+        let slot = v.data.add(index * v.elem_size);
+        if index != v.len {
+            ptr::copy_nonoverlapping(slot, v.data.add(v.len * v.elem_size), v.elem_size);
+        }
+        ptr::copy_nonoverlapping(value.cast(), slot, v.elem_size);
+        v.len += 1;
+    }
+}
+
 /// Check if the string vec contains `val` by complete UTF-8 contents. Returns 1/0.
 ///
 /// # Safety
@@ -3310,6 +3359,32 @@ mod vec_owned_tests {
             assert_eq!(*hew_vec_get_owned(snapshot, 0).cast::<i64>(), 11);
             assert_eq!(*hew_vec_get_owned(snapshot, 1).cast::<i64>(), 22);
             hew_vec_free_owned(snapshot);
+            hew_vec_free_owned(vector);
+        }
+    }
+
+    #[test]
+    fn open_slot_restores_the_tail_after_front_removal() {
+        let layout = plain_i64_layout();
+        // SAFETY: the layout matches every input and output. No other owner
+        // accesses the vector between each open and its matching refill.
+        unsafe {
+            let mut vector = hew_vec_new_with_elem_layout(&raw const layout);
+            for value in [1_i64, 2, 3, 4] {
+                hew_vec_push_owned(&raw mut vector, (&raw const value).cast());
+            }
+            let mut value = 0_i64;
+            assert_eq!(
+                hew_vec_remove_at_owned(&raw mut vector, 0, (&raw mut value).cast()),
+                1
+            );
+            for index in [1, 0, 2] {
+                hew_vec_open_slot(vector, index, (&raw mut value).cast());
+                assert_eq!(value, index + 2);
+                value *= 10;
+                hew_vec_refill_slot(vector, index, (&raw const value).cast());
+            }
+            assert_eq!([0, 1, 2].map(|i| read_i64(vector, i)), [20, 30, 40]);
             hew_vec_free_owned(vector);
         }
     }

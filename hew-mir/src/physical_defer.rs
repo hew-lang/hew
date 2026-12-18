@@ -545,6 +545,12 @@ fn drain_suffix(
         | PhysicalTerminator::FinishDefer { .. }
         | PhysicalTerminator::CleanupDispatch { .. }
         | PhysicalTerminator::RecoverFault { .. } => true,
+        PhysicalTerminator::RuntimeCall {
+            action,
+            normal,
+            failure: None,
+            ..
+        } if action.family.is_slot_refill() => drain_suffix(normal.target, blocks, visiting),
         PhysicalTerminator::Goto(_) | PhysicalTerminator::Branch { .. } => edges(&block.terminator)
             .iter()
             .all(|e| drain_suffix(e.target, blocks, visiting)),

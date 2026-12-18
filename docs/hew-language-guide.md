@@ -408,7 +408,7 @@ fn main() {
 }
 ```
 
-Annotate a `var` (or `let`) binding when the type cannot be inferred from the initial value (e.g. an empty `Vec.new()`). Use `var` only when the name itself will be rebound; `let` is correct for a collection you only mutate via methods — the compiler warns if you `var`-declare a binding that is never rebound.
+Annotate a `var` (or `let`) binding when the type cannot be inferred from the initial value (e.g. an empty `Vec.new()`). Use `var` when you reassign a name, write through a field or index, or call a mutating method. Use `let` for a collection you only read.
 
 ## Control flow
 
@@ -958,32 +958,54 @@ and handles. Note what indexing returns: `m[k]` yields the bare value `V` and
 traps with `IndexOutOfBounds` when the key is absent, so use `.get(k)` — which
 returns `Option<V>` — whenever the key may be missing.
 
-### Mutating a HashMap value (copy-rebuild-reinsert)
+### Changing a value in a HashMap
 
-`HashMap` has no `.get_mut()`. The idiom for updating an existing value is to read it, compute the new value, and reinsert:
+Use a `var` binding to write through an existing key. For example,
+`scores["alice"] += 5` increments a score and `index["even"].push(2)` appends
+to a vector. A missing key faults. Use `insert` to add a new key.
+
+You can also write `rows["a"].count += 1` or `rows["a"].values.push(2)`
+when the row owns a resource. The map moves the row out of its slot for
+the write and puts it back with the resource intact. A separate read
+such as `let row = rows["a"]` requires a copy. Use `get` to borrow a
+row that cannot be copied, or `remove` to take ownership.
+
+If the value type implements `Add`, `balances["a"] += delta` borrows
+both operands and stores the result in the occupied slot. This works
+even when the balance owns a resource. A separate map index on the
+right, as in `balances["a"] += balances["b"]`, still requires a copy
+of the right operand.
+
+A write through a path such as `grid[i].push(x)` or `rows[i].vals.push(x)`
+evaluates each index once, in order. Each collection along the path changes
+in place if it has one owner. If a snapshot still shares that level, the
+first write detaches it. The snapshot keeps its previous contents.
+
+When the key might be missing, use `update`. It passes the existing value
+to a consuming callback and returns `.Some` of the replacement. The value
+type must implement `Clone` so the caller and the map can each keep the
+result. If the key is missing, `update` returns `.None` without calling the
+callback.
 
 ```hew
 fn main() {
-    var scores: HashMap<string, i64> = HashMap.new();
-    scores.insert("alice", 10);
-    scores.insert("bob", 20);
-
-    // Increment alice's score
-    match scores.get("alice") {
-        .Some(v) => scores.insert("alice", v + 5),
-        .None => {}
-    }
-    match scores.get("alice") {
-        .Some(v) => println(f"alice={v}"), // alice=15
-        .None => println("missing"),
-    }
+    var index: HashMap<string, Vec<i64>> = HashMap.new();
+    index.insert("even", Vec.new());
+    let changed = index.update("even", |consume list| {
+        var grown = list;
+        grown.push(2);
+        grown
+    });
+    assert(changed.expect("even")[0] == 2);
 }
 ```
 
-For copyable values, `.get(k)` returns an independent copy; for clone-free
-values it returns a borrowed read that keeps the map immutable while the loan
-is live. There is no `.get_mut()` or entry API — update a copyable value by
-reading it, computing the new value, and reinserting with `.insert(k, new_value)`.
+If the callback faults after taking the value, the key is absent when the
+caller recovers. A failure before transfer leaves the map unchanged.
+
+For copyable values, `.get(k)` returns an independent copy. For clone-free
+values it returns a borrowed read that keeps the map immutable while the
+loan is live.
 
 ### Iterating a HashMap
 

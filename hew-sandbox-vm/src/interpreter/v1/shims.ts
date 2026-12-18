@@ -206,7 +206,10 @@ export type RuntimeContinuation =
       >["detail"];
     }
   | ({ handler: "collection" } & (
-      | { family: "Vector"; operation: "Contains" | "Set" | "Clear" }
+      | {
+          family: "Vector";
+          operation: "Contains" | "Set" | "Clear" | "OpenSlot" | "RefillSlot";
+        }
       | {
           family: "Map";
           operation: Extract<RuntimeFamilyEntry, { family: "Map" }>["detail"];
@@ -427,6 +430,8 @@ export function resolveRuntime(
     }
     case "Vector":
       switch (entry.detail) {
+        case "OpenSlot":
+        case "RefillSlot":
         case "Contains":
         case "Set":
         case "Clear":
@@ -443,6 +448,8 @@ export function resolveRuntime(
       }
     case "Array":
       switch (entry.detail) {
+        case "OpenSlot":
+        case "RefillSlot":
         case "Set":
           return resumable({
             handler: "collection",

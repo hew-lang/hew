@@ -167,6 +167,13 @@
   are open and lose `Other`. An open wire enum decodes an unknown tag to an
   unnamed value that a wildcard or an irrefutable binding matches.
 
+- Writes through a `var` binding's fields, vector elements and map entries
+  happen in place when the storage is unique, including rows that own
+  resources, and detach only shared levels. Compound writes evaluate each
+  index once and may call helpers that read actor state.
+- Rust consumers of the compiler's map operations must handle
+  `IndexBorrow` for a compound write that borrows a map entry.
+
 ## [0.14.0] - 2026-12-14
 
 ### Added

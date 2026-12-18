@@ -1,0 +1,11 @@
+[[case]]
+id = "writable-affine-map"
+intent = "A map lends its occupied slot to nested writes without copying an affine row or losing the owner on a miss."
+source = "cases/writable-affine-map.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "3\n9\nclosed\n"
+exit = 0

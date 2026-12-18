@@ -87,7 +87,13 @@ export type AggregateShape = {
   fields: Array<string>;
   builtin?: AggregateBuiltin | null;
 };
-export type ArrayValueOp = "Len" | "Index" | "IndexBorrow" | "Set";
+export type ArrayValueOp =
+  | "Len"
+  | "Index"
+  | "IndexBorrow"
+  | "Set"
+  | "OpenSlot"
+  | "RefillSlot";
 export type AskDetail = {
   actor: number;
   message: number;
@@ -422,7 +428,11 @@ export type MapValueOp =
   | "Clear"
   | "Keys"
   | "Values"
-  | "Entries";
+  | "Entries"
+  | "OpenSlot"
+  | "TryOpenSlot"
+  | "RefillSlot"
+  | "IndexBorrow";
 export type MathIntrinsic =
   | "Sqrt"
   | "Exp"
@@ -1419,7 +1429,9 @@ export type VecValueOp =
   | "Slice"
   | "SliceFrom"
   | "Append"
-  | "Join";
+  | "Join"
+  | "OpenSlot"
+  | "RefillSlot";
 export type VtableShape = { id: number; slots: Array<VtableSlot> };
 export type VtableSlot = {
   slot: number;

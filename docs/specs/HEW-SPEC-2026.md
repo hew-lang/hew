@@ -1892,6 +1892,12 @@ let _ = index.update("even", |consume list| {
 });
 ```
 
+`update` requires `V: Clone` and returns `Option<V>`. If the key is absent,
+it returns `.None` without calling `f`. On success it keeps the replacement
+in the map and returns `.Some` of the replacement. A failure before ownership
+passes to `f` leaves the map unchanged. If `f` faults after taking the value,
+the key is absent when the caller recovers (D661).
+
 A vector can own elements that have no copy operation, including generators.
 `push` and `set` copy copyable elements and consume non-copyable elements.
 `pop` transfers an element out. Indexing and `get` copy a cloneable element
@@ -12555,7 +12561,6 @@ A row is removed when the toolchain enforces its rule.
 | Performance budgets and the cost model checked on every change | [§1.3](#13-performance-budgets) | Neither the budgets nor the cost model's detach counts are measured or gated in CI. |
 | The toolchain shows the waits, copies and closes it chose for each line | [§1.1](#11-tenets) | No such view exists yet. |
 | Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
-| Writes through a field, index or map path of a `var` binding happen in place when unique; `HashMap.update` takes `fn(consume V) -> V` | [§3.2](#32-mutability) | `grid[i].push(x)`, `rows[i].vals.push(x)` and `m[k].push(x)` copy the element on every write, so a loop of them is quadratic, and `HashMap.update` takes `fn(V) -> V`. |
 | The passing convention of each parameter is inferred on direct calls | [§3.4.3](#343-binding-vs-ownership) | A parameter not declared `consume` is always borrowed, so `v = f(v)` copies `v` on every call, and `s = s + t` copies `s`. |
 | A loop that keeps two versions of a value alive and writes one is warned about, with a fix | [§3.4.3](#343-binding-vs-ownership) | No such warning exists. |
 | A callable parameter is transparent: a call waits only when its argument waits | [§4.0](#40-suspension-normative) | A plain `fn(...)` parameter refuses a waiting argument with "write `fn[suspends]`", and whether a call through a `fn[suspends]` parameter counts as waiting depends on how the argument is written, not on whether it waits. |

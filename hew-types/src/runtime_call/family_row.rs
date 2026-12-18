@@ -7704,6 +7704,57 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Vector,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::Vector(VecValueOp::OpenSlot) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "vec.value.open_slot",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::Receiver(BuiltinType::Vec),
+                            effect: E::Move,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                    ],
+                    result: R::UpdatedReceiverAndValue(K::Tuple(&[
+                        K::Receiver(BuiltinType::Vec),
+                        K::Tuple(&[K::I64, K::TypeArgument(0)]),
+                    ])),
+                    failures: VECTOR_ELEMENT_FAILURES,
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Vector,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::Vector(VecValueOp::RefillSlot) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "vec.value.refill_slot",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::Receiver(BuiltinType::Vec),
+                            effect: E::Move,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::TypeArgument(0),
+                            effect: E::Value,
+                        },
+                    ],
+                    result: R::UpdatedReceiver(K::Receiver(BuiltinType::Vec)),
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Vector,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::Vector(VecValueOp::Set) => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "vec.value.set",
@@ -7840,7 +7891,7 @@ impl RuntimeCallFamily {
                         },
                     ],
                     result: R::Borrowed(K::TypeArgument(0)),
-                    failures: &[RuntimeLogicalFailure::IndexOutOfBounds],
+                    failures: &[RuntimeLogicalFailure::BoundsFault],
                 }),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
@@ -8042,7 +8093,58 @@ impl RuntimeCallFamily {
                         },
                     ],
                     result: R::Borrowed(K::ArrayElement),
-                    failures: &[RuntimeLogicalFailure::IndexOutOfBounds],
+                    failures: &[RuntimeLogicalFailure::BoundsFault],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Vector,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::Array(ArrayValueOp::OpenSlot) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "array.value.open_slot",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::FixedArray,
+                            effect: E::Move,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                    ],
+                    result: R::UpdatedReceiverAndValue(K::Tuple(&[
+                        K::FixedArray,
+                        K::Tuple(&[K::I64, K::ArrayElement]),
+                    ])),
+                    failures: VECTOR_ELEMENT_FAILURES,
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Vector,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::Array(ArrayValueOp::RefillSlot) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "array.value.refill_slot",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::FixedArray,
+                            effect: E::Move,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::ArrayElement,
+                            effect: E::Value,
+                        },
+                    ],
+                    result: R::UpdatedReceiver(K::FixedArray),
+                    failures: &[],
                 }),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
@@ -8155,6 +8257,31 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Map,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::Map(MapValueOp::IndexBorrow) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "map.value.index_borrow",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::Receiver(BuiltinType::HashMap),
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::TypeArgument(0),
+                            effect: E::Borrow,
+                        },
+                    ],
+                    result: R::Borrowed(K::TypeArgument(1)),
+                    failures: &[
+                        RuntimeLogicalFailure::CallbackFault,
+                        RuntimeLogicalFailure::IndexOutOfBounds,
+                    ],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Map,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::Map(MapValueOp::Get) => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "map.value.get",
@@ -8221,6 +8348,96 @@ impl RuntimeCallFamily {
                     ],
                     result: R::BitCopy(K::Bool),
                     failures: &[RuntimeLogicalFailure::CallbackFault],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Map,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::Map(MapValueOp::OpenSlot) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "map.value.open_slot",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::Receiver(BuiltinType::HashMap),
+                            effect: E::Move,
+                        },
+                        A {
+                            ty: K::TypeArgument(0),
+                            effect: E::Borrow,
+                        },
+                    ],
+                    result: R::UpdatedReceiverAndValue(K::Tuple(&[
+                        K::Receiver(BuiltinType::HashMap),
+                        K::Tuple(&[K::I64, K::TypeArgument(0), K::TypeArgument(1)]),
+                    ])),
+                    failures: &[
+                        RuntimeLogicalFailure::CallbackFault,
+                        RuntimeLogicalFailure::HeapExceeded,
+                        RuntimeLogicalFailure::IndexOutOfBounds,
+                    ],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Map,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::Map(MapValueOp::TryOpenSlot) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "map.value.try_open_slot",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::Receiver(BuiltinType::HashMap),
+                            effect: E::Move,
+                        },
+                        A {
+                            ty: K::TypeArgument(0),
+                            effect: E::Borrow,
+                        },
+                    ],
+                    result: R::UpdatedReceiverAndValue(K::Tuple(&[
+                        K::Receiver(BuiltinType::HashMap),
+                        K::Applied(
+                            BuiltinType::Option,
+                            &[K::Tuple(&[K::I64, K::TypeArgument(0), K::TypeArgument(1)])],
+                        ),
+                    ])),
+                    failures: &[
+                        RuntimeLogicalFailure::CallbackFault,
+                        RuntimeLogicalFailure::HeapExceeded,
+                    ],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Map,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::Map(MapValueOp::RefillSlot) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "map.value.refill_slot",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::Receiver(BuiltinType::HashMap),
+                            effect: E::Move,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::TypeArgument(0),
+                            effect: E::Value,
+                        },
+                        A {
+                            ty: K::TypeArgument(1),
+                            effect: E::Value,
+                        },
+                    ],
+                    result: R::UpdatedReceiver(K::Receiver(BuiltinType::HashMap)),
+                    failures: &[],
                 }),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,

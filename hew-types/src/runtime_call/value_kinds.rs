@@ -1045,6 +1045,10 @@ pub enum VecValueOp {
     /// `v.join(sep)` - concatenate a `Vec<string>` with `sep` between
     /// elements into one fresh string.
     Join,
+    /// Check bounds, detach if shared and move out the indexed element.
+    OpenSlot,
+    /// Return a moved value to its resolved slot without releasing a value.
+    RefillSlot,
 }
 
 impl VecValueOp {
@@ -1093,6 +1097,14 @@ pub enum MapValueOp {
     Keys,
     Values,
     Entries,
+    /// Probe once and move the occupied key and value out of a unique map.
+    OpenSlot,
+    /// The optional form used by `HashMap.update` to skip absent keys.
+    TryOpenSlot,
+    /// Restore a resolved slot without probing or releasing a value.
+    RefillSlot,
+    /// Lend an occupied value while a compound operand needs the whole map.
+    IndexBorrow,
 }
 
 impl MapValueOp {
@@ -1105,6 +1117,8 @@ impl MapValueOp {
             crate::HashMapMethod::ContainsKey => Self::ContainsKey,
             crate::HashMapMethod::Insert => Self::Insert,
             crate::HashMapMethod::InsertVacant => Self::InsertVacant,
+            crate::HashMapMethod::TryOpenSlot => Self::TryOpenSlot,
+            crate::HashMapMethod::RefillSlot => Self::RefillSlot,
             crate::HashMapMethod::Remove => Self::Remove,
             crate::HashMapMethod::Clear => Self::Clear,
             crate::HashMapMethod::Keys => Self::Keys,

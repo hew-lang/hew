@@ -18,10 +18,22 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[derive(Clone)]
 pub(super) struct OpenOwner {
     root: PlaceId,
-    levels: Vec<(ResolvedTy, AggregateShapeRef, usize, Vec<crate::ValueDef>)>,
+    fields: OpenFields,
 }
 
 impl OpenOwner {
+    pub(super) fn siblings(&self) -> impl Iterator<Item = ValueId> + '_ {
+        self.fields.siblings()
+    }
+}
+
+/// Fields held while the selected value is in flight.
+#[derive(Clone)]
+pub(super) struct OpenFields {
+    levels: Vec<(ResolvedTy, AggregateShapeRef, usize, Vec<crate::ValueDef>)>,
+}
+
+impl OpenFields {
     /// The sibling fields that stay live while the owner is open.
     pub(super) fn siblings(&self) -> impl Iterator<Item = ValueId> + '_ {
         self.levels.iter().flat_map(|(_, _, index, fields)| {
@@ -267,18 +279,28 @@ impl Builder<'_, '_> {
         place: &BindingPlace,
         provenance: &Provenance,
     ) -> Result<(ValueId, OpenOwner), SirLoweringError> {
-        let mut value = self.emit_typed(
+        let value = self.emit_typed(
             provenance.clone(),
             &place.root_ty,
             SemOpKind::LoadTake { place: root },
         )?;
-        let mut levels = Vec::with_capacity(place.projections.len());
-        for (ty, shape, index) in &place.projections {
+        let (field, fields) = self.open_fields(value, &place.projections, provenance)?;
+        Ok((field, OpenOwner { root, fields }))
+    }
+
+    pub(super) fn open_fields(
+        &mut self,
+        mut value: ValueId,
+        projections: &[super::AggregateSelection],
+        provenance: &Provenance,
+    ) -> Result<(ValueId, OpenFields), SirLoweringError> {
+        let mut levels = Vec::with_capacity(projections.len());
+        for (ty, shape, index) in projections {
             let fields = self.emit_destructure_value(value, ty, *shape, provenance.clone())?;
             value = fields[*index].id;
             levels.push((ty.clone(), *shape, *index, fields));
         }
-        Ok((value, OpenOwner { root, levels }))
+        Ok((value, OpenFields { levels }))
     }
 
     /// Rebuild an opened owner around `field` and re-initialize its seat.
@@ -288,7 +310,16 @@ impl Builder<'_, '_> {
         field: ValueId,
         provenance: Provenance,
     ) -> Result<(), SirLoweringError> {
-        let mut rebuilt = field;
+        let rebuilt = self.close_fields(owner.fields, field, &provenance)?;
+        self.restore_taken_place(owner.root, rebuilt, provenance)
+    }
+
+    pub(super) fn close_fields(
+        &mut self,
+        owner: OpenFields,
+        mut rebuilt: ValueId,
+        provenance: &Provenance,
+    ) -> Result<ValueId, SirLoweringError> {
         for (ty, shape, index, fields) in owner.levels.into_iter().rev() {
             let fields = fields
                 .into_iter()
@@ -306,7 +337,39 @@ impl Builder<'_, '_> {
                 SemOpKind::AggregateMake { shape, fields },
             )?;
         }
-        self.restore_taken_place(owner.root, rebuilt, provenance)
+        Ok(rebuilt)
+    }
+
+    /// Extend a root loan down a chain of stored fields.
+    pub(super) fn borrow_fields(
+        &mut self,
+        loans: &mut Vec<ValueId>,
+        projections: &[super::AggregateSelection],
+        leaf_ty: &ResolvedTy,
+        provenance: &Provenance,
+    ) -> Result<(), SirLoweringError> {
+        let field_tys = projections
+            .iter()
+            .skip(1)
+            .map(|(ty, _, _)| ty)
+            .chain(std::iter::once(leaf_ty));
+        for ((_, shape, field), ty) in projections.iter().zip(field_tys) {
+            let aggregate = Operand {
+                value: *loans.last().expect("a loan roots the projection"),
+            };
+            let field = u32::try_from(*field)
+                .map_err(|_| SirLoweringError::from("aggregate field exceeds u32"))?;
+            loans.push(self.emit_typed(
+                provenance.clone(),
+                ty,
+                SemOpKind::AggregateProjectBorrow {
+                    shape: *shape,
+                    aggregate,
+                    field,
+                },
+            )?);
+        }
+        Ok(())
     }
 
     /// An owned copy of the field `place` names beneath a whole owner, or of
@@ -334,8 +397,8 @@ impl Builder<'_, '_> {
         if facts.clone == hew_types::CloneKind::None {
             let leaf = place.leaf_ty.user_facing();
             return Err(SirLoweringError::Internal(format!(
-                "{why} crossed the checked copy boundary for `{leaf}`: indexed writeback must \
-                 reject affine element loans, and staged machine receivers must have an independent value copy"
+                "{why} crossed the checked copy boundary for `{leaf}`: a staged receiver must \
+                 have an independent value copy"
             )));
         }
         let mut loans = vec![self.emit_typed(
@@ -343,30 +406,7 @@ impl Builder<'_, '_> {
             &place.root_ty,
             SemOpKind::LoadBorrow { place: root },
         )?];
-        let field_tys = place
-            .projections
-            .iter()
-            .skip(1)
-            .map(|(ty, _, _)| ty)
-            .chain(std::iter::once(&place.leaf_ty))
-            .cloned()
-            .collect::<Vec<_>>();
-        for ((_, shape, field), ty) in place.projections.iter().zip(field_tys) {
-            let aggregate = Operand {
-                value: *loans.last().expect("a loan roots the projection"),
-            };
-            let field = u32::try_from(*field)
-                .map_err(|_| SirLoweringError::from("aggregate field exceeds u32"))?;
-            loans.push(self.emit_typed(
-                provenance.clone(),
-                &ty,
-                SemOpKind::AggregateProjectBorrow {
-                    shape: *shape,
-                    aggregate,
-                    field,
-                },
-            )?);
-        }
+        self.borrow_fields(&mut loans, &place.projections, &place.leaf_ty, provenance)?;
         let leaf = *loans.last().expect("a loan names the leaf");
         let copy = self.emit_typed(
             provenance.clone(),
@@ -396,46 +436,6 @@ impl Builder<'_, '_> {
             self.emit_destroy(replaced)?;
         }
         Ok(())
-    }
-
-    pub(super) fn value_projection_place(
-        &mut self,
-        owner: ValueId,
-        ty: &ResolvedTy,
-        projections: &[super::AggregateSelection],
-    ) -> Result<PlaceId, SirLoweringError> {
-        let path = projections
-            .iter()
-            .map(|(_, shape, field)| {
-                u32::try_from(*field)
-                    .map(|field| (*shape, field))
-                    .map_err(|_| SirLoweringError::from("aggregate field exceeds u32".to_string()))
-            })
-            .collect::<Result<Vec<_>, SirLoweringError>>()?;
-        declare_path(
-            &mut self.places,
-            PlaceBase::Value(owner),
-            ty,
-            &path,
-            &self.service.aggregate_shapes,
-            self.service.checked_facts.rows(),
-        )
-    }
-
-    /// Replace one projected field inside an owning SSA value.
-    ///
-    /// The owner is not a place, so its selections are declared against the
-    /// value itself; the store releases the field it replaces.
-    pub(super) fn assign_through_owned_value(
-        &mut self,
-        owner: ValueId,
-        owner_ty: &ResolvedTy,
-        projections: &[super::AggregateSelection],
-        replacement: ValueId,
-        provenance: Provenance,
-    ) -> Result<(), SirLoweringError> {
-        let leaf = self.value_projection_place(owner, owner_ty, projections)?;
-        self.store_projected(leaf, replacement, provenance)
     }
 
     /// Re-publish a seat this body took: the take emptied it, so there is no

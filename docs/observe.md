@@ -159,6 +159,7 @@ the scrape leaves it out.
 | `heap.live_bytes` | gauge | no | Bytes of live storage requested from the runtime allocator, including retained pools. |
 | `heap.allocated_total` | counter | yes | Total bytes recorded by hot-tier heap allocation probes. |
 | `heap.freed_total` | counter | yes | Total bytes recorded by hot-tier heap free probes. |
+| `collection.detaches_total` | counter | yes | Shared collection backings detached for a write. |
 | `heap.allocations_total` | counter | yes | Number of heap allocations recorded by hot-tier probes. |
 | `heap.frees_total` | counter | yes | Number of heap frees recorded by hot-tier probes. |
 | `scheduler.workers` | gauge | no | Worker count. A WASI command has one worker. |

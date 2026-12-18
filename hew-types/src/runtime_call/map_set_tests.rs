@@ -166,6 +166,61 @@ fn map_updates_replace_the_receiver_and_preserve_input_owners() {
 }
 
 #[test]
+fn map_slot_moves_the_original_key_and_value_without_a_second_probe() {
+    let defs = crate::DefTable::new();
+    let map = builtin(
+        BuiltinType::HashMap,
+        vec![ResolvedTy::String, ResolvedTy::Bytes],
+    );
+    let entry = ResolvedTy::Tuple(vec![ResolvedTy::I64, ResolvedTy::String, ResolvedTy::Bytes]);
+    for (op, payload) in [
+        (MapValueOp::OpenSlot, entry.clone()),
+        (
+            MapValueOp::TryOpenSlot,
+            builtin(BuiltinType::Option, vec![entry]),
+        ),
+    ] {
+        let family = RuntimeCallFamily::Map(op);
+        let contract = family.semantic_contract().unwrap();
+        assert!(contract.matches_signature(
+            &defs,
+            &[map.clone(), ResolvedTy::String],
+            &ResolvedTy::Tuple(vec![map.clone(), payload])
+        ));
+        assert!(contract.preserves_inputs_on_failure());
+        assert_eq!(
+            family.value_callback_capabilities(),
+            &[crate::ValueCapability::Hash, crate::ValueCapability::Eq]
+        );
+    }
+    let refill = RuntimeCallFamily::Map(MapValueOp::RefillSlot);
+    let contract = refill.semantic_contract().unwrap();
+    assert!(contract.matches_signature(
+        &defs,
+        &[
+            map.clone(),
+            ResolvedTy::I64,
+            ResolvedTy::String,
+            ResolvedTy::Bytes
+        ],
+        &map
+    ));
+    assert!(!contract.matches_signature(
+        &defs,
+        &[
+            map.clone(),
+            ResolvedTy::I64,
+            ResolvedTy::Bytes,
+            ResolvedTy::String
+        ],
+        &map
+    ));
+    assert!(contract.failures.is_empty());
+    assert!(refill.value_callback_capabilities().is_empty());
+    assert!(!refill.releases_receiver_contents());
+}
+
+#[test]
 fn set_updates_return_presence_and_adopt_an_owned_element() {
     let set = builtin(BuiltinType::HashSet, vec![ResolvedTy::String]);
     let vector = builtin(BuiltinType::Vec, vec![ResolvedTy::String]);

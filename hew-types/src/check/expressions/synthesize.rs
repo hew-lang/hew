@@ -1950,34 +1950,16 @@ impl Checker {
                 }
                 self.indexed_place_operations.insert(
                     SpanKey::in_module(span, self.current_module_idx),
-                    (
-                        crate::RuntimeCallFamily::Vector(crate::VecValueOp::Index),
-                        crate::RuntimeCallFamily::Vector(crate::VecValueOp::Set),
-                    ),
+                    crate::WritableIndex::Vector,
                 );
                 if writes {
                     self.record_resolved_vec_call("set", &args[0], span);
                 }
                 args[0].clone()
             }
-            // `m[k]` over `HashMap<K, V>` is the trait-routed `Index<K>`
-            // accessor (`<HashMap<K, V> as Index>::Output = V`), mirroring
-            // `v[i]` over `Vec<T>`.
-            //
-            // Read context (`let x = m[k]`): the TRAPPING accessor
-            // (`Index::at`) — result type is the BARE value `V`. A missing key
-            // aborts with `IndexOutOfBounds` (the map analogue of a `v[i]`
-            // out-of-bounds trap), so there is no `Option` round-trip. No
-            // resolved `.get` call is recorded here: the MIR `Index` node lowers
-            // directly to the `hew_hashmap_get_clone_layout` trap choke
-            // (`lower_hashmap_index_trap`). Callers who want the non-aborting
-            // outcome use `m.get(k) -> Option<V>` instead.
-            //
-            // Write context (`m[k] = v`): the assignment-target type is the
-            // bare value `V` (so the RHS checks against `V`), and the checker
-            // records a `ResolvedCall` to `hew_hashmap_insert_layout` at this
-            // span. The key bound is the existing `K: Hash + Eq` admission
-            // contract — the same one every HashMap method call enforces.
+            // A map index yields the bare value. Plain assignment inserts,
+            // while compound assignment requires an occupied slot and
+            // borrows its old value for the operator.
             Ty::Named {
                 head: crate::TypeHead::Builtin(BuiltinType::HashMap),
                 args,
@@ -1992,24 +1974,14 @@ impl Checker {
                 if !self.validate_hashmap_owned_element_types(&key_ty, &val_ty, span) {
                     return Ty::Error;
                 }
-                // The trapping read clones the value out of its slot; the
-                // write only moves one in.
-                if reads
-                    && !self.validate_collection_value_clone_type(
-                        &val_ty,
-                        BuiltinType::HashMap,
-                        "m[k]",
-                        span,
-                    )
-                {
-                    return Ty::Error;
+                // A parent assignment or mutable method may still select
+                // this slot for writing. Only a value read copies it out.
+                if ctx == IndexContext::Read {
+                    self.defer_collection_value_copy(&val_ty, BuiltinType::HashMap, "m[k]", span);
                 }
                 self.indexed_place_operations.insert(
                     SpanKey::in_module(span, self.current_module_idx),
-                    (
-                        crate::RuntimeCallFamily::Map(crate::runtime_call::MapValueOp::Index),
-                        crate::RuntimeCallFamily::Map(crate::runtime_call::MapValueOp::Insert),
-                    ),
+                    crate::WritableIndex::Map,
                 );
                 if writes {
                     self.record_resolved_hashmap_call("insert", &key_ty, &val_ty, span);
@@ -2029,10 +2001,7 @@ impl Checker {
             Ty::Bytes => {
                 self.indexed_place_operations.insert(
                     SpanKey::in_module(span, self.current_module_idx),
-                    (
-                        crate::RuntimeCallFamily::BytesIndex,
-                        crate::RuntimeCallFamily::BytesSet,
-                    ),
+                    crate::WritableIndex::Bytes,
                 );
                 self.check_numeric_index(&index.0, &index.1);
                 Ty::U8
@@ -2097,10 +2066,7 @@ impl Checker {
                 // pass alongside negative-index validation for other built-ins.
                 self.indexed_place_operations.insert(
                     SpanKey::in_module(span, self.current_module_idx),
-                    (
-                        crate::RuntimeCallFamily::Array(crate::runtime_call::ArrayValueOp::Index),
-                        crate::RuntimeCallFamily::Array(crate::runtime_call::ArrayValueOp::Set),
-                    ),
+                    crate::WritableIndex::Array,
                 );
                 self.check_numeric_index(&index.0, &index.1);
                 if reads {

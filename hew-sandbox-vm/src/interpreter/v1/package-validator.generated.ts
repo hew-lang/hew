@@ -502,7 +502,7 @@ const schema19 = {
       type: "object",
     },
     ArrayValueOp: {
-      enum: ["Len", "Index", "IndexBorrow", "Set"],
+      enum: ["Len", "Index", "IndexBorrow", "Set", "OpenSlot", "RefillSlot"],
       type: "string",
     },
     AskDetail: {
@@ -1372,6 +1372,30 @@ const schema19 = {
           const: "InsertVacant",
           description:
             "Insert into a slot the caller has just emptied, so no value is\ndisplaced. Physically the same operation as `Insert`.",
+          type: "string",
+        },
+        {
+          const: "OpenSlot",
+          description:
+            "Probe once and move the occupied key and value out of a unique map.",
+          type: "string",
+        },
+        {
+          const: "TryOpenSlot",
+          description:
+            "The optional form used by `HashMap.update` to skip absent keys.",
+          type: "string",
+        },
+        {
+          const: "RefillSlot",
+          description:
+            "Restore a resolved slot without probing or releasing a value.",
+          type: "string",
+        },
+        {
+          const: "IndexBorrow",
+          description:
+            "Lend an occupied value while a compound operand needs the whole map.",
           type: "string",
         },
       ],
@@ -6551,6 +6575,18 @@ const schema19 = {
           const: "Join",
           description:
             "`v.join(sep)` - concatenate a `Vec<string>` with `sep` between\nelements into one fresh string.",
+          type: "string",
+        },
+        {
+          const: "OpenSlot",
+          description:
+            "Check bounds, detach if shared and move out the indexed element.",
+          type: "string",
+        },
+        {
+          const: "RefillSlot",
+          description:
+            "Return a moved value to its resolved slot without releasing a value.",
           type: "string",
         },
       ],
@@ -59997,6 +60033,18 @@ const schema100 = {
         "`v.join(sep)` - concatenate a `Vec<string>` with `sep` between\nelements into one fresh string.",
       type: "string",
     },
+    {
+      const: "OpenSlot",
+      description:
+        "Check bounds, detach if shared and move out the indexed element.",
+      type: "string",
+    },
+    {
+      const: "RefillSlot",
+      description:
+        "Return a moved value to its resolved slot without releasing a value.",
+      type: "string",
+    },
   ],
 };
 function validate303(
@@ -60352,6 +60400,88 @@ function validate303(
                   valid0 = true;
                   passing0 = 7;
                 }
+                const _errs17 = errors;
+                if (typeof data !== "string") {
+                  const err16 = {
+                    instancePath,
+                    schemaPath: "#/oneOf/8/type",
+                    keyword: "type",
+                    params: { type: "string" },
+                    message: "must be string",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err16];
+                  } else {
+                    vErrors.push(err16);
+                  }
+                  errors++;
+                }
+                if ("OpenSlot" !== data) {
+                  const err17 = {
+                    instancePath,
+                    schemaPath: "#/oneOf/8/const",
+                    keyword: "const",
+                    params: { allowedValue: "OpenSlot" },
+                    message: "must be equal to constant",
+                  };
+                  if (vErrors === null) {
+                    vErrors = [err17];
+                  } else {
+                    vErrors.push(err17);
+                  }
+                  errors++;
+                }
+                var _valid0 = _errs17 === errors;
+                if (_valid0 && valid0) {
+                  valid0 = false;
+                  passing0 = [passing0, 8];
+                } else {
+                  if (_valid0) {
+                    valid0 = true;
+                    passing0 = 8;
+                  }
+                  const _errs19 = errors;
+                  if (typeof data !== "string") {
+                    const err18 = {
+                      instancePath,
+                      schemaPath: "#/oneOf/9/type",
+                      keyword: "type",
+                      params: { type: "string" },
+                      message: "must be string",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err18];
+                    } else {
+                      vErrors.push(err18);
+                    }
+                    errors++;
+                  }
+                  if ("RefillSlot" !== data) {
+                    const err19 = {
+                      instancePath,
+                      schemaPath: "#/oneOf/9/const",
+                      keyword: "const",
+                      params: { allowedValue: "RefillSlot" },
+                      message: "must be equal to constant",
+                    };
+                    if (vErrors === null) {
+                      vErrors = [err19];
+                    } else {
+                      vErrors.push(err19);
+                    }
+                    errors++;
+                  }
+                  var _valid0 = _errs19 === errors;
+                  if (_valid0 && valid0) {
+                    valid0 = false;
+                    passing0 = [passing0, 9];
+                  } else {
+                    if (_valid0) {
+                      valid0 = true;
+                      passing0 = 9;
+                    }
+                  }
+                }
               }
             }
           }
@@ -60360,7 +60490,7 @@ function validate303(
     }
   }
   if (!valid0) {
-    const err16 = {
+    const err20 = {
       instancePath,
       schemaPath: "#/oneOf",
       keyword: "oneOf",
@@ -60368,9 +60498,9 @@ function validate303(
       message: "must match exactly one schema in oneOf",
     };
     if (vErrors === null) {
-      vErrors = [err16];
+      vErrors = [err20];
     } else {
-      vErrors.push(err16);
+      vErrors.push(err20);
     }
     errors++;
     validate303.errors = vErrors;
@@ -60390,7 +60520,7 @@ function validate303(
 }
 validate303.evaluated = { dynamicProps: false, dynamicItems: false };
 const schema101 = {
-  enum: ["Len", "Index", "IndexBorrow", "Set"],
+  enum: ["Len", "Index", "IndexBorrow", "Set", "OpenSlot", "RefillSlot"],
   type: "string",
 };
 function validate305(
@@ -60429,7 +60559,9 @@ function validate305(
       data === "Len" ||
       data === "Index" ||
       data === "IndexBorrow" ||
-      data === "Set"
+      data === "Set" ||
+      data === "OpenSlot" ||
+      data === "RefillSlot"
     )
   ) {
     validate305.errors = [
@@ -60670,6 +60802,30 @@ const schema103 = {
         "Insert into a slot the caller has just emptied, so no value is\ndisplaced. Physically the same operation as `Insert`.",
       type: "string",
     },
+    {
+      const: "OpenSlot",
+      description:
+        "Probe once and move the occupied key and value out of a unique map.",
+      type: "string",
+    },
+    {
+      const: "TryOpenSlot",
+      description:
+        "The optional form used by `HashMap.update` to skip absent keys.",
+      type: "string",
+    },
+    {
+      const: "RefillSlot",
+      description:
+        "Restore a resolved slot without probing or releasing a value.",
+      type: "string",
+    },
+    {
+      const: "IndexBorrow",
+      description:
+        "Lend an occupied value while a compound operand needs the whole map.",
+      type: "string",
+    },
   ],
 };
 function validate309(
@@ -60825,10 +60981,174 @@ function validate309(
         valid0 = true;
         passing0 = 2;
       }
+      const _errs7 = errors;
+      if (typeof data !== "string") {
+        const err6 = {
+          instancePath,
+          schemaPath: "#/oneOf/3/type",
+          keyword: "type",
+          params: { type: "string" },
+          message: "must be string",
+        };
+        if (vErrors === null) {
+          vErrors = [err6];
+        } else {
+          vErrors.push(err6);
+        }
+        errors++;
+      }
+      if ("OpenSlot" !== data) {
+        const err7 = {
+          instancePath,
+          schemaPath: "#/oneOf/3/const",
+          keyword: "const",
+          params: { allowedValue: "OpenSlot" },
+          message: "must be equal to constant",
+        };
+        if (vErrors === null) {
+          vErrors = [err7];
+        } else {
+          vErrors.push(err7);
+        }
+        errors++;
+      }
+      var _valid0 = _errs7 === errors;
+      if (_valid0 && valid0) {
+        valid0 = false;
+        passing0 = [passing0, 3];
+      } else {
+        if (_valid0) {
+          valid0 = true;
+          passing0 = 3;
+        }
+        const _errs9 = errors;
+        if (typeof data !== "string") {
+          const err8 = {
+            instancePath,
+            schemaPath: "#/oneOf/4/type",
+            keyword: "type",
+            params: { type: "string" },
+            message: "must be string",
+          };
+          if (vErrors === null) {
+            vErrors = [err8];
+          } else {
+            vErrors.push(err8);
+          }
+          errors++;
+        }
+        if ("TryOpenSlot" !== data) {
+          const err9 = {
+            instancePath,
+            schemaPath: "#/oneOf/4/const",
+            keyword: "const",
+            params: { allowedValue: "TryOpenSlot" },
+            message: "must be equal to constant",
+          };
+          if (vErrors === null) {
+            vErrors = [err9];
+          } else {
+            vErrors.push(err9);
+          }
+          errors++;
+        }
+        var _valid0 = _errs9 === errors;
+        if (_valid0 && valid0) {
+          valid0 = false;
+          passing0 = [passing0, 4];
+        } else {
+          if (_valid0) {
+            valid0 = true;
+            passing0 = 4;
+          }
+          const _errs11 = errors;
+          if (typeof data !== "string") {
+            const err10 = {
+              instancePath,
+              schemaPath: "#/oneOf/5/type",
+              keyword: "type",
+              params: { type: "string" },
+              message: "must be string",
+            };
+            if (vErrors === null) {
+              vErrors = [err10];
+            } else {
+              vErrors.push(err10);
+            }
+            errors++;
+          }
+          if ("RefillSlot" !== data) {
+            const err11 = {
+              instancePath,
+              schemaPath: "#/oneOf/5/const",
+              keyword: "const",
+              params: { allowedValue: "RefillSlot" },
+              message: "must be equal to constant",
+            };
+            if (vErrors === null) {
+              vErrors = [err11];
+            } else {
+              vErrors.push(err11);
+            }
+            errors++;
+          }
+          var _valid0 = _errs11 === errors;
+          if (_valid0 && valid0) {
+            valid0 = false;
+            passing0 = [passing0, 5];
+          } else {
+            if (_valid0) {
+              valid0 = true;
+              passing0 = 5;
+            }
+            const _errs13 = errors;
+            if (typeof data !== "string") {
+              const err12 = {
+                instancePath,
+                schemaPath: "#/oneOf/6/type",
+                keyword: "type",
+                params: { type: "string" },
+                message: "must be string",
+              };
+              if (vErrors === null) {
+                vErrors = [err12];
+              } else {
+                vErrors.push(err12);
+              }
+              errors++;
+            }
+            if ("IndexBorrow" !== data) {
+              const err13 = {
+                instancePath,
+                schemaPath: "#/oneOf/6/const",
+                keyword: "const",
+                params: { allowedValue: "IndexBorrow" },
+                message: "must be equal to constant",
+              };
+              if (vErrors === null) {
+                vErrors = [err13];
+              } else {
+                vErrors.push(err13);
+              }
+              errors++;
+            }
+            var _valid0 = _errs13 === errors;
+            if (_valid0 && valid0) {
+              valid0 = false;
+              passing0 = [passing0, 6];
+            } else {
+              if (_valid0) {
+                valid0 = true;
+                passing0 = 6;
+              }
+            }
+          }
+        }
+      }
     }
   }
   if (!valid0) {
-    const err6 = {
+    const err14 = {
       instancePath,
       schemaPath: "#/oneOf",
       keyword: "oneOf",
@@ -60836,9 +61156,9 @@ function validate309(
       message: "must match exactly one schema in oneOf",
     };
     if (vErrors === null) {
-      vErrors = [err6];
+      vErrors = [err14];
     } else {
-      vErrors.push(err6);
+      vErrors.push(err14);
     }
     errors++;
     validate309.errors = vErrors;

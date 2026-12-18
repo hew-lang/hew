@@ -4,6 +4,7 @@ intent = "Source-defined generic map conveniences preserve lazy callbacks, value
 source = "cases/collection-update.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "factory coffee\nupdate coffee\nclosed update\nupdate recovered\nclosed factory\nfactory recovered\nclosed record\nrecord recovered\ncollection update ok\n"

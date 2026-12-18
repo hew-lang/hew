@@ -1563,6 +1563,7 @@ impl FunctionLowerer<'_> {
             },
             MapValueOp::Len => PhysicalMapOp::Len,
             MapValueOp::Index => PhysicalMapOp::Index,
+            MapValueOp::IndexBorrow => PhysicalMapOp::IndexBorrow,
             MapValueOp::Get => PhysicalMapOp::Get {
                 result: self.variant_id(&value.ty)?,
             },
@@ -1571,18 +1572,25 @@ impl FunctionLowerer<'_> {
             },
             MapValueOp::ContainsKey => PhysicalMapOp::ContainsKey,
             MapValueOp::Insert | MapValueOp::InsertVacant => PhysicalMapOp::Insert,
-            MapValueOp::Remove => {
+            MapValueOp::OpenSlot => PhysicalMapOp::OpenSlot {
+                result: self.aggregate_id(&value.ty)?,
+            },
+            MapValueOp::RefillSlot => PhysicalMapOp::RefillSlot,
+            MapValueOp::Remove | MapValueOp::TryOpenSlot => {
                 let ResolvedTy::Tuple(fields) = &value.ty else {
                     return Err(PhysicalError::new(
-                        "map removal lacks its receiver/value pair",
+                        "map extraction lacks its receiver/value pair",
                     ));
                 };
                 let optional = fields
                     .get(1)
-                    .ok_or_else(|| PhysicalError::new("map removal lacks its optional value"))?;
-                PhysicalMapOp::Remove {
-                    result: self.aggregate_id(&value.ty)?,
-                    value: self.variant_id(optional)?,
+                    .ok_or_else(|| PhysicalError::new("map extraction lacks its optional value"))?;
+                let result = self.aggregate_id(&value.ty)?;
+                let value = self.variant_id(optional)?;
+                if op == MapValueOp::Remove {
+                    PhysicalMapOp::Remove { result, value }
+                } else {
+                    PhysicalMapOp::TryOpenSlot { result, value }
                 }
             }
             MapValueOp::Clear => PhysicalMapOp::Clear,
@@ -1773,6 +1781,15 @@ impl FunctionLowerer<'_> {
                 ArrayValueOp::Index => PhysicalVectorOp::Index,
                 ArrayValueOp::IndexBorrow => PhysicalVectorOp::IndexBorrow,
                 ArrayValueOp::Set => PhysicalVectorOp::Set,
+                ArrayValueOp::OpenSlot => {
+                    let CallResult::Value(value) = result else {
+                        return Err(PhysicalError::new("array slot lacks its result"));
+                    };
+                    PhysicalVectorOp::OpenSlot {
+                        result: self.aggregate_id(&value.ty)?,
+                    }
+                }
+                ArrayValueOp::RefillSlot => PhysicalVectorOp::RefillSlot,
             };
             return Ok(PhysicalRuntimeCarrier::Vector { operation, glue });
         }
@@ -1805,6 +1822,10 @@ impl FunctionLowerer<'_> {
             VecValueOp::Len => PhysicalVectorOp::Len,
             VecValueOp::Contains => PhysicalVectorOp::Contains,
             VecValueOp::Index => PhysicalVectorOp::Index,
+            VecValueOp::OpenSlot => PhysicalVectorOp::OpenSlot {
+                result: self.aggregate_id(&value.ty)?,
+            },
+            VecValueOp::RefillSlot => PhysicalVectorOp::RefillSlot,
             VecValueOp::Get => PhysicalVectorOp::Get {
                 result: self.variant_id(&value.ty)?,
             },

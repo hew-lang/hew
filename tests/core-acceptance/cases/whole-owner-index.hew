@@ -3,14 +3,14 @@ type Token { id: i64; }
 impl Token { fn close(consume self) { println(self.id); } }
 
 #[resource]
-type Bag { items: Vec<Token>; }
+type Bag { items: Vec<Vec<Token>>; }
 impl Bag { fn close(consume self) {} }
 
 actor Holder {
-    var bag: Bag = Bag { items: [Token { id: 1 }] };
+    var bag: Bag = Bag { items: [[Token { id: 1 }]] };
     receive fn replace() -> i64 {
-        bag.items[0] = Token { id: 2 };
-        bag.items[0].id
+        bag.items[0][0] = Token { id: 2 };
+        bag.items[0][0].id
     }
 }
 

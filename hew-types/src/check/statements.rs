@@ -2112,7 +2112,9 @@ impl Checker {
                 }
                 self.record_assigned_value_candidates(target, value);
                 let borrowed_value = self.reads_affine_loan(&value.0, &value.1);
-                if !borrowed_value || !matches!(target.0, Expr::Ident(_)) {
+                // A compound store transfers the operator result. Its right
+                // operand follows the operator's ordinary borrowing contract.
+                if op.is_none() && (!borrowed_value || !matches!(target.0, Expr::Ident(_))) {
                     self.record_value_transfer(&value.0, &value.1);
                 }
                 // A plain `=` gives the target place a fresh owner, discharging

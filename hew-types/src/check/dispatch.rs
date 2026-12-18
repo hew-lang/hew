@@ -350,6 +350,9 @@ pub enum HashMapMethod {
     /// The insert `replace` runs after removing the key, sealed to
     /// `std.builtins`: the slot is empty, so it releases nothing.
     InsertVacant,
+    /// Sealed operations for the consuming `HashMap.update` body.
+    TryOpenSlot,
+    RefillSlot,
     Get,
     ContainsKey,
     Remove,

@@ -45,7 +45,7 @@ export interface VmVector {
   /** Byte-slice offset into the complete shared byte buffer. */
   offset?: number;
   closed?: boolean;
-  storageChanged?: () => void;
+  storageChanged?: (detached: boolean) => void;
   prepareMutation?: (
     capacity: number,
     detached: boolean,
@@ -64,7 +64,7 @@ export interface VmMap {
   kind: "map";
   storage: MapStorage;
   closed?: boolean;
-  storageChanged?: () => void;
+  storageChanged?: (detached: boolean) => void;
   prepareMutation?: (staged: MapStorage, copiedKey?: VmValue) => void;
 }
 
@@ -408,7 +408,7 @@ export function mutableVector(
     value.offset = 0;
   }
   storage.retained = undefined;
-  if (changed) value.storageChanged?.();
+  if (changed) value.storageChanged?.(detached && !storage.bytes);
   return value;
 }
 
@@ -464,7 +464,7 @@ export function clearVector(value: VmVector): VmValue[] {
   storage.owners--;
   value.items = [];
   value.storage = { items: value.items, bytes: false, capacity: 0, owners: 1 };
-  value.storageChanged?.();
+  value.storageChanged?.(true);
   return [];
 }
 

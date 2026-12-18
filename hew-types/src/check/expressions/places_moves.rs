@@ -365,19 +365,8 @@ impl Checker {
         .then_some(definition)
     }
 
-    /// Resolve an expression to a checker PLACE: the root binding name plus the
-    /// projection steps taken from it.
-    ///
-    /// Tuple element access (`t.0`) parses as a field access with a numeric
-    /// field name, so field steps cover both spellings.
-    ///
-    /// Returns `None` for anything that is not a projection chain rooted in a
-    /// binding — indexing, calls, `this`. Those roots have no binding-level
-    /// ownership slot to attach a fact to, so nothing is recorded for them
-    /// rather than a guess being recorded; element-of-collection places are the
-    /// known remaining hole and belong to the MIR half of this family.
-    /// A writable projection needs both a stored field and an independent
-    /// semantic copy of each indexed parent.
+    /// Only indices along the writable path move their values out and back.
+    /// A map access inside a key or an argument remains a copying read.
     pub(in crate::check) fn reject_invalid_writable_projection(&mut self, target: &Spanned<Expr>) {
         let mut parent = target;
         loop {
@@ -404,12 +393,21 @@ impl Checker {
                     }
                     parent = object;
                 }
-                Expr::Index { object, .. } => parent = object,
+                Expr::Index { object, .. } => {
+                    let site = SpanKey::in_module(&parent.1, self.current_module_idx);
+                    if self.indexed_place_operations.get(&site) == Some(&crate::WritableIndex::Map)
+                    {
+                        self.deferred_collection_value_copy.remove(&site);
+                    }
+                    parent = object;
+                }
                 _ => return,
             }
         }
     }
 
+    /// Resolve a binding and its field projections. Indexed elements
+    /// have their own writable-path contract.
     pub(in crate::check) fn expr_place(
         &self,
         expr: &Expr,

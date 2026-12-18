@@ -598,6 +598,9 @@ pub fn read_u64(name: &str) -> Option<u64> {
         "heap.allocated_total" => Some(heap_counter_sum(|counters| &counters.allocated)),
         "heap.freed_total" => Some(heap_counter_sum(|counters| &counters.freed)),
         "heap.allocations_total" => Some(heap_counter_sum(|counters| &counters.allocations)),
+        "collection.detaches_total" => {
+            Some(heap_counter_sum(|counters| &counters.collection_detaches))
+        }
         "heap.frees_total" => Some(heap_counter_sum(|counters| &counters.frees)),
         "scheduler.parks_total" => Some(crate::observe::scheduler_parks_total()),
         "scheduler.unparks_total" => Some(crate::observe::scheduler_unparks_total()),
@@ -660,6 +663,7 @@ fn observe_series() -> &'static [(&'static str, &'static str, Collection)] {
         ("heap.allocated_total", "counter", Collection::HotTier),
         ("heap.freed_total", "counter", Collection::HotTier),
         ("heap.allocations_total", "counter", Collection::HotTier),
+        ("collection.detaches_total", "counter", Collection::HotTier),
         ("heap.frees_total", "counter", Collection::HotTier),
         ("scheduler.workers", "gauge", Collection::Always),
         ("scheduler.runnable_actors", "gauge", Collection::Always),

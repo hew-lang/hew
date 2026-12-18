@@ -379,15 +379,16 @@ impl LowerCtx<'_> {
                 HirStmtKind::Let(binding, value)
             }
             Stmt::Assign { target, op, value } => {
-                if let Some(assignment) = self.lower_index_assignment(target, *op, value, &span) {
-                    assignment
-                } else if let Some(op) = op {
+                if let Some(op) = op {
                     self.lower_compound_assignment(target, *op, value, &span)
+                } else if let Some(assignment) = self.lower_index_assignment(target, value, &span) {
+                    assignment
                 } else {
                     let first_store = self.first_stores.contains(&self.mk_key(&target.1));
                     let target = self.lower_expr(target, IntentKind::Modify);
                     let value = self.lower_expr(value, IntentKind::Consume);
                     HirStmtKind::Assign {
+                        compound: None,
                         target,
                         value: Box::new(value),
                         first_store,
@@ -808,7 +809,6 @@ impl LowerCtx<'_> {
     pub(super) fn lower_index_assignment(
         &mut self,
         target: &Spanned<Expr>,
-        op: Option<CompoundAssignOp>,
         value: &Spanned<Expr>,
         span: &Span,
     ) -> Option<HirStmtKind> {
@@ -826,121 +826,22 @@ impl LowerCtx<'_> {
                 CallTarget::RuntimeCollection(method) => method.runtime_family(),
                 _ => None,
             });
-        if family.is_none() && op.is_none() {
-            return None;
-        }
-        let value_ty = self.checked_resolved_type(&key)?.into_owned();
-        let mut receiver = self.lower_expr(object, IntentKind::Read);
+        let family = family?;
+        let receiver = self.lower_expr(object, IntentKind::Read);
         let index = self.lower_expr(index, IntentKind::Read);
         let replacement = self.lower_expr(value, IntentKind::Read);
-        let mut statements = Vec::new();
-        let (index, replacement) = if let Some(op) = op {
-            // The read and write share one evaluated key. The receiver remains
-            // a place, taken by SIR only after argument evaluation succeeds.
-            let (capture, read_key, key_ref) = self.capture_assignment_index(index);
-            let mut read_receiver = self.lower_expr(object, IntentKind::Read);
-            self.capture_compound_place_indices(&mut read_receiver, &mut receiver, &mut statements);
-            statements.push(capture);
-            let read = self.make_expr(
-                self.index_read_kind(read_receiver, read_key, &target.1),
-                value_ty.clone(),
-                IntentKind::Read,
-                target.1.clone(),
-            );
-            let updated = self.make_expr(
-                self.compound_value(read, op, replacement, span),
-                value_ty.clone(),
-                IntentKind::Read,
-                span.clone(),
-            );
-            (key_ref, updated)
-        } else {
-            (index, replacement)
-        };
-        let assignment = if let Some(family) = family {
-            let kind = self.collection_call_kind(
-                family,
-                vec![receiver, index, replacement],
-                &ResolvedTy::Unit,
-                span,
-            );
-            HirStmtKind::Expr(self.make_expr(
-                kind,
-                ResolvedTy::Unit,
-                IntentKind::Read,
-                span.clone(),
-            ))
-        } else {
-            let target = self.make_expr(
-                HirExprKind::Index {
-                    container: Box::new(receiver),
-                    index: Box::new(index),
-                },
-                value_ty,
-                IntentKind::Modify,
-                target.1.clone(),
-            );
-            HirStmtKind::Assign {
-                target,
-                value: Box::new(replacement),
-                first_store: false,
-            }
-        };
-        Some(self.assignment_with_prelude(statements, assignment, span))
-    }
-
-    pub(super) fn assignment_with_prelude(
-        &mut self,
-        mut statements: Vec<HirStmt>,
-        assignment: HirStmtKind,
-        span: &Span,
-    ) -> HirStmtKind {
-        if statements.is_empty() {
-            return assignment;
-        }
-        statements.push(HirStmt {
-            node: self.ids.node(),
-            kind: assignment,
-            span: span.clone(),
-        });
-        let block = HirBlock {
-            node: self.ids.node(),
-            scope: self.ids.scope(),
-            statements,
-            tail: None,
-            ty: ResolvedTy::Unit,
-            span: span.clone(),
-        };
-        HirStmtKind::Expr(self.make_expr(
-            HirExprKind::Block(block),
+        let kind = self.collection_call_kind(
+            family,
+            vec![receiver, index, replacement],
+            &ResolvedTy::Unit,
+            span,
+        );
+        Some(HirStmtKind::Expr(self.make_expr(
+            kind,
             ResolvedTy::Unit,
             IntentKind::Read,
             span.clone(),
-        ))
-    }
-
-    /// Bind a compound assignment's key once and return distinct HIR reads.
-    pub(super) fn capture_assignment_index(
-        &mut self,
-        index: HirExpr,
-    ) -> (HirStmt, HirExpr, HirExpr) {
-        self.push_scope();
-        let name = format!("__hew_assignment_key_{}", self.ids.binding().0);
-        let binding = self.bind(name.clone(), index.ty.clone(), false, index.span.clone());
-        self.pop_scope();
-        let read = self.binding_ref_expr(
-            name.clone(),
-            binding.id,
-            binding.ty.clone(),
-            index.span.clone(),
-        );
-        let write = self.binding_ref_expr(name, binding.id, binding.ty.clone(), index.span.clone());
-        let statement = HirStmt {
-            node: self.ids.node(),
-            span: index.span.clone(),
-            kind: HirStmtKind::Let(binding, Some(index)),
-        };
-        (statement, read, write)
+        )))
     }
 
     pub(super) fn lower_compound_assignment(
@@ -950,107 +851,65 @@ impl LowerCtx<'_> {
         value: &Spanned<Expr>,
         span: &Span,
     ) -> HirStmtKind {
-        let mut target_read = self.lower_expr(target, IntentKind::Read);
+        let target_write = self.lower_expr(target, IntentKind::Modify);
         let rhs = self.lower_expr(value, IntentKind::Read);
-        let mut target_write = self.lower_expr(target, IntentKind::Modify);
-        let mut prelude = Vec::new();
-        self.capture_compound_place_indices(&mut target_read, &mut target_write, &mut prelude);
-        if target_write.ty == ResolvedTy::String && op == CompoundAssignOp::Add {
+        let mut base = &target_write;
+        while let HirExprKind::FieldAccess { object, .. }
+        | HirExprKind::TupleIndex { tuple: object, .. }
+        | HirExprKind::SubsumedValue { source: object } = &base.kind
+        {
+            base = object;
+        }
+        // BorrowedIndex describes the read policy of an affine element.
+        // A compound write still opens that slot and evaluates its index once.
+        let indexed = matches!(
+            base.kind,
+            HirExprKind::Index { .. } | HirExprKind::BorrowedIndex { .. }
+        );
+        if !indexed && target_write.ty == ResolvedTy::String && op == CompoundAssignOp::Add {
             let kind = self.collection_call_kind(
                 hew_types::RuntimeCallFamily::StringAppend,
                 vec![target_write, rhs],
                 &ResolvedTy::Unit,
                 span,
             );
-            let call = self.make_expr(kind, ResolvedTy::Unit, IntentKind::Read, span.clone());
-            return self.assignment_with_prelude(prelude, HirStmtKind::Expr(call), span);
+            return HirStmtKind::Expr(self.make_expr(
+                kind,
+                ResolvedTy::Unit,
+                IntentKind::Read,
+                span.clone(),
+            ));
         }
-        let value = HirExpr {
-            node: self.ids.node(),
-            site: self.ids.site(),
-            ty: target_read.ty.clone(),
-            intent: IntentKind::Consume,
-            kind: self.compound_value(target_read, op, rhs, span),
-            span: span.clone(),
+        let op = op.binary();
+        let dispatch = self.arithmetic_dispatch.get(&self.mk_key(span)).copied();
+        let (compound, value) = if indexed {
+            (Some(crate::HirCompoundOp { op, dispatch }), rhs)
+        } else {
+            let read = self.lower_expr(target, IntentKind::Read);
+            let ty = read.ty.clone();
+            (
+                None,
+                self.make_expr(
+                    HirExprKind::Binary {
+                        first: Box::new(read),
+                        steps: vec![crate::HirBinaryStep {
+                            op,
+                            dispatch,
+                            right: rhs,
+                            result: None,
+                        }],
+                    },
+                    ty,
+                    IntentKind::Consume,
+                    span.clone(),
+                ),
+            )
         };
-        let assignment = HirStmtKind::Assign {
+        HirStmtKind::Assign {
+            compound,
             target: target_write,
             value: Box::new(value),
             first_store: false,
-        };
-        self.assignment_with_prelude(prelude, assignment, span)
-    }
-
-    fn compound_value(
-        &self,
-        read: HirExpr,
-        op: CompoundAssignOp,
-        right: HirExpr,
-        span: &Span,
-    ) -> HirExprKind {
-        HirExprKind::Binary {
-            first: Box::new(read),
-            steps: vec![crate::HirBinaryStep {
-                dispatch: self.arithmetic_dispatch.get(&self.mk_key(span)).copied(),
-                op: op.binary(),
-                right,
-                result: None,
-            }],
-        }
-    }
-
-    /// Stabilize the existing read/write projection pair without deciding
-    /// whether that place is writable; SIR retains that authority.
-    pub(super) fn capture_compound_place_indices(
-        &mut self,
-        read: &mut HirExpr,
-        write: &mut HirExpr,
-        prelude: &mut Vec<HirStmt>,
-    ) {
-        hew_parser::stack::ensure_sufficient_stack(|| {
-            self.capture_compound_place_indices_inner(read, write, prelude);
-        });
-    }
-
-    fn capture_compound_place_indices_inner(
-        &mut self,
-        read: &mut HirExpr,
-        write: &mut HirExpr,
-        prelude: &mut Vec<HirStmt>,
-    ) {
-        match (&mut read.kind, &mut write.kind) {
-            (
-                HirExprKind::Index {
-                    container: read,
-                    index: read_index,
-                },
-                HirExprKind::Index {
-                    container: write,
-                    index: write_index,
-                },
-            ) => {
-                self.capture_compound_place_indices(read, write, prelude);
-                let (capture, key_read, key_write) =
-                    self.capture_assignment_index((**read_index).clone());
-                **read_index = key_read;
-                **write_index = key_write;
-                prelude.push(capture);
-            }
-            (
-                HirExprKind::FieldAccess { object: read, .. },
-                HirExprKind::FieldAccess { object: write, .. },
-            )
-            | (
-                HirExprKind::TupleIndex { tuple: read, .. },
-                HirExprKind::TupleIndex { tuple: write, .. },
-            )
-            | (
-                HirExprKind::SubsumedValue { source: read },
-                HirExprKind::SubsumedValue { source: write },
-            ) => {
-                self.capture_compound_place_indices(read, write, prelude);
-            }
-            _ => {}
         }
     }
 

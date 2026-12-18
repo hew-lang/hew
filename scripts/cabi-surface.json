@@ -9053,6 +9053,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_hashmap_probe_open_slot_checked_layout( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut i64, *mut c_void, *mut c_void, *mut i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashmap_probe_open_slot_checked_layout( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut i64, *mut c_void, *mut c_void, *mut i32, ) -> bool"
+      },
+      "symbol": "hew_hashmap_probe_open_slot_checked_layout"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_hashmap_probe_remove_take( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut c_void, *mut *mut HewReleaseCursor, ) -> bool",
         "wasm32-wasip1": "fn hew_hashmap_probe_remove_take( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut c_void, *mut *mut HewReleaseCursor, ) -> bool"
       },
@@ -9132,6 +9147,21 @@
         "wasm32-wasip1": "fn hew_hashmap_probe_submit_hash( *mut HewLayoutMapProbe, u64)"
       },
       "symbol": "hew_hashmap_probe_submit_hash"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_hashmap_refill_slot_layout( *mut HewLayoutHashMap, i64, *const c_void, *const c_void, )",
+        "wasm32-wasip1": "fn hew_hashmap_refill_slot_layout( *mut HewLayoutHashMap, i64, *const c_void, *const c_void, )"
+      },
+      "symbol": "hew_hashmap_refill_slot_layout"
     },
     {
       "availability": [
@@ -22559,6 +22589,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_vec_open_slot( *mut HewVec, i64, *mut c_void)",
+        "wasm32-wasip1": "fn hew_vec_open_slot( *mut HewVec, i64, *mut c_void)"
+      },
+      "symbol": "hew_vec_open_slot"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -22711,6 +22756,21 @@
         "wasm32-wasip1": "fn hew_vec_push_str( *mut *mut HewVec, *const HewString)"
       },
       "symbol": "hew_vec_push_str"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_vec_refill_slot( *mut HewVec, i64, *const c_void)",
+        "wasm32-wasip1": "fn hew_vec_refill_slot( *mut HewVec, i64, *const c_void)"
+      },
+      "symbol": "hew_vec_refill_slot"
     },
     {
       "availability": [

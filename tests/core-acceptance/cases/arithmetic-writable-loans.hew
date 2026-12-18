@@ -1,0 +1,65 @@
+// Operators borrow both resource operands. A failed operand or method
+// leaves the occupied slot intact. The close trace accounts for each owner.
+#[resource]
+type Amount {
+    n: i64;
+}
+
+impl Amount {
+    fn close(consume self) {
+        println(f"close {self.n}");
+    }
+}
+
+impl Add for Amount {
+    fn add(self, other: Amount) -> Amount {
+        if other.n == 0 {
+            panic("operator");
+        }
+        Amount { n: self.n + other.n }
+    }
+}
+
+type Balance = Amount;
+
+type Account {
+    balance: Balance;
+}
+
+fn fail() -> Amount {
+    panic("operand");
+    Amount { n: 100 }
+}
+
+fn key() -> string {
+    println("key");
+    "account"
+}
+
+fn index() -> i64 {
+    println("index");
+    0
+}
+
+fn main() {
+    var xs = [Amount { n: 2 }, Amount { n: 3 }];
+    xs[index()] += xs[1];
+    let delta = Amount { n: 4 };
+    xs[0] += delta;
+    assert(delta.n == 4 && xs[0].n == 9 && xs[1].n == 3);
+    var rows: HashMap<string, Vec<Account>> = HashMap.new();
+    rows.insert("account", [Account { balance: Amount { n: 6 } }]);
+    rows[key()][index()].balance += Amount { n: rows.len() };
+    let operand_failed = scope {
+        rows["account"][0].balance += fail();
+        false
+    } handle _ { true };
+    assert(operand_failed);
+    let operator_failed = scope {
+        rows["account"][0].balance += Amount { n: 0 };
+        false
+    } handle _ { true };
+    assert(operator_failed);
+    let row = rows.remove("account").expect("still present");
+    println(row[0].balance.n);
+}

@@ -396,6 +396,26 @@ fn collection_dispatch_registry_impl() -> ImplRegistry {
                 },
             ),
             (
+                "try_open_slot".to_string(),
+                MethodTarget {
+                    symbol_name: "hew_hashmap_probe_open_slot_checked_layout".to_string(),
+                    family: MethodTargetFamily::HashMap(HashMapMethod::TryOpenSlot),
+                    abi: RuntimeAbi::ByRefMut,
+                    call_hint: CallAbiHint::RuntimeShim,
+                    consumes_receiver: false,
+                },
+            ),
+            (
+                "refill_slot".to_string(),
+                MethodTarget {
+                    symbol_name: "hew_hashmap_refill_slot_layout".to_string(),
+                    family: MethodTargetFamily::HashMap(HashMapMethod::RefillSlot),
+                    abi: RuntimeAbi::ByRefMut,
+                    call_hint: CallAbiHint::RuntimeShim,
+                    consumes_receiver: false,
+                },
+            ),
+            (
                 "insert_vacant".to_string(),
                 MethodTarget {
                     symbol_name: "hew_hashmap_insert_layout".to_string(),

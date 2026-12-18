@@ -4,6 +4,8 @@ import {
   clearVector,
   mutableVector,
   writableVectorSlots,
+  takeVectorEnd,
+  vectorStorage,
   occupiedSlots,
   type MapStorage,
   type VmMap,
@@ -321,7 +323,7 @@ function publishTable(
     old.tombstones = staged.tombstones;
   }
   receiver.storage.retained = undefined;
-  if (old !== staged) receiver.storageChanged?.();
+  if (old !== staged) receiver.storageChanged?.(detached);
   return receiver.storage;
 }
 
@@ -503,7 +505,27 @@ export function* collectionOperation(
       };
       return receiver;
     }
-    if (operation === "Set") {
+    if (operation === "RefillSlot") {
+      const storage = vectorStorage(receiver);
+      const index = args[1];
+      const length = vectorLength(receiver);
+      const at = index?.kind === "i64" ? Number(index.value) : -1;
+      const start = storage.front ?? 0;
+      const end = start + length;
+      if (
+        storage.owners !== 1 ||
+        at < 0 ||
+        at > length ||
+        end >= storage.items.length
+      )
+        throw new Error("vector refill lacks an open slot");
+      // Undo the swap removal without reallocating or moving a consumed prefix.
+      if (at !== length) storage.items[end] = storage.items[start + at]!;
+      storage.items[start + at] = args[2]!;
+      storage.length = length + 1;
+      return receiver;
+    }
+    if (operation === "Set" || operation === "OpenSlot") {
       const index = args[1];
       if (index?.kind !== "i64")
         throw new Error("vector mutation has no index");
@@ -515,6 +537,12 @@ export function* collectionOperation(
         );
       const { items, front = 0 } = writableVectorSlots(receiver);
       const old = items[front + at]!;
+      if (operation === "OpenSlot") {
+        // Keep only live owners in the range traversed during cancellation.
+        const last = takeVectorEnd(receiver, true);
+        if (at !== vectorLength(receiver)) items[front + at] = last;
+        return tuple(receiver, tuple(index, old));
+      }
       items[front + at] = args[2]!;
       yield { kind: "release", value: old, retainedType: elementType };
       return receiver;
@@ -533,6 +561,14 @@ export function* collectionOperation(
   if (receiver?.kind !== "map")
     throw new Error("collection operation has no collection");
   const table = receiver.storage;
+  if (operation === "RefillSlot") {
+    const index = args[1];
+    const slot = index?.kind === "i64" ? Number(index.value) : -1;
+    if (table.owners !== 1 || !table.tombstones.delete(slot))
+      throw new Error("map refill lacks an open slot");
+    table.entries.set(slot, { key: args[2]!, value: args[3]! });
+    return receiver;
+  }
   const keyType =
     layout?.kind === "map"
       ? layout.key
@@ -640,9 +676,27 @@ export function* collectionOperation(
           : cloneValue(entry.value)
         : undefined,
     );
-  if (operation === "Index") {
+  if (operation === "Index" || operation === "IndexBorrow") {
     if (!entry) throw new ShimFault("vector_bounds", "map key not found");
-    return cloneValue(entry.value);
+    return operation === "IndexBorrow" ? entry.value : cloneValue(entry.value);
+  }
+  if (operation === "OpenSlot" || operation === "TryOpenSlot") {
+    if (!entry) {
+      if (operation === "TryOpenSlot")
+        return tuple(receiver, option(pkg, shape));
+      throw new ShimFault("vector_bounds", "map key not found");
+    }
+    // All callbacks and quota checks complete before the first move. The
+    // original key and value travel with the resolved slot across suspension.
+    const target = publishTable(receiver, table);
+    const { key, value } = target.entries.get(result.slot)!;
+    target.entries.delete(result.slot);
+    target.tombstones.add(result.slot);
+    const opened = tuple(integer(BigInt(result.slot)), key, value);
+    return tuple(
+      receiver,
+      operation === "TryOpenSlot" ? option(pkg, shape, opened) : opened,
+    );
   }
   if (operation === "Insert" || operation === "InsertVacant") {
     const target = publishTable(

@@ -798,10 +798,8 @@ struct LowerCtx<'checked> {
     call_type_args: HashMap<SpanKey, Vec<Ty>>,
     callable_value_specializations: HashMap<SpanKey, Vec<ResolvedTy>>,
     assign_target_kinds: HashMap<SpanKey, AssignTargetKind>,
-    checked_indexed_place_operations:
-        HashMap<SpanKey, (hew_types::RuntimeCallFamily, hew_types::RuntimeCallFamily)>,
-    indexed_place_operations:
-        HashMap<SiteId, (hew_types::RuntimeCallFamily, hew_types::RuntimeCallFamily)>,
+    checked_indexed_place_operations: HashMap<SpanKey, hew_types::WritableIndex>,
+    indexed_place_operations: HashMap<SiteId, hew_types::WritableIndex>,
     /// Checker-owned actor receive-handler guard policy keyed by receive span.
     actor_handler_state_guards: HashMap<SpanKey, ActorStateGuard>,
     cycle_capable_actors: HashSet<String>,

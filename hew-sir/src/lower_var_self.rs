@@ -300,7 +300,13 @@ impl Builder<'_, '_> {
         let shape = self.service.require_aggregate_shape(&dual_return_ty)?;
         let fields =
             self.emit_destructure_value(result, &dual_return_ty, shape, provenance.clone())?;
+        let staged_original = self.slot_recovery.take();
         self.publish_receiver(seat, fields[1].id, provenance)?;
+        if let Some((original, _)) = staged_original {
+            if self.owned_live.contains_key(&original) {
+                self.emit_destroy(original)?;
+            }
+        }
         for value in intermediates.into_iter().rev() {
             self.emit_destroy(value)?;
         }
@@ -374,9 +380,19 @@ impl Builder<'_, '_> {
             };
             let root = self.place_borrow_root(owner)?;
             self.snapshot_arguments_rooted_at(root, arguments, loans, provenance)?;
-            let (container, root) = self.stage_indexed_base(place, provenance)?;
-            let (value, writeback) =
-                self.acquire_indexed_path(path, container, root, true, provenance)?;
+            let (value, writeback) = self.acquire_indexed_path(path, provenance)?;
+            if staged {
+                // Machine transitions alone keep their old value on failure.
+                self.slot_recovery = Some((value, writeback.clone()));
+                let copy = self.emit_typed(
+                    provenance.clone(),
+                    receiver_ty,
+                    SemOpKind::CopyValue {
+                        source: Operand { value },
+                    },
+                )?;
+                return Ok((copy, ReceiverSeat::Element(writeback)));
+            }
             return Ok((value, ReceiverSeat::Element(writeback)));
         }
         if let Some(selected) = self.owned_projection(place)? {
@@ -454,62 +470,5 @@ impl Builder<'_, '_> {
                 self.publish_indexed_path(writeback, value, &provenance)
             }
         }
-    }
-
-    /// Hand a failing call's receiver back to where it came from. With the
-    /// call's fault active, an element is written back through its index
-    /// path inside a fault park, since a write can itself fail. If it does,
-    /// the collection keeps its value from before the call, the handed-back
-    /// element is released, and the call's fault continues.
-    pub(super) fn publish_fault_handback(
-        &mut self,
-        seat: ReceiverSeat,
-        value: ValueId,
-        provenance: Provenance,
-    ) -> Result<(), SirLoweringError> {
-        let ReceiverSeat::Element(writeback) = seat else {
-            return self.publish_receiver(seat, value, provenance);
-        };
-        // Inside the park the handback owns the receiver and everything its
-        // path holds; only the path's own collection is put back on failure.
-        let mut preserved = self.owned_live.clone();
-        preserved.remove(&value);
-        for held in writeback.held() {
-            preserved.remove(&held);
-        }
-        let root = writeback.taken_root();
-        let mut outer_restores = std::mem::take(&mut self.fault_restores);
-        self.fault_restores = outer_restores
-            .iter()
-            .filter(|(_, leaf)| Some(*leaf) == root)
-            .copied()
-            .collect();
-        let (drain, cleanup_may_fail) = (self.drain, self.cleanup_may_fail);
-        let park = self.handback_park();
-        let parked = self.enter_parked_body(None, park, preserved, None)?;
-        self.publish_indexed_path(writeback, value, &provenance)?;
-        let (open, faults) = self.leave_parked_body(&parked)?;
-        let clean = open.is_some().then_some(0);
-        let paths: Vec<_> = open.into_iter().chain(faults).collect();
-        self.finish_parked_body(parked, &paths, clean)?;
-        // The call's fault stays active through the finish; the caller's
-        // fault exit continues from the dispatch's fault edge.
-        let next = self.new_block(Vec::new());
-        self.set_terminator(crate::SemTerminator::CleanupDispatch {
-            normal: crate::Edge {
-                target: next,
-                args: Vec::new(),
-            },
-            fault: crate::Edge {
-                target: next,
-                args: Vec::new(),
-            },
-        })?;
-        self.current = next;
-        outer_restores.retain(|(_, leaf)| Some(*leaf) != root);
-        self.fault_restores = outer_restores;
-        self.drain = drain;
-        self.cleanup_may_fail = cleanup_may_fail;
-        Ok(())
     }
 }

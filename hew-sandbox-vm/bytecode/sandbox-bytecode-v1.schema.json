@@ -626,7 +626,7 @@
       "type": "object"
     },
     "ArrayValueOp": {
-      "enum": ["Len", "Index", "IndexBorrow", "Set"],
+      "enum": ["Len", "Index", "IndexBorrow", "Set", "OpenSlot", "RefillSlot"],
       "type": "string"
     },
     "AskDetail": {
@@ -1673,6 +1673,26 @@
         {
           "const": "InsertVacant",
           "description": "Insert into a slot the caller has just emptied, so no value is\ndisplaced. Physically the same operation as `Insert`.",
+          "type": "string"
+        },
+        {
+          "const": "OpenSlot",
+          "description": "Probe once and move the occupied key and value out of a unique map.",
+          "type": "string"
+        },
+        {
+          "const": "TryOpenSlot",
+          "description": "The optional form used by `HashMap.update` to skip absent keys.",
+          "type": "string"
+        },
+        {
+          "const": "RefillSlot",
+          "description": "Restore a resolved slot without probing or releasing a value.",
+          "type": "string"
+        },
+        {
+          "const": "IndexBorrow",
+          "description": "Lend an occupied value while a compound operand needs the whole map.",
           "type": "string"
         }
       ]
@@ -8950,6 +8970,16 @@
         {
           "const": "Join",
           "description": "`v.join(sep)` - concatenate a `Vec<string>` with `sep` between\nelements into one fresh string.",
+          "type": "string"
+        },
+        {
+          "const": "OpenSlot",
+          "description": "Check bounds, detach if shared and move out the indexed element.",
+          "type": "string"
+        },
+        {
+          "const": "RefillSlot",
+          "description": "Return a moved value to its resolved slot without releasing a value.",
           "type": "string"
         }
       ]

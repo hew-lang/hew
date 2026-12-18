@@ -149,9 +149,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             failure_exit: false,
             deferred_initialized: BTreeSet::new(),
             seats: super::deferred::SeatState::default(),
-            fault_restores: Vec::new(),
+            slot_recovery: None,
             scope_parks: BTreeMap::new(),
-            handback_park: None,
             stream_sink,
             receiver_seat: None,
             returned_receiver: None,
@@ -1313,7 +1312,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             drain: self.drain,
             deferred_initialized: self.deferred_initialized.clone(),
             seats: self.seats.clone(),
-            fault_restores: self.fault_restores.clone(),
+            slot_recovery: self.slot_recovery.clone(),
         }
     }
 
@@ -1337,7 +1336,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.deferred_initialized
             .clone_from(&state.deferred_initialized);
         self.seats.clone_from(&state.seats);
-        self.fault_restores.clone_from(&state.fault_restores);
+        self.slot_recovery.clone_from(&state.slot_recovery);
     }
 
     /// The fault park of a deferred action's cleanup scope. Parks are
@@ -1347,14 +1346,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         *self.scope_parks.entry(scope).or_insert(next)
     }
 
-    /// The fault park this body's receiver handbacks use.
-    pub(super) fn handback_park(&mut self) -> crate::FaultParkId {
-        let next = self.next_park();
-        *self.handback_park.get_or_insert(next)
-    }
-
     fn next_park(&self) -> crate::FaultParkId {
-        let used = self.scope_parks.len() + usize::from(self.handback_park.is_some());
+        let used = self.scope_parks.len();
         crate::FaultParkId(u32::try_from(used).expect("fault parks fit in u32"))
     }
 

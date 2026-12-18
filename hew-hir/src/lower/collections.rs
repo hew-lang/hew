@@ -1277,6 +1277,7 @@ impl LowerCtx<'_> {
                 let assign_stmt = HirStmt {
                     node: self.ids.node(),
                     kind: HirStmtKind::Assign {
+                        compound: None,
                         target: acc_target,
                         value: Box::new(folded),
                         first_store: false,

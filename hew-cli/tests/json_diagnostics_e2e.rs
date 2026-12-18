@@ -470,3 +470,43 @@ fn fix_refuses_overlapping_producer_edits_without_writing() {
             && diagnostic["message"].as_str().unwrap().contains("overlap")));
     assert_eq!(fs::read(path).unwrap(), source.as_bytes());
 }
+
+#[test]
+fn repeated_detach_edit_rechecks_and_runs_the_same_program() {
+    support::require_codegen();
+    let source = r"fn main() {
+        var m: HashMap<i64, Vec<i64>> = HashMap.new();
+        let k = 7;
+        m.insert(k, [3]);
+        for x in 0..4 {
+            var xs = m[k];
+            xs.push(x);
+            m.insert(k, xs);
+        }
+        for item in m[k] { println(item); }
+    }";
+    let (_dir, path) = write_fixture(source);
+    let file = path.to_str().unwrap();
+    let check = || {
+        let output = run(&["check", "--format=json", file]);
+        assert!(output.status.success(), "{}", describe_output(&output));
+        parse_json_array(&output)
+    };
+    let execute = || {
+        let output = run(&["run", file]);
+        assert!(output.status.success(), "{}", describe_output(&output));
+        output.stdout
+    };
+    let before = execute();
+    assert_eq!(before, b"3\n0\n1\n2\n3\n");
+    let diagnostics = check();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "repeated_detach");
+    let fix = &diagnostics[0]["fixes"][0];
+    assert_eq!(fix["applicability"], "machine_applicable");
+    assert_eq!(fix["edits"][0]["new_text"], "m[k].push(x);");
+    let applied = run(&["fix", "--format=json", file]);
+    assert!(applied.status.success(), "{}", describe_output(&applied));
+    assert!(check().is_empty());
+    assert_eq!(execute(), before);
+}

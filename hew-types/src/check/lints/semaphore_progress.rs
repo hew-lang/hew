@@ -74,7 +74,7 @@ fn semaphore(ctx: &LintCtx, span: &Span) -> bool {
 }
 
 fn warn(ctx: &LintCtx, levels: &LintLevels, span: &Span, message: &str, out: &mut Vec<TypeError>) {
-    ctx.emit(levels, LintId::SemaphoreProgress, span, message.to_owned(),
+    ctx.warn(levels, LintId::SemaphoreProgress, span, message.to_owned(),
         "supply capacity before waiting, or arrange a producer; use a deadline for intentional cancellation-only parking".to_owned(), out);
 }
 
@@ -131,7 +131,7 @@ fn expression_inner(
                     facts.counts.push(count);
                     return Some(id);
                 }
-                ctx.emit(
+                ctx.warn(
                     levels,
                     LintId::SemaphoreProgress,
                     span,

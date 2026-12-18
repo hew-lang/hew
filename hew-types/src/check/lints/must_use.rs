@@ -34,7 +34,7 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
     };
     super::walk_body(body, &mut visitor);
     for hit in visitor.hits {
-        ctx.emit(
+        ctx.warn(
             levels,
             LintId::MustUse,
             &hit.span,

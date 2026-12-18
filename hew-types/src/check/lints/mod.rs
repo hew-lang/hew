@@ -53,6 +53,7 @@ mod needless_bool;
 mod needless_match_to_if_let;
 mod needless_range_loop;
 mod redundant_else_after_return;
+mod repeated_detach;
 mod semaphore_progress;
 mod sleep_loop_blocks_mailbox;
 mod trojan_source;
@@ -121,6 +122,8 @@ pub enum LintId {
     /// A `handle` clause or `?` operator applied to an infallible
     /// `Result<T, Never>`, making the error path unreachable.
     DeadErrorHandler,
+    /// A fresh snapshot forces a copy-on-write detach on a repeating path.
+    RepeatedDetach,
 }
 
 impl LintId {
@@ -146,6 +149,7 @@ impl LintId {
         LintId::MonitorDropped,
         LintId::InvalidStdlibLiteral,
         LintId::DeadErrorHandler,
+        LintId::RepeatedDetach,
     ];
 
     /// The stable, lowercase string name for this lint.
@@ -173,6 +177,7 @@ impl LintId {
             LintId::MonitorDropped => "monitor_dropped",
             LintId::InvalidStdlibLiteral => "invalid_stdlib_literal",
             LintId::DeadErrorHandler => "dead_error_handler",
+            LintId::RepeatedDetach => "repeated_detach",
         }
     }
 
@@ -205,6 +210,7 @@ impl LintId {
             | LintId::ForkOutlivesTimedSelect
             | LintId::MonitorDropped
             | LintId::InvalidStdlibLiteral
+            | LintId::RepeatedDetach
             | LintId::DeadErrorHandler => LintLevel::Warn,
             LintId::TextDirectionCodepointInComment => LintLevel::Deny,
         }
@@ -256,6 +262,7 @@ impl LintId {
             LintId::InvalidStdlibLiteral => {
                 "Fallible standard-library call receives a provably invalid constant argument."
             }
+            LintId::RepeatedDetach => "A loop keeps two versions of a collection alive across a write, forcing repeated copies.",
             LintId::DeadErrorHandler => {
                 "`handle` or `?` is applied to an infallible `Result<T, Never>`."
             }
@@ -405,6 +412,22 @@ impl LintCtx<'_> {
     /// [`Severity::Warning`], and `Deny` emits a [`Severity::Error`]; the caller
     /// (the checker finalization) routes warnings and errors into the right
     /// output vector by severity.
+    fn warn(
+        &self,
+        levels: &LintLevels,
+        id: LintId,
+        span: &Span,
+        message: String,
+        suggestion: String,
+        out: &mut Vec<TypeError>,
+    ) {
+        self.emit(levels, id, span, message, suggestion, None, out);
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the optional edit and help belong to the same finding"
+    )]
     fn emit(
         &self,
         levels: &LintLevels,
@@ -412,6 +435,7 @@ impl LintCtx<'_> {
         span: &Span,
         message: String,
         suggestion: String,
+        fix: Option<hew_parser::diagnostic::DiagnosticFix>,
         out: &mut Vec<TypeError>,
     ) {
         if self
@@ -426,7 +450,7 @@ impl LintCtx<'_> {
             LintLevel::Deny => Severity::Error,
         };
         out.push(TypeError {
-            fixes: Vec::new(),
+            fixes: fix.into_iter().collect(),
             severity,
             kind: TypeErrorKind::Lint(id),
             span: span.clone(),
@@ -532,6 +556,7 @@ pub(super) fn lint_block(
     body: &Block,
     out: &mut Vec<TypeError>,
 ) {
+    repeated_detach::check(ctx, levels, body, out);
     needless_range_loop::check(ctx, levels, body, out);
     redundant_else_after_return::check(ctx, levels, body, out);
     needless_match_to_if_let::check(ctx, levels, body, out);

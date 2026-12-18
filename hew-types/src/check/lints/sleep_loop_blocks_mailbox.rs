@@ -522,7 +522,7 @@ fn try_flag(
         }
     }
 
-    ctx.emit(
+    ctx.warn(
         levels,
         LintId::SleepLoopBlocksMailbox,
         span,

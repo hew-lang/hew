@@ -49,7 +49,7 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
     };
     super::walk_body(body, &mut visitor);
     for span in visitor.hits {
-        ctx.emit(
+        ctx.warn(
             levels,
             LintId::RedundantElseAfterReturn,
             &span,

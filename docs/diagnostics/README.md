@@ -435,3 +435,4 @@ in the `code` field of `hew check --format json` and in editor diagnostics.
 | `monitor_dropped`                       | User     | `hew-types` | `MonitorRef` dropped where it is made, closing the monitor at once.                                                                         |
 | `invalid_stdlib_literal`                | User     | `hew-types` | Fallible standard-library call receives a provably invalid constant argument.                                                               |
 | `dead_error_handler`                    | User     | `hew-types` | `handle` or `?` is applied to an infallible `Result<T, Never>`.                                                                             |
+| `repeated_detach`                       | User     | `hew-types` | A loop keeps two versions of a collection alive across a write, forcing repeated copies.                                                    |

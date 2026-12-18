@@ -347,8 +347,31 @@ impl Checker {
         {
             return true;
         }
+        // A value join may borrow on only one incoming path. The
+        // destination still needs ownership on every path to write.
+        let loan = |value: &Spanned<Expr>| {
+            hew_parser::stack::ensure_sufficient_stack(|| {
+                self.reads_affine_loan(&value.0, &value.1)
+            })
+        };
         let Some((root, path)) = self.expr_place(expr) else {
-            return false;
+            return match expr {
+                Expr::FieldAccess { object, .. } => loan(object),
+                Expr::Block(block) => block.trailing_expr.as_deref().is_some_and(loan),
+                Expr::UnsafeBlock(block) => block.trailing_expr.as_deref().is_some_and(loan),
+                Expr::If {
+                    then_block,
+                    else_block: Some(other),
+                    ..
+                } => loan(then_block) || loan(other),
+                Expr::IfLet {
+                    body,
+                    else_body: Some(other),
+                    ..
+                } => body.trailing_expr.as_deref().is_some_and(loan) || loan(other),
+                Expr::Match { arms, .. } => arms.iter().any(|arm| loan(&arm.body)),
+                _ => false,
+            };
         };
         let Some(binding) = self.env.lookup_ref(root) else {
             return false;
@@ -911,7 +934,7 @@ impl Checker {
 
     /// Private writes require either a replaced place or an independent entry
     /// copy. An unresolved generic type does not prove absence of Clone.
-    pub(super) fn reject_borrowed_parameter_mutation(
+    pub(super) fn reject_borrowed_mutation(
         &mut self,
         root: hew_parser::ast::Ident,
         path: &[String],
@@ -920,11 +943,27 @@ impl Checker {
         if self.reject_prepared_task_access(root, path, span, TypeErrorKind::OwnMutateBorrowed) {
             return;
         }
-        if self.is_current_closure_capture(root)
-            || !self.env.place_borrows_parameter(root, path)
-            || !self.env.lookup_ref(root).is_some_and(|binding| {
-                self.parameter_clone_kind(&binding.ty) == Some(crate::type_facts::CloneKind::None)
-            })
+        if self.is_current_closure_capture(root) {
+            return;
+        }
+        let Some(binding) = self.env.lookup_ref(root) else {
+            return;
+        };
+        // A mutable binding can be rebound, but it cannot write through a
+        // loan. Projections share the root's loan until it is replaced.
+        if binding.borrowed_value {
+            self.report_error_with_suggestions(
+                TypeErrorKind::OwnMutateBorrowed,
+                span,
+                format!("cannot mutate through `{root}` because it borrows its value"),
+                vec![format!(
+                    "transfer an owned value into `{root}` before mutating it"
+                )],
+            );
+            return;
+        }
+        if !self.env.place_borrows_parameter(root, path)
+            || self.parameter_clone_kind(&binding.ty) != Some(crate::type_facts::CloneKind::None)
         {
             return;
         }

@@ -537,6 +537,17 @@ impl Checker {
                 "type mismatch: closures require compatible callable shapes".to_string(),
                 vec!["use closures with matching parameter and return types".to_string()],
             );
+        } else if expected.is_shared_trait_object()
+            && *actual != Ty::Error
+            && !self
+                .type_satisfies_trait(actual, crate::DefTable::predicate(crate::Predicate::Clone))
+        {
+            self.report_error_with_suggestions(
+                kind,
+                span,
+                format!("`{actual_label}` cannot become `{expected_label}` because it does not implement `Clone`"),
+                vec!["omit `+ Clone` to transfer a single owner, or box a cloneable value".to_string()],
+            );
         } else if *expected != Ty::Error && *actual != Ty::Error {
             let help = self.unwrap_mismatch_help(expected, actual);
             self.report_error_with_spelling_suggestions(

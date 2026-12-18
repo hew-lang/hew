@@ -74,7 +74,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DUPLICATE_DEFINITION`](E_DUPLICATE_DEFINITION.md)                               | The same name is declared twice where only one declaration is allowed.                                                    |
 | [`E_DUPLICATE_FIELD`](E_DUPLICATE_FIELD.md)                                         | A record literal or record pattern names the same field more than once.                                                   |
 | [`E_DUPLICATE_PARAMETER`](E_DUPLICATE_PARAMETER.md)                                 | Two parameters of one function have the same name.                                                                        |
-| [`E_DYN_NOT_SEND`](E_DYN_NOT_SEND.md)                                               | A trait object (`dyn Trait`) was used in an actor message.                                                                |
+| [`E_DYN_NOT_SEND`](E_DYN_NOT_SEND.md)                                               | An actor message or reply contains a trait object without a `Send` guarantee.                                             |
 | [`E_DYN_SLOT_SUSPENDS`](E_DYN_SLOT_SUSPENDS.md)                                     | A trait method that may suspend was used through a `dyn Trait` whose method is declared as never suspending.              |
 | [`E_ELEMENT_NO_COPY`](E_ELEMENT_NO_COPY.md)                                         | An element was copied out of a collection whose element type cannot be copied.                                            |
 | [`E_EMBED_DECODE`](E_EMBED_DECODE.md)                                               | The file given to `embed!` does not match the expected type.                                                              |
@@ -206,7 +206,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_OWN_ELEMENT_RELEASE`](E_OWN_ELEMENT_RELEASE.md)                                 | A collection operation would release a linear element implicitly.                                                         |
 | [`E_OWN_GUARD_CONSUME`](E_OWN_GUARD_CONSUME.md)                                     | A `match` guard consumed a value bound by its pattern.                                                                    |
 | [`E_OWN_LINEAR_ERASURE`](E_OWN_LINEAR_ERASURE.md)                                   | A linear value was erased into a type whose drop would release it.                                                        |
-| [`E_OWN_MUTATE_BORROWED`](E_OWN_MUTATE_BORROWED.md)                                 | Code changed a value through a parameter that only borrows it.                                                            |
+| [`E_OWN_MUTATE_BORROWED`](E_OWN_MUTATE_BORROWED.md)                                 | Code tried to change a borrowed value.                                                                                    |
 | [`E_OWN_PARTIAL_CONSUME`](E_OWN_PARTIAL_CONSUME.md)                                 | A field with no copy operation was moved out of a value that still needs it.                                              |
 | [`E_OWN_RECEIVER_HOLE`](E_OWN_RECEIVER_HOLE.md)                                     | A `var self` method left a field empty across a step that can fail.                                                       |
 | [`E_OWN_UNSETTLED_LOCAL`](E_OWN_UNSETTLED_LOCAL.md)                                 | A local variable may be empty where it is read, because a step that refills it can fail.                                  |

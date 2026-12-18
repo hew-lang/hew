@@ -2032,7 +2032,7 @@ impl Checker {
                             // Replacing the root acquires a fresh local value;
                             // a projection instead writes through its owner.
                             if !path.is_empty() {
-                                self.reject_borrowed_parameter_mutation(root, &path, span);
+                                self.reject_borrowed_mutation(root, &path, span);
                             }
                         }
                     }

@@ -1,9 +1,9 @@
 # E_DYN_NOT_SEND
 
-A trait object (`dyn Trait`) was used in an actor message.
+An actor message or reply contains a trait object without a `Send` guarantee.
 
-A `dyn Trait` value can hold any type that implements the trait, including
-types that are not `Send`, so it cannot be passed between actors.
+A plain `dyn Trait` can hold an actor-local value. The `Send` bound makes the
+compiler check each concrete value before putting it in the box.
 
 ## Example
 
@@ -17,21 +17,28 @@ fn main() {}
 
 ## How to fix
 
-Use a concrete type in the message, or an enum that lists the shapes the actor
-accepts.
+Use `dyn (Shape + Send)` to transfer the box to the receiving actor. To keep
+a copy after sending, use `dyn (Shape + Clone + Send)`. Each implementor
+must satisfy both predicates. A concrete type or an enum also works when the
+possible message types are known.
 
 ```hew
+trait Shape { fn area(self) -> i64; }
 type Square { side: i64; }
+impl Shape for Square {
+    fn area(self) -> i64 { self.side * self.side }
+}
 
 actor Canvas {
-    receive fn draw(shape: Square) {
-        println(shape.side * shape.side);
+    receive fn draw(shape: dyn (Shape + Send)) {
+        println(shape.area());
     }
 }
 
 fn main() {
     let canvas = spawn Canvas;
-    canvas.draw(Square { side: 3 }).expect("draw");
+    let shape: dyn (Shape + Send) = Square { side: 3 };
+    canvas.draw(shape).expect("draw");
     stop(canvas);
     stopped(canvas);
 }

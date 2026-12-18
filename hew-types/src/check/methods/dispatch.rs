@@ -119,7 +119,7 @@ impl Checker {
                     SpanKey::in_module(span, self.current_module_idx),
                 )),
             );
-            self.reject_borrowed_parameter_mutation(root, &path, span);
+            self.reject_borrowed_mutation(root, &path, span);
         }
     }
 
@@ -2114,7 +2114,7 @@ impl Checker {
                                         receiver,
                                         IndirectCallCandidates::unknown(),
                                     );
-                                    self.reject_borrowed_parameter_mutation(*n, &[], span);
+                                    self.reject_borrowed_mutation(*n, &[], span);
                                 }
                                 self.machine_method_dispatch.insert(
                                     SpanKey::in_module(span, self.current_module_idx),
@@ -2683,12 +2683,16 @@ impl Checker {
                         self.synthesize(expr, sp);
                     }
                     if method == "clone" && args.is_empty() {
-                        if let Some(shared) = resolved.shared_object_alternative() {
+                        if !resolved.is_shared_trait_object() {
+                            let help = resolved.shared_object_alternative().map_or_else(
+                                || "Rename the user trait that shadows the built-in `Clone` predicate".to_string(),
+                                |shared| format!("Use `{shared}` if the concrete type implements `Clone`"),
+                            );
                             self.report_error(
                                 TypeErrorKind::NotCloneable,
                                 span,
                                 format!(
-                                    "`{}` has one owner and cannot be copied; use `{shared}` if the concrete type implements `Clone`",
+                                    "`{}` has one owner and cannot be copied. {help}",
                                     resolved.user_facing()
                                 ),
                             );

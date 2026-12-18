@@ -988,7 +988,13 @@ impl Ty {
         let Self::TraitObject { traits } = self else {
             return None;
         };
-        if self.is_shared_trait_object() {
+        // The spelling matters only for the suggested edit. Appending
+        // `Clone` next to a user trait of that name would repeat a bound.
+        if self.is_shared_trait_object()
+            || traits
+                .iter()
+                .any(|bound| bound.trait_name == crate::Predicate::Clone.spelling())
+        {
             return None;
         }
         let mut traits = traits.clone();

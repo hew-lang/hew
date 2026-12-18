@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-shared-actor"
+intent = "Two actors independently mutate copies of a shared trait object and retain the original. A plain Send box transfers to one handler."
+source = "cases/dyn-shared-actor.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "82\n40\n42\n"
+exit = 0

@@ -714,18 +714,23 @@ mod session_completion_tests {
     #[test]
     fn an_unused_defer_is_checked_for_suspension() {
         for (body, step) in [
-            ("sleep(1ms);", "sleep(1ms)"),
-            ("for item in delayed() { println(item); }", "delayed()"),
-            ("make().finish();", "make().finish()"),
-            ("make();", "make()"),
-            ("scope { let _child = fork { 1 }; };", "fork { 1 }"),
+            ("sleep(1ms);", Some("sleep(1ms)")),
+            ("for item in ready() { println(item); }", None),
+            (
+                "for item in delayed() { println(item); }",
+                Some("delayed()"),
+            ),
+            ("make().finish();", Some("make().finish()")),
+            ("make();", Some("make()")),
+            ("scope { let _child = fork { 1 }; };", Some("fork { 1 }")),
             (
                 "scope within 1ms { println(1); };",
-                "scope within 1ms { println(1); }",
+                Some("scope within 1ms { println(1); }"),
             ),
         ] {
             let source = format!(
-                "gen fn delayed() -> i64 {{ yield 1; }}
+                "gen fn ready() -> i64 {{ yield 1; }}
+                 gen fn delayed() -> i64 {{ sleep(1ms); yield 1; }}
                  type Ticket {{ output: Option<Sink<i64>>; }}
                  impl Ticket {{ fn finish(consume self) {{ sleep(1ms); }} }}
                  fn make() -> Ticket {{ Ticket {{ output: .None }} }}
@@ -739,8 +744,15 @@ mod session_completion_tests {
             assert!(tco.errors.is_empty(), "{:?}", tco.errors);
             let result = Session::new(SessionTarget::native(), DiagnosticPolicy::default())
                 .lower_program(&program, &tco);
+            let Some(step) = step else {
+                assert!(result.is_ok(), "{body}: {:?}", result.err());
+                continue;
+            };
             let Err(SessionError::Refusals(refusals)) = result else {
-                panic!("unused defer must be refused: {:?}", result.err());
+                panic!(
+                    "unused defer must be refused for {body}: {:?}",
+                    result.err()
+                );
             };
             let [refusal] = refusals.as_slice() else {
                 panic!("expected one refusal, got {refusals:?}");

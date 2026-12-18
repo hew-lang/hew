@@ -86,7 +86,7 @@ impl Checker {
         let (kind, message) = match variant {
             "Wait" if timer => (
                 TypeErrorKind::TimerWait,
-                "a timer cannot wait for capacity. Omit `on_full` or use `.Reject`",
+                "a timer cannot request `.Wait`. Omit `on_full` to follow the destination's policy or use `.Reject`",
             ),
             "DropNewest" if !timer => (
                 TypeErrorKind::SenderAdmission,
@@ -95,7 +95,7 @@ impl Checker {
             ),
             _ => (
                 TypeErrorKind::SenderAdmission,
-                "only `on_full: .Reject` can tighten admission. Omit `on_full` for the default behaviour",
+                "`on_full` requires the literal `.Reject`. Omit `on_full` for the default behaviour",
             ),
         };
         self.report_error(kind, &value.1, message.into());

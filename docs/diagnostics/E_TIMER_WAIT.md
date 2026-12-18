@@ -2,8 +2,8 @@
 
 A timer was told to wait when the mailbox is full.
 
-A timer fires without a caller that could wait for capacity. If the
-destination cannot admit the message immediately, the timer gives up.
+The destination controls admission. A timer cannot force a full mailbox to
+hold a delivery by selecting `.Wait`.
 
 ## Example
 
@@ -20,7 +20,9 @@ fn main() {}
 
 ## How to fix
 
-Leave out `on_full` or use `.Reject`.
+Leave out `on_full` to follow the destination's policy. With `overflow block`,
+the timer holds the delivery until capacity frees up. Use `on_full: .Reject`
+to discard the delivery if it would have to wait.
 
 ```hew
 actor Worker {

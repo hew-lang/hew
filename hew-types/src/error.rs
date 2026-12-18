@@ -1188,7 +1188,7 @@ pub enum TypeErrorKind {
     SenderAdmission,
     /// A one-shot timer can target only the current actor.
     TimerTarget,
-    /// Timer admission cannot wait for mailbox capacity.
+    /// A timer cannot request `.Wait`.
     TimerWait,
     /// Strings do not support scalar or range assignment.
     StringIndexAssign,
@@ -2091,7 +2091,7 @@ impl TypeErrorKind {
             Self::InvalidOperation => "Operation or construct is not supported for this type.",
             Self::TimerTarget => "One-shot timer can target only the current actor.",
             Self::SenderAdmission => "A sender may tighten admission only with .Reject.",
-            Self::TimerWait => "Timer admission cannot wait for mailbox capacity.",
+            Self::TimerWait => "A timer cannot request `.Wait`.",
             Self::StringIndexAssign => "`string` values do not support scalar or range index assignment.",
             Self::ClosureShapeMismatch => {
                 "Distinct closures cannot share the required callable signature or capability shape."

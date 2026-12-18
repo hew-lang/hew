@@ -3,8 +3,8 @@
 A sender can only choose `on_full: .Reject`.
 
 The destination decides what happens to a one-way submission when its mailbox
-is full. A sender can refuse to wait for capacity. It cannot force a refusal
-to wait or choose to discard a message during admission.
+is full. A sender can refuse to wait for capacity. The `on_full` option
+requires the literal `.Reject`, even if a variable holds that value.
 
 ## Example
 
@@ -23,9 +23,12 @@ fn main() {
 ## How to fix
 
 Omit `on_full` to use the mailbox declaration. For a completion call that
-waits for admission, call the actor handle directly. To treat a full mailbox
-as a successful discard, apply `shed` to the submission result. A dead
-destination still returns an error.
+waits for admission, call the actor handle directly. In explicit mailbox types,
+replace `WaitSend` or `DropNewestSend` with `DeclaredSend` for the declared
+policy or `RejectSend` to refuse when admission would wait.
+
+To treat a full mailbox as a successful discard, apply `shed` to the submission
+result. A dead destination still returns an error.
 
 ```hew
 actor Gauge {

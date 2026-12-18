@@ -723,6 +723,54 @@ fn only_reject_can_tighten_sender_admission() {
 }
 
 #[test]
+fn on_full_requires_a_literal_even_for_an_on_full_binding() {
+    let output = check_source(
+        r"actor Worker { receive fn note() {} }
+        fn main() {
+            let p: OnFull = .Reject;
+            let _ = mailbox(spawn Worker, on_full: p).note();
+        }",
+    );
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    let error = &output.errors[0];
+    assert_eq!(error.kind, TypeErrorKind::SenderAdmission);
+    assert!(error.message.contains("literal `.Reject`"), "{error:?}");
+}
+
+#[test]
+fn retired_sender_witnesses_explain_both_admission_choices() {
+    for witness in ["WaitSend", "DropNewestSend"] {
+        let output = check_source(&format!(
+            "actor Worker {{ receive fn note() {{}} }}
+             fn submit(m: ActorMailbox<Worker, {witness}>) {{}}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(error.kind, TypeErrorKind::SenderAdmission);
+        assert!(error.message.contains(witness), "{error:?}");
+        assert!(
+            error
+                .suggestions
+                .iter()
+                .any(|help| help.contains("DeclaredSend")
+                    && help.contains("RejectSend")
+                    && help.contains("omit")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn retired_sender_names_still_resolve_to_user_types() {
+    let output = check_source(
+        r"type WaitSend { value: i64; }
+        type DropNewestSend { value: i64; }
+        fn sum(a: WaitSend, b: DropNewestSend) -> i64 { a.value + b.value }",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
 fn submission_effects_follow_the_destination_and_recovery_view() {
     use SuspensionEffect::{MaySuspend, Never};
     let source = r"

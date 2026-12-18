@@ -1081,6 +1081,7 @@ pub(crate) fn verify_destroy_action(
     action: DestroyAction,
 ) -> Result<(), PhysicalError> {
     let own_from_facts = OwnKind::of_class(semantic_type_facts(module, ty)?.class);
+    let owned_builtin = |builtin| ty.is_builtin(builtin) && own == OwnKind::Owned;
     let valid = own == own_from_facts
         && match action {
             DestroyAction::Resource(id) => {
@@ -1117,19 +1118,15 @@ pub(crate) fn verify_destroy_action(
                 ) || ty.is_builtin(BuiltinType::ActorFn))
                     && own == OwnKind::Owned
             }
-            DestroyAction::StartKeysRelease => {
-                ty.is_builtin(BuiltinType::StartKeys) && own == OwnKind::Owned
-            }
-            DestroyAction::ChildrenRelease => {
-                ty.is_builtin(BuiltinType::Children) && own == OwnKind::Owned
-            }
+            DestroyAction::StartKeysRelease => owned_builtin(BuiltinType::StartKeys),
+            DestroyAction::ChildrenRelease => owned_builtin(BuiltinType::Children),
             DestroyAction::RcRelease(id) => {
                 let glue = shared_glue(module, id)?;
                 glue.ty == *ty
                     && own == OwnKind::Owned
                     && glue.payload.destroy.is_some() == (glue.payload.own == OwnKind::Owned)
             }
-            DestroyAction::WeakRelease => ty.is_builtin(BuiltinType::Weak) && own == OwnKind::Owned,
+            DestroyAction::WeakRelease => owned_builtin(BuiltinType::Weak),
             DestroyAction::Aggregate(id) => {
                 let glue = aggregate_glue(module, id)?;
                 glue.ty == *ty

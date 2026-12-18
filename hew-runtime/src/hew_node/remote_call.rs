@@ -57,6 +57,11 @@ fn setup_remote_ask(
     if deadline.expired() {
         return RemoteAskSetupResult::Error(AskError::Timeout);
     }
+    // Only the destination can acknowledge admission. An immediate sender
+    // must retain the unaccepted request before any bytes can reach the wire.
+    if kind.immediate_submission() {
+        return RemoteAskSetupResult::Error(AskError::Backpressure);
+    }
     with_current_node_read(|guard| {
         let node_ptr = *guard as *mut HewNode;
         if node_ptr.is_null() {

@@ -3760,6 +3760,7 @@ impl Checker {
                     policy: crate::actor_delivery::SendPolicy::Wait,
                 },
             );
+            self.record_submission_suspension(span, true);
             return Ty::result(reply_ty, Ty::actor_error(Ty::never_type()));
         };
         if !one_way {

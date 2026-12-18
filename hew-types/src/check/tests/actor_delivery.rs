@@ -67,16 +67,14 @@ fn main() {
                     && source
                         .get(span.start..span.end)
                         .is_some_and(|spelling| spelling.trim_end() == call)
-                    && *effect == SuspensionEffect::MaySuspend),
-            "delivery `{call}` must retain its admission suspension: {:?}",
-            output.suspension_effects.calls
+                    && *effect == SuspensionEffect::Never),
+            "delivery `{call}` must not wait for admission"
         );
     }
 }
 
-/// Both policies can await destination admission over an imported actor handle.
 #[test]
-fn mailbox_policies_record_destination_admission_suspension() {
+fn mailbox_policy_determines_admission_suspension() {
     let source = r"actor Worker { #[wire] receive fn process(value: i64) {} }
         fn main() {
             let worker = spawn Worker;
@@ -87,7 +85,10 @@ fn mailbox_policies_record_destination_admission_suspension() {
         }";
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
-    for call in ["quick.process(1)", "sender.process(42)"] {
+    for (call, expected) in [
+        ("quick.process(1)", SuspensionEffect::Never),
+        ("sender.process(42)", SuspensionEffect::MaySuspend),
+    ] {
         let start = source.find(call).unwrap();
         assert!(output
             .suspension_effects
@@ -95,12 +96,10 @@ fn mailbox_policies_record_destination_admission_suspension() {
             .iter()
             .any(|(span, effect)| span.start == start
                 && span.end == start + call.len()
-                && *effect == SuspensionEffect::MaySuspend));
+                && *effect == expected));
     }
 }
 
-/// A local rejection never waits for room. A wire handler can also be
-/// addressed through an imported handle, which needs an acknowledgement.
 #[test]
 fn cleanup_can_submit_only_without_an_admission_wait() {
     let local = r"
@@ -112,13 +111,13 @@ fn cleanup_can_submit_only_without_an_admission_wait() {
             }
         }
         fn main() {}";
-    let output = check_source(local);
-    assert!(output.errors.is_empty(), "{:#?}", output.errors);
     for program in [
-        local.replace(".Reject", ".Wait"),
+        local.to_string(),
         local.replace("receive fn", "#[wire] receive fn"),
     ] {
         let output = check_source(&program);
+        assert!(output.errors.is_empty(), "{:#?}", output.errors);
+        let output = check_source(&program.replace(".Reject", ".Wait"));
         assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
         assert_eq!(output.errors[0].kind, TypeErrorKind::ResourceCloseSuspends);
     }
@@ -884,5 +883,184 @@ fn main() {
     assert_eq!(
         type_at("rejected.message.to(backup)"),
         published("to").result
+    );
+}
+
+fn assert_interceptor_waits(source: &str, expected: &[&str]) {
+    let output = check_source(source);
+    let mut waits = output
+        .errors
+        .iter()
+        .map(|error| {
+            assert_eq!(
+                error.kind.as_kind_str(),
+                "E_INTERCEPT_WAIT",
+                "{:#?}",
+                output.errors
+            );
+            error.span.clone()
+        })
+        .collect::<Vec<_>>();
+    waits.sort_by_key(|s| s.start);
+    let actual = waits
+        .iter()
+        .map(|s| source[s.clone()].trim())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn interceptors_reject_each_wait_at_its_expression() {
+    let source =
+        include_str!("../../../../tests/core-acceptance/cases/check-interceptor-waits.hew");
+    assert_interceptor_waits(
+        source,
+        &[
+            "sleep(0ns)",
+            "helper()",
+            "apply(helper)",
+            "select { n from ready() => n, after 0ms => 0 }",
+            "fork { 1 }",
+            "await child",
+            "target.run()",
+            "policy(target, on_full: .Reject).run()",
+            "mailbox(target, on_full: .Wait).run()",
+            "sleep(2ms)",
+        ],
+    );
+}
+
+#[test]
+fn interceptor_checks_each_callback_instantiation_across_proceed() {
+    let source = r"
+fn invoke(f: fn()) { f(); }
+fn pure() {}
+fn work() { sleep(0ns); }
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        invoke(pure);
+        invoke(work);
+        let outcome = call.proceed();
+        invoke(work);
+        invoke(pure);
+        outcome
+    }
+    receive fn run() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(source, &["invoke(work)", "invoke(work)"]);
+}
+
+#[test]
+fn interceptor_checks_generator_pulls_and_releases_with_their_callbacks() {
+    let source = r"
+gen fn run(f: fn[clone]() -> i64) -> i64 { yield f(); }
+fn pure() -> i64 { 3 }
+fn work() -> i64 { sleep(1ms); 4 }
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        for n in run(pure) { println(n); }
+        for n in run(work) { println(n); }
+        let _ = run(pure);
+        let _ = run(work);
+        call.proceed()
+    }
+    receive fn handle() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(source, &["for n in run(work) { println(n); }", "run(work)"]);
+}
+
+#[test]
+fn interceptor_cannot_start_or_retry_a_supervised_member() {
+    let source = r"
+actor Job { let id: i64; receive fn read() -> i64 { id } }
+supervisor Jobs { children job: Job max: 1; }
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let jobs = spawn Jobs;
+        let attempt = spawn jobs.job { id: 1 };
+        match attempt {
+            .Err(.Full(keys)) => { let _ = keys.retry(); }
+            _ => {}
+        }
+        call.proceed()
+    }
+    receive fn handle() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(
+        source,
+        &["spawn Jobs", "spawn jobs.job { id: 1 }", "keys.retry()"],
+    );
+}
+
+#[test]
+fn interceptor_refusal_consumes_without_suspending() {
+    let source = r#"actor Worker {
+        #[intercept]
+        fn guard(call: Call<Self>) -> Outcome<Self> { call.refuse("denied") }
+        receive fn run() {}
+    }
+    fn main() {}"#;
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert!(output
+        .suspension_effects
+        .calls
+        .iter()
+        .any(|(span, effect)| span.module_idx == 0
+            && source[span.start..span.end].trim() == r#"call.refuse("denied")"#
+            && *effect == SuspensionEffect::Never));
+}
+
+#[test]
+fn interceptor_waits_include_trait_dispatch_iteration_and_cleanup() {
+    let source = r"
+trait Guard { fn proceed(self); }
+type Slow { n: i64; }
+impl Guard for Slow { fn proceed(self) { sleep(1ms); } }
+impl Iterator for Slow {
+    type Item = i64;
+    fn next(var self) -> Option<i64> { sleep(0ns); .None }
+}
+gen fn items() -> i64 { yield 1; }
+gen fn delayed() -> i64 { sleep(0ns); yield 2; }
+type Ticket { output: Option<Sink<i64>>; }
+fn discard<T>(consume item: T) {}
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let slow = Slow { n: 0 };
+        slow.proceed();
+        let wait = || { sleep(0ns); };
+        wait();
+        for n in slow { println(n); }
+        for n in items() { println(n); }
+        for n in delayed() { println(n); }
+        discard(Ticket { output: .None });
+        let _ = Ticket { output: .None };
+        call.proceed()
+    }
+    receive fn run() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(
+        source,
+        &[
+            "slow.proceed()",
+            "wait()",
+            "for n in slow { println(n); }",
+            "for n in delayed() { println(n); }",
+            "discard(Ticket { output: .None })",
+            "Ticket { output: .None }",
+        ],
     );
 }

@@ -214,7 +214,6 @@ impl HewActorCall {
                 if deadline != -1 {
                     return deadline;
                 }
-                // SAFETY: this operation exclusively owns the admission.
                 let (result, resolved_target) = match self.local().admission.as_mut() {
                     Some(admission) => {
                         // SAFETY: this operation exclusively owns the admission.
@@ -233,6 +232,11 @@ impl HewActorCall {
                             crate::mailbox::native::request_transfer_pending(self.local().admission.as_ref())
                         } =>
                     {
+                        if self.kind.immediate_submission() {
+                            // Neither a busy ownership provider nor a competing
+                            // reservation has accepted the unpublished request.
+                            return self.refuse(AskError::Backpressure);
+                        }
                         return self.poll_deadline()
                     }
                     Ok(SendOutcome::Failed) => match self.kind {
@@ -240,9 +244,7 @@ impl HewActorCall {
                             return self.poll_deadline()
                         }
                         RequestKind::CallReject | RequestKind::SendReject => {
-                            self.state =
-                                CallState::Ready(RequestOutcome::Refused(AskError::MailboxFull));
-                            return AskError::MailboxFull as i32;
+                            return self.refuse(AskError::MailboxFull);
                         }
                         RequestKind::SendDropNewest => true,
                     },
@@ -250,16 +252,10 @@ impl HewActorCall {
                         SendOutcome::Enqueued | SendOutcome::Coalesced | SendOutcome::DroppedOld,
                     ) => false,
                     Ok(SendOutcome::Dropped) => true,
-                    other => {
-                        let error = match other {
-                            Err(error) => error,
-                            Ok(SendOutcome::Closed) => AskError::ActorStopped,
-                            Ok(SendOutcome::ShuttingDown) => AskError::LocalShutdown,
-                            _ => AskError::SendFailed,
-                        };
-                        self.state = CallState::Ready(RequestOutcome::Refused(error));
-                        return error as i32;
-                    }
+                    Err(error) => return self.refuse(error),
+                    Ok(SendOutcome::Closed) => return self.refuse(AskError::ActorStopped),
+                    Ok(SendOutcome::Oom) => return self.refuse(AskError::Backpressure),
+                    Ok(SendOutcome::ShuttingDown) => return self.refuse(AskError::LocalShutdown),
                 };
                 if self.kind.completion_policy().is_none() {
                     self.state = CallState::Ready(RequestOutcome::Submitted { discarded });
@@ -282,6 +278,11 @@ impl HewActorCall {
             return status;
         }
         self.poll_deadline()
+    }
+
+    fn refuse(&mut self, error: AskError) -> i32 {
+        self.state = CallState::Ready(RequestOutcome::Refused(error));
+        error as i32
     }
 
     /// A request its receiver's mailbox freed unrun answers by the ruling of
@@ -334,8 +335,7 @@ impl HewActorCall {
             if let Some(request) = &self.local().request {
                 request.withdraw();
             }
-            self.state = CallState::Ready(RequestOutcome::Refused(AskError::Timeout));
-            return AskError::Timeout as i32;
+            return self.refuse(AskError::Timeout);
         }
         // SAFETY: expiry shares the reply publication lock, preserving a reply
         // that already won and withdrawing only an unclaimed request.
@@ -814,7 +814,10 @@ unsafe fn actor_call_resume_into(
         ptr::null_mut()
     };
     let deadline = crate::request_deadline::RequestDeadline::from_raw(deadline_ns);
-    let timer = if deadline_ns >= 0 {
+    // A local immediate sender checks expiry at admission and has no wait to
+    // wake. An authenticated inbound request still needs its queue observer.
+    let timer = if deadline_ns >= 0 && (!kind.immediate_submission() || remote_admission.is_some())
+    {
         // SAFETY: the descriptor remains live for construction and is retained.
         unsafe { hew_coro_sleep_until_new(deadline_ns, waker) }
     } else {
@@ -847,7 +850,7 @@ unsafe fn actor_call_resume_into(
             waker,
             caller,
             request.clone(),
-            kind.completion_policy().is_some(),
+            kind,
         )
     };
     // SAFETY: `slot` (if present) is writable frame storage.
@@ -1249,6 +1252,86 @@ mod tests {
         managed: &raw const COUNTED_REPLY_MANAGED,
         code_owner: ptr::null(),
     };
+
+    #[test]
+    fn immediate_submission_returns_the_request_when_transfer_would_wait() {
+        use hew_cabi::managed::{
+            HewManagedStorageVisitor, HewManagedValueDescriptor, HewManagedWalkKind,
+            TRANSFER_PENDING,
+        };
+
+        unsafe extern "C" fn busy_provider(
+            _: *const c_void,
+            visitor: *const HewManagedStorageVisitor,
+        ) -> i32 {
+            // SAFETY: the provider walk lends this visitor until return.
+            match unsafe { (*visitor).kind } {
+                HewManagedWalkKind::PrepareTransfer => TRANSFER_PENDING,
+                _ => 0,
+            }
+        }
+
+        let _guard = crate::runtime_test_guard();
+        let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let (ready, waker) = Readiness::new();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut source = Arc::into_raw(drops.clone());
+        let layout = hew_cabi::value::HewValueLayout {
+            managed: &HewManagedValueDescriptor {
+                slot_bytes: size_of::<*const AtomicUsize>() as u64,
+                visit: Some(busy_provider),
+            },
+            ..COUNTED_REPLY
+        };
+        // SAFETY: the test owns the actor, mailbox and an inline wrapper
+        // lending the counted owner until admission or final refusal.
+        unsafe {
+            let mailbox = crate::mailbox::hew_mailbox_new();
+            let mut actor = crate::test_actor::stub_actor();
+            actor.mailbox = mailbox.cast();
+            let actor = crate::test_actor::TrackedTestActor::install(actor);
+            let mut status = -1;
+            let operation = submit_init(
+                None,
+                actor.local_pid_id,
+                1,
+                (&raw mut source).cast(),
+                true,
+                size_of_val(&source),
+                drop_counted,
+                waker.descriptor(),
+                -1,
+                RequestKind::SendReject as u8,
+                None,
+                &crate::actor_caller::local_sender(),
+                ptr::null(),
+                false,
+                &raw const layout,
+                &raw mut status,
+            );
+            assert_eq!(status, 0);
+            assert_eq!(
+                hew_actor_call_poll(operation),
+                AskError::Backpressure as i32
+            );
+            let mut refused = false;
+            let mut discarded = false;
+            assert_eq!(
+                hew_actor_submit_take(operation, &raw mut refused, &raw mut discarded),
+                AskError::Backpressure as i32
+            );
+            assert!(refused && !discarded);
+            hew_actor_call_free(operation);
+            assert!(crate::mailbox::hew_mailbox_try_recv(mailbox).is_null());
+            drop(actor);
+            crate::mailbox::hew_mailbox_free(mailbox);
+            drop(waker);
+            assert_eq!(Arc::strong_count(&ready), 1);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            drop_counted((&raw mut source).cast());
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+        }
+    }
 
     unsafe extern "C-unwind" fn dispatch_late_reply(
         _: *mut crate::execution_context::HewExecutionContext,

@@ -2495,6 +2495,38 @@ fn node_transport_inference_tracks_listeners_seeds_and_explicit_dials() {
 }
 
 #[test]
+fn only_waiting_submissions_register_a_parking_edge() {
+    use inkwell::values::BasicValue;
+
+    let triple = native_emission_triple();
+    let machine =
+        crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
+    for (policy, waits) in [("Reject", false), ("Wait", true)] {
+        let semantic = lower_source(&format!(
+            "actor Audit {{ #[wire] receive fn record(n: i64) {{}} }}
+             fn main() {{ let _ = mailbox(spawn Audit, on_full: .{policy}).record(1); }}"
+        ));
+        let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+        let target = physical_target_for_inventory(&triple, &inventory).unwrap();
+        let physical = hew_mir::lower_physical_module(&semantic, target).unwrap();
+        let ctx = Context::create();
+        let llvm = build_module(&ctx, physical.module(), "admission", &machine).unwrap();
+        llvm.verify().unwrap();
+        let used = |name| {
+            llvm.get_function(name).is_some_and(|f| {
+                f.as_global_value()
+                    .as_pointer_value()
+                    .get_first_use()
+                    .is_some()
+            })
+        };
+        assert!(used("hew_actor_submit_take"));
+        assert_eq!(used("hew_actor_wait_edge_new_for_call"), waits, "{policy}");
+        assert_eq!(used("hew_actor_call_poll"), waits, "{policy}");
+    }
+}
+
+#[test]
 fn actor_construction_drains_rc_survivors_before_loading_fault_and_status() {
     use inkwell::values::AnyValue;
 

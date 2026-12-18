@@ -710,10 +710,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.free_handle("hew_actor_wait_free", wait)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one owned submission and its exact protocol"
-    )]
     #[expect(
         clippy::too_many_arguments,
         reason = "one owned submission and its exact protocol"
@@ -874,6 +870,94 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("return the unsealed message")?;
         self.builder.position_at_end(owned);
         self.clear_owned(source)?;
+        // Immediate admission has already transferred the message or retained
+        // an unpublished request. No wait edge or parking continuation exists.
+        if policy.may_suspend() {
+            self.wait_for_submission(frame, operation, unwind)?;
+        }
+        let refused = self
+            .value_emitter()
+            .entry_scratch(self.ctx.bool_type().into(), "submission.refused")?;
+        let discarded = self
+            .value_emitter()
+            .entry_scratch(self.ctx.bool_type().into(), "submission.discarded")?;
+        let take = get_or_declare_external(
+            self.llvm,
+            "hew_actor_submit_take",
+            self.ctx.i32_type().fn_type(&[ptr.into(); 3], false),
+        )?;
+        let mut arguments = CallArgs::new();
+        arguments.push(operation);
+        arguments.lend(refused);
+        arguments.lend(discarded);
+        let status = arguments
+            .value(&self.builder, take, "submission.status")?
+            .into_int_value();
+        let refused = self
+            .builder
+            .build_load(self.ctx.bool_type(), refused, "submission.was_refused")
+            .llvm_ctx("read refusal evidence")?
+            .into_int_value();
+        let discarded = self
+            .builder
+            .build_load(self.ctx.bool_type(), discarded, "submission.was_discarded")
+            .llvm_ctx("read discard outcome")?
+            .into_int_value();
+        if policy == SendPolicy::Reject {
+            // Taking a rejection returned its fields. An accepted or discarded
+            // message belongs to the receiver, leaving no caller cleanup to poll.
+            self.free_handle("hew_actor_call_free", operation)?;
+        } else {
+            self.release_handle(release::Handle::ActorCall, operation)?;
+        }
+        let taken = self.builder.get_insert_block().unwrap();
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish owned admission")?;
+        self.builder.position_at_end(done);
+        let result = self
+            .builder
+            .build_phi(self.ctx.i32_type(), "submission.result")
+            .llvm_ctx("join submission status")?;
+        result.add_incoming(&[
+            (
+                &self.ctx.i32_type().const_int(
+                    hew_runtime::internal::types::AskError::SendFailed as u64,
+                    false,
+                ),
+                unavailable,
+            ),
+            (&status, taken),
+        ]);
+        let refusal = self
+            .builder
+            .build_phi(self.ctx.bool_type(), "submission.refusal")
+            .llvm_ctx("join submission refusal")?;
+        refusal.add_incoming(&[
+            (&self.ctx.bool_type().const_int(1, false), unavailable),
+            (&refused, taken),
+        ]);
+        let dropped = self
+            .builder
+            .build_phi(self.ctx.bool_type(), "submission.discarded")
+            .llvm_ctx("join submission discard")?;
+        dropped.add_incoming(&[
+            (&self.ctx.bool_type().const_zero(), unavailable),
+            (&discarded, taken),
+        ]);
+        Ok((
+            result.as_basic_value().into_int_value(),
+            refusal.as_basic_value().into_int_value(),
+            dropped.as_basic_value().into_int_value(),
+        ))
+    }
+
+    fn wait_for_submission(
+        &self,
+        frame: &coro::Frame<'ctx>,
+        operation: PointerValue<'ctx>,
+        unwind: Option<&PhysicalEdge>,
+    ) -> CodegenResult<()> {
         let edge = self.new_actor_wait_edge_for_call(operation, 1)?;
         let cycle = self.ctx.append_basic_block(self.value, "submission.cycle");
         let poll = self.ctx.append_basic_block(self.value, "submission.poll");
@@ -959,76 +1043,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.emit_propagate_fault()?;
         }
         self.builder.position_at_end(complete);
-        let refused = self
-            .value_emitter()
-            .entry_scratch(self.ctx.bool_type().into(), "submission.refused")?;
-        let discarded = self
-            .value_emitter()
-            .entry_scratch(self.ctx.bool_type().into(), "submission.discarded")?;
-        let take = get_or_declare_external(
-            self.llvm,
-            "hew_actor_submit_take",
-            self.ctx.i32_type().fn_type(&[ptr.into(); 3], false),
-        )?;
-        let mut arguments = CallArgs::new();
-        arguments.push(operation);
-        arguments.lend(refused);
-        arguments.lend(discarded);
-        let status = arguments
-            .value(&self.builder, take, "submission.status")?
-            .into_int_value();
-        let refused = self
-            .builder
-            .build_load(self.ctx.bool_type(), refused, "submission.was_refused")
-            .llvm_ctx("read refusal evidence")?
-            .into_int_value();
-        let discarded = self
-            .builder
-            .build_load(self.ctx.bool_type(), discarded, "submission.was_discarded")
-            .llvm_ctx("read discard outcome")?
-            .into_int_value();
-        self.free_handle("hew_actor_wait_edge_free", edge)?;
-        self.release_handle(release::Handle::ActorCall, operation)?;
-        let taken = self.builder.get_insert_block().unwrap();
-        self.builder
-            .build_unconditional_branch(done)
-            .llvm_ctx("finish owned admission")?;
-        self.builder.position_at_end(done);
-        let result = self
-            .builder
-            .build_phi(self.ctx.i32_type(), "submission.result")
-            .llvm_ctx("join submission status")?;
-        result.add_incoming(&[
-            (
-                &self.ctx.i32_type().const_int(
-                    hew_runtime::internal::types::AskError::SendFailed as u64,
-                    false,
-                ),
-                unavailable,
-            ),
-            (&status, taken),
-        ]);
-        let refusal = self
-            .builder
-            .build_phi(self.ctx.bool_type(), "submission.refusal")
-            .llvm_ctx("join submission refusal")?;
-        refusal.add_incoming(&[
-            (&self.ctx.bool_type().const_int(1, false), unavailable),
-            (&refused, taken),
-        ]);
-        let dropped = self
-            .builder
-            .build_phi(self.ctx.bool_type(), "submission.discarded")
-            .llvm_ctx("join submission discard")?;
-        dropped.add_incoming(&[
-            (&self.ctx.bool_type().const_zero(), unavailable),
-            (&discarded, taken),
-        ]);
-        Ok((
-            result.as_basic_value().into_int_value(),
-            refusal.as_basic_value().into_int_value(),
-            dropped.as_basic_value().into_int_value(),
-        ))
+        self.free_handle("hew_actor_wait_edge_free", edge)
     }
 
     #[expect(

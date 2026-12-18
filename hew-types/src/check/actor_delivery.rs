@@ -363,7 +363,7 @@ impl Checker {
                 SpanKey::in_module(span, self.current_module_idx),
                 ActorDeliveryCall::Submit { policy: old_policy },
             );
-            self.record_submission_suspension(span, true);
+            self.record_submission_suspension(span, old_policy.may_suspend());
             return Some(delivery::result_type(ty.clone()));
         }
         if method != "to" || args.len() != 1 || args[0].name().is_some() {
@@ -387,7 +387,7 @@ impl Checker {
                 target_is_view: readdressed.through_view,
             },
         );
-        self.record_submission_suspension(span, true);
+        self.record_submission_suspension(span, readdressed.policy.may_suspend());
         Some(readdressed.result)
     }
 
@@ -499,6 +499,7 @@ impl Checker {
                         policy: completion_policy,
                     },
                 );
+                self.record_submission_suspension(span, true);
                 return completion;
             }
         }
@@ -531,17 +532,7 @@ impl Checker {
             self.record_submission_suspension(span, false);
             return delivery::nominal(crate::KnownDecl::Timer, Vec::new());
         }
-        // Reject avoids waiting for room. A wire handler may still need
-        // the remote destination's admission acknowledgement (§2.1.1).
-        let local_only = target
-            .actor_handle_identity()
-            .and_then(|(head, _)| {
-                self.actor_protocol_descriptors
-                    .get(self.defs.path(head.id.declaration()))
-            })
-            .and_then(|protocol| protocol.handlers.iter().find(|h| h.declaration == method))
-            .is_some_and(|handler| !handler.wire);
-        self.record_submission_suspension(span, policy.may_suspend() || !local_only);
+        self.record_submission_suspension(span, policy.may_suspend());
         delivery::result_type(delivery::message_type(
             target.clone(),
             Ty::Tuple(payload),

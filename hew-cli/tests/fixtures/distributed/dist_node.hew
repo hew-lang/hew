@@ -1239,7 +1239,23 @@ fn scenario_message_size(kx: string) -> i64 {
         .Err(ActorError.MessageTooLarge) => {}
         _ => panic("oversized request lacked its typed failure"),
     }
-    match mailbox(service, on_full: .Reject).record("retained".repeat(2097153)) {
+    // An imported service cannot acknowledge admission synchronously.
+    // Retry and then redirect the same sealed request, with no remote effect.
+    match mailbox(service, on_full: .Reject).record("local".to_upper()) {
+        .Err(ActorError.Rejected(failure)) => {
+            assert(failure.reason == SendError.Backpressure);
+            match failure.message.retry() {
+                .Err(ActorError.Rejected(retried)) => {
+                    assert(retried.reason == SendError.Backpressure);
+                    retried.message.to(local).expect("redirect immediately");
+                }
+                _ => panic("an immediate retry waited for remote admission"),
+            }
+        }
+        _ => panic("an immediate submission reached the wire"),
+    }
+    assert(local.last_len().expect("redirected local record") == 5);
+    match mailbox(service).record("retained".repeat(2097153)) {
         .Err(ActorError.Rejected(failure)) => {
             assert(failure.reason == SendError.MessageTooLarge);
             failure.message.to(local).expect("unaccepted request moves to local actor");

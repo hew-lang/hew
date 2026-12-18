@@ -1355,17 +1355,20 @@ unsafe fn admit_bound_native_request(
     });
     if acquired.is_err() {
         drop(reservation);
-        // SAFETY: no ownership committed; receiver cleanup disposes the sender-owned request.
+        // SAFETY: no ownership committed. A checked one-way sender keeps
+        // the unaccepted request. A completion caller gets the recipient's
+        // supervised fault through its reply channel instead.
         unsafe {
             (*envelope).transfer.take();
-            // Refusal is the recipient's supervised fault. Its established
-            // completion has no returned request and never faults the sender.
             crate::tracing::record_substrate_event(
                 a.id,
                 crate::tracing::SPAN_MAX_HEAP_EXCEEDED,
                 crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
             );
             hew_actor_trap(actor, crate::internal::types::HEW_TRAP_HEAP_EXCEEDED);
+            if reply.is_null() && (*envelope).request.is_some() {
+                return mailbox::SendOutcome::Oom;
+            }
             if !reply.is_null() {
                 crate::reply_channel::publish_crash_fallback_with_failure(
                     reply.cast(),

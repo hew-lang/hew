@@ -2132,6 +2132,21 @@ Use a mailbox view when submission must not wait for handler completion.
 Admission may still wait when the destination declares `block`. A callback into an actor whose handler
 is waiting needs submission semantics to avoid a completion-call cycle.
 
+### Interceptors
+
+An experimental `#[intercept]` method runs inside the receiving actor's turn.
+Both actor and supervisor interceptors may wait only through `call.proceed()`.
+A helper or callback that waits also triggers `E_INTERCEPT_WAIT`. Keep the
+policy in actor state, or move work that needs a reply into a receive handler.
+Use `call.refuse(reason)` to finish the delivery without running the handler.
+
+To record an event without waiting, use
+`mailbox(audit, on_full: .Reject).record(event)` and handle the result.
+If admission requires waiting for ownership transfer or a remote
+acknowledgement, the request comes back with `SendError.Backpressure` before
+publication. A completion call through `policy(audit, on_full: .Reject)`
+still waits for a reply.
+
 ### Ask / request-reply
 
 ```hew

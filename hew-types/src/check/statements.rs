@@ -640,7 +640,7 @@ impl Checker {
     }
 
     fn check_for_stream_item(&mut self, iterable: &Spanned<Expr>, args: &[Ty]) -> Ty {
-        self.mark_body_suspends("stream iteration");
+        self.mark_body_suspends("stream iteration", &iterable.1);
         let Some(inner) = args.first() else {
             self.report_error(
                 TypeErrorKind::InvalidOperation,

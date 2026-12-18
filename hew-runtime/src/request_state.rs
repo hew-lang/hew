@@ -30,6 +30,11 @@ impl RequestKind {
         }
     }
 
+    /// Completion calls still need a reply, even when they reject a full queue.
+    pub(crate) const fn immediate_submission(self) -> bool {
+        matches!(self, Self::SendReject | Self::SendDropNewest)
+    }
+
     pub(crate) const fn completion_policy(self) -> Option<i32> {
         match self {
             Self::CallWait => Some(0),

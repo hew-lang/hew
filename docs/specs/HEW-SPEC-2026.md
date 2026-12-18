@@ -1014,8 +1014,10 @@ I/O, a `select`, a `fork`, or a one-way send that waits for mailbox room — is
 a compile-time error at the waiting call. An interceptor's wait would hold
 the actor's turn for every handler it covers and add failures, such as a wait
 cycle, that no handler's source shows. Reading and updating the actor's
-state, refusing, logging and a send through `policy(target, on_full:
-.Reject)` do not wait and are allowed. A policy that depends on another actor
+state, refusing, logging and a one-way submission such as
+`mailbox(target, on_full: .Reject).record(x)` do not wait and are allowed.
+A completion call through `policy(target, on_full: .Reject)` still waits for
+the reply. A policy that depends on another actor
 is kept in this actor's state and updated by message:
 
 ```hew

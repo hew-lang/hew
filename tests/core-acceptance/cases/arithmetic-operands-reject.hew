@@ -1,0 +1,23 @@
+type Amount {
+    value: i64;
+}
+
+impl DivBy<i64> for Amount {
+    fn div_by(self, n: i64) -> Amount {
+        Amount { value: self.value / n }
+    }
+}
+
+impl MulBy<string> for Amount {
+    fn mul_by(self, n: string) -> Amount {
+        self
+    }
+}
+
+fn main() {
+    let a = Amount { value: 4 };
+    let _ = a + 2;
+    let _ = 2 / a;
+    let _ = a &+ a;
+    let _ = a / 2.0;
+}

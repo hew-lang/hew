@@ -1,0 +1,11 @@
+[[case]]
+id = "arithmetic-traits"
+intent = "Scaling evaluates operands in source order, indexed addition visits its index once and generic sums use the selected implementation."
+source = "cases/arithmetic-traits.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "300\ncount\nprice\n250\nindex\n225\n6\n3.75\n200\n-75\n750\n10\n0\n5\n"
+exit = 0

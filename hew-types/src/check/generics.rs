@@ -668,7 +668,7 @@ impl Checker {
                 }
                 explanation.into_iter().collect()
             } else {
-                self.diagnose_bound_failure_suggestions(resolved_arg, bound.trait_id)
+                self.diagnose_bound_failure_suggestions(resolved_arg, bound)
             };
             self.report_error_with_suggestions(
                 TypeErrorKind::BoundsNotSatisfied,
@@ -766,22 +766,9 @@ impl Checker {
                 .is_some_and(|provided| {
                     methods.iter().all(|method| {
                         provided.contains(&Symbol::intern(method))
-                            && self.first_declaring_trait_for_impl_method(impl_trait, method)
-                                == Some(declaring)
+                            && self.declaring_trait_of(impl_trait, method) == Some(declaring)
                     })
                 })
-        })
-    }
-
-    /// The first trait in `trait_id`'s chain that declares `method`.
-    fn first_declaring_trait_for_impl_method(
-        &self,
-        trait_id: crate::DefId,
-        method: &str,
-    ) -> Option<crate::DefId> {
-        self.trait_closure(trait_id).into_iter().find(|candidate| {
-            self.trait_info(*candidate)
-                .is_some_and(|info| info.methods.iter().any(|m| m.name.name.as_str() == method))
         })
     }
 
@@ -882,14 +869,24 @@ impl Checker {
         clippy::too_many_lines,
         reason = "each branch is a distinct failure mode with its own message"
     )]
-    fn diagnose_bound_failure_suggestions(
-        &mut self,
-        ty: &Ty,
-        trait_id: crate::DefId,
-    ) -> Vec<String> {
+    fn diagnose_bound_failure_suggestions(&mut self, ty: &Ty, bound: &TraitRef) -> Vec<String> {
         let Ty::Named { head, .. } = ty else {
             return vec![];
         };
+        let trait_id = bound.trait_id;
+        if let Some(required) = self
+            .applied_trait_closure(bound, Some(ty))
+            .into_iter()
+            .find(|item| {
+                self.arithmetic_trait(item.trait_id) && !self.type_implements_trait_ref(ty, item)
+            })
+        {
+            return vec![format!(
+                "write an explicit `impl {} for {}` to supply the operator",
+                self.trait_ref_display(&required),
+                ty.user_facing()
+            )];
+        }
         let concrete_ty = Ty::named_head(*head, Vec::new());
         let type_name = concrete_ty.user_facing().to_string();
         let Some(trait_info) = self.trait_info(trait_id).cloned() else {
@@ -1129,6 +1126,13 @@ impl Checker {
             return false;
         }
         let applied = self.applied_trait_closure(bound, Some(ty));
+        // Inherited arithmetic slots require their own nominal proof too.
+        if applied.iter().any(|item| {
+            self.arithmetic_trait(item.trait_id)
+                && (item.trait_id == trait_id || !self.type_implements_trait_ref(ty, item))
+        }) {
+            return false;
+        }
         // A trait that declares no methods of its own - `trait Error: Display {}`
         // - is a marker over its super-traits. Having the super-trait's methods
         // says nothing about the marker, so it still needs an explicit impl.

@@ -740,6 +740,7 @@ struct LowerCtx<'checked> {
     /// trait impl instead of the structural default (D340). Consulted at
     /// `Expr::Binary` lowering; see [`UserComparisonDispatch`].
     user_comparison_dispatch: HashMap<SpanKey, UserComparisonDispatch>,
+    arithmetic_dispatch: HashMap<SpanKey, hew_types::ArithmeticDispatch>,
     numeric_operand_coercions: HashMap<SpanKey, Ty>,
     /// `#[extern_symbol]` method signatures, each emitted as an
     /// `HirItem::ExternFn` like an `extern` block function.

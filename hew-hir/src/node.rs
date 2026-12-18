@@ -1122,6 +1122,8 @@ impl std::fmt::Debug for HirExpr {
 /// One step of a [`HirExprKind::Binary`] chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirBinaryStep {
+    /// The checked trait call, absent for built-in operations.
+    pub dispatch: Option<hew_types::ArithmeticDispatch>,
     pub op: BinaryOp,
     pub right: HirExpr,
     /// The value this step produces for the next step to read. `None` on
@@ -1174,6 +1176,7 @@ impl HirExprKind {
         HirExprKind::Binary {
             first: Box::new(left),
             steps: vec![HirBinaryStep {
+                dispatch: None,
                 op,
                 right,
                 result: None,

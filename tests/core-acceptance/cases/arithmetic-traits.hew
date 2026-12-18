@@ -1,0 +1,117 @@
+type Money {
+    cents: i64;
+}
+
+impl Add for Money {
+    fn add(self, other: Money) -> Money {
+        Money { cents: self.cents + other.cents }
+    }
+}
+
+impl MulBy<i64> for Money {
+    fn mul_by(self, n: i64) -> Money {
+        Money { cents: self.cents * n }
+    }
+}
+
+impl Sub for Money {
+    fn sub(self, other: Money) -> Money {
+        Money { cents: self.cents - other.cents }
+    }
+}
+
+impl Mul for Money {
+    fn mul(self, other: Money) -> Money {
+        Money { cents: self.cents * other.cents }
+    }
+}
+
+impl Div for Money {
+    fn div(self, other: Money) -> Money {
+        Money { cents: self.cents / other.cents }
+    }
+}
+
+impl Rem for Money {
+    fn rem(self, other: Money) -> Money {
+        Money { cents: self.cents % other.cents }
+    }
+}
+
+impl Neg for Money {
+    fn neg(self) -> Money {
+        Money { cents: -self.cents }
+    }
+}
+
+impl DivBy<i32> for Money {
+    fn div_by(self, n: i32) -> Money {
+        Money { cents: self.cents / n }
+    }
+}
+
+fn adjust<T: Add + Neg + MulBy<i64>>(amount: T, delta: T) -> T {
+    var result = 2 * amount;
+    result += -delta;
+    result
+}
+
+fn total<T: Add>(xs: Vec<T>, zero: T) -> T {
+    var sum = zero;
+    for x in xs {
+        sum = sum + x;
+    }
+    sum
+}
+
+fn next() -> i64 {
+    println("index");
+    0
+}
+
+fn n() -> i64 {
+    println("count");
+    2
+}
+
+fn money() -> Money {
+    println("price");
+    Money { cents: 125 }
+}
+
+type Wrap<T> {
+    value: T;
+}
+
+impl<T: Add> Add for Wrap<T> {
+    fn add(self, other: Wrap<T>) -> Wrap<T> {
+        Wrap { value: self.value + other.value }
+    }
+}
+
+fn main() {
+    let price = Money { cents: 125 };
+    let shipping = Money { cents: 50 };
+    println((2 * price + shipping).cents);
+    println((n() * money()).cents);
+    var xs = [price, shipping];
+    xs[next()] += shipping;
+    println(total(xs, Money { cents: 0 }).cents);
+    println(total([1, 2, 3], 0));
+    println(total([1.5, 2.25], 0.0));
+    println(adjust(price, shipping).cents);
+    println((-price + price + shipping - price).cents);
+    println((2 * 3 * price).cents);
+    var m = price;
+    m -= shipping;
+    m *= 4;
+    m /= 2;
+    m *= shipping;
+    m /= price;
+    m %= shipping;
+    println(m.cents);
+    println((price * shipping / price % shipping).cents);
+    let a = Wrap { value: 2 };
+    let b = Wrap { value: 3 };
+    println((a + b).value);
+}

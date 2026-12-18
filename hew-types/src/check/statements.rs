@@ -2067,16 +2067,43 @@ impl Checker {
                 let time_target = resolved_target.is_duration()
                     || resolved_target.is_instant()
                     || resolved_target.is_timestamp();
-                if let Some(op) = (*op).filter(|_| !time_target) {
-                    self.check_compound_operator(op, &target_ty, span);
-                }
-                if let (Some(op), true) = (*op, time_target) {
-                    self.check_time_compound(op, &resolved_target, value, span);
-                } else if op.is_some()
-                    && resolved_target.is_numeric()
-                    && !resolved_target.is_numeric_literal()
-                {
-                    self.check_compound_value(value, &resolved_target);
+                if let Some(op) = *op {
+                    if time_target {
+                        self.check_time_compound(op, &resolved_target, value, span);
+                    } else if matches!(resolved_target, Ty::Named { .. } | Ty::AssocType { .. })
+                        && !self.is_numeric_parameter(&resolved_target)
+                    {
+                        let rhs = self.synthesize(&value.0, &value.1);
+                        let rhs = self.normalize_for_use(&rhs);
+                        if rhs != Ty::Error
+                            && self
+                                .select_arithmetic(
+                                    op.binary(),
+                                    (&resolved_target, &target.1),
+                                    (&rhs, &value.1),
+                                    span,
+                                )
+                                .is_none()
+                        {
+                            self.report_error(
+                                TypeErrorKind::BinaryOperandTypes,
+                                span,
+                                format!(
+                                    "cannot apply `{}=` to `{}` and `{}`",
+                                    op.binary(),
+                                    resolved_target.user_facing(),
+                                    rhs.user_facing()
+                                ),
+                            );
+                        }
+                    } else {
+                        self.check_compound_operator(op, &target_ty, span);
+                        if resolved_target.is_numeric() && !resolved_target.is_numeric_literal() {
+                            self.check_compound_value(value, &resolved_target);
+                        } else {
+                            self.check_against(&value.0, &value.1, &target_ty);
+                        }
+                    }
                 } else if self
                     .rebind_inferred_closure_binding(&target.0, value, &target_ty)
                     .is_none()

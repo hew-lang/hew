@@ -115,8 +115,8 @@ use self::types::{
     TraitImplArgs, TraitInfo, TraitProofKind,
 };
 pub use self::types::{
-    ActorMethodKind, ActorStateGuard, AllocationClass, ArmResolution, AssignTargetKind,
-    AssignTargetShape, BinderTraitCall, CallableArgumentFlow, CallableCandidate,
+    ActorMethodKind, ActorStateGuard, AllocationClass, ArithmeticDispatch, ArmResolution,
+    AssignTargetKind, AssignTargetShape, BinderTraitCall, CallableArgumentFlow, CallableCandidate,
     CallableDispatchActual, CallableFieldFlow, CheckedDefaultArgument, CheckedForLoop,
     CheckedForLoopKind, CheckedForMethod, CheckedIteratorLoop, CheckedSelectSource, Checker,
     ChildKind, ChildSlot, ClosureCaptureFact, ClosureEscapeFact, ClosureEscapeKind,
@@ -3121,6 +3121,7 @@ impl Checker {
             unrendered_assertion_operands: self.unrendered_assertion_operands.clone(),
             unbounded_stops: self.unbounded_stops.clone(),
             user_comparison_dispatch: self.user_comparison_dispatch.clone(),
+            arithmetic_dispatch: self.arithmetic_dispatch.clone(),
             numeric_operand_coercions: self.numeric_operand_coercions.clone(),
             extern_method_origins: self.extern_method_origins.clone(),
             extern_method_signatures: self.extern_method_signatures.clone(),
@@ -4301,6 +4302,7 @@ impl Checker {
             unrendered_assertion_operands: std::mem::take(&mut self.unrendered_assertion_operands),
             unbounded_stops: std::mem::take(&mut self.unbounded_stops),
             user_comparison_dispatch: std::mem::take(&mut self.user_comparison_dispatch),
+            arithmetic_dispatch: std::mem::take(&mut self.arithmetic_dispatch),
             numeric_operand_coercions: std::mem::take(&mut self.numeric_operand_coercions)
                 .into_iter()
                 .map(|(key, ty)| (key, self.finalize_type_for_handoff(&ty)))

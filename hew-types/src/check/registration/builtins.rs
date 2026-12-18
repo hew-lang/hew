@@ -1065,7 +1065,11 @@ impl Checker {
         let prelude_exports = authority.prelude_exports();
         let mut protected_names: HashSet<String> = authority
             .lang_items()
-            .values()
+            .iter()
+            // An operator always names its canonical declaration, even when
+            // a source trait shadows its short name in a written bound.
+            .filter(|(item, _)| !crate::LangItem::ARITHMETIC.contains(item))
+            .map(|(_, binding)| binding)
             .filter(|binding| {
                 matches!(
                     binding.kind,

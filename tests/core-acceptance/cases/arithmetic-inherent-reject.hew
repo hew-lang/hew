@@ -1,0 +1,17 @@
+type Amount {
+    value: i64;
+}
+
+impl Amount {
+    fn add(self, other: Amount) -> Amount {
+        Amount { value: self.value + other.value }
+    }
+}
+
+fn twice<T: Add>(x: T) -> T {
+    x + x
+}
+
+fn main() {
+    println(twice(Amount { value: 5 }).value);
+}

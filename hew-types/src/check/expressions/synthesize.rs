@@ -830,7 +830,16 @@ impl Checker {
                     || (!resolved.is_numeric()
                         && !resolved.is_duration()
                         && !matches!(resolved, Ty::Var(_))
-                        && resolved != Ty::Error)
+                        && resolved != Ty::Error
+                        && self
+                            .select_arithmetic_slot(
+                                crate::LangItem::NegNeg,
+                                &resolved,
+                                None,
+                                false,
+                                span,
+                            )
+                            .is_none())
                 {
                     self.report_error(
                         TypeErrorKind::InvalidOperator,

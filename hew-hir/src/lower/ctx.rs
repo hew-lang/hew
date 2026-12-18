@@ -117,6 +117,7 @@ impl<'checked> LowerCtx<'checked> {
             unbounded_stops: tc_output.unbounded_stops.clone(),
             defer_body_depth: 0,
             user_comparison_dispatch: tc_output.user_comparison_dispatch.clone(),
+            arithmetic_dispatch: tc_output.arithmetic_dispatch.clone(),
             numeric_operand_coercions: tc_output.numeric_operand_coercions.clone(),
             extern_method_signatures,
             resolved_expr_types: &tc_output.resolved_expr_types,

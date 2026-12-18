@@ -197,7 +197,7 @@ impl Checker {
             .flatten()
             .map(|arg| self.resolve_type_expr(arg))
             .collect();
-        if !args.is_empty() {
+        if !args.is_empty() || self.scaling_trait(trait_id) {
             let declared = self
                 .trait_defs
                 .get(&trait_id)
@@ -206,6 +206,24 @@ impl Checker {
                 self.report_misapplied_bound(subject, bound, trait_id, declared, &span);
                 return None;
             }
+        }
+        if self.scaling_trait(trait_id)
+            && matches!(args.as_slice(), [scale] if !scale.is_numeric() && *scale != Ty::Error)
+        {
+            if self
+                .reported_unknown_bounds
+                .insert(SpanKey::in_module(&span, self.current_module_idx))
+            {
+                self.report_error(
+                    TypeErrorKind::BoundsNotSatisfied,
+                    &span,
+                    format!(
+                        "`{}` requires a built-in integer or float scale",
+                        self.defs.display(trait_id)
+                    ),
+                );
+            }
+            return None;
         }
         Some(TraitRef {
             trait_id,
@@ -470,6 +488,18 @@ impl Checker {
         self.lang_items
             .get(item.key())
             .and_then(|binding| binding.trait_id)
+    }
+
+    pub(in crate::check) fn arithmetic_trait(&self, id: crate::DefId) -> bool {
+        crate::LangItem::ARITHMETIC
+            .into_iter()
+            .any(|item| self.lang_trait(item) == Some(id))
+    }
+
+    pub(in crate::check) fn scaling_trait(&self, id: crate::DefId) -> bool {
+        [crate::LangItem::MulBy, crate::LangItem::DivBy]
+            .into_iter()
+            .any(|item| self.lang_trait(item) == Some(id))
     }
 
     /// The compiler marker a trait is: a predicate row, or the prelude's
@@ -1525,6 +1555,9 @@ impl Checker {
     }
 
     fn type_satisfies_registered_bound(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
+        if self.arithmetic_trait(bound.trait_id) {
+            return self.type_implements_trait_ref(ty, bound);
+        }
         let marker = self.trait_marker(bound.trait_id);
         if marker.is_some_and(|marker| self.type_has_marker(ty, marker)) {
             return true;

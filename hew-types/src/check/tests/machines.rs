@@ -210,6 +210,30 @@ fn runtime_call_family_machine_purity_matches_value_authority_and_admits_lowerca
 }
 
 #[test]
+fn machine_arithmetic_checks_chain_prefixes_and_assignment_bodies() {
+    let helper = r"
+        type Count { n: i64; }
+        impl Add for Count {
+            fn add(self, other: Count) -> Count { println(self.n); other }
+        }
+        impl Sub for Count {
+            fn sub(self, other: Count) -> Count { self }
+        }
+    ";
+    for body in ["let _ = x + x - x;", "x += x;"] {
+        let output = checked_machine(&format!("var x = Count {{ n: 1 }}; {body}"), helper);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.message.contains("not demonstrably pure")),
+            "{:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
 fn machine_rejects_direct_and_transitive_effects() {
     for (body, helper) in [
         ("println(state.label);", ""),

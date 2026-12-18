@@ -851,7 +851,7 @@ impl LowerCtx<'_> {
                 target.1.clone(),
             );
             let updated = self.make_expr(
-                HirExprKind::binary(read, op.binary(), replacement),
+                self.compound_value(read, op, replacement, span),
                 value_ty.clone(),
                 IntentKind::Read,
                 span.clone(),
@@ -953,7 +953,6 @@ impl LowerCtx<'_> {
         value: &Spanned<Expr>,
         span: &Span,
     ) -> HirStmtKind {
-        let binary_op = op.binary();
         let mut target_read = self.lower_expr(target, IntentKind::Read);
         let rhs = self.lower_expr(value, IntentKind::Read);
         let mut target_write = self.lower_expr(target, IntentKind::Modify);
@@ -974,7 +973,7 @@ impl LowerCtx<'_> {
             site: self.ids.site(),
             ty: target_read.ty.clone(),
             intent: IntentKind::Consume,
-            kind: HirExprKind::binary(target_read, binary_op, rhs),
+            kind: self.compound_value(target_read, op, rhs, span),
             span: span.clone(),
         };
         let assignment = HirStmtKind::Assign {
@@ -983,6 +982,24 @@ impl LowerCtx<'_> {
             first_store: false,
         };
         self.assignment_with_prelude(prelude, assignment, span)
+    }
+
+    fn compound_value(
+        &self,
+        read: HirExpr,
+        op: CompoundAssignOp,
+        right: HirExpr,
+        span: &Span,
+    ) -> HirExprKind {
+        HirExprKind::Binary {
+            first: Box::new(read),
+            steps: vec![crate::HirBinaryStep {
+                dispatch: self.arithmetic_dispatch.get(&self.mk_key(span)).copied(),
+                op: op.binary(),
+                right,
+                result: None,
+            }],
+        }
     }
 
     /// Stabilize the existing read/write projection pair without deciding

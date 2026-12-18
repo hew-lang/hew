@@ -1693,6 +1693,14 @@ fn runtime_hooks_reject_waits_without_a_caller() {
         impl Eq for Key { fn eq(self, other: Key) -> bool { drain(); self.id == other.id } }
         impl Clone for Key { fn clone(self) -> Key { drain(); self } }
         impl Display for Key { fn fmt(self) -> string { drain(); "key" } }
+        impl Add for Key { fn add(self, other: Key) -> Key { drain(); other } }
+        impl Sub for Key { fn sub(self, other: Key) -> Key { drain(); other } }
+        impl Neg for Key { fn neg(self) -> Key { drain(); self } }
+        impl Mul for Key { fn mul(self, other: Key) -> Key { drain(); other } }
+        impl Div for Key { fn div(self, other: Key) -> Key { drain(); other } }
+        impl Rem for Key { fn rem(self, other: Key) -> Key { drain(); other } }
+        impl MulBy<i64> for Key { fn mul_by(self, n: i64) -> Key { drain(); self } }
+        impl DivBy<f64> for Key { fn div_by(self, n: f64) -> Key { drain(); self } }
         impl Ord for Key {
             fn lt(self, other: Key) -> bool { drain(); self.id < other.id }
             fn le(self, other: Key) -> bool { drain(); self.id <= other.id }
@@ -1707,7 +1715,7 @@ fn runtime_hooks_reject_waits_without_a_caller() {
         source.replace("impl Ord", "impl PartialOrd"),
     ] {
         let output = check_source(&program);
-        assert_eq!(output.errors.len(), 8, "{:#?}", output.errors);
+        assert_eq!(output.errors.len(), 16, "{:#?}", output.errors);
         for error in &output.errors {
             assert_eq!(error.kind, crate::error::TypeErrorKind::RuntimeHookSuspends);
             assert!(error.message.contains("drain(...)"), "{error:?}");
@@ -1716,14 +1724,35 @@ fn runtime_hooks_reject_waits_without_a_caller() {
 }
 
 #[test]
+fn inherited_arithmetic_hook_leaves_the_subtraits_own_method_unrestricted() {
+    let output = check_source(
+        r"
+        trait Sum: Add { fn prepare(self); }
+        type Amount {}
+        impl Add for Amount { fn add(self, other: Amount) -> Amount { other } }
+        impl Sum for Amount {
+            fn add(self, other: Amount) -> Amount { sleep(1ms); other }
+            fn prepare(self) { sleep(1ms); }
+        }
+        fn main() {}",
+    );
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    let error = &output.errors[0];
+    assert_eq!(error.kind, crate::error::TypeErrorKind::RuntimeHookSuspends);
+    assert!(error.message.contains("::add`"), "{error:?}");
+}
+
+#[test]
 fn user_trait_names_do_not_acquire_runtime_hook_contracts() {
     let output = check_source(
         r"
         trait Clone { fn clone(self); }
         trait Codec { fn encode(self); }
+        trait Sub { fn sub(self, other: Self) -> Self; }
         type Value {}
         impl Clone for Value { fn clone(self) { sleep(1ms); } }
         impl Codec for Value { fn encode(self) { sleep(1ms); } }
+        impl Sub for Value { fn sub(self, other: Value) -> Value { sleep(1ms); other } }
         fn main() {}",
     );
     assert!(output.errors.is_empty(), "{:#?}", output.errors);

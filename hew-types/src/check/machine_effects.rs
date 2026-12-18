@@ -417,6 +417,20 @@ struct EffectVisitor<'a> {
 }
 
 impl EffectVisitor<'_> {
+    fn arithmetic(&mut self, span: &Span) {
+        let key = SpanKey::in_module(span, self.module_idx);
+        if let Some(dispatch) = self.output.arithmetic_dispatch.get(&key) {
+            if let Some(method) = dispatch.implementation {
+                self.summary.calls.push((method, span.clone()));
+            } else {
+                self.refuse(
+                    span,
+                    "an arithmetic trait bound does not guarantee a pure implementation",
+                );
+            }
+        }
+    }
+
     fn refuse(&mut self, span: &Span, reason: impl Into<String>) {
         if self.summary.refusal.is_none() {
             self.summary.refusal = Some((span.clone(), reason.into()));
@@ -511,6 +525,9 @@ impl EffectVisitor<'_> {
 
 impl NodeVisitor for EffectVisitor<'_> {
     fn visit_stmt(&mut self, stmt: &Stmt, span: &Span) {
+        if matches!(stmt, Stmt::Assign { op: Some(_), .. }) {
+            self.arithmetic(span);
+        }
         if matches!(stmt, Stmt::Defer { body: _, .. }) {
             self.refuse(span, "deferred effects are not admitted in machine helpers");
         }
@@ -518,6 +535,15 @@ impl NodeVisitor for EffectVisitor<'_> {
     fn visit_expr(&mut self, expr: &Expr, span: &Span) {
         let key = SpanKey::in_module(span, self.module_idx);
         self.releases(&key, span);
+        match expr {
+            Expr::Binary { steps, .. } => {
+                for step in steps {
+                    self.arithmetic(&step.span);
+                }
+            }
+            Expr::Unary { .. } => self.arithmetic(span),
+            _ => {}
+        }
         if let Some(dispatch) = self.output.user_comparison_dispatch.get(&key) {
             let (UserComparisonDispatch::Eq { method }
             | UserComparisonDispatch::Ordering { method }) = dispatch;

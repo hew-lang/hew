@@ -1,0 +1,32 @@
+[[case]]
+id = "arithmetic-operands-reject"
+intent = "Scaling requires a numeric argument and an exact impl. Division is directional and wrapping stays built in."
+source = "cases/arithmetic-operands-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 11
+column = 6
+
+[[case.expected.diagnostics]]
+code = "E_BINARY_OPERAND_TYPES"
+line = 19
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_BINARY_OPERAND_TYPES"
+line = 20
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_BINARY_OPERAND_TYPES"
+line = 21
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_BINARY_OPERAND_TYPES"
+line = 22
+column = 13

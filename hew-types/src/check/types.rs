@@ -505,6 +505,8 @@ pub struct TypeCheckOutput {
     /// a user-provided `impl` overriding the derived comparison. See
     /// [`UserComparisonDispatch`].
     pub user_comparison_dispatch: HashMap<SpanKey, UserComparisonDispatch>,
+    /// Arithmetic calls keyed by prefix, unary expression or assignment span.
+    pub arithmetic_dispatch: HashMap<SpanKey, ArithmeticDispatch>,
     /// Explicit widening targets for numeric binary and index operands.
     pub numeric_operand_coercions: HashMap<SpanKey, Ty>,
     /// Declared C-boundary signatures for `#[extern_symbol]` methods, keyed by
@@ -2392,6 +2394,17 @@ pub enum MethodCallRewrite {
     },
 }
 
+/// A checked operator slot. A concrete receiver also names its implementation
+/// for effect checking. A generic receiver selects that body at instantiation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArithmeticDispatch {
+    pub declaring_trait: crate::DefId,
+    pub method: crate::DefId,
+    pub implementation: Option<crate::DefId>,
+    pub scaling: bool,
+    pub reversed: bool,
+}
+
 /// A `==`/`!=`/`<`/`<=`/`>`/`>=` binary expression whose operand type has a
 /// user-provided `impl` of the corresponding derived marker trait
 /// (`Eq`, or `Ord`/`PartialOrd`) that must be dispatched to instead of the
@@ -3743,6 +3756,7 @@ pub struct Checker {
     /// Checker-side accumulator for
     /// [`TypeCheckOutput::user_comparison_dispatch`].
     pub(super) user_comparison_dispatch: HashMap<SpanKey, UserComparisonDispatch>,
+    pub(super) arithmetic_dispatch: HashMap<SpanKey, ArithmeticDispatch>,
     pub(super) numeric_operand_coercions: HashMap<SpanKey, Ty>,
     /// Declaring provenance for attributed methods, keyed by the selected
     /// source declaration so lexical and canonical aliases share one fact.
@@ -4880,6 +4894,7 @@ impl Checker {
             unrendered_assertion_operands: HashSet::new(),
             unbounded_stops: HashSet::new(),
             user_comparison_dispatch: HashMap::new(),
+            arithmetic_dispatch: HashMap::new(),
             numeric_operand_coercions: HashMap::new(),
             extern_method_origins: HashMap::new(),
             extern_method_signatures: HashMap::new(),

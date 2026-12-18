@@ -1208,7 +1208,7 @@ impl Checker {
     /// The trait in `trait_id`'s chain that declares `method_name`: the
     /// trait itself, or the supertrait an inline impl method is inherited
     /// from.
-    pub(super) fn declaring_trait_of(
+    pub(in crate::check) fn declaring_trait_of(
         &self,
         trait_id: crate::DefId,
         method_name: &str,

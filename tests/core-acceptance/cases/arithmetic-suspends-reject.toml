@@ -1,0 +1,12 @@
+[[case]]
+id = "arithmetic-suspends-reject"
+intent = "Even an unused arithmetic impl must never suspend through a helper."
+source = "cases/arithmetic-suspends-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_RUNTIME_HOOK_SUSPENDS"
+line = 11
+column = 8

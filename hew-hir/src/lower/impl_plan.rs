@@ -729,6 +729,14 @@ impl BuiltinMethodDemands {
                     .get(key)
                     .is_some_and(|body| bodies.contains(body))
         };
+        for dispatch in output.arithmetic_dispatch.values() {
+            if dispatch.implementation.is_none() {
+                self.slots
+                    .insert((dispatch.declaring_trait, dispatch.method));
+            } else if let Some(body) = dispatch.implementation {
+                self.direct.insert(body);
+            }
+        }
         for (key, target) in &output.direct_call_targets {
             if admits(key) {
                 self.add(target);

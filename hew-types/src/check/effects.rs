@@ -778,8 +778,11 @@ impl Checker {
             Some(MarkerTrait::Display) => method == "fmt",
             Some(MarkerTrait::Clone) => method == "clone",
             _ => {
-                matches!(method, "encode" | "decode")
-                    && self.defs.lookup_path("std.stream.Codec") == Some(trait_id)
+                // An impl can supply an inherited operator alongside ordinary methods.
+                self.declaring_trait_of(trait_id, method)
+                    .is_some_and(|owner| self.arithmetic_trait(owner))
+                    || (matches!(method, "encode" | "decode")
+                        && self.defs.lookup_path("std.stream.Codec") == Some(trait_id))
             }
         }
     }

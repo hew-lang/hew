@@ -1858,7 +1858,8 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
             spin_budget.miss();
         }
         leaving_idle = sched.spin_limit != 0;
-        match spin_for_work(sched, local, &parked.inbox, &mut spin_budget) {
+        let spin_inbox = (!parked.waiting.is_empty()).then_some(&*parked.inbox);
+        match spin_for_work(sched, local, spin_inbox, &mut spin_budget) {
             spin::SpinOutcome::Ready { spent } => spun = Some(spent),
             spin::SpinOutcome::Stopped => {}
             spin::SpinOutcome::Exhausted => {
@@ -1931,6 +1932,11 @@ impl ParkedTurns {
 
     /// Make the turns whose waits were woken ready to resume.
     fn take_woken(&mut self) {
+        // Tickets are armed only in `settle` and inserted into `waiting` before
+        // `settle` returns; an empty map guarantees no delivery can be pending.
+        if self.waiting.is_empty() {
+            return;
+        }
         for ticket in self.inbox.take_woken() {
             if let Some(turn) = self.waiting.remove(&ticket) {
                 crate::turn_poll::note_parked(1);
@@ -2349,7 +2355,7 @@ fn wake_peer_if_work_remains(sched: &Scheduler) {
 fn spin_for_work(
     sched: &Scheduler,
     local: &WorkDeque,
-    inbox: &crate::turn_poll::WorkerInbox,
+    inbox: Option<&crate::turn_poll::WorkerInbox>,
     budget: &mut spin::SpinBudget,
 ) -> spin::SpinOutcome {
     let rounds = budget.rounds(sched.spin_limit);
@@ -2362,7 +2368,10 @@ fn spin_for_work(
     }
     let outcome = spin::spin_until(
         rounds,
-        || inbox.has_woken() || work_visible(sched, local),
+        || {
+            inbox.is_some_and(crate::turn_poll::WorkerInbox::has_woken)
+                || work_visible(sched, local)
+        },
         || sched.shutdown.load(Ordering::Acquire),
     );
     // Leave the spinning set before the search or the park's final probe, so
@@ -3448,15 +3457,120 @@ mod tests {
         let mut budget = spin::SpinBudget::new(limit);
         inbox.deliver(1);
         assert_eq!(
-            spin_for_work(&sched, &local, inbox, &mut budget),
+            spin_for_work(&sched, &local, Some(inbox), &mut budget),
             spin::SpinOutcome::Ready { spent: 0 }
         );
         assert_eq!(inbox.take_woken(), [1]);
         assert_eq!(
-            spin_for_work(&sched, &local, inbox, &mut budget),
+            spin_for_work(&sched, &local, Some(inbox), &mut budget),
             spin::SpinOutcome::Exhausted
         );
         inbox.close();
+    }
+
+    #[cfg(hew_stack_switch)]
+    #[test]
+    fn parked_turns_waiting_gating_handles_transitions_early_wake_and_cancellation() {
+        let _sched_lock = SchedTestLock::acquire();
+        // SAFETY: only this thread owns the deque and no actor is pushed.
+        let (local, stealer) = unsafe { WorkDeque::new() };
+        let limit = spin::DEFAULT_SPIN_LIMIT;
+        let sched = Scheduler::new(vec![Parker::new()], vec![stealer], limit);
+        let mut parked = ParkedTurns::new(&sched, 0);
+        let mut budget = spin::SpinBudget::new(limit);
+
+        // 1. Empty waiting map: take_woken is a no-op and None inbox skips polling.
+        assert!(parked.waiting.is_empty());
+        parked.take_woken();
+        assert!(parked.turns.is_empty());
+        assert!(!parked.resume_next);
+        assert_eq!(
+            spin_for_work(&sched, &local, None, &mut budget),
+            spin::SpinOutcome::Exhausted
+        );
+
+        // 2. Empty -> waiting -> woken -> empty transition.
+        let signal = crate::turn_poll::test_wait_signal();
+        let wait_signal = Arc::clone(&signal);
+        let completed = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&completed);
+        let turn = crate::fiber::run_turn(move || {
+            assert!(crate::turn_poll::test_park_on_wait(&wait_signal));
+            done.store(true, Ordering::SeqCst);
+        });
+        parked.settle(turn);
+        assert_eq!(parked.waiting.len(), 1);
+        assert!(parked.turns.is_empty());
+        assert_eq!(
+            spin_for_work(&sched, &local, Some(&parked.inbox), &mut budget),
+            spin::SpinOutcome::Exhausted
+        );
+        signal.wake();
+        assert_eq!(
+            spin_for_work(&sched, &local, Some(&parked.inbox), &mut budget),
+            spin::SpinOutcome::Ready { spent: 0 }
+        );
+        parked.take_woken();
+        assert!(parked.waiting.is_empty());
+        assert!(parked.resume_next);
+        assert_eq!(parked.turns.len(), 1);
+        assert!(parked.resume_one(|| {}));
+        assert!(completed.load(Ordering::SeqCst));
+        assert!(parked.turns.is_empty());
+
+        // 3. Delivery between arm() and waiting.insert(): inbox already has the
+        // ticket when the turn lands in `waiting`, and take_woken drains it cleanly.
+        let completed_raced = Arc::new(AtomicBool::new(false));
+        let done_raced = Arc::clone(&completed_raced);
+        let crate::fiber::Turn::Parked(raced_turn) = crate::fiber::run_turn(move || {
+            assert!(crate::fiber::park());
+            done_raced.store(true, Ordering::SeqCst);
+        }) else {
+            panic!("turn should park");
+        };
+        let raced_ticket = crate::turn_poll::next_ticket();
+        parked.inbox.deliver(raced_ticket);
+        parked.waiting.insert(raced_ticket, raced_turn);
+        assert_eq!(
+            spin_for_work(&sched, &local, Some(&parked.inbox), &mut budget),
+            spin::SpinOutcome::Ready { spent: 0 }
+        );
+        parked.take_woken();
+        assert!(parked.waiting.is_empty());
+        assert!(parked.resume_one(|| {}));
+        assert!(completed_raced.load(Ordering::SeqCst));
+
+        // 4a. Wake/cancellation before parking skips the park completely.
+        let pre_signal = crate::turn_poll::test_wait_signal();
+        pre_signal.wake();
+        let pre_wait = Arc::clone(&pre_signal);
+        let pre_done = Arc::new(AtomicBool::new(false));
+        let pre_flag = Arc::clone(&pre_done);
+        let pre_turn = crate::fiber::run_turn(move || {
+            assert!(!crate::turn_poll::test_park_on_wait(&pre_wait));
+            pre_flag.store(true, Ordering::SeqCst);
+        });
+        parked.settle(pre_turn);
+        assert!(pre_done.load(Ordering::SeqCst));
+        assert!(parked.waiting.is_empty());
+        assert!(parked.turns.is_empty());
+
+        // 4b. Wake while Parking (before settle calls arm): arm returns false,
+        // `waiting` stays empty, and the turn queues directly in `turns`.
+        let mid_signal = crate::turn_poll::test_wait_signal();
+        let mid_wait = Arc::clone(&mid_signal);
+        let mid_done = Arc::new(AtomicBool::new(false));
+        let mid_flag = Arc::clone(&mid_done);
+        let mid_turn = crate::fiber::run_turn(move || {
+            assert!(crate::turn_poll::test_park_on_wait(&mid_wait));
+            mid_flag.store(true, Ordering::SeqCst);
+        });
+        mid_signal.wake();
+        parked.settle(mid_turn);
+        assert!(parked.waiting.is_empty());
+        assert_eq!(parked.turns.len(), 1);
+        assert!(parked.resume_one(|| {}));
+        assert!(mid_done.load(Ordering::SeqCst));
     }
 
     /// A notifier skips the wake while a worker spins, so the spinner must

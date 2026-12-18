@@ -174,6 +174,20 @@ pub(crate) fn take_wait_park() -> Option<Arc<WaitSignal>> {
     PARKED_FOR.with(RefCell::take)
 }
 
+#[cfg(test)]
+pub(crate) fn test_wait_signal() -> Arc<WaitSignal> {
+    Arc::new(WaitSignal::new())
+}
+
+#[cfg(test)]
+pub(crate) fn test_park_on_wait(signal: &Arc<WaitSignal>) -> bool {
+    if !signal.begin_park() {
+        return false;
+    }
+    park(signal);
+    true
+}
+
 /// Wake the turn of `actor` if it waits in an ordinary function, so that it
 /// observes the end or turn cancellation asked of it.
 pub(crate) fn wake_waiting_turn(actor: &crate::actor::HewActor) {

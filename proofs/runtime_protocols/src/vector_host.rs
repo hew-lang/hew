@@ -155,6 +155,33 @@ pub mod string {
         panic!("vector: String callbacks outside proof")
     }
 }
+pub mod layout_intrinsics {
+    use hew_cabi::{
+        string::HewString,
+        value::{HewTypeOwnershipKind, HewValueLayout},
+    };
+    use std::ffi::c_void;
+
+    unsafe extern "C-unwind" fn string_drop(_: *mut c_void) {
+        panic!("vector: String layout drop outside proof")
+    }
+
+    unsafe extern "C" fn string_clone(_: *const c_void, _: *mut c_void) -> i32 {
+        panic!("vector: String layout clone outside proof")
+    }
+
+    #[allow(non_upper_case_globals)]
+    pub static hew_layout_val_string: HewValueLayout = HewValueLayout {
+        code_owner: std::ptr::null(),
+        managed: std::ptr::null(),
+        release_start: None,
+        size: std::mem::size_of::<*const HewString>(),
+        align: std::mem::align_of::<*const HewString>(),
+        ownership_kind: HewTypeOwnershipKind::String,
+        drop_fn: Some(string_drop),
+        clone_fn: Some(string_clone),
+    };
+}
 pub mod trait_object {
     pub unsafe fn hew_dyn_box_free(_: *mut u8, _: usize, _: usize) {
         panic!("vector: closure pairs outside proof")

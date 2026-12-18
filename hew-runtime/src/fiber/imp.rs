@@ -31,13 +31,17 @@ const MOAT_BYTES: usize = 1024 * 1024;
 /// mapping limit would bound how many turns may wait at once.
 const REGION_STACKS: usize = 64;
 
+static PAGE_SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
 fn page_size() -> usize {
-    // SAFETY: sysconf has no preconditions.
-    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    usize::try_from(size)
-        .ok()
-        .filter(|size| *size > 0)
-        .unwrap_or(4096)
+    *PAGE_SIZE.get_or_init(|| {
+        // SAFETY: sysconf has no preconditions.
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        usize::try_from(size)
+            .ok()
+            .filter(|size| *size > 0)
+            .unwrap_or(4096)
+    })
 }
 
 /// The bytes one stack occupies in a reservation: its moat, then its usable
@@ -935,6 +939,20 @@ mod tests {
             }
         }
         assert_eq!(on_pooled_stack(|| walk(10_000)), 10_000);
+    }
+
+    #[test]
+    fn page_size_matches_sysconf_and_populates_cache() {
+        // SAFETY: sysconf has no preconditions.
+        let expected = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .ok()
+            .filter(|size| *size > 0)
+            .unwrap_or(4096);
+        let first = page_size();
+        assert_eq!(first, expected);
+        assert!(first >= 4096 && first.is_power_of_two(), "got {first}");
+        assert_eq!(PAGE_SIZE.get().copied(), Some(first));
+        assert_eq!(page_size(), first);
     }
 }
 

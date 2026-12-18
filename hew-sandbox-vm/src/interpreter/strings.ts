@@ -71,6 +71,11 @@ export class IndexedString {
     return new IndexedString(storage);
   }
 
+  /** Return an immortal managed string for `"true"` or `"false"`, matching native. */
+  static fromBool(value: boolean): IndexedString {
+    return new IndexedString(value ? IMMORTAL_TRUE : IMMORTAL_FALSE);
+  }
+
   private live(): StringStorage {
     if (!this.storage) throw new Error("cannot read a released string");
     return this.storage;
@@ -106,6 +111,18 @@ export class IndexedString {
     const storage = this.live();
     if (!storage.immortal) storage.owners++;
     return new IndexedString(storage);
+  }
+
+  /** Retain immortal or exact-capacity storage in O(1), or compact excess
+   * append slack into a fresh exact-capacity copy so tight-budget recipients
+   * are never charged spare growth capacity. Empty returns a zero-byte empty. */
+  retainOrCompact(): IndexedString {
+    const storage = this.live();
+    if (storage.byteLength === 0) return IndexedString.fromText("");
+    if (storage.immortal || storage.bytes.length === storage.byteLength) {
+      return this.clone();
+    }
+    return new IndexedString(newStorage(this.encoded()));
   }
 
   release(): void {
@@ -208,14 +225,24 @@ export class IndexedString {
     return undefined;
   }
 
-  /** Concatenation borrows both inputs. Copy their UTF-8 directly and reuse
-   * the prefix's scalar count instead of decoding and re-encoding it. */
+  /** Concatenation borrows both inputs. Retain an immortal or exact-capacity
+   * operand in O(1) when the other is empty; otherwise copy their UTF-8
+   * directly into one exact-capacity allocation. */
   concat(suffix: IndexedString): IndexedString {
     const prefix = this.live();
-    const bytes = new Uint8Array(prefix.byteLength + suffix.byteLength);
+    const tail = suffix.live();
+    if (prefix.byteLength === 0) {
+      return tail.byteLength === 0
+        ? IndexedString.fromText("")
+        : suffix.retainOrCompact();
+    }
+    if (tail.byteLength === 0) {
+      return this.retainOrCompact();
+    }
+    const bytes = new Uint8Array(prefix.byteLength + tail.byteLength);
     bytes.set(this.encoded());
     bytes.set(suffix.encoded(), prefix.byteLength);
-    const scalarLength = prefix.scalarLength + suffix.scalarLength;
+    const scalarLength = prefix.scalarLength + tail.scalarLength;
     const storage: StringStorage = {
       bytes,
       byteLength: bytes.length,
@@ -272,6 +299,20 @@ export class IndexedString {
   }
 }
 
+const IMMORTAL_TRUE: StringStorage = (() => {
+  const storage = newStorage(ENCODER.encode("true"));
+  storage.immortal = true;
+  storage.owners = 2;
+  return storage;
+})();
+
+const IMMORTAL_FALSE: StringStorage = (() => {
+  const storage = newStorage(ENCODER.encode("false"));
+  storage.immortal = true;
+  storage.owners = 2;
+  return storage;
+})();
+
 export function stringValue(value: string): IndexedString {
   return IndexedString.fromText(value);
 }
@@ -279,4 +320,9 @@ export function stringValue(value: string): IndexedString {
 /** An empty literal is an ordinary empty string, as native null is. */
 export function literalValue(value: string): IndexedString {
   return value ? IndexedString.literal(value) : IndexedString.fromText(value);
+}
+
+/** Return an immortal string handle for `"true"` or `"false"`, matching native. */
+export function boolStringValue(value: boolean): IndexedString {
+  return IndexedString.fromBool(value);
 }

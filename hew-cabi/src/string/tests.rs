@@ -154,13 +154,26 @@ fn concat_copies_both_operands_into_one_exact_string() {
         }
         assert_eq!(string_as_str(left), "ab");
         let left_only = string_concat(left, core::ptr::null());
-        assert_eq!(string_as_str(left_only), "ab");
-        assert_ne!(left_only, left, "the result is a fresh owner");
+        assert_eq!(left_only, left, "empty right retains left in O(1)");
+        let right_only = string_concat(core::ptr::null(), right);
+        assert_eq!(right_only, right, "empty left retains right in O(1)");
+        let nonnull_empty = super::string_from_str_nonnull("");
+        assert!(string_concat(nonnull_empty, core::ptr::null()).is_null());
+        assert!(string_concat(core::ptr::null(), nonnull_empty).is_null());
+        let left_with_empty = string_concat(left, nonnull_empty);
+        assert_eq!(left_with_empty, left);
         assert!(string_concat(core::ptr::null(), core::ptr::null()).is_null());
-        string_release(left_only);
-        string_release(joined);
-        string_release(right);
+        // Releasing original owners leaves retained concat results intact.
         string_release(left);
+        string_release(right);
+        assert_eq!(string_as_str(left_only), "ab");
+        assert_eq!(string_as_str(left_with_empty), "ab");
+        assert_eq!(string_as_str(right_only), "é中".repeat(24));
+        string_release(nonnull_empty);
+        string_release(left_with_empty);
+        string_release(left_only);
+        string_release(right_only);
+        string_release(joined);
     }
 }
 
@@ -225,5 +238,103 @@ fn immortal_literals_are_never_counted_freed_or_mutated() {
         assert_eq!(string_as_str(appended), "hello world");
         assert_eq!(string_as_str(literal), "hello");
         string_release(appended);
+    }
+}
+
+#[test]
+fn bool_strings_are_immortal_and_stable() {
+    use super::{string_append_str, string_from_bool, string_is_immortal};
+
+    let t1 = string_from_bool(true);
+    let t2 = string_from_bool(true);
+    let f1 = string_from_bool(false);
+    let f2 = string_from_bool(false);
+    assert_eq!(t1, t2);
+    assert_eq!(f1, f2);
+    assert_ne!(t1, f1);
+
+    // SAFETY: static immortal handles outlive every retain/release/read.
+    unsafe {
+        assert!(string_is_immortal(t1));
+        assert!(string_is_immortal(f1));
+        assert_eq!(string_as_str(t1), "true");
+        assert_eq!(string_as_str(f1), "false");
+        assert_eq!(string_scalar_len(t1), 4);
+        assert_eq!(string_scalar_len(f1), 5);
+        assert_eq!(string_retain(t1), t1);
+        assert_eq!(string_retain(f1), f1);
+        string_release(t1);
+        string_release(t1);
+        string_release(f1);
+        string_release(f1);
+        let grown = string_append_str(t1, "!");
+        assert_ne!(grown, t1);
+        assert!(!string_is_immortal(grown));
+        assert_eq!(string_as_str(grown), "true!");
+        assert_eq!(string_as_str(t1), "true");
+        string_release(grown);
+    }
+}
+
+#[test]
+fn string_join_handles_empty_single_and_multibyte_parts() {
+    use super::string_join;
+
+    // SAFETY: all handles remain live until explicitly released below.
+    unsafe {
+        let sep = string_from_str("—");
+        assert!(string_join(&[], sep).is_null());
+        assert!(string_join(&[core::ptr::null()], sep).is_null());
+        assert!(string_join(&[core::ptr::null(), core::ptr::null()], core::ptr::null()).is_null());
+
+        let only = string_from_str("solo");
+        let joined_single = string_join(&[only], sep);
+        assert_eq!(joined_single, only, "single-element join retains in O(1)");
+        string_release(only);
+        assert_eq!(string_as_str(joined_single), "solo");
+        string_release(joined_single);
+
+        let a = string_from_str("a\0é");
+        let b = string_from_str(&"中🦊".repeat(20));
+        let parts = [a.cast_const(), core::ptr::null(), b.cast_const()];
+        let joined = string_join(&parts, sep);
+        let expected = format!("a\0é——{}", "中🦊".repeat(20));
+        assert_eq!(string_as_str(joined), expected);
+        assert_eq!(string_scalar_len(joined), expected.chars().count());
+        for (idx, ch) in expected.chars().enumerate() {
+            assert_eq!(string_scalar_at(joined, idx), Some(ch));
+        }
+
+        string_release(joined);
+        string_release(a);
+        string_release(b);
+        string_release(sep);
+    }
+}
+
+#[test]
+fn excess_capacity_strings_compact_instead_of_retaining_slack() {
+    use super::{
+        string_append_str, string_is_immortal_or_exact, string_join, string_payload_capacity,
+    };
+
+    // SAFETY: every handle is owned and released once below.
+    unsafe {
+        let slack = string_append_str(string_from_str("a"), "b");
+        assert_eq!(string_as_str(slack), "ab");
+        assert!(string_payload_capacity(slack) > 2);
+        assert!(!string_is_immortal_or_exact(slack));
+
+        let c_right = string_concat(slack, core::ptr::null());
+        let c_left = string_concat(core::ptr::null(), slack);
+        let j_single = string_join(&[slack.cast_const()], core::ptr::null());
+        for compacted in [c_right, c_left, j_single] {
+            assert_ne!(compacted, slack);
+            assert_eq!(string_as_str(compacted), "ab");
+            assert_eq!(string_payload_capacity(compacted), 2);
+            assert!(string_is_immortal_or_exact(compacted));
+            string_release(compacted);
+        }
+        string_release(slack);
     }
 }

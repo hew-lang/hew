@@ -31,6 +31,8 @@ pub use wait::{
     hew_stackful_wait_end,
 };
 pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, WaitSignal};
+#[cfg(test)]
+pub(crate) use wait::{test_park_on_wait, test_wait_signal};
 
 #[cfg(not(any(target_arch = "wasm32", miri)))]
 unsafe extern "C" {

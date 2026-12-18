@@ -88,7 +88,7 @@ fn assemble_module<'ctx>(
         && (physical.entry_callable.is_some() || !physical.test_entries.is_empty());
     emitter.declare_functions(whole_program)?;
     emitter.emit_managed_descriptors()?;
-    emitter.emit_regex_lifecycle()?;
+    let command_cleanup = emitter.emit_regex_lifecycle()?;
     emitter.emit_collection_value_descriptors()?;
     emitter.emit_task_descriptors()?;
     emitter.emit_generator_descriptors()?;
@@ -102,7 +102,7 @@ fn assemble_module<'ctx>(
     emitter.emit_actor_ingress_adapters()?;
     emitter.emit_functions(debug::optimizes(machine))?;
     c_export::emit(&emitter)?;
-    emitter.emit_entry()?;
+    emitter.emit_entry(command_cleanup)?;
     for callable in &physical.callables {
         let body = if callable.is_resumable {
             emitter.ramps.get(&callable.id)
@@ -265,12 +265,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         Ok(())
     }
 
-    /// Give each checked literal one handle for the native module's lifetime.
-    /// The constructor runs before any exported body, including in a library;
-    /// the destructor releases the handles after callers can no longer use them.
-    fn emit_regex_lifecycle(&self) -> CodegenResult<()> {
+    /// Give each checked literal one handle for the module's lifetime.
+    /// Return the cleanup function when the command owns shutdown.
+    fn emit_regex_lifecycle(&self) -> CodegenResult<Option<FunctionValue<'ctx>>> {
         let Some(count) = regex_slot_count(self.module)? else {
-            return Ok(());
+            return Ok(None);
         };
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let global = self
@@ -387,12 +386,14 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             let init = self.emit_regex_lifecycle_section(init, "__hew_regex_ctor", ".CRT$XCU")?;
             self.retain_regex_lifecycle_sections(&[init]);
         } else if self.module.target.triple.starts_with("wasm") {
-            // WASI's linker consumes these tables through its call-ctors path.
+            // The loader runs constructors for both commands and libraries.
+            // LLVM lowers global destructors to __cxa_atexit, which WASI side
+            // modules cannot import. Commands release their slots in _start.
             let entry = self.ctx.struct_type(
                 &[self.ctx.i32_type().into(), pointer.into(), pointer.into()],
                 false,
             );
-            for (name, function) in [("llvm.global_ctors", init), ("llvm.global_dtors", fini)] {
+            let register = |name, function: FunctionValue<'ctx>| {
                 let record = entry.const_named_struct(&[
                     self.ctx.i32_type().const_int(65535, false).into(),
                     function.as_global_value().as_pointer_value().into(),
@@ -402,7 +403,12 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 let hook = self.llvm.add_global(entries.get_type(), None, name);
                 hook.set_initializer(&entries);
                 hook.set_linkage(Linkage::Appending);
+            };
+            register("llvm.global_ctors", init);
+            if self.module.entry_callable.is_some() && self.module.target.triple.contains("wasi") {
+                return Ok(Some(fini));
             }
+            register("llvm.global_dtors", fini);
         } else {
             // This target machine emits LLVM global ctor/dtor tables as
             // legacy `.ctors`/`.dtors`, which the executable linker does not
@@ -413,7 +419,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 self.emit_regex_lifecycle_section(fini, "__hew_regex_dtor", ".fini_array")?;
             self.retain_regex_lifecycle_sections(&[init, fini]);
         }
-        Ok(())
+        Ok(None)
     }
 
     fn retain_regex_lifecycle_sections(&self, hooks: &[inkwell::values::GlobalValue<'ctx>]) {
@@ -987,7 +993,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         Ok(())
     }
 
-    fn emit_entry(&self) -> CodegenResult<()> {
+    fn emit_entry(&self, command_cleanup: Option<FunctionValue<'ctx>>) -> CodegenResult<()> {
         if !self.module.test_entries.is_empty() {
             return self.emit_test_dispatcher();
         }
@@ -1015,7 +1021,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         self.emit_actor_observe_registration(&builder)?;
         self.emit_selected_entry_body(&builder, wrapper, entry_id, plan.action.clone())?;
         if self.module.target.triple.contains("wasi") {
-            self.emit_wasi_command_start(wrapper)?;
+            self.emit_wasi_command_start(wrapper, command_cleanup)?;
         }
         if let Some(debug) = &self.debug {
             debug.shim(self.ctx, wrapper, C_ENTRY_DEBUG_NAME);
@@ -1258,7 +1264,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     }
 
     /// A WASI command owns its process entry. A library leaves startup to its host.
-    fn emit_wasi_command_start(&self, process_main: FunctionValue<'ctx>) -> CodegenResult<()> {
+    fn emit_wasi_command_start(
+        &self,
+        process_main: FunctionValue<'ctx>,
+        command_cleanup: Option<FunctionValue<'ctx>>,
+    ) -> CodegenResult<()> {
         let start = self.llvm.add_function(
             "_start",
             self.ctx.void_type().fn_type(&[], false),
@@ -1273,6 +1283,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .basic()
             .ok_or_else(|| CodegenError::FailClosed("WASI command returned no status".into()))?
             .into_int_value();
+        if let Some(cleanup) = command_cleanup {
+            builder
+                .build_call(cleanup, &[], "")
+                .llvm_ctx("release WASI regex literals")?;
+        }
         let returned = self.ctx.append_basic_block(start, "returned");
         let exit = self.ctx.append_basic_block(start, "exit");
         let ok = builder

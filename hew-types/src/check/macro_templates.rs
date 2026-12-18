@@ -282,9 +282,9 @@ impl TemplateNames<'_> {
                     self.pattern(alternative)?;
                 }
             }
-            Pattern::Regex { captures, .. } => {
-                for group in captures {
-                    self.bind(group.name);
+            Pattern::Regex { binding, .. } => {
+                if let Some((name, _)) = binding {
+                    self.bind(*name);
                 }
             }
             Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => {}

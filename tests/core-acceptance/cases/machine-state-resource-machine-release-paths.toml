@@ -1,6 +1,6 @@
 [[case]]
 id = "machine-state-resource-machine-release-paths"
-intent = "Rejection oracle for a `#[resource]` held directly inside a `machine` state. The checker refuses the shape (machine state resource release paths are rejected in checker) before it can reach code generation."
+intent = "Refuse each direct resource field at the state declaration, regardless of which transitions use it."
 source = "cases/machine-state-resource-machine-release-paths.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,10 +8,10 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "E_MACHINE_DECLARATION"
-line = 19
-column = 40
+line = 16
+column = 23
 
 [[case.expected.diagnostics]]
 code = "E_MACHINE_DECLARATION"
-line = 33
-column = 22
+line = 30
+column = 21

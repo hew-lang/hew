@@ -1,6 +1,6 @@
 [[case]]
 id = "machine_state_resource_payload_reenter"
-intent = "A direct `#[resource]` state payload has no independent value copy, so a step cannot stage it yet; the refusal names the machine, state, field, type and the transition that takes it."
+intent = "Refuse each direct resource field at the state declaration, regardless of which transitions use it."
 source = "../vertical-slice/reject/machine_state_resource_payload_reenter.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "E_MACHINE_DECLARATION"
-line = 22
-column = 40
+line = 18
+column = 23

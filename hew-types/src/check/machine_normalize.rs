@@ -45,10 +45,8 @@ pub struct NormalizedProgram {
     /// One checked hierarchy per physical machine declaration, shared by imports.
     pub hierarchies: HashMap<ExpansionKey, Hierarchy>,
     pub source_origins: Arc<SourceSpanOrigins>,
-    /// Each machine's transitions as `(source state, authored body span)`,
-    /// keyed by the declaring module (`(root)` or its dotted path) and the
-    /// machine name, so a refusal can name the transition it concerns.
-    pub transitions: HashMap<(String, String), Vec<(String, Span)>>,
+    /// Authored payloads, before inheritance and companion span replacement.
+    pub(super) payloads: Vec<MachinePayloads>,
     /// The generated `let` of every copy of a transition head binding, keyed
     /// by its pattern span: the binding's identity (one per authored head
     /// name, shared by the guard and body copies of every rule and arm it is
@@ -65,6 +63,79 @@ pub struct NormalizedProgram {
     /// Each generated variant of a machine's state, region and event enums,
     /// by its span, with the authored names it carries the identity of.
     pub authored_variants: HashMap<Span, AuthoredVariant>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct MachinePayloads {
+    pub state_variant: Span,
+    pub fields: Vec<PayloadField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PayloadField {
+    pub variant: Span,
+    pub category: &'static str,
+    pub owner: Ident,
+    pub name: Ident,
+    pub span: Span,
+}
+
+impl MachinePayloads {
+    fn collect(
+        machine: &MachineDecl,
+        states: &TypeDecl,
+        regions: &[TypeDecl],
+        events: &TypeDecl,
+        outputs: &TypeDecl,
+    ) -> Self {
+        // Inherited fields appear in several generated variants. Keep one
+        // checked occurrence and the owner that actually declared the field.
+        let mut owners: HashMap<_, _> = machine
+            .states
+            .iter()
+            .map(|s| (s.name, &s.fields))
+            .chain(machine.composite_groups.iter().map(|s| (s.name, &s.fields)))
+            .flat_map(|(name, fields)| fields.iter().map(move |(_, ty)| (ty.1.clone(), name)))
+            .collect();
+        let mut fields = Vec::new();
+        let enums = std::iter::once(states)
+            .chain(regions)
+            .map(|decl| ("state", decl))
+            .chain([("event", events), ("output", outputs)]);
+        for (category, decl) in enums {
+            for item in &decl.body {
+                let TypeBodyItem::Variant(variant) = item else {
+                    continue;
+                };
+                let VariantKind::Struct(members) = &variant.kind else {
+                    continue;
+                };
+                for (name, (_, span)) in members {
+                    let owner = if category == "state" {
+                        let Some(owner) = owners.remove(span) else {
+                            continue;
+                        };
+                        owner
+                    } else {
+                        variant.name
+                    };
+                    fields.push(PayloadField {
+                        variant: variant.span.clone(),
+                        category,
+                        owner,
+                        name: *name,
+                        span: span.clone(),
+                    });
+                }
+            }
+        }
+        Self {
+            state_variant: variant_spans(states)
+                .next()
+                .expect("checked machine has a state"),
+            fields,
+        }
+    }
 }
 
 /// The authored declaration a generated machine variant stands for and the
@@ -125,7 +196,7 @@ impl NormalizedProgram {
                     .unwrap_or_default(),
                 implied_displays: displays.origins,
             }),
-            transitions: machines.map(|m| m.transitions.clone()).unwrap_or_default(),
+            payloads: machines.map(|m| m.payloads.clone()).unwrap_or_default(),
             head_bindings: machines
                 .map(|m| m.head_bindings.clone())
                 .unwrap_or_default(),
@@ -299,7 +370,7 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
         source_spans: HashMap::new(),
         origin: 0..0,
         expansions: HashMap::new(),
-        transitions: HashMap::new(),
+        payloads: Vec::new(),
         hierarchies: HashMap::new(),
         head_bindings: HashMap::new(),
         evaluator_pairs: Vec::new(),
@@ -391,7 +462,7 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
             source_spans: builder.source_spans,
             implied_displays: Vec::new(),
         }),
-        transitions: builder.transitions,
+        payloads: builder.payloads,
         head_bindings: builder.head_bindings,
         evaluator_pairs: builder.evaluator_pairs,
         implied_context: None,
@@ -572,7 +643,7 @@ struct Builder {
     origin: Span,
     /// One expansion per physical declaration, shared by import projections.
     expansions: HashMap<ExpansionKey, Vec<Spanned<Item>>>,
-    transitions: HashMap<(String, String), Vec<(String, Span)>>,
+    payloads: Vec<MachinePayloads>,
     hierarchies: HashMap<ExpansionKey, Hierarchy>,
     /// See [`NormalizedProgram::head_bindings`].
     head_bindings: HashMap<Span, (usize, Ident)>,
@@ -942,12 +1013,6 @@ impl Builder {
                 .map_or_else(|| self.machine(machine, ordinal, &key), Ok);
             match expansion {
                 Ok(mut generated) => {
-                    if let Some(hierarchy) = self.hierarchies.get(&key) {
-                        self.transitions.insert(
-                            (module.to_string(), machine.name.to_string()),
-                            hierarchy.transitions(machine),
-                        );
-                    }
                     self.expansions.insert(key, generated.clone());
                     // Replacing in place preserves every authored root's
                     // source occurrence, including the machine itself.
@@ -993,7 +1058,6 @@ impl Builder {
         super::machine_control::validate(machine)?;
         let mut hierarchy = Hierarchy::check(machine)?;
         let resolved = hierarchy.resolve_relation(machine)?;
-        #[cfg(feature = "verify-machines")]
         let authored = machine;
         let machine = &resolved;
         if let Some(state) = machine
@@ -1118,6 +1182,13 @@ impl Builder {
         );
         output_enum.type_params.clone_from(&params);
         output_enum.where_clause.clone_from(&machine.where_clause);
+        self.payloads.push(MachinePayloads::collect(
+            authored,
+            &state_enum,
+            &region_enums,
+            &event_enum,
+            &output_enum,
+        ));
         let disposition_enum = self.enum_decl(
             machine_companion(machine, "StepDisposition"),
             &[
@@ -2426,6 +2497,10 @@ impl Builder {
     fn refresh_pattern(&mut self, pattern: &mut Spanned<Pattern>) {
         pattern.1 = self.span();
         match &mut pattern.0 {
+            Pattern::Regex {
+                binding: Some((_, span)),
+                ..
+            } => self.refresh_binding_span(span),
             Pattern::Tuple(patterns) => {
                 for pattern in patterns {
                     self.refresh_pattern(pattern);
@@ -2469,12 +2544,16 @@ impl Builder {
             _ => {}
         }
     }
-    fn refresh_pattern_field(&mut self, field: &mut hew_parser::ast::PatternField) {
-        // A shorthand label is also a binding occurrence. Each generated
-        // evaluator needs its own checker identity for that occurrence.
-        let origin = std::mem::replace(&mut self.origin, field.name_span.clone());
-        field.name_span = self.span();
+    // A nested binding has its own definition span. Each evaluator copy
+    // needs a fresh identity for HIR, traced back to the authored name.
+    fn refresh_binding_span(&mut self, span: &mut Span) {
+        let origin = std::mem::replace(&mut self.origin, span.clone());
+        *span = self.span();
         self.origin = origin;
+    }
+
+    fn refresh_pattern_field(&mut self, field: &mut hew_parser::ast::PatternField) {
+        self.refresh_binding_span(&mut field.name_span);
         if let Some(pattern) = &mut field.pattern {
             self.refresh_pattern(pattern);
         }
@@ -2585,7 +2664,11 @@ impl Builder {
 /// Names a pattern binds, for the const-parameter shadowing refusal.
 fn collect_pattern_bindings(pattern: &Pattern, names: &mut Vec<Ident>) {
     match pattern {
-        Pattern::Identifier(name) => names.push(*name),
+        Pattern::Identifier(name)
+        | Pattern::Regex {
+            binding: Some((name, _)),
+            ..
+        } => names.push(*name),
         Pattern::Tuple(patterns) => {
             for (pattern, _) in patterns {
                 collect_pattern_bindings(pattern, names);
@@ -2619,7 +2702,7 @@ fn collect_pattern_bindings(pattern: &Pattern, names: &mut Vec<Ident>) {
         Pattern::Wildcard
         | Pattern::Literal(_)
         | Pattern::Range { .. }
-        | Pattern::Regex { .. }
+        | Pattern::Regex { binding: None, .. }
         | Pattern::ContextVariant(_)
         | Pattern::NominalPath { .. } => {}
     }

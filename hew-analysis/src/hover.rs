@@ -40,6 +40,10 @@ pub fn hover(
     }
 
     if let Some((word, word_span)) = &simple_word {
+        if let Some(result) = regex_object_hover(type_output, word, *word_span) {
+            return Some(result);
+        }
+
         if let Some(result) =
             hover_param_at_offset(parse_result, type_output, word, *word_span, offset)
         {
@@ -112,6 +116,43 @@ pub fn hover(
 
             hover_named_type(type_output, word)
         })
+    })
+}
+
+/// Show the record fields instead of the compiler's private nominal path.
+fn regex_object_hover(
+    output: &TypeCheckOutput,
+    word: &str,
+    span: OffsetSpan,
+) -> Option<HoverResult> {
+    let occurrence = span.start..span.end;
+    let ty = output.expr_types.get(&SpanKey::from(&occurrence));
+    let binding = output
+        .pattern_resolutions
+        .iter()
+        .find_map(|(key, resolution)| {
+            if key.module_idx != 0
+                || !matches!(
+                    resolution.pattern_kind,
+                    hew_types::PatternKind::Regex { .. }
+                )
+            {
+                return None;
+            }
+            resolution.payload_bindings.first().filter(|binding| {
+                binding.def_span.as_ref() == Some(&occurrence) || ty == Some(&binding.ty)
+            })
+        })?;
+    let record = output.types().of_ty(&binding.ty)?;
+    let fields = record
+        .field_order
+        .iter()
+        .map(|name| format!("{name}: {}", record.fields[name].user_facing()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(HoverResult {
+        contents: format!("```hew\n{word}: {{ {fields} }}\n```"),
+        span: Some(span),
     })
 }
 
@@ -988,11 +1029,14 @@ fn find_pattern_binding_type(
         Pattern::Or(alternatives) => alternatives.iter().find_map(|alternative| {
             find_pattern_binding_type(alternative, source_ty, types, word, offset)
         }),
-        Pattern::Regex { captures, .. } => {
+        Pattern::Regex {
+            captures, binding, ..
+        } => {
+            binding.as_ref()?;
             // A group the expression can skip has an optional string result.
             captures
                 .iter()
-                .find(|c| c.name.name.as_str() == word)
+                .find(|c| c.name.name.as_str() == word && span_contains_offset(&c.span, offset))
                 .map(|group| {
                     if group.required {
                         Ty::String
@@ -1075,9 +1119,9 @@ fn find_binding_name(pattern: &(Pattern, Span), word: &str, offset: usize) -> Op
         Pattern::Or(alternatives) => alternatives
             .iter()
             .find_map(|alternative| find_binding_name(alternative, word, offset)),
-        Pattern::Regex { captures, .. } => captures
-            .iter()
-            .find(|c| c.name.name.as_str() == word)
+        Pattern::Regex { binding, .. } => binding
+            .as_ref()
+            .filter(|(name, span)| name.name.as_str() == word && span_contains_offset(span, offset))
             .map(|_| ()),
         Pattern::NominalPath { payload, .. } => match payload.as_ref() {
             None => None,
@@ -2419,6 +2463,27 @@ trait Neat { /// Trait tidy.
             "local hover should render the local binding type: {result:?}"
         );
         assert_eq!(result.span.map(|span| span.start), Some(offset));
+    }
+
+    #[test]
+    fn regex_object_hover_shows_the_checked_fields() {
+        let source = r#"fn f(s: string) -> string {
+    match s { re"(?P<first>a)(?P<last>b)?" as m => m.first, _ => "" }
+}"#;
+        let pr = hew_parser::parse(source);
+        let tc = type_check(&pr);
+        for offset in [
+            source.find("as m").unwrap() + 3,
+            source.find("m.first").unwrap(),
+        ] {
+            let result = hover(source, &pr, Some(&tc), offset).unwrap();
+            assert!(
+                result
+                    .contents
+                    .contains("m: { first: string, last: Option<string> }"),
+                "{result:?}"
+            );
+        }
     }
 
     #[test]

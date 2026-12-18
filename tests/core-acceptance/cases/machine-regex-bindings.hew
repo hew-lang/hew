@@ -1,0 +1,27 @@
+machine Parser {
+    events { Line { text: string; } }
+    state Idle;
+    state Got { key: string; }
+    on Line { text }: _ => Got when (match text {
+        re"^(?P<key>[a-z]+)=" as m => m.key != "skip",
+        _ => false,
+    }) {
+        let key = match text {
+            re"^(?P<word>[a-z]+)" as m => m.word,
+            _ => "missing",
+        };
+        Got { key: key }
+    }
+    on Line: _ => _ { state }
+}
+
+fn main() {
+    var parser: Parser = .Idle;
+    let _ = parser.step(.Line { text: "skip=1" });
+    println(parser.state_name());
+    let _ = parser.step(.Line { text: "ab=1" });
+    match parser {
+        .Got { key } => println(key),
+        _ => println("missing"),
+    }
+}

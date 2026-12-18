@@ -989,10 +989,12 @@ pub enum Pattern {
     ///
     /// `pattern` is the normalized regex string (delimiter escapes decoded,
     /// regex backslashes preserved verbatim — see `normalize_regex_literal`).
-    /// Named groups retain their source occurrences for lexical binding and editor navigation.
+    /// Named groups retain their field spans. Only the optional `as` name is a binding.
     Regex {
         pattern: String,
         captures: Vec<RegexCapture>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<Spanned<Ident>>,
     },
 }
 

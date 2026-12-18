@@ -76,6 +76,7 @@ mod machine_control;
 mod machine_effects;
 mod machine_hierarchy;
 mod machine_normalize;
+mod machine_payloads;
 #[cfg(feature = "verify-machines")]
 pub use machine_normalize::machine_verification_statistics;
 pub use machine_normalize::{
@@ -4081,7 +4082,26 @@ impl Checker {
         self.finalize_hashmap_admission();
         self.finalize_hashset_admission();
         self.finalize_vec_admission();
+        if let Some(normalized) = &normalized_program {
+            self.check_machine_payloads(&normalized.payloads, &resolved_expr_types);
+        }
         self.finalize_generic_requirements();
+        // Different calls can instantiate the same invalid payload. Report
+        // each distinct declaration error once at its authored field.
+        if normalized_program
+            .as_ref()
+            .is_some_and(|program| !program.payloads.is_empty())
+        {
+            let mut reported = HashSet::new();
+            self.errors.retain(|error| {
+                error.kind != TypeErrorKind::MachineDeclaration
+                    || reported.insert((
+                        error.source_module.clone(),
+                        error.span.clone(),
+                        error.message.clone(),
+                    ))
+            });
+        }
 
         self.report_unresolved_inference_holes(program);
         self.report_unresolved_monomorphic_sites();

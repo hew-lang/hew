@@ -16,7 +16,7 @@ fn or_branch_bound_names(
     // `bind_pattern` actually defined it (which it does only when the name does
     // not resolve as a constructor of the scrutinee type), so uppercase binders
     // (`FOO | BAR`) are detected and inconsistent constructors (`Red | Green`,
-    // which bind nothing) are not. Regex captures, struct-field shorthands, and
+    // which bind nothing) are not. Regex match objects, struct-field shorthands, and
     // nested payload binders are all captured uniformly, with no duplication of
     // `bind_pattern`'s type recursion.
     //
@@ -2059,8 +2059,12 @@ impl Checker {
                     }
                 }
             },
-            Pattern::Regex { pattern, captures } => {
-                self.bind_regex_pattern(pattern, captures, ty, span);
+            Pattern::Regex {
+                pattern,
+                captures,
+                binding,
+            } => {
+                self.bind_regex_pattern(pattern, captures, binding.as_ref(), ty, span, None);
             }
             Pattern::Or(alternatives) => {
                 let env_before = self.env.clone();
@@ -2081,7 +2085,30 @@ impl Checker {
                 let mut consistent = true;
                 for alternative in rest {
                     self.env = env_before.clone();
-                    self.bind_pattern(&alternative.0, ty, is_mutable, &alternative.1);
+                    if let (
+                        Pattern::Regex {
+                            binding: Some((name, _)),
+                            ..
+                        },
+                        Pattern::Regex {
+                            pattern,
+                            captures,
+                            binding,
+                            ..
+                        },
+                    ) = (&first.0, &alternative.0)
+                    {
+                        self.bind_regex_pattern(
+                            pattern,
+                            captures,
+                            binding.as_ref(),
+                            ty,
+                            &alternative.1,
+                            first_env.lookup_ref(*name).map(|binding| &binding.ty),
+                        );
+                    } else {
+                        self.bind_pattern(&alternative.0, ty, is_mutable, &alternative.1);
+                    }
                     let names = or_branch_bound_names(&env_before, &self.env);
                     let alternative_env = self.env.clone();
                     if unresolved
@@ -2103,6 +2130,18 @@ impl Checker {
                     self.errors.push(error);
                 }
                 self.env = if consistent { first_env } else { env_before };
+                // A failed object join still introduces the name for error
+                // recovery. Do not report its uses as undefined as well.
+                if !consistent {
+                    if let Pattern::Regex {
+                        binding: Some((name, definition)),
+                        ..
+                    } = &first.0
+                    {
+                        self.env
+                            .define_with_span(*name, Ty::Error, false, definition.clone());
+                    }
+                }
             }
             Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => {
                 unreachable!("handled before checker dispatch")

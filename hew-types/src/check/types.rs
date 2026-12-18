@@ -1615,8 +1615,8 @@ pub enum PatternKind {
     StructPattern,
     /// A tuple pattern `(a, b, …)` including the empty-tuple unit pattern `()`.
     TuplePattern,
-    /// Named groups use the arm's checked payload bindings and engine indices.
-    Regex,
+    /// Engine indices in match record field order, empty for a bare pattern.
+    Regex { group_indices: Vec<u32> },
 }
 
 /// What a literal subpattern tests its slot for: one value, or an integer or
@@ -2801,6 +2801,7 @@ pub(super) struct GenericRequirement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     Eq,
+    MachinePayload(Box<super::machine_normalize::PayloadField>),
     CaptureSnapshot {
         root: String,
         method: Option<crate::DefId>,

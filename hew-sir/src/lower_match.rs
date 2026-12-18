@@ -602,8 +602,12 @@ impl Builder<'_, '_> {
                         failures.push(self.branch_candidate_test(condition)?);
                     }
                 }
-                HirMatchArmPredicate::Regex { literal_id, .. } => {
-                    self.probe_regex_arm(plan, arm, *literal_id, fields, failures)?;
+                HirMatchArmPredicate::Regex {
+                    literal_id,
+                    group_indices,
+                    ..
+                } => {
+                    self.probe_regex_arm(plan, arm, *literal_id, group_indices, fields, failures)?;
                 }
                 _ => {}
             },
@@ -1453,6 +1457,7 @@ impl Builder<'_, '_> {
         plan: &MatchPlan,
         arm: &HirMatchArm,
         literal_id: u32,
+        group_indices: &[u32],
         fields: &mut Vec<Option<BlockArg>>,
         failures: &mut Vec<ControlState>,
     ) -> Result<(), SirLoweringError> {
@@ -1465,6 +1470,9 @@ impl Builder<'_, '_> {
             &ResolvedTy::I64,
             integer(literal_id),
         )?;
+        // The candidate group reuses this vector. A previous arm's match
+        // object was released on rejection and has no slot in this arm.
+        fields.clear();
         let args = [(literal, Copy), (text, Borrow)];
         if arm.bindings.is_empty() {
             let matched = self.regex_call(F::RegexMatch, &args, &ResolvedTy::Bool)?;
@@ -1486,26 +1494,54 @@ impl Builder<'_, '_> {
             &ResolvedTy::Bool,
         )?;
         failures.push(self.branch_candidate_test(matched.value)?);
-        for binding in &arm.bindings {
-            let index = self.emit_typed(
-                plan.provenance.clone(),
-                &ResolvedTy::I64,
-                integer(binding.field_idx),
-            )?;
-            let ty = self.ty(&binding.ty);
-            let value = if ty == ResolvedTy::String {
+        let [binding] = arm.bindings.as_slice() else {
+            return Err("regex arm requires one match object".into());
+        };
+        let object_ty = self.ty(&binding.ty);
+        let shape = self.service.require_aggregate_shape(&object_ty)?;
+        let AggregateShapeRef::Record(record) = shape else {
+            return Err("regex match object requires a record shape".into());
+        };
+        let members = self.service.aggregate_shapes[record.0 as usize]
+            .fields
+            .clone();
+        if members.len() != group_indices.len() {
+            return Err("regex capture indices disagree with match object fields".into());
+        }
+        let mut operands = Vec::with_capacity(members.len());
+        for (member, &group) in members.iter().zip(group_indices) {
+            let index =
+                self.emit_typed(plan.provenance.clone(), &ResolvedTy::I64, integer(group))?;
+            let capture = if member.ty == ResolvedTy::String {
                 self.regex_call(
                     F::RegexGroupText,
                     &[(spans, Borrow), (index, Copy), (text, Borrow)],
-                    &ty,
+                    &member.ty,
                 )?
             } else {
-                self.optional_regex_group(spans, index, text, &ty)?
+                self.optional_regex_group(spans, index, text, &member.ty)?
             };
-            let slot = binding.field_idx as usize;
-            fields.resize_with(slot + 1, || None);
-            fields[slot] = Some(value);
+            operands.push(Operand {
+                value: capture.value,
+            });
         }
+        for operand in &operands {
+            self.owned_live.remove(&operand.value);
+        }
+        let value = self.emit_typed(
+            plan.provenance.clone(),
+            &object_ty,
+            SemOpKind::AggregateMake {
+                shape,
+                fields: operands,
+            },
+        )?;
+        let own = OwnKind::of_ty(&object_ty, self.service.checked_facts.rows())?;
+        fields.push(Some(BlockArg {
+            value,
+            ty: object_ty,
+            own,
+        }));
         Ok(())
     }
 

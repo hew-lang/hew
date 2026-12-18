@@ -1,6 +1,6 @@
 [[case]]
 id = "match-regex-capture-refusals"
-intent = "Named regex captures need valid Hew identifiers, cannot collide with a binding in scope, and are unavailable in other arms."
+intent = "Named groups need valid field names. A bare group name binds nothing and the match object is unavailable in other arms."
 source = "cases/match-regex-capture-refusals.hew"
 suites = ["acceptance"]
 kind = "reject"
@@ -17,9 +17,9 @@ line = 5
 column = 16
 
 [[case.expected.diagnostics]]
-code = "E_DUPLICATE_DEFINITION"
-line = 6
-column = 16
+code = "E_UNDEFINED_VARIABLE"
+line = 7
+column = 28
 
 [[case.expected.diagnostics]]
 code = "E_UNDEFINED_VARIABLE"

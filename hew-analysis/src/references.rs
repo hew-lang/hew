@@ -416,7 +416,9 @@ fn pattern_binds_name(pattern: &Pattern, name: &str) -> bool {
         Pattern::Or(alternatives) => alternatives
             .iter()
             .any(|alternative| pattern_binds_name(&alternative.0, name)),
-        Pattern::Regex { captures, .. } => captures.iter().any(|c| c.name.name.as_str() == name),
+        Pattern::Regex { binding, .. } => binding
+            .as_ref()
+            .is_some_and(|(ident, _)| ident.name.as_str() == name),
         Pattern::Wildcard | Pattern::Literal(_) | Pattern::Range { .. } => false,
     }
 }
@@ -528,10 +530,10 @@ impl RefsVisitor<'_> {
                     self.push_pattern_matches(&alternative.0, &alternative.1);
                 }
             }
-            Pattern::Regex { captures, .. } => {
-                for capture_name in captures {
-                    if capture_name.name.name.as_str() == self.name {
-                        self.spans.push(capture_name.span.clone());
+            Pattern::Regex { binding, .. } => {
+                if let Some((name, span)) = binding {
+                    if name.name.as_str() == self.name {
+                        self.spans.push(span.clone());
                     }
                 }
             }
@@ -1070,13 +1072,13 @@ mod tests {
     }
 
     #[test]
-    fn regex_group_references_point_to_the_name_inside_the_literal() {
+    fn regex_references_point_to_the_match_binding() {
         let source = r#"fn greet(text: string) -> string {
-            match text { re"^\"(?P<name>.+)$" => name, _ => "" }
+            match text { re"^\"(?P<name>.+)$" as item => item.name, _ => "" }
         }"#;
         let pr = parse(source);
-        let definition = source.find("name>").unwrap();
-        let usage = source.find("=> name").unwrap() + 3;
+        let definition = source.find("as item").unwrap() + 3;
+        let usage = source.find("=> item").unwrap() + 3;
         let (_, spans) = find_all_references(source, &pr, usage).unwrap();
         assert!(spans
             .iter()

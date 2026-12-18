@@ -1,0 +1,11 @@
+[[case]]
+id = "match-regex-alternatives"
+intent = "Regex alternatives share the same fields even when the capture order and engine indices differ."
+source = "cases/match-regex-alternatives.hew"
+suites = ["acceptance"]
+timeout_seconds = 35
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "a/b\nd/c\n"
+exit = 0

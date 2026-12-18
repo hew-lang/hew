@@ -143,6 +143,9 @@
 - `#[every]` keeps at most one queued tick on its original phase, and
   pending ticks no longer hold a program open. Under the deterministic
   driver, `timestamp.now()` follows virtual time from the Unix epoch.
+- A regex match arm binds one match object with `as`; named groups are
+  its fields. Machine states, events and outputs hold only data, refused at
+  the declaration.
 
 - `ActorError.Refused.outcome()` reports `Ran`. Lambda handles lose
   `.send`. `close`, `#[on(abandon)]` and runtime-called hooks (`Hash`, `Eq`,

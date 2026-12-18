@@ -1166,13 +1166,12 @@ fn collect_pattern_bindings<'ast>(
                 collect_pattern_bindings(source, &alternative.0, &alternative.1, bindings);
             }
         }
-        // Regex captures are named bindings in scope for the arm body.
-        Pattern::Regex { captures, .. } => {
-            for group in captures {
+        Pattern::Regex { binding, .. } => {
+            if let Some((name, span)) = binding {
                 bindings.push(binding_from_name(
                     source,
-                    group.name.name.as_str(),
-                    &group.span,
+                    name.name.as_str(),
+                    span,
                     BindingKind::Local,
                 ));
             }

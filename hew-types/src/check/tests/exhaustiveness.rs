@@ -590,13 +590,13 @@ fn typecheck_or_pattern_constructor_vs_binder_inconsistent_error() {
 }
 
 #[test]
-fn typecheck_or_pattern_regex_capture_inconsistent_error() {
-    // The env-delta consistency check sees regex capture binders: a capturing
-    // branch (`x`) versus a non-capturing branch is inconsistent and must error.
+fn typecheck_or_pattern_regex_object_inconsistent_error() {
+    // The env-delta consistency check sees the match object on one
+    // branch only.
     let (errors, _) = parse_and_check(concat!(
         "fn f(s: string) -> i64 {\n",
         "    match s {\n",
-        "        re\"(?P<x>a+)\" | re\"b+\" => 1,\n",
+        "        re\"(?P<x>a+)\" as m | re\"b+\" => 1,\n",
         "        _ => 0,\n",
         "    }\n",
         "}\n",
@@ -605,7 +605,7 @@ fn typecheck_or_pattern_regex_capture_inconsistent_error() {
         errors
             .iter()
             .any(|e| matches!(e.kind, TypeErrorKind::OrPatternBindingMismatch)),
-        "regex capture `x` present in only one or-branch must raise \
+        "regex object `m` present in only one or-branch must raise \
          OrPatternBindingMismatch; got: {errors:?}"
     );
 }
@@ -1645,4 +1645,51 @@ fn an_integer_pattern_and_a_float_fallback_conflict_at_the_float() {
             actual: "f64".into()
         }
     );
+}
+
+#[test]
+fn regex_object_diagnostics_show_the_fields() {
+    for (body, display) in [("m.nope", false), ("{ println(m); m.x }", true)] {
+        let source = format!(
+            r#"fn f(s: string) -> string {{
+            match s {{ re"(?P<x>a)(?P<y>b)?" as m => {body}, _ => "" }}
+        }}"#
+        );
+        let (errors, _) = parse_and_check(&source);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let error = &errors[0];
+        assert!(
+            error
+                .message
+                .contains("regex match object { x: string, y: Option<string> }"),
+            "{error:?}"
+        );
+        if display {
+            assert!(
+                error.suggestions.iter().any(|help| help.contains("field")),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn incompatible_regex_object_alternatives_report_only_the_shape_mismatch() {
+    let (errors, _) = parse_and_check(
+        r#"fn f(s: string) -> string {
+        match s { re"(?P<x>a)" as m | re"(?P<x>b)?" as m => m.x, _ => "" }
+    }"#,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let error = &errors[0];
+    assert_eq!(error.kind, TypeErrorKind::OrPatternBindingMismatch);
+    for ty in ["string", "Option<string>"] {
+        assert!(
+            error
+                .notes
+                .iter()
+                .any(|(_, note, _)| note.contains(&format!("x: {ty}"))),
+            "{error:?}"
+        );
+    }
 }

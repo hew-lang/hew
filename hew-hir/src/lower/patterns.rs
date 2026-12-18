@@ -1337,7 +1337,7 @@ impl LowerCtx<'_> {
                 // Regex literal pattern in a string-scrutinee match arm.
                 // Allocate (or reuse) the literal-table entry and build the
                 // `HirMatchArmPredicate::Regex` predicate.
-                PatternKind::Regex => {
+                PatternKind::Regex { ref group_indices } => {
                     // Extract the raw pattern string from the AST pattern node.
                     // The pattern must be `Pattern::Regex { pattern, .. }`; any
                     // other shape is a checker contract violation — fail closed.
@@ -1361,6 +1361,7 @@ impl LowerCtx<'_> {
                     HirMatchArmPredicate::Regex {
                         literal_id,
                         pattern: raw_pattern,
+                        group_indices: group_indices.clone(),
                     }
                 }
             };

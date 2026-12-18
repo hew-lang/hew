@@ -1796,15 +1796,8 @@ fn machine_state_entry_reads_the_selected_input_payload() {
     );
 }
 
-/// The same scope is fail-closed: a field the selected input does not declare
-/// is refused rather than resolved against some other input.
 #[test]
-fn generic_machine_holds_handles_and_refuses_an_unstageable_payload() {
-    // Purity restricts what a transition does, not the types state holds:
-    // an actor handle is an ordinary state payload. A direct
-    // `#[resource]` argument has no independent value copy for the staged
-    // step, so that instantiation is refused naming the machine, state, field
-    // and type at the transition that takes the payload.
+fn generic_machine_rejects_handles_and_resources_at_both_fields() {
     let source = |argument: &str| {
         format!(
             "
@@ -1832,24 +1825,22 @@ fn generic_machine_holds_handles_and_refuses_an_unstageable_payload() {
         "
         )
     };
-    let handle = typecheck_isolated(&source("Worker"));
-    assert!(handle.errors.is_empty(), "{:#?}", handle.errors);
-
-    let resource_source = source("Conn");
-    let resource = typecheck_isolated(&resource_source);
-    let refusal = resource
-        .errors
-        .iter()
-        .find(|error| error.message.contains("no independent value copy"))
-        .unwrap_or_else(|| panic!("expected a staging refusal: {:#?}", resource.errors));
-    assert!(
-        refusal
-            .message
-            .contains("machine `Slot<Conn>` state `Full` field `value` holds `Conn`"),
-        "{}",
-        refusal.message
-    );
-    assert_eq!(&resource_source[refusal.span.clone()], "Empty");
+    for argument in ["Worker", "Conn", "Rc<Conn>"] {
+        let program = source(argument);
+        let output = typecheck_isolated(&program);
+        for owner in ["state `Full`", "event `Put`"] {
+            assert!(
+                output.errors.iter().any(|error| {
+                    error
+                        .message
+                        .contains(&format!("machine `Slot<{argument}>` {owner} field `value`"))
+                        && &program[error.span.clone()] == "T"
+                }),
+                "{argument} {owner}: {:#?}",
+                output.errors
+            );
+        }
+    }
 }
 
 #[test]
@@ -1883,8 +1874,7 @@ fn main() {
 }
 
 /// Releasing a `#[resource]` runs its authored `close`, so the purity proof
-/// judges that `close` wherever a transition, one of its helpers or a concrete
-/// instantiation's states and events can reach the resource. An effect-free
+/// judges that `close` in a transition and its helpers. An effect-free
 /// `close` keeps the machine pure.
 #[test]
 fn machine_release_proves_the_resource_close() {
@@ -1901,25 +1891,38 @@ fn machine_release_proves_the_resource_close() {
     let helper = "fn weigh(n: i64) -> i64 {\n    let t = Tag { id: n };\n    t.id + 1\n}\n\nmachine Counter {\n    events {\n        Bump;\n    }\n    state Idle;\n    state Live { n: i64; }\n    on Bump: Idle => Live { n: weigh(1) }\n    on Bump: Live => Live reenter { n: state.n + 1 }\n    default { state }\n}\n\nfn main() {\n    var c: Counter = .Idle;\n    let _ = c.step(.Bump).expect(\"machine step failed\");\n}\n";
     let payload = "machine Link {\n    events {\n        Open { id: i64; }\n        Shut;\n    }\n    state Idle;\n    state Live { tag: Rc<Tag>; }\n    on Open { id }: Idle => Live { tag: Rc.new(Tag { id: id }) }\n    on Shut: Live => Idle;\n    default { state }\n}\n\nfn main() {\n    var l: Link = .Idle;\n    let _ = l.step(.Open { id: 1 }).expect(\"machine step failed\");\n}\n";
     let generic = "machine Slot<T> {\n    events {\n        Put { value: T; }\n        Clear;\n    }\n    state Empty;\n    state Full { value: T; }\n    on Put: Empty => Full { value: event.value }\n    on Clear: Full => Empty;\n    default { state }\n}\n\nfn main() {\n    var slot: Slot<Rc<Tag>> = .Empty;\n    let _ = slot.step(.Clear).expect(\"machine step failed\");\n}\n";
-    for rest in [helper, payload, generic] {
-        let refused = typecheck_isolated(&source("println(f\"close {self.id}\");", rest));
+    for rest in [payload, generic] {
+        let rejected = typecheck_isolated(&source("", rest));
         assert!(
+            rejected
+                .errors
+                .iter()
+                .any(|error| error.message.contains("Machines can hold only data")),
+            "{rest}: {:#?}",
+            rejected.errors
+        );
+    }
+    let refused = typecheck_isolated(&source("println(f\"close {self.id}\");", helper));
+    assert!(
             refused.errors.iter().any(|error| error.message.contains(
                 "not demonstrably pure: releasing `Tag` runs its `close`: `println(...)` is not admitted"
             ) || error.message.contains(
                 "not demonstrably pure: call to `weigh`: releasing `Tag` runs its `close`: `println(...)` is not admitted"
             )),
-            "{rest}: {:#?}",
+            "{helper}: {:#?}",
             refused.errors
         );
-        let accepted = typecheck_isolated(&source("", rest));
-        assert!(accepted.errors.is_empty(), "{rest}: {:#?}", accepted.errors);
-    }
+    let accepted = typecheck_isolated(&source("", helper));
+    assert!(
+        accepted.errors.is_empty(),
+        "{helper}: {:#?}",
+        accepted.errors
+    );
 }
 
 /// Releasing a `#[linear]` value implicitly runs its `#[on(abandon)]` hook, so
 /// the machine purity proof must inspect that hook wherever a transition, its
-/// helpers, or a concrete instantiation's states and events can reach the
+/// helpers or their own callees can reach the
 /// linear type. An effect-free `#[on(abandon)]` hook keeps the machine pure.
 #[test]
 fn machine_release_proves_the_linear_abandon_hook() {
@@ -1940,7 +1943,18 @@ fn machine_release_proves_the_linear_abandon_hook() {
     let local_body = "machine Direct {\n    events {\n        Bump;\n    }\n    state Idle;\n    state Live { n: i64; }\n    on Bump: Idle => Live {\n        let t = Ticket { id: 7 };\n        .Live { n: t.consume_ticket() }\n    }\n    default { state }\n}\n\nfn main() {\n    var d: Direct = .Idle;\n    let _ = d.step(.Bump).expect(\"machine step failed\");\n}\n";
     let helper = "fn weigh(n: i64) -> i64 {\n    let t = Ticket { id: n };\n    t.consume_ticket() + 1\n}\n\nmachine Counter {\n    events {\n        Bump;\n    }\n    state Idle;\n    state Live { n: i64; }\n    on Bump: Idle => Live { n: weigh(1) }\n    on Bump: Live => Live reenter { n: state.n + 1 }\n    default { state }\n}\n\nfn main() {\n    var c: Counter = .Idle;\n    let _ = c.step(.Bump).expect(\"machine step failed\");\n}\n";
     let event_payload = "machine Inbox {\n    events {\n        Submit { ticket: Ticket; }\n    }\n    state Idle;\n    state Done { n: i64; }\n    on Submit { ticket }: Idle => Done { n: ticket.consume_ticket() }\n    default { state }\n}\n\nfn main() {\n    var box: Inbox = .Idle;\n    let _ = box.step(.Submit { ticket: Ticket { id: 3 } }).expect(\"machine step failed\");\n}\n";
-    for rest in [local_body, helper, event_payload] {
+    {
+        let rejected = typecheck_isolated(&source("", event_payload));
+        assert!(
+            rejected
+                .errors
+                .iter()
+                .any(|error| error.message.contains("Machines can hold only data")),
+            "{event_payload}: {:#?}",
+            rejected.errors
+        );
+    }
+    for rest in [local_body, helper] {
         let refused = typecheck_isolated(&source("println(f\"abandon {self.id}\");", rest));
         assert!(
             refused.errors.iter().any(|error| {

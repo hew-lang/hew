@@ -3060,6 +3060,15 @@ A machine holds one state from a closed set and evaluates typed events against
 transition rules. The body contains members: the `events`
 header, the `state` declarations, the `on` rules, and an optional `default`.
 
+States, events and outputs hold only data. A step needs an independent copy
+of each payload, so a field cannot hold a trait object such as `dyn Shape`,
+a function such as `fn() -> i64` or a generator. It also cannot contain a resource,
+a linear or opaque value, or a handle such as an actor reference. The checker
+follows fields and type arguments through records, enums, collections,
+`Option` and `Rc`. It reports `E_MACHINE_DECLARATION` at the field even if
+the machine never steps. For example, keep a connection in the actor that
+steps the machine and store `connection_id: i64` in the state.
+
 ```hew
 machine Counter {
     events { Inc; Reset; }
@@ -5626,6 +5635,37 @@ frames) and `take(n)`; each consumes the stream it adapts. `stream.forward(from,
 drains one stream into a sink and finishes it. A `Stream<T>` is also a
 `select` source: `item from input.recv() => ...` binds `Option<T>`. Full
 example: [`examples/pipe/`](../examples/pipe).
+
+### Regex patterns in match arms
+
+Use `as` to name a match object. Its fields are available in the guard and
+the arm body. A pattern without `as` only tests the input. A group named
+`name` never introduces or shadows a local variable called `name`.
+
+```hew
+fn greet(line: string) -> string {
+    match line {
+        re"^hello (?P<name>.+)$" as m if m.name != "skip" => f"Hello, {m.name}!",
+        _ => "Hello!",
+    }
+}
+
+fn main() {
+    println(greet("hello Zoë"));
+}
+```
+
+Use a valid Hew field name for each named group. A group that participates
+in every match gives a `string` field. For example, `(?P<x>a*)` can capture
+`""`. A group that an alternative or repetition can skip gives an
+`Option<string>` field. With `(?P<x>a*)?`, a participating empty group
+gives `Some("")` and a skipped group gives `None`. You can return the
+captured strings or pass them to another function.
+
+Regex alternatives separated by `|` can bind the same object when their
+named fields have the same names and types. The groups can appear in
+different orders. For example, `re"^(?P<x>a)$" as m | re"^(?P<x>b)$" as m`
+makes `m.x` available for either match.
 
 ### Regex captures — `capture` / `find_all` / `find_all_submatch`
 

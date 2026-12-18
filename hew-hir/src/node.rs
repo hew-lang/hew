@@ -1772,11 +1772,11 @@ pub enum HirMatchArmPredicate {
     TupleProject {
         arity: u32,
     },
-    /// Index in the module's compiled regex table. The arm's bindings select
-    /// named group indices and carry the checked capture types.
+    /// Engine indices follow the checked match record's field order.
     Regex {
         literal_id: u32,
         pattern: String,
+        group_indices: Vec<u32>,
     },
 }
 

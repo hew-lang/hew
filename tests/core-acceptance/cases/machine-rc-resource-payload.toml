@@ -1,10 +1,17 @@
 [[case]]
 id = "machine-rc-resource-payload"
-intent = "An Rc payload owning a resource with an effect-free close moves through machine transitions and is released when the machine leaves the state and at scope exit."
+intent = "Refuse each resource-bearing state field at its declaration, including resources reached through Rc."
 source = "cases/machine-rc-resource-payload.hew"
-suites = ["acceptance", "safety"]
+suites = ["acceptance"]
 timeout_seconds = 30
+kind = "reject"
 
-[case.expected]
-stdout = "Live\nParked\nIdle\nLive\n"
-exit = 0
+[[case.expected.diagnostics]]
+code = "E_MACHINE_DECLARATION"
+line = 25
+column = 24
+
+[[case.expected.diagnostics]]
+code = "E_MACHINE_DECLARATION"
+line = 26
+column = 26

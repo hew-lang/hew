@@ -1893,6 +1893,29 @@ test("interpolation keeps originating faults and cleans up across suspension", a
   assert.equal(result.exit_code, 0);
 });
 
+test("regex groups and out-of-scope match objects are unavailable as locals", async () => {
+  const source = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/match-regex-capture-refusals.hew",
+    ),
+    "utf8",
+  );
+  const result = await runProgram(source, "");
+  assert.equal(result.status, "compile_error");
+  assert.equal(result.stdout, "");
+  for (const name of ["once", "m"]) {
+    assert.ok(
+      result.diagnostics.some(
+        (diagnostic) =>
+          diagnostic.phase === "typecheck" &&
+          diagnostic.message.includes("undefined variable `" + name + "`"),
+      ),
+      JSON.stringify(result.diagnostics),
+    );
+  }
+});
+
 test("regex arm bindings preserve Unicode text and optional participation", async () => {
   const source = fs.readFileSync(
     path.join(
@@ -1905,7 +1928,7 @@ test("regex arm bindings preserve Unicode text and optional participation", asyn
   assert.equal(result.exit_code, 0, JSON.stringify(result));
   assert.equal(
     result.stdout,
-    "Hello, Zoë 🦀!\nskip\nno greeting\nÉté: none\nÉté: some []\nÉté: some [fin]\nnone / none / []\nsome [a] / some [8] / [xx]\n",
+    "[] outer\nouter\nHello, Zoë 🦀!\nskip\nno greeting\nÉté: none\nÉté: some []\nÉté: some [fin]\nnone / none / []\nsome [a] / some [8] / [xx]\n",
   );
 });
 

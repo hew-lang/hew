@@ -44,7 +44,6 @@ struct ResolvedRule {
     source: NodeId,
     target: Option<NodeId>,
     domain: Option<NodeId>,
-    body_span: Span,
     owner: Option<NodeId>,
     ordinal: usize,
 }
@@ -359,25 +358,12 @@ impl Hierarchy {
                     source: leaf,
                     target,
                     domain: target.and_then(|target| self.domain(leaf, target, rule.reenter)),
-                    body_span: rule.body.1.clone(),
                     owner: selected_scope,
                     ordinal,
                 });
             }
         }
         Ok(resolved)
-    }
-
-    pub(super) fn transitions(&self, machine: &MachineDecl) -> Vec<(String, Span)> {
-        self.rules
-            .iter()
-            .map(|rule| {
-                (
-                    self.name(machine, rule.source).to_string(),
-                    rule.body_span.clone(),
-                )
-            })
-            .collect()
     }
 
     pub(super) fn rules_for(

@@ -1,0 +1,11 @@
+fn pair(text: string) -> string {
+    match text {
+        re"^(?P<x>a)(?P<y>b)$" as m | re"^(unused)(?P<y>c)(?P<x>d)$" as m => f"{m.x}/{m.y}",
+        _ => "missing",
+    }
+}
+
+fn main() {
+    println(pair("ab"));
+    println(pair("unusedcd"));
+}

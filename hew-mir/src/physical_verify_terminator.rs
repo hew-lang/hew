@@ -1500,6 +1500,7 @@ pub(crate) fn verify_terminator(
             edge(fault)
         }
         PhysicalTerminator::DynCall {
+            nonwaiting_application: _,
             is_resumable: _,
             receiver,
             word,

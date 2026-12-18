@@ -1490,6 +1490,8 @@ pub enum PhysicalTerminator {
     /// Load one slot from the receiver's vtable and call through it.
     /// `word` is `VTABLE_PREFIX_WORDS + slot`.
     DynCall {
+        /// The plain slot and the callback arguments jointly prove no wait.
+        nonwaiting_application: bool,
         receiver: ArgumentTransfer,
         /// Completion ABI shared by every table implementing this method.
         is_resumable: bool,

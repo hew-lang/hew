@@ -606,6 +606,7 @@ impl FunctionLowerer<'_> {
             receiver,
             slot,
             method,
+            effect,
             signature,
             args,
             result,
@@ -617,6 +618,8 @@ impl FunctionLowerer<'_> {
             unreachable!()
         };
         Ok(PhysicalTerminator::DynCall {
+            nonwaiting_application: *effect == hew_types::check::SlotEffect::Plain
+                && signature.has_transparent_callback(),
             is_resumable: self.resumable_methods.contains(method),
             receiver: self.argument_transfer(receiver.operand.value, receiver.decision)?,
             word: crate::physical::VTABLE_PREFIX_WORDS + *slot,

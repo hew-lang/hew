@@ -47,6 +47,29 @@ pub struct DynSlot {
     pub effect: SlotEffect,
 }
 
+impl DynSlot {
+    /// A plain slot promises it never waits, even when its hidden body
+    /// invokes a callback. Constrain the argument at this dispatch only.
+    /// Direct calls to the same implementation remain transparent.
+    pub(super) fn application_signature(&self) -> FnSig {
+        let mut signature = self.signature.clone();
+        if self.effect == SlotEffect::Plain {
+            for param in &mut signature.params {
+                let ty = match &mut param.ty {
+                    Ty::GenericCallable { callable, .. } => callable.as_mut(),
+                    other => other,
+                };
+                if let Ty::Function { capabilities, .. } = ty {
+                    if capabilities.wait == crate::CallableWait::Parameter {
+                        capabilities.wait = crate::CallableWait::Nowait;
+                    }
+                }
+            }
+        }
+        signature
+    }
+}
+
 /// The dispatch layout of one canonical trait object: its bounds and their
 /// supertraits, supertraits first, and one slot per distinct trait method.
 #[derive(Debug, Clone, PartialEq, Eq)]

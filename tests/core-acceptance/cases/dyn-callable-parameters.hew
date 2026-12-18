@@ -1,0 +1,44 @@
+trait Apply {
+    fn apply(self, f: fn() -> i64) -> i64;
+    fn immediate(self, f: fn[nowait]() -> i64) -> i64;
+    fn[suspends] delayed(self, f: fn() -> i64) -> i64;
+}
+
+type Runner {
+}
+
+impl Apply for Runner {
+    fn apply(self, f: fn() -> i64) -> i64 {
+        f()
+    }
+
+    fn immediate(self, f: fn[nowait]() -> i64) -> i64 {
+        f()
+    }
+
+    fn delayed(self, f: fn() -> i64) -> i64 {
+        f()
+    }
+}
+
+fn work() -> i64 {
+    let child = fork {
+        42
+    };
+    await child
+}
+
+fn exercise(runner: dyn Apply, n: i64) {
+    defer {
+        assert(runner.apply(|| n) == n);
+    }
+    println(runner.apply(|| n));
+    println(runner.immediate(|| n + 1));
+    println(runner.delayed(work));
+}
+
+fn main() {
+    let runner = Runner {};
+    assert(runner.apply(work) == 42);
+    exercise(runner, 40);
+}

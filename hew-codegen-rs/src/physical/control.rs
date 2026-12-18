@@ -161,6 +161,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 self.emit_edge(cleanup)
             }
             PhysicalTerminator::DynCall {
+                nonwaiting_application: _,
                 is_resumable,
                 receiver,
                 word,

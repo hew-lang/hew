@@ -2624,27 +2624,16 @@ impl Checker {
                 }
                 if let Some(layout_slot) = matching.pop() {
                     let bound = &traits[layout_slot.bound];
-                    let Some(mut sig) = self.lookup_trait_method(layout_slot.trait_id, method)
-                    else {
-                        // JUSTIFIED: the layout lists only methods registered
-                        // in `trait_defs`, which always resolve.
-                        unreachable!(
-                            "trait method `{}.{method}` is in a dyn layout but is not resolvable",
-                            layout_slot.trait_spelling
-                        );
-                    };
+                    let slot = &self.trait_object_layouts[traits].slots[layout_slot.slot as usize];
+                    let application = slot.application_signature();
+                    let signature = slot.signature.clone();
                     self.record_method_call_receiver_kind(
                         span,
                         MethodCallReceiverKind::TraitObject {
                             trait_name: self.defs.path(layout_slot.trait_id).to_string(),
                         },
                     );
-                    // Apply trait-type-param and associated-type substitution
-                    // up front so the substituted `FnSig` is recorded on
-                    // `DynMethodCall` alongside the slot; codegen never
-                    // re-derives it from the impl fn or the vtable entries.
-                    self.apply_trait_object_bound_substitutions(&mut sig, bound);
-                    if sig.requires_mutable_receiver {
+                    if application.requires_mutable_receiver {
                         self.check_mutable_method_receiver(
                             receiver,
                             &format!("method `{method}` on `dyn {}`", bound.trait_name),
@@ -2662,23 +2651,21 @@ impl Checker {
                             trait_name: bound.trait_name.clone(),
                             method_name: method.to_string(),
                             slot: layout_slot.slot,
-                            signature: sig.clone(),
-                            effect: self
-                                .dyn_slot_effect(traits, layout_slot.method)
-                                .expect("dyn_layout records the layout it returns"),
+                            signature,
+                            effect: layout_slot.effect,
                         },
                     );
-                    if sig.consumes_receiver {
+                    if application.consumes_receiver {
                         *receiver_transfer_recorded = true;
                         self.record_value_transfer(&receiver.0, &receiver.1);
                     }
                     let applied_sig = self.apply_instantiated_call_signature_with_assoc(
-                        &sig,
+                        &application,
                         None,
                         args,
                         span,
                         SignatureArgApplication::FunctionLike {
-                            param_names: &sig.param_names,
+                            param_names: &application.param_names,
                             arity_context: format!("method `{method}`"),
                         },
                         true,

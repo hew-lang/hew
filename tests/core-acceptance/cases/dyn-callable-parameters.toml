@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-callable-parameters"
+intent = "A dyn method borrows a callback through its declared slot, including a captured closure and a waiting function in a suspending slot."
+source = "cases/dyn-callable-parameters.hew"
+suites = ["acceptance"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "40\n41\n42\n"
+exit = 0

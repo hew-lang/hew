@@ -377,6 +377,10 @@ fn deferred_callees(
         PhysicalTerminator::Call {
             nonwaiting_application: true,
             ..
+        }
+        | PhysicalTerminator::DynCall {
+            nonwaiting_application: true,
+            ..
         } => {}
         PhysicalTerminator::Call { .. }
         | PhysicalTerminator::DynCall { .. }

@@ -5628,7 +5628,7 @@ const schema19 = {
             result: { $ref: "#/$defs/CallResult" },
             result_resource: {
               description:
-                "Exact resource release slot selected from the checked result type.",
+                "Selected release slot, or explicit null for an affine raw handle.",
               format: "uint32",
               maximum: 4294967295,
               minimum: 0,
@@ -28532,7 +28532,7 @@ const schema49 = {
         result: { $ref: "#/$defs/CallResult" },
         result_resource: {
           description:
-            "Exact resource release slot selected from the checked result type.",
+            "Selected release slot, or explicit null for an affine raw handle.",
           format: "uint32",
           maximum: 4294967295,
           minimum: 0,

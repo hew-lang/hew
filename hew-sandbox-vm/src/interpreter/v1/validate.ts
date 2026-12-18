@@ -278,17 +278,17 @@ function checkAdmission(
             ? resolveExtern(pkg.externs[term.extern]!)
             : undefined;
         if (term.op === "extern.call" && external?.kind === "opaque") {
-          // A borrowed ABI handle is just a field of its owning record.
-          // An affine result must carry its own compiler-selected close.
+          // A raw affine handle has an explicit null release. A resource
+          // owns a close slot. Only a bit-copyable ABI value omits both.
           const slot = term.result_resource;
           if (
             term.args.length !== 0 ||
             term.result == null ||
             term.result === "never" ||
-            (slot == null
+            (slot === undefined
               ? term.result.own !== "none"
               : term.result.own !== "owned" ||
-                pkg.resources?.[slot]?.kind !== "opaque")
+                (slot !== null && pkg.resources?.[slot]?.kind !== "opaque"))
           )
             return {
               category: "invalid_package",

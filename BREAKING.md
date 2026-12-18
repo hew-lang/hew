@@ -194,6 +194,18 @@ Old spellings and layouts quoted below are history, not current guidance.
 - `HashMap.update` takes `fn(consume V) -> V`. Change explicit callback
   types and write `|consume value| ...` for closures. A missing key still
   skips the callback and returns `.None`.
+- A written callable type must include `send` to cross a task or actor
+  boundary or satisfy `Send`. Add `fn[send]` to fields, parameters,
+  messages and collection elements that cross those boundaries, keeping
+  other guarantees in the same brackets (`fn[clone, send, suspends]`). The
+  caller reports `E_NOT_SEND` when a closure capture prevents the transfer.
+- User `#[opaque]` handles and their wrappers no longer satisfy `Send` or
+  `Sync`. Move a handle into one actor at `spawn` and use it through that
+  actor; foreign calls can still borrow a live handle.
+- `nowait` is a callable qualifier and `#[nowait]` a declaration attribute.
+  A `#[nowait]` function, a `fn[nowait]` parameter and an interceptor body
+  outside its delegation must finish without waiting; move waiting work out
+  of them.
 
 - `hew wire check --against` now fails on new required fields and on
   optional fields removed without `reserved`, even when a field carries

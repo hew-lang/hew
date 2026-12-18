@@ -1291,6 +1291,115 @@ fn scenario_message_size(kx: string) -> i64 {
     0
 }
 
+actor DeliveryProbe {
+    mailbox 8 overflow drop_new;
+    var log: string = "";
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let name = call.handler_name();
+        if name == "before" {
+            panic("before handler");
+        }
+        let outcome = call.proceed();
+        if name == "after" {
+            panic("after handler");
+        }
+        outcome
+    }
+
+    #[wire]
+    receive fn record(index: i64, value: string) {
+        log = log + f"{index}:{value};";
+    }
+    #[wire]
+    receive fn records() -> string {
+        log
+    }
+    #[wire]
+    receive fn before() {
+        panic("unexpected entry");
+    }
+    #[wire]
+    receive fn inside() {
+        panic("inside handler");
+    }
+    #[wire]
+    receive fn after() {}
+}
+
+// The same sealed request cannot wait for an acknowledgement in the guard,
+// but can do so in the handler the guard delegates to.
+actor GuardedClient {
+    let service: DeliveryProbe;
+    var pending: Option<Message<DeliveryProbe, (i64, string), RejectSend>> = .None;
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        match mailbox(service, on_full: .Reject).record(3, "retry".to_upper()) {
+            .Err(.Rejected(failure)) => {
+                assert(failure.reason == SendError.Backpressure);
+                match failure.message.retry() {
+                    .Err(.Rejected(retried)) => {
+                        assert(retried.reason == SendError.Backpressure);
+                        pending = .Some(retried.message);
+                    }
+                    _ => panic("interceptor retry reached the wire"),
+                }
+            }
+            _ => panic("interceptor submission reached the wire"),
+        }
+        match mailbox(service).record(4, "unexpected") {
+            .Err(.Rejected(failure)) => assert(failure.reason == SendError.Backpressure),
+            _ => panic("interceptor submission reported a delivery"),
+        }
+        call.proceed()
+    }
+    receive fn submit() {
+        let request = pending.take().expect("retained request");
+        match request.retry() {
+            .Ok(.Accepted) => {}
+            _ => panic("handler retry lacked destination admission"),
+        }
+    }
+}
+
+fn scenario_interceptor_delivery(kx: string) -> i64 {
+    let peer = fixture_peer();
+    let service = peer.receive_service<DeliveryProbe>().expect("first grant");
+    let inside = peer.receive_service<DeliveryProbe>().expect("second grant");
+    let after = peer.receive_service<DeliveryProbe>().expect("third grant");
+    match mailbox(service, on_full: .Reject).record(1, "reject") {
+        .Ok(.Accepted) => {}
+        _ => panic("remote Reject admission"),
+    }
+    match mailbox(service).record(2, "drop") {
+        .Ok(.Accepted) => {}
+        _ => panic("remote declared admission"),
+    }
+    let client = spawn GuardedClient { service };
+    client.submit().expect("guard and handler");
+    stop(client);
+    stopped(client);
+    assert(service.records().expect("exactly once") == "1:reject;2:drop;3:RETRY;");
+    println("PASS interceptor_delivery acknowledged backpressure retry");
+    match service.before() {
+        .Err(.Trapped(info)) => assert(info.stage == .Some(DeliveryStage.BeforeHandler)),
+        _ => panic("missing before-handler trap"),
+    }
+    match inside.inside() {
+        .Err(.Trapped(info)) => assert(info.stage == .Some(DeliveryStage.InHandler)),
+        _ => panic("missing handler trap"),
+    }
+    match after.after() {
+        .Err(.Trapped(info)) => assert(info.stage == .Some(DeliveryStage.AfterHandler)),
+        _ => panic("missing after-handler trap"),
+    }
+    publish_atomic(kx, "delivery.done", "1");
+    println("PASS interceptor_delivery before inside after");
+    0
+}
+
 // ── Cross-node link ───────────────────────────────────────────────────────────
 //
 // The link scenarios prove the OTP "linked processes die together" semantic
@@ -2086,6 +2195,15 @@ fn run_server(scenario: string) {
     }
     if scenario == "message_size" || scenario == "large_frames" {
         scenario_server_message_size(peer, kx);
+        Node.shutdown();
+        return;
+    }
+    if scenario == "interceptor_delivery" {
+        // Independent targets let each trap retire its actor without racing a restart.
+        let first = peer.export(spawn DeliveryProbe).expect("first grant");
+        let second = peer.export(spawn DeliveryProbe).expect("second grant");
+        let third = peer.export(spawn DeliveryProbe).expect("third grant");
+        assert(wait_for_file(f"{kx}/delivery.done") == "1");
         Node.shutdown();
         return;
     }
@@ -3756,6 +3874,8 @@ fn run_client(scenario: string) -> i64 {
         scenario_large_frames(kx)
     } else if scenario == "message_size" {
         scenario_message_size(kx)
+    } else if scenario == "interceptor_delivery" {
+        scenario_interceptor_delivery(kx)
     } else if scenario == "stable_role" {
         scenario_stable_role(kx)
     } else if scenario == "service_grants" {

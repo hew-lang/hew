@@ -1,0 +1,13 @@
+[[case]]
+id = "check-interceptor-pipe"
+intent = "The pipe and both destructured endpoints share one implicit cleanup diagnostic at the outermost initializer."
+source = "cases/check-interceptor-pipe.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 6
+column = 51

@@ -181,7 +181,7 @@ pub struct HewNativeAsk {
     message: i32,
     envelope: *mut super::HewMsgEnvelope,
     channel: *mut std::ffi::c_void,
-    wake: CapacityWake,
+    wake: Option<CapacityWake>,
     pub(crate) resolved_target: Option<crate::lifetime::live_actors::ActorIncarnation>,
 }
 
@@ -241,7 +241,7 @@ pub(crate) unsafe fn poll_request_admission(
     }
     // SAFETY: the operation retains its unpublished envelope until transfer.
     let mut resolved_target = wait.resolved_target;
-    let outcome = wait.wake.poll(|capacity| {
+    let mut admit = |capacity: Option<&Arc<OwnedWaker>>| {
         // SAFETY: this poll retains its unpublished request through each pinned attempt.
         let outcome = unsafe {
             crate::actor::try_submit_native_request_capturing_target(
@@ -260,11 +260,25 @@ pub(crate) unsafe fn poll_request_admission(
         } else {
             outcome
         }
-    });
+    };
+    let outcome = match &mut wait.wake {
+        Some(wake) => wake.poll(admit),
+        None => match admit(None) {
+            // Immediate sends never publish a pending transfer or park for
+            // capacity. A rejecting view has already turned WouldWait into Full.
+            super::SendOutcome::TransferPending | super::SendOutcome::WouldWait => {
+                return Err(AskError::Backpressure);
+            }
+            terminal => terminal,
+        },
+    };
     wait.resolved_target = resolved_target;
     if matches!(
         outcome,
-        super::SendOutcome::Enqueued | super::SendOutcome::Coalesced | super::SendOutcome::Dropped
+        super::SendOutcome::Enqueued
+            | super::SendOutcome::Coalesced
+            | super::SendOutcome::DroppedOld
+            | super::SendOutcome::Dropped
     ) {
         wait.envelope = std::ptr::null_mut();
         wait.channel = std::ptr::null_mut();
@@ -338,7 +352,7 @@ pub(crate) unsafe fn request_wait_resume(
     waker: *const HewWaker,
     caller: crate::actor_caller::HewCallerStamp,
     state: Option<Arc<crate::request_state::RequestState>>,
-    obligated: bool,
+    mode: crate::request_state::RequestAdmission,
 ) -> Option<HewNativeAsk> {
     if envelope.is_null() {
         return None;
@@ -346,26 +360,29 @@ pub(crate) unsafe fn request_wait_resume(
     // A resumed request receives the new invocation's exact immutable state.
     // SAFETY: the unpublished envelope is exclusive.
     unsafe { (*envelope).request = state };
-    // SAFETY: the resumed operation uniquely owns this envelope and retains its new wake target.
-    // Avoid redundant retain/drop when `seal_checked` already installed the same waker.
-    unsafe {
-        if (*envelope).transfer_waker.is_none() {
-            (*envelope).transfer_waker = Some(OwnedWaker::retain(&*waker));
-        }
-    }
-    // SAFETY: the completion call supplies live channel and waker references.
-    let waker = unsafe {
+    // Immediate submissions never register with a provider or capacity queue.
+    // SAFETY: this operation exclusively owns the envelope and borrows the
+    // live descriptor until any required readiness references are retained.
+    let wake = unsafe {
         crate::reply_channel::hew_reply_channel_retain(channel.cast());
-        CapacityWake::Direct(OwnedWaker::retain(&*waker))
+        if mode.immediate {
+            (*envelope).transfer_waker = None;
+            None
+        } else {
+            let waker = (*envelope)
+                .transfer_waker
+                .get_or_insert_with(|| OwnedWaker::retain(&*waker));
+            Some(CapacityWake::Direct(waker.clone()))
+        }
     };
     Some(HewNativeAsk {
         caller,
-        obligated,
+        obligated: mode.kind.is_completion(),
         token,
         message,
         envelope,
         channel,
-        wake: waker,
+        wake,
         resolved_target: None,
     })
 }

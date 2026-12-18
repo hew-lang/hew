@@ -374,7 +374,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
     reply_size: usize,
     deadline_ns: i64,
     waker: *const HewWaker,
-    kind: crate::request_state::RequestKind,
+    mode: crate::request_state::RequestAdmission,
 ) -> Option<ImportedActorCall> {
     let hooks = node_hooks::get()?;
     let service = crate::lifetime::local_handles::current_imported_actor(token)?;
@@ -394,7 +394,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
             reply_size,
             deadline_ns,
             waker,
-            kind,
+            mode,
         )
     };
     Some(ImportedActorCall {

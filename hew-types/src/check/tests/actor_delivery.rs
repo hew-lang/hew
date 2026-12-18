@@ -1044,6 +1044,36 @@ fn assert_interceptor_waits(source: &str, expected: &[&str]) {
 }
 
 #[test]
+fn interceptor_admission_is_scoped_to_the_authored_send() {
+    assert_interceptor_waits(
+        r"
+        actor Audit { mailbox 1 overflow drop_new; #[wire] receive fn record(n: i64) {} }
+        fn relay(target: Audit) {
+            let _ = mailbox(target, on_full: .Reject).record(2);
+        }
+        actor Worker {
+            let audit: Audit;
+            #[intercept] fn guard(call: Call<Self>) -> Outcome<Self> {
+                match mailbox(audit, on_full: .Reject).record(1) {
+                    .Err(.Rejected(f)) => { let _ = f.message.retry(); }
+                    _ => {}
+                }
+                match mailbox(audit).record(2) {
+                    .Err(.Rejected(f)) => { let _ = f.message.to(audit); }
+                    _ => {}
+                }
+                relay(audit);
+                call.proceed()
+            }
+            receive fn run() {}
+        }
+        fn main() {}
+    ",
+        &["relay(audit)"],
+    );
+}
+
+#[test]
 fn interceptors_reject_each_wait_at_its_expression() {
     let source =
         include_str!("../../../../tests/core-acceptance/cases/check-interceptor-waits.hew");
@@ -1197,4 +1227,26 @@ fn main() {}
             "Ticket { output: .None }",
         ],
     );
+}
+
+#[test]
+fn interceptor_groups_destructured_cleanup_but_preserves_nested_calls() {
+    let source = r"
+type Ticket { output: Option<Sink<i64>>; }
+fn pair() -> (Ticket, Ticket) { (Ticket { output: .None }, Ticket { output: .None }) }
+type Slow {}
+impl Slow { fn again(self) -> Slow { sleep(0ns); self } }
+fn delayed() -> Slow { sleep(0ns); Slow {} }
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let (left, right) = pair();
+        let _ = delayed().again();
+        call.proceed()
+    }
+    receive fn run() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(source, &["pair()", "delayed()", "delayed().again()"]);
 }

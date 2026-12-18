@@ -19,6 +19,7 @@ actor Recorder {
     }
 
     receive fn begin() {}
+    #[wire]
     receive fn record(n: i64) {
         recorded += n;
     }

@@ -30,41 +30,55 @@ impl Checker {
     /// A wire handler can also wait for the peer's acknowledgement. Recovered
     /// messages carry a payload tuple and a dispatch index, so account for
     /// every wire handler compatible with that tuple.
-    pub(super) fn submission_suspends(
+    pub(super) fn submission_admission(
         &self,
         target: &Ty,
         policy: SendPolicy,
         method: Option<crate::DefId>,
         payload: &Ty,
-    ) -> bool {
+    ) -> delivery::Admission {
         use crate::actor_protocol::{MailboxContract, OverflowContract};
         let Some((head, _)) = target.actor_handle_identity() else {
             // Lambda actors have local, unbounded mailboxes.
-            return false;
+            return if self.in_interceptor_body() {
+                delivery::Admission::Immediate
+            } else {
+                delivery::Admission::Local
+            };
         };
         let Some(protocol) = self
             .actor_protocol_descriptors
             .get(self.defs.path(head.id.declaration()))
         else {
-            return true;
+            return delivery::Admission::Acknowledged;
         };
-        (policy == SendPolicy::Declared
+        if policy == SendPolicy::Declared
             && matches!(
                 protocol.mailbox,
                 MailboxContract::Bounded {
                     overflow: OverflowContract::Block,
                     ..
                 }
-            ))
-            || protocol.handlers.iter().any(|handler| {
-                handler.wire
-                    && match method {
-                        Some(id) => id == handler.declaration,
-                        None => self
-                            .request_signature(handler.declaration, target)
-                            .is_some_and(|(params, _)| Ty::Tuple(params) == *payload),
-                    }
-            })
+            )
+        {
+            return delivery::Admission::Acknowledged;
+        }
+        if self.in_interceptor_body() {
+            return delivery::Admission::Immediate;
+        }
+        if protocol.handlers.iter().any(|handler| {
+            handler.wire
+                && match method {
+                    Some(id) => id == handler.declaration,
+                    None => self
+                        .request_signature(handler.declaration, target)
+                        .is_some_and(|(params, _)| Ty::Tuple(params) == *payload),
+                }
+        }) {
+            delivery::Admission::Acknowledged
+        } else {
+            delivery::Admission::Local
+        }
     }
 
     fn sender_policy(&mut self, option: Option<&Spanned<Expr>>, timer: bool) -> Option<SendPolicy> {
@@ -333,16 +347,16 @@ impl Checker {
         // stands, or readdress it to a compatible actor and resubmit. Both
         // yield the same delivery outcome an ordinary call does.
         if method == "retry" && args.is_empty() {
-            let may_suspend = self.submission_suspends(target, old_policy, None, payload);
+            let admission = self.submission_admission(target, old_policy, None, payload);
             self.mark_expr_moved(&receiver.0, &receiver.1);
             self.actor_delivery_calls.insert(
                 SpanKey::in_module(span, self.current_module_idx),
                 ActorDeliveryCall::Submit {
                     policy: old_policy,
-                    may_suspend,
+                    admission,
                 },
             );
-            self.record_submission_suspension(span, may_suspend);
+            self.record_submission_suspension(span, admission.may_suspend());
             return Some(delivery::result_type(ty.clone()));
         }
         if method != "to" || args.len() != 1 || args[0].name().is_some() {
@@ -358,18 +372,18 @@ impl Checker {
         let dest_ty = self.subst.resolve(&dest_ty);
         let readdressed = delivery::readdressed_message(target, payload, old_policy, &dest_ty);
         self.expect_type(target, readdressed.actor, &destination.1);
-        let may_suspend =
-            self.submission_suspends(readdressed.actor, readdressed.policy, None, payload);
+        let admission =
+            self.submission_admission(readdressed.actor, readdressed.policy, None, payload);
         self.mark_expr_moved(&receiver.0, &receiver.1);
         self.actor_delivery_calls.insert(
             SpanKey::in_module(span, self.current_module_idx),
             ActorDeliveryCall::Readdress {
                 policy: readdressed.policy,
-                may_suspend,
+                admission,
                 target_is_view: readdressed.through_view,
             },
         );
-        self.record_submission_suspension(span, may_suspend);
+        self.record_submission_suspension(span, admission.may_suspend());
         Some(readdressed.result)
     }
 
@@ -509,17 +523,20 @@ impl Checker {
             return completion;
         }
         let payload = Ty::Tuple(payload);
-        let may_suspend = timer_view.is_none()
-            && self.submission_suspends(target, policy, Some(method), &payload);
+        let admission = if timer_view.is_some() {
+            delivery::Admission::Local
+        } else {
+            self.submission_admission(target, policy, Some(method), &payload)
+        };
         self.actor_method_dispatch.insert(
             key,
             ActorMethodKind::Message {
                 method,
                 policy,
-                may_suspend,
+                admission,
             },
         );
-        self.record_submission_suspension(span, may_suspend);
+        self.record_submission_suspension(span, admission.may_suspend());
         if timer_view.is_some() {
             return delivery::nominal(crate::KnownDecl::Timer, Vec::new());
         }

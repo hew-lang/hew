@@ -3791,16 +3791,16 @@ impl Checker {
             return Ty::Error;
         }
         let payload = Ty::Tuple(payload);
-        let may_suspend = self.submission_suspends(target, policy, Some(method), &payload);
+        let admission = self.submission_admission(target, policy, Some(method), &payload);
         self.actor_method_dispatch.insert(
             key,
             ActorMethodKind::Message {
                 method,
                 policy,
-                may_suspend,
+                admission,
             },
         );
-        self.record_submission_suspension(span, may_suspend);
+        self.record_submission_suspension(span, admission.may_suspend());
         crate::actor_delivery::result_type(crate::actor_delivery::message_type(
             target.clone(),
             payload,

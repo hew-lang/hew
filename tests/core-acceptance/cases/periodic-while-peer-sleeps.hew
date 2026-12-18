@@ -1,0 +1,32 @@
+actor Counter {
+    let start: instant;
+    var n: i64 = 0;
+    #[every(2ms)]
+    receive fn tick() {
+        n += 1;
+    }
+    #[on(stop)]
+    fn finish() {
+        println(f"counter ticks {n} at {start.elapsed()}");
+    }
+}
+
+actor Busy {
+    #[every(1ms)]
+    receive fn beat() {}
+    receive fn work() {
+        var round: i64 = 0;
+        while round < 10 {
+            sleep(2ms);
+            round += 1;
+        }
+    }
+}
+
+fn main() {
+    let _counter = spawn Counter { start: instant.now() };
+    let busy = spawn Busy;
+    let _ = mailbox(busy).work();
+    sleep(1ms);
+    println("main done");
+}

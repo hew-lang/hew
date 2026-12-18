@@ -1,0 +1,13 @@
+[[case]]
+id = "periodic-slow-handler"
+intent = "A slow periodic handler queues one tick ahead of a call and lets the program end."
+source = "cases/periodic-slow-handler.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["driver", "wasi", "vm"]
+deterministic = "budget=1000"
+
+[case.expected]
+stdout = "served after 2 ticks\nstopped\n"
+exit = 0
+reports = ""

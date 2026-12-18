@@ -276,8 +276,8 @@ MUTATIONS = [
         "reactor_overflow_order",
         "reactor_loom",
         "timer_wheel.rs",
-        "while !(*pp).is_null() && (**pp).deadline() <= (*entry).deadline() {",
-        "while false && !(*pp).is_null() {",
+        "let overflow = list_earliest(w.overflow);",
+        "let overflow = unsafe { w.overflow.as_ref().map(HewTimerEntry::deadline) };",
         "earliest_timer",
     ),
     (

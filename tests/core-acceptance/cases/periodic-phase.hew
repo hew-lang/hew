@@ -1,0 +1,41 @@
+// Each handler gets one queued tick during the slow turn. Neither timer
+// restarts its interval from the end of that turn at 63ms.
+actor Pair {
+    let start: instant;
+    var ticks: i64 = 0;
+    var pulses: i64 = 0;
+
+    #[every(10ms)]
+    receive fn tick() {
+        ticks += 1;
+        if ticks == 1 {
+            sleep(53ms);
+        } else if ticks == 2 {
+            assert(start.elapsed() == 63ms);
+        } else {
+            assert(start.elapsed() == 70ms);
+        }
+    }
+
+    #[every(12ms)]
+    receive fn pulse() {
+        pulses += 1;
+        if pulses == 1 {
+            assert(start.elapsed() == 63ms);
+        } else {
+            assert(start.elapsed() == 72ms);
+        }
+    }
+
+    receive fn check_counts() {
+        assert(ticks == 3);
+        assert(pulses == 2);
+    }
+}
+
+fn main() {
+    let pair = spawn Pair { start: instant.now() };
+    sleep(74ms);
+    pair.check_counts().expect("counts");
+    println("phase preserved");
+}

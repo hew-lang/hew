@@ -1753,14 +1753,58 @@ pub(crate) fn count_foreground_move(actor: &crate::actor::HewActor) {
 /// of a foreground actor counts a move before it can leave its waker idle, so
 /// a scan that found nothing holds only if no move happened while it looked.
 pub(crate) fn foreground_work_remains() -> bool {
+    foreground_work(false)
+}
+
+/// A claimed turn finishes normally. Once the root has returned, periodic
+/// turns and their queued successors cannot keep starting each other.
+pub(crate) fn periodic_work_remains() -> bool {
+    if lock().root_finished_ns.is_none()
+        || crate::lifetime::local_handles::current_supervisor_teardowns_in_flight()
+    {
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if crate::supervisor::roots::has_pending_guest_transition() {
+        return true;
+    }
+    foreground_work(true)
+}
+
+fn foreground_work(exclude_periodic: bool) -> bool {
+    use crate::actor_native::wait_graph::DispatchKind;
+
     let opening = FOREGROUND_MOVES.load(Ordering::Acquire);
     std::sync::atomic::fence(Ordering::SeqCst);
     let held = crate::exit_status::has_foreground_armed_restarts()
         || crate::lifetime::live_actors::snapshot_live_incarnations()
             .into_iter()
             .any(|live| {
-                crate::lifetime::live_actors::pin_incarnation(live)
-                    .is_some_and(|pin| describe(pin.actor(), &[]).is_some())
+                crate::lifetime::live_actors::pin_incarnation(live).is_some_and(|pin| {
+                    let actor = pin.actor();
+                    let Some(work) = describe(actor, &[]) else {
+                        return false;
+                    };
+                    if !exclude_periodic
+                        || work.timer_pending
+                        || matches!(work.activity, Some(Activity::Stopping))
+                    {
+                        return true;
+                    }
+                    // A runnable actor may be resuming an ordinary handler
+                    // even when its mailbox contains nothing but ticks.
+                    match actor.turn().dispatch() {
+                        DispatchKind::Ordinary => return true,
+                        DispatchKind::Idle
+                            if work.queued == 0
+                                || !matches!(work.activity, Some(Activity::Runnable)) =>
+                        {
+                            return true;
+                        }
+                        DispatchKind::Idle | DispatchKind::Periodic => {}
+                    }
+                    work.queued > 0 && work.queued != crate::timer_periodic::queued_ticks(actor)
+                })
             });
     // A producer hands its message over before its admission ends, so a read
     // after the scan sees either the admission or the move it made.

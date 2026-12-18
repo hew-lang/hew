@@ -43,6 +43,7 @@ fn wheel_registration_preserves_generation_and_deadline() {
     let cursor: u64 = kani::any();
     let mut wheel = HewTimerWheel {
         inner: Mutex::new(WheelInner {
+            live: Live::default(),
             l0: [ptr::null_mut(); L0_SIZE],
             l1: [ptr::null_mut(); L1_SIZE],
             overflow: ptr::null_mut(),

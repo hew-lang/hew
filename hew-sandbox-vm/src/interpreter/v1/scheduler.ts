@@ -12,7 +12,11 @@ interface ReadyFrame {
 export class FrameScheduler {
   private readonly ready: ReadyFrame[] = [];
   private readonly settling: Array<() => void> = [];
-  private timers: Array<{ at: number; wake(): void; cancelled: boolean }> = [];
+  private readonly timers = new Set<{
+    at: number;
+    wake(): void;
+    cancelled: boolean;
+  }>();
   private deadline: { at: number; arrived(): void } | null = null;
   private readonly random: SeededPrng;
   private readonly replaySteps: Array<{ id: string; ticket: number }>;
@@ -51,7 +55,7 @@ export class FrameScheduler {
     await Promise.all(this.pendingHostOperations);
     this.ready.length = 0;
     this.settling.length = 0;
-    this.timers.length = 0;
+    this.timers.clear();
   }
 
   constructor(
@@ -104,11 +108,10 @@ export class FrameScheduler {
 
   at(instant: number, wake: () => void): () => void {
     const timer = { at: instant, wake, cancelled: false };
-    this.timers.push(timer);
+    this.timers.add(timer);
     return () => {
       timer.cancelled = true;
-      const index = this.timers.indexOf(timer);
-      if (index >= 0) this.timers.splice(index, 1);
+      this.timers.delete(timer);
     };
   }
 
@@ -189,11 +192,17 @@ export class FrameScheduler {
 
   private fireTimers(): void {
     const now = this.trace.virtualTimeMs;
-    while (this.timers.some((timer) => timer.at <= now)) {
+    for (;;) {
       // A compute slice can cross several deadlines. Stable sorting keeps
       // the registration order of ties, as in the native timer wheel.
-      const due = this.timers.filter((timer) => timer.at <= now);
-      this.timers = this.timers.filter((timer) => timer.at > now);
+      const due = [];
+      for (const timer of this.timers) {
+        if (timer.at <= now) {
+          this.timers.delete(timer);
+          due.push(timer);
+        }
+      }
+      if (due.length === 0) return;
       due.sort((a, b) => a.at - b.at);
       for (const timer of due) if (!timer.cancelled) timer.wake();
     }

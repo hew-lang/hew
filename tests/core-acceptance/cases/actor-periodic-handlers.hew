@@ -46,8 +46,8 @@ fn wait_for_ticks(ticker: Ticker) {
     panic("periodic child did not fire");
 }
 
-// A periodic registration between ticks is idle. A queued or suspended tick
-// is still work, just like the turns exercised by Ticker above.
+// A periodic registration alone cannot keep the program open, even when
+// an accepted message creates it after main returns.
 actor IdleTicker {
     #[every(1h)]
     receive fn tick() {}

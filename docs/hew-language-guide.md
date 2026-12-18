@@ -2904,13 +2904,18 @@ to milliseconds. The deterministic driver and guest host clock protocol also
 use milliseconds. Actual wake-up lateness depends on the OS and scheduler load;
 a nanosecond deadline does not promise nanosecond wake-up accuracy.
 
+On native targets, arming or cancelling a timer takes constant time regardless
+of how many timers are pending. Stopping an actor cancels its timers in time
+proportional to the number it owns.
+
 ### Periodic receive handlers — `#[every(duration)]`
 
 `#[every(duration)]` marks a zero-argument `receive fn` as periodic. The timer
 starts when the actor is spawned and repeats until the actor stops. Intervals
-may be any positive whole number of nanoseconds. Each firing
-is dispatched through the actor mailbox as its own message, so ordinary receive
-handlers can run between ticks.
+may be any positive whole number of nanoseconds. Each handler can have one tick
+waiting in the mailbox while another runs. If a tick is already waiting, the
+runtime drops further ticks for that handler. Later ticks stay on the original
+schedule, at whole multiples of the interval after spawn.
 
 ```hew
 actor Pulse {
@@ -2942,8 +2947,10 @@ runs concurrently with another receive handler on the same actor. It is just a
 separate mailbox dispatch armed by the runtime timer.
 
 Periodic handlers keep ticking after `main` returns for as long as other work
-holds the program open, but a tick between firings is not work: an actor with
-only `#[every]` handlers does not keep a program alive. When a shutdown request
+holds the program open. For example, if a worker sleeps or yields while
+handling an ordinary message, a second actor keeps ticking even if the worker
+has a tick queued too. Once that work finishes, a running tick can finish
+and queued ticks cannot keep the program alive. When a shutdown request
 closes admission, every pending periodic entry is cancelled, including an
 entry that is already due but has not yet been claimed. A callback already
 claimed runs to completion.
@@ -4828,6 +4835,8 @@ fn main() {
 ```
 
 `timestamp` stores normalized signed Unix seconds and a nanosecond fraction.
+Under the deterministic driver, wall time starts at the Unix epoch. A virtual
+`sleep(1s)` advances both `timestamp.now()` and `instant.now()` by one second.
 Use `timestamp.now()` for wall time and `instant.now()` for monotonic elapsed
 time. Neither converts implicitly to an integer or to the other clock.
 

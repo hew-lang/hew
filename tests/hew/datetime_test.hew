@@ -63,6 +63,14 @@ fn test_diff_secs_matches_fixed_interval() {
 }
 
 #[test]
-fn test_now_surfaces_positive_time_values() {
+#[real_time]
+fn test_host_clock_is_past_the_unix_epoch() {
     assert(timestamp.now() > timestamp.from_unix_secs(0));
+}
+
+#[test]
+fn test_virtual_calendar_starts_at_the_unix_epoch() {
+    assert(timestamp.now() == timestamp.from_unix_secs(0));
+    sleep(1s);
+    assert(timestamp.now() == timestamp.from_unix_secs(1));
 }

@@ -189,6 +189,7 @@ const CANCELLED_MAIN: Fault = {
 const MAX_FRAME_DEPTH = 20_000;
 
 interface FrameContext {
+  periodic?: boolean;
   /** Set when the context's first frame is activated. */
   turn?: TurnContext<ActorInstance>;
   activeFrame?: Activation;
@@ -263,14 +264,15 @@ interface ActorTimer {
   cancel(): void;
 }
 
-interface OneShotTimer extends ActorTimer {
+interface DeliveryTimer extends ActorTimer {
+  periodic?: boolean;
   started(): boolean;
   discarded(): void;
 }
 
 interface ActorMessage {
   managedLease?: ManagedLease;
-  timer?: OneShotTimer;
+  timer?: DeliveryTimer;
   requestDeadline?: number;
   caller: CallerStamp;
   handler: ActorShape["handlers"][number];
@@ -6780,7 +6782,7 @@ class ExecutorV1 {
         const dueAt =
           this.trace.virtualTimeMs +
           Math.max(0, Number(after.value) / 1_000_000);
-        const timer: OneShotTimer = {
+        const timer: DeliveryTimer = {
           dueAt,
           cancel: () => {
             if (phase !== "overdue") phase = "cancelled";
@@ -7920,7 +7922,16 @@ class ExecutorV1 {
       const interval = BigInt(handler.every_ns);
       let next = this.host.monotonicTimeNanos() + interval;
       let disarm: (() => void) | null = null;
-      const timer: ActorTimer = {
+      let queued = false;
+      const timer: DeliveryTimer = {
+        periodic: true,
+        started: () => {
+          queued = false;
+          return true;
+        },
+        discarded: () => {
+          queued = false;
+        },
         cancel: () => {
           disarm?.();
           disarm = null;
@@ -7930,14 +7941,18 @@ class ExecutorV1 {
       const fire = () => {
         disarm = null;
         if (!actor.timers.has(timer)) return;
-        this.admitActorMessage(actor, {
-          caller: { kind: "Timer" },
-          handler,
-          payload: [],
-          reply: false,
-          obligated: false,
-          complete: (_value, _error, drained) => drained?.(null),
-        });
+        if (!queued) {
+          queued =
+            this.admitActorMessage(actor, {
+              timer,
+              caller: { kind: "Timer" },
+              handler,
+              payload: [],
+              reply: false,
+              obligated: false,
+              complete: (_value, _error, drained) => drained?.(null),
+            }) === "accepted";
+        }
         if (!actor.timers.has(timer)) return;
         // Skip missed ticks while preserving the original phase, including
         // the fraction of a millisecond that each tick carries.
@@ -8316,6 +8331,11 @@ class ExecutorV1 {
       message.managedLease?.release();
       message.managedLease = undefined;
       for (const admit of actor.admission.splice(0)) admit();
+      if (message.timer?.periodic && !this.workRemains(true)) {
+        actor.busy = false;
+        this.dispatchActor(actor);
+        return;
+      }
       // StreamStart appends the output sink. If its reader left while
       // this message was queued, release the arguments without entering
       // the producer. Cancellation at the first yield would run user code.
@@ -8355,6 +8375,7 @@ class ExecutorV1 {
           id: actor.id,
           actor,
           caller: message.caller,
+          periodic: message.timer?.periodic === true,
           requestDeadline: message.requestDeadline,
           reply: message.reply,
           returned: (value, released) => {
@@ -10509,12 +10530,13 @@ class ExecutorV1 {
   /// An idle actor, a periodic handler between ticks and everything a
   /// `#[background]` actor does are not. A `spawn` in progress is the work of
   /// the turn that runs it; a restart has no such turn.
-  private actorHasWork(actor: ActorInstance): boolean {
+  private actorHasWork(actor: ActorInstance, excludePeriodic = false): boolean {
     return (
       !actor.layout.background &&
       !actor.completed &&
       (!actor.constructing || actor.restarting) &&
       ((actor.busy &&
+        !(excludePeriodic && (!actor.active || actor.active.periodic)) &&
         !(
           this.shutdownObservers.size &&
           actor.active &&
@@ -10522,7 +10544,9 @@ class ExecutorV1 {
         )) ||
         actor.closing ||
         !actor.alive ||
-        actor.mailbox.length > 0 ||
+        (excludePeriodic
+          ? actor.mailbox.some((message) => !message.timer?.periodic)
+          : actor.mailbox.length > 0) ||
         actor.sysMailbox.length > 0 ||
         actor.disposals.length > 0 ||
         [...actor.timers].some((timer) => timer.dueAt !== undefined))
@@ -10532,10 +10556,10 @@ class ExecutorV1 {
   /// `main` still running, an actor with work, or a supervisor stopping,
   /// restarting or waiting on an armed restart backoff. A `#[background]`
   /// child's backoff is not work.
-  private workRemains(): boolean {
+  private workRemains(excludePeriodic = false): boolean {
     if (!this.rootComplete) return true;
     for (const actor of this.actors.live.values())
-      if (this.actorHasWork(actor)) return true;
+      if (this.actorHasWork(actor, excludePeriodic)) return true;
     for (const owner of this.supervisors.values())
       if (
         !owner.completed &&

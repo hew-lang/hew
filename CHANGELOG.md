@@ -26,6 +26,9 @@
 
 ### Fixed
 
+- Arming and cancelling a timer takes constant time however many timers
+  are pending, and stopping an actor cancels only its own timers.
+
 - A stackful actor checks for cancellation as soon as it resumes at a
   safepoint, before running another loop iteration.
 - If `close()` fails while a cancelled frame unwinds, the runtime reports
@@ -136,6 +139,10 @@
   per element type, that compiled Hew never calls. C callers use the
   layout-described `hew_vec_*_owned` entry points. See
   [the migration guide](BREAKING.md#unreleased).
+
+- `#[every]` keeps at most one queued tick on its original phase, and
+  pending ticks no longer hold a program open. Under the deterministic
+  driver, `timestamp.now()` follows virtual time from the Unix epoch.
 
 ## [0.14.0] - 2026-12-14
 

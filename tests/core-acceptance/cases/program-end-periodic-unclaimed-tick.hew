@@ -1,0 +1,27 @@
+// The worker arms its sleep at 0ms. The flusher arms its 1000ms tick at
+// 950ms, so FIFO resumes the worker first at their shared deadline. The
+// last ordinary turn ends before the flusher claims the twentieth tick.
+actor Flusher {
+    var ticks: i64 = 0;
+    #[every(50ms)]
+    receive fn flush() {
+        ticks += 1;
+    }
+    #[on(stop)]
+    fn done() {
+        println(f"flushed {ticks} times");
+    }
+}
+
+actor Worker {
+    receive fn work() {
+        sleep(1s);
+        println("work done");
+    }
+}
+
+fn main() {
+    let _flusher = spawn Flusher;
+    let worker = spawn Worker;
+    let _ = mailbox(worker).work();
+}

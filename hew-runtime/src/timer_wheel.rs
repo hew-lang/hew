@@ -2,13 +2,13 @@
 //!
 //! * **Level 0:** 256 slots × 1 ms = 256 ms range
 //! * **Level 1:** 64 slots × 256 ms ≈ 16.4 s range
-//! * **Overflow:** sorted linked list for timers > 16.4 s
+//! * **Overflow:** unordered bucket for timers > 16.4 s
 //!
 //! Entries retain nanosecond fractions; buckets index time without rounding
 //! deadlines. A tick only collects entries whose exact deadline has elapsed.
 //!
-//! O(1) insert for the vast majority of timers.  O(1) per-tick firing.
-//! Only the overflow list has O(n) insertion for rare long-duration timers.
+//! Every bucket accepts a head insertion. A fixed-width address index
+//! validates handles before cancellation or unlinking, including after reuse.
 //!
 //! The wheel struct is `Box`-allocated (opaque to callers).  Internal locking
 //! uses [`std::sync::Mutex`].
@@ -22,16 +22,6 @@ use std::sync::OnceLock;
 #[cfg(kani)]
 #[path = "../../proofs/runtime_protocols/src/wheel_registration.rs"]
 mod formal_registration;
-
-// ---------------------------------------------------------------------------
-// Platform clock
-//
-// On native targets `hew_now_ms` lives in `crate::io_time` (respects the
-// deterministic simulation clock).  On wasm32 (and in native tests of the
-// cooperative scheduler) the symbol is provided by the host as `extern "C"`
-// — on wasm32 this resolves to `wasm_stubs::hew_now_ms`, in native builds to
-// `clock::hew_now_ms` which is already `#[no_mangle]`.
-// ---------------------------------------------------------------------------
 
 fn now_ms_for_wheel() -> u64 {
     crate::platform::clock::now_ms()
@@ -121,14 +111,16 @@ const MAX_MS: u64 = (L1_SIZE as u64) * L1_MS; // 16384
 #[path = "timer_entry.rs"]
 mod entry;
 pub use entry::HewTimerEntry;
+pub(crate) use entry::Index;
 use entry::{
     collect_expired_entries_at, fire_expired_entries, free_entry_list, order_expired_entries,
-    remove_entry_from_list, ExpiredEntry,
+    remove_entry_from_list, Bucket, ExpiredEntry, Live,
 };
 
 /// Internal state protected by a [`Mutex`].
 #[derive(Debug)]
 struct WheelInner {
+    live: Live,
     l0: [*mut HewTimerEntry; L0_SIZE],
     l1: [*mut HewTimerEntry; L1_SIZE],
     overflow: *mut HewTimerEntry,
@@ -176,35 +168,29 @@ fn insert_entry(w: &mut WheelInner, entry: *mut HewTimerEntry) {
     let deadline = unsafe { (*entry).deadline_ms };
     let delta = deadline.saturating_sub(w.current_ms);
 
-    if delta < (L0_SIZE as u64) * L0_MS {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "masked to L0_SIZE which fits in usize"
-        )]
+    let bucket = if delta < (L0_SIZE as u64) * L0_MS {
+        #[expect(clippy::cast_possible_truncation, reason = "masked to L0_SIZE")]
         let slot = (deadline / L0_MS) as usize & (L0_SIZE - 1);
-        // SAFETY: slot is bounded by mask.
-        unsafe {
-            (*entry).next = w.l0[slot];
-        }
-        w.l0[slot] = entry;
+        Bucket::Near(slot)
     } else if delta < MAX_MS {
-        let slot = (deadline / L1_MS) as usize & (L1_SIZE - 1);
-        // SAFETY: slot is bounded by mask.
-        unsafe {
-            (*entry).next = w.l1[slot];
-        }
-        w.l1[slot] = entry;
+        Bucket::Far((deadline / L1_MS) as usize & (L1_SIZE - 1))
     } else {
-        // Overflow: sorted insertion.
-        let mut pp: *mut *mut HewTimerEntry = &raw mut w.overflow;
-        // SAFETY: walking the overflow list under lock.
-        unsafe {
-            while !(*pp).is_null() && (**pp).deadline() <= (*entry).deadline() {
-                pp = &raw mut (**pp).next;
-            }
-            (*entry).next = *pp;
-            *pp = entry;
+        Bucket::Overflow
+    };
+    entry::prepend(w.head(bucket), entry, bucket);
+}
+
+impl WheelInner {
+    fn head(&mut self, bucket: Bucket) -> &mut *mut HewTimerEntry {
+        match bucket {
+            Bucket::Near(i) => &mut self.l0[i],
+            Bucket::Far(i) => &mut self.l1[i],
+            Bucket::Overflow => &mut self.overflow,
         }
+    }
+
+    fn collect(&mut self, slot: usize, now: Deadline, expired: &mut Vec<ExpiredEntry>) {
+        collect_expired_entries_at(&mut self.l0[slot], now, expired, &mut self.live);
     }
 }
 
@@ -228,76 +214,34 @@ fn cascade_l1_to_l0(w: &mut WheelInner) {
 
 /// Cascade entries from overflow into L1 when we cross the max range boundary.
 fn cascade_overflow(w: &mut WheelInner) {
-    let max_deadline = w.current_ms + MAX_MS;
-
-    while !w.overflow.is_null() {
-        // SAFETY: overflow head is valid.
-        let deadline = unsafe { (*w.overflow).deadline_ms };
-        if deadline >= max_deadline {
-            break;
-        }
-        let entry = w.overflow;
-        // SAFETY: unlinking the head of the overflow list.
-        unsafe {
-            w.overflow = (*entry).next;
-            (*entry).next = ptr::null_mut();
-        }
+    let mut entry = std::mem::replace(&mut w.overflow, ptr::null_mut());
+    while !entry.is_null() {
+        // SAFETY: the detached list belongs to this wheel under lock.
+        let next = unsafe { (*entry).next };
         insert_entry(w, entry);
+        entry = next;
     }
-}
-
-fn mark_entry_cancelled_in_list(
-    mut head: *mut HewTimerEntry,
-    entry: *mut HewTimerEntry,
-    generation: u64,
-) -> bool {
-    while !head.is_null() {
-        // SAFETY: `head` is a live entry in the wheel list; caller holds the lock.
-        let head_generation = unsafe { (*head).generation };
-        if head == entry && head_generation == generation {
-            // SAFETY: `head` is a live entry in the wheel list; caller holds the lock.
-            unsafe {
-                (*head).cancelled = 1;
-            }
-            return true;
-        }
-        // SAFETY: walking live wheel entries under the lock.
-        unsafe {
-            head = (*head).next;
-        }
-    }
-    false
 }
 
 fn mark_entry_cancelled(w: &WheelInner, entry: *mut HewTimerEntry, generation: u64) {
-    for slot in &w.l0 {
-        if mark_entry_cancelled_in_list(*slot, entry, generation) {
-            return;
-        }
+    if let Some(cur) = entry::lookup(&w.live, entry, generation) {
+        // SAFETY: only the wheel can unlink this live entry under the lock.
+        unsafe { (*cur).cancelled = 1 };
     }
-    for slot in &w.l1 {
-        if mark_entry_cancelled_in_list(*slot, entry, generation) {
-            return;
-        }
-    }
-    let _ = mark_entry_cancelled_in_list(w.overflow, entry, generation);
 }
 
 fn remove_entry(w: &mut WheelInner, entry: *mut HewTimerEntry, generation: u64) -> *mut c_void {
-    for slot in &mut w.l0 {
-        if let Some(data) = remove_entry_from_list(slot, entry, generation) {
-            return data;
-        }
-    }
-    for slot in &mut w.l1 {
-        if let Some(data) = remove_entry_from_list(slot, entry, generation) {
-            return data;
-        }
-    }
-    if let Some(data) = remove_entry_from_list(&mut w.overflow, entry, generation) {
-        return data;
-    }
-    ptr::null_mut()
+    remove_entry_from_list(
+        |bucket| match bucket {
+            Bucket::Near(i) => &mut w.l0[i],
+            Bucket::Far(i) => &mut w.l1[i],
+            Bucket::Overflow => &mut w.overflow,
+        },
+        &mut w.live,
+        entry,
+        generation,
+    )
+    .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -314,6 +258,7 @@ pub unsafe extern "C" fn hew_timer_wheel_new() -> *mut HewTimerWheel {
     let now = now_ms_for_wheel();
     let tw = Box::new(HewTimerWheel {
         inner: Mutex::new(WheelInner {
+            live: Live::default(),
             l0: [ptr::null_mut(); L0_SIZE],
             l1: [ptr::null_mut(); L1_SIZE],
             overflow: ptr::null_mut(),
@@ -407,6 +352,7 @@ fn advance_large_gap(w: &mut WheelInner, now: Deadline, expired: &mut Vec<Expire
     for entry in entries {
         // SAFETY: detached entries remain live and exclusively owned here.
         if unsafe { (*entry).deadline() } <= now {
+            w.live.remove(entry as usize);
             // SAFETY: fields are read while this function exclusively owns the
             // detached node; the callback runs after the wheel lock is released.
             unsafe {
@@ -484,9 +430,12 @@ unsafe fn timer_wheel_schedule_handle_inner(
         cb: Some(cb),
         data,
         cancelled: 0,
+        bucket: Bucket::Overflow,
+        prev: ptr::null_mut(),
         next: ptr::null_mut(),
     }));
 
+    w.live.insert(entry as usize, entry);
     insert_entry(&mut w, entry);
     let handle = HewTimerHandle { entry, generation };
     // Release the wheel lock before notifying, so the woken reactor can read
@@ -655,7 +604,7 @@ pub(crate) unsafe fn timer_wheel_tick_at(tw: *mut HewTimerWheel, now: Deadline) 
             reason = "masked to L0_SIZE which fits in usize"
         )]
         let current_slot = (w.current_ms / L0_MS) as usize & (L0_SIZE - 1);
-        collect_expired_entries_at(&raw mut w.l0[current_slot], now, &mut expired);
+        w.collect(current_slot, now, &mut expired);
 
         while w.current_ms < now.millis {
             w.current_ms += 1;
@@ -679,27 +628,9 @@ pub(crate) unsafe fn timer_wheel_tick_at(tw: *mut HewTimerWheel, now: Deadline) 
                 }
             }
 
-            collect_expired_entries_at(&raw mut w.l0[l0_slot], now, &mut expired);
+            w.collect(l0_slot, now, &mut expired);
         }
 
-        // Collect any overflow entries past their deadline.
-        while !w.overflow.is_null() {
-            // SAFETY: overflow head is valid under lock.
-            if unsafe { (*w.overflow).deadline() } > now {
-                break;
-            }
-            let entry = w.overflow;
-            // SAFETY: unlinking overflow head; accessing fields under lock.
-            unsafe {
-                w.overflow = (*entry).next;
-                expired.push(ExpiredEntry {
-                    cb: (*entry).cb,
-                    data: (*entry).data,
-                    cancelled: (*entry).cancelled,
-                    raw: entry,
-                });
-            }
-        }
         w.current_fraction_ns = now.fraction_ns;
         // Lock is released here.
     }
@@ -759,19 +690,7 @@ fn earliest_deadline(w: &WheelInner) -> Option<Deadline> {
     let l1_start = ((w.current_ms / L1_MS) as usize + 1) & (L1_SIZE - 1);
     let l1 =
         (0..L1_SIZE).find_map(|offset| list_earliest(w.l1[(l1_start + offset) & (L1_SIZE - 1)]));
-    // Overflow is kept sorted, so its first live entry is the earliest.
-    let mut overflow = None;
-    let mut entry = w.overflow;
-    while !entry.is_null() {
-        // SAFETY: overflow entries are owned by the wheel under its lock.
-        unsafe {
-            if (*entry).cancelled == 0 {
-                overflow = Some((*entry).deadline());
-                break;
-            }
-            entry = (*entry).next;
-        }
-    }
+    let overflow = list_earliest(w.overflow);
     [l0, l1, overflow].into_iter().flatten().min()
 }
 
@@ -916,8 +835,10 @@ pub(crate) unsafe fn timer_wheel_cursor_ms(tw: *mut HewTimerWheel) -> u64 {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+pub(crate) use entry::ENTRY_VISITS;
+
+#[cfg(test)]
 mod tests {
-    use super::entry::collect_expired_entries;
     use super::*;
     use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -928,6 +849,35 @@ mod tests {
             // live `AtomicI32` that outlives the tick that fires the callback.
             let counter = unsafe { &*data.cast::<AtomicI32>() };
             counter.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn timer_arm_cancel_and_remove_visit_constant_entries() {
+        fn visits(n: usize, deadline: u64) -> [usize; 3] {
+            // SAFETY: this test owns the wheel and never fires a callback.
+            unsafe {
+                let wheel = make_timer_wheel(0);
+                let target =
+                    timer_wheel_schedule_at_handle(wheel, deadline, test_cb, ptr::null_mut());
+                for _ in 1..n {
+                    timer_wheel_schedule_at_handle(wheel, deadline, test_cb, ptr::null_mut());
+                }
+                ENTRY_VISITS.set(0);
+                timer_wheel_schedule_at_handle(wheel, deadline + 1, test_cb, ptr::null_mut());
+                let arm = ENTRY_VISITS.replace(0);
+                hew_timer_wheel_cancel(wheel, target.entry, target.generation);
+                let cancel = ENTRY_VISITS.replace(0);
+                hew_timer_wheel_remove(wheel, target.entry, target.generation);
+                let remove = ENTRY_VISITS.replace(0);
+                hew_timer_wheel_free(wheel);
+                [arm, cancel, remove]
+            }
+        }
+        for deadline in [5, 500, 50_000] {
+            let small = visits(256, deadline);
+            assert_eq!(small, visits(1024, deadline));
+            assert_eq!(small, [1, 1, 2]);
         }
     }
 
@@ -957,6 +907,7 @@ mod tests {
 
     fn make_wheel_at(current_ms: u64) -> WheelInner {
         WheelInner {
+            live: Live::default(),
             l0: [ptr::null_mut(); L0_SIZE],
             l1: [ptr::null_mut(); L1_SIZE],
             overflow: ptr::null_mut(),
@@ -1108,6 +1059,8 @@ mod tests {
                     cb: Some(test_cb),
                     data,
                     cancelled: 0,
+                    bucket: Bucket::Overflow,
+                    prev: ptr::null_mut(),
                     next: ptr::null_mut(),
                 },
             );
@@ -1124,10 +1077,13 @@ mod tests {
                     cb: Some(test_cb),
                     data,
                     cancelled: 0,
+                    bucket: Bucket::Overflow,
+                    prev: ptr::null_mut(),
                     next: ptr::null_mut(),
                 },
             );
             let mut w = make_wheel_at(0);
+            w.live.insert(entry as usize, entry);
             insert_entry(&mut w, entry);
             mark_entry_cancelled(&w, stale_entry, stale_generation);
             assert_eq!(
@@ -1137,7 +1093,7 @@ mod tests {
             );
 
             let mut expired = Vec::new();
-            collect_expired_entries(&raw mut w.l0[10], 10, &mut expired);
+            w.collect(10, Deadline::from_millis(10), &mut expired);
             assert_eq!(expired.len(), 1);
             let expired_entry = expired.pop().unwrap();
             assert_eq!(expired_entry.cancelled, 0);

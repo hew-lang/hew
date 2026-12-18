@@ -1205,8 +1205,9 @@ fn capture_command(
             }
             Ok(None) => {
                 if start.elapsed() > timeout {
+                    let report_deadline = report.map(|grace| Instant::now() + grace);
                     let tree_killed = bounded.expire(report)?;
-                    let (stdout, stderr) = drain.collect(tree_killed)?;
+                    let (stdout, stderr) = drain.collect(tree_killed, report_deadline)?;
                     return Ok(BinaryRunOutcome::Timeout { stdout, stderr });
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -1235,16 +1236,22 @@ impl OutputCapture {
 
     /// What a timed-out child wrote. Readers are joined when the whole tree
     /// is dead (`tree_killed`). Otherwise a surviving process outside the run
-    /// may hold a pipe open, so they get [`OUTPUT_SETTLE`] to reach its end
-    /// and what they read by then is returned.
-    fn collect(self, tree_killed: bool) -> Result<(String, String), String> {
+    /// may hold a pipe open. If the child exited after writing its report,
+    /// the reader can still be waiting to run. Give it the remainder of the
+    /// report grace or [`OUTPUT_SETTLE`], whichever lasts longer.
+    fn collect(
+        self,
+        tree_killed: bool,
+        report_deadline: Option<Instant>,
+    ) -> Result<(String, String), String> {
         if tree_killed {
             return match self {
                 Self::Separate(readers) => readers.finish(),
                 Self::Merged(reader) => reader.finish().map(|text| (text, String::new())),
             };
         }
-        self.finish_until(Instant::now() + OUTPUT_SETTLE)
+        let settle = Instant::now() + OUTPUT_SETTLE;
+        self.finish_until(report_deadline.map_or(settle, |deadline| deadline.max(settle)))
             .map(|(stdout, stderr, _)| (stdout, stderr))
     }
 }

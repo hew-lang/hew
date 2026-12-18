@@ -1,3 +1,5 @@
+import std.os;
+
 actor Worker {
     receive fn fail() {
         panic("x".repeat(400));
@@ -38,6 +40,12 @@ fn main() {
         .Err(.Trapped(info)) => {
             assert(info.stage == .Some(DeliveryStage.InHandler));
             assert(info.message.len() == 400);
+            if os.args().len() > 1 {
+                match info.trace {
+                    .Some(_) => println("trace captured"),
+                    .None => panic("missing trace"),
+                }
+            }
             match info.site {
                 .Some(_) => println("site captured"),
                 .None => panic("missing site"),

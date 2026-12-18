@@ -5605,7 +5605,7 @@ fn actor_handler_specs(
         let symbol = format!("{actor_identity}__{}", rf.name);
         specs.push(crate::actor_protocol::ActorHandlerSpec {
             declaration,
-            wire_identity: format!("{wire_owner}.{}", defs.name(declaration)),
+            wire_declaration: format!("{wire_owner}.{}", defs.name(declaration)),
             wire: ad.is_interface
                 || rf
                     .attributes

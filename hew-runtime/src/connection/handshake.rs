@@ -23,6 +23,7 @@ fn local_feature_flags() -> u32 {
         | HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS
         | HEW_FEATURE_SUPPORTS_TERMINAL_FAULT
         | HEW_FEATURE_SUPPORTS_WAIT_PROBES
+        | super::HEW_FEATURE_STRUCTURAL_CONTRACTS
 }
 
 /// Whether both records advertise the responder-commit step. The records are
@@ -72,6 +73,10 @@ pub(super) unsafe fn recv_commit(
 
 pub(crate) fn supports_gossip(flags: u32) -> bool {
     flags & HEW_FEATURE_SUPPORTS_GOSSIP != 0
+}
+
+pub(crate) fn supports_structural_contracts(flags: u32) -> bool {
+    flags & super::HEW_FEATURE_STRUCTURAL_CONTRACTS != 0
 }
 
 pub(crate) fn supports_service_sessions(flags: u32) -> bool {
@@ -201,6 +206,10 @@ pub(super) unsafe fn handshake_exchange(
         ));
         return None;
     }
+    if !supports_structural_contracts(local.feature_flags & peer.feature_flags) {
+        set_last_error("hew_connmgr_add: peer lacks structural service contracts (feature 8), upgrade the peer");
+        return None;
+    }
     Some(peer)
 }
 
@@ -219,25 +228,21 @@ pub(super) unsafe fn close_transport_conn(transport: *mut HewTransport, conn_id:
     }
 }
 
-/// Managers that withhold the responder-commit bit, so a test can pair a node
-/// with one that predates the step.
+/// Suppress one advertised feature before signing the test handshake.
 #[cfg(test)]
-pub(crate) mod withheld_commit {
-    use std::collections::HashSet;
+pub(crate) mod withheld_feature {
+    use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
 
+    use super::super::HewConnMgr;
     use crate::util::MutexExt;
 
-    use super::super::HewConnMgr;
+    static WITHHELD: LazyLock<Mutex<HashMap<usize, u32>>> = LazyLock::new(Mutex::default);
 
-    static WITHHELD: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Mutex::default);
-
-    /// Withholds the bit until dropped, so a later manager at a reused
-    /// address advertises it again.
     pub(crate) struct Withheld(usize);
 
-    pub(crate) fn withhold(mgr: *const HewConnMgr) -> Withheld {
-        WITHHELD.lock_or_recover().insert(mgr as usize);
+    pub(crate) fn withhold(mgr: *const HewConnMgr, bit: u32) -> Withheld {
+        WITHHELD.lock_or_recover().insert(mgr as usize, bit);
         Withheld(mgr as usize)
     }
 
@@ -247,9 +252,11 @@ pub(crate) mod withheld_commit {
         }
     }
 
-    pub(in crate::connection) fn applies(mgr: &HewConnMgr) -> bool {
+    pub(in crate::connection) fn mask(mgr: &HewConnMgr) -> u32 {
         WITHHELD
             .lock_or_recover()
-            .contains(&(std::ptr::from_ref(mgr) as usize))
+            .get(&(std::ptr::from_ref(mgr) as usize))
+            .copied()
+            .unwrap_or_default()
     }
 }

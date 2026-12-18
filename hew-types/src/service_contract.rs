@@ -3,67 +3,17 @@
 
 use crate::data_plan::{DataKind, DataPayload, DataTable};
 use crate::{DefTable, PointerWidth, ResolvedTy, TypeFactService};
-use serde::Serialize;
-use sha2::{Digest, Sha256};
+use hew_codec::contract::{Contract, Key, Member, Payload, Shape, Signature, Table};
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
-/// A finite graph keyed by portable type names, including recursive schemas.
-/// Keep the revision in the identity in sync with this encoding.
-#[derive(Debug, Serialize)]
-pub struct Operation {
-    pub declaration: String,
-    pub arguments: Vec<String>,
-    pub request: Vec<String>,
-    pub reply: String,
-    pub fails: bool,
-    schemas: BTreeMap<String, Shape>,
-}
-
-#[derive(Debug, PartialEq, Serialize)]
-enum Shape {
-    Scalar(Option<u8>),
-    Unit,
-    Tuple(Vec<String>),
-    Array(String, u64),
-    Vector(String),
-    Set(String),
-    Map(String, String),
-    Option(String),
-    Timestamp(u64),
-    Record(Vec<Member<String>>),
-    Enum(Vec<Member<Payload>>),
-    OpenEnum,
-}
-
-#[derive(Debug, PartialEq, Serialize)]
-enum Payload {
-    Unit,
-    Single(String),
-    Tuple(Vec<String>),
-    Record(Vec<Member<String>>),
-}
-
-#[derive(Debug, Serialize)]
-struct Member<T> {
-    // Tagged member names explain changes but never identify a CBOR member.
-    #[serde(skip)]
-    label: String,
-    key: Key,
-    flags: u32,
-    value: T,
-}
-
-impl<T: PartialEq> PartialEq for Member<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.flags == other.flags && self.value == other.value
+fn schema_table<T>(table: &DataTable, members: Vec<Member<T>>) -> Table<T> {
+    Table {
+        tagged: table.tagged,
+        open: table.open,
+        version: table.version,
+        reserved: table.reserved.clone(),
+        members,
     }
-}
-
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-enum Key {
-    Tag(u64),
-    Text(String),
 }
 
 fn members<T, U>(
@@ -118,7 +68,7 @@ impl TypeFactService {
         reply: &ResolvedTy,
         fails: bool,
         width: PointerWidth,
-    ) -> Result<Operation, String> {
+    ) -> Result<Contract, String> {
         let name = |ty: &ResolvedTy| {
             ResolvedTy::from_ty(&portable(self.defs(), &ty.to_ty()))
                 .map(|ty| ty.canonical_string())
@@ -132,14 +82,7 @@ impl TypeFactService {
             .iter()
             .filter(|ty| self.data_error(ty, false, &|_, _| false).is_none());
         for root in request.iter().chain([reply]).chain(data_arguments) {
-            // The portable name and open marker identify an open enum.
-            // A fresh case must not add its payload types to the grant key.
-            // A type also reached by another path still contributes there.
-            let plans = self.data_plans_while(
-                root,
-                false,
-                |kind| !matches!(kind, DataKind::Enum { table, .. } if table.open),
-            )?;
+            let plans = self.data_plans(root, false)?;
             for (ty, plan) in plans.plans {
                 let shape = match &plan.kind {
                     DataKind::Scalar => Shape::Scalar(
@@ -164,8 +107,7 @@ impl TypeFactService {
                         table: Some(table),
                         fields,
                         ..
-                    } => Shape::Record(members(table, fields, name)?),
-                    DataKind::Enum { table, .. } if table.open => Shape::OpenEnum,
+                    } => Shape::Record(schema_table(table, members(table, fields, name)?)),
                     DataKind::Enum {
                         table, variants, ..
                     } => {
@@ -179,7 +121,7 @@ impl TypeFactService {
                                 }
                             })
                         })?;
-                        Shape::Enum(cases)
+                        Shape::Enum(schema_table(table, cases))
                     }
                 };
                 let key = name(&ty)?;
@@ -192,102 +134,17 @@ impl TypeFactService {
                 }
             }
         }
-        Ok(Operation {
-            declaration: declaration.into(),
-            arguments: names(arguments)?,
-            request: names(request)?,
-            reply: name(reply)?,
-            fails,
+        let mut contract = Contract::single(
+            declaration,
+            Signature {
+                arguments: names(arguments)?,
+                request: names(request)?,
+                reply: name(reply)?,
+                fails,
+            },
             schemas,
-        })
-    }
-}
-
-// Members are already in codec key order. Use labels only to explain a
-// missing tag when the same field or variant is now encoded at another tag.
-fn member_change<T: PartialEq>(
-    name: &str,
-    before: &[Member<T>],
-    after: &[Member<T>],
-    describe: impl Fn(&T) -> String,
-) -> String {
-    for old in before {
-        let path = &old.label;
-        match after.binary_search_by(|member| member.key.cmp(&old.key)) {
-            Ok(i) if old == &after[i] => {}
-            Ok(i) if old.value != after[i].value => {
-                return format!(
-                    "changed payload of `{name}.{path}` from `{}` to `{}`",
-                    describe(&old.value),
-                    describe(&after[i].value)
-                )
-            }
-            Ok(_) => return format!("changed encoding rules for `{name}.{path}`"),
-            Err(_) => {
-                if let Key::Tag(from) = old.key {
-                    if let Some(Key::Tag(to)) = after
-                        .iter()
-                        .find(|member| member.label == old.label)
-                        .map(|member| &member.key)
-                    {
-                        return format!("changed tag of `{name}.{path}` from @{from} to @{to}");
-                    }
-                }
-                return format!("removed `{name}.{path}`");
-            }
-        }
-    }
-    if let Some(added) = after.iter().find(|new| {
-        before
-            .binary_search_by(|member| member.key.cmp(&new.key))
-            .is_err()
-    }) {
-        return format!("added `{name}.{}`", added.label);
-    }
-    format!("changed schema of `{name}`")
-}
-
-impl Operation {
-    /// Explain the first difference in each shared payload schema. The
-    /// operation identity remains the authority for admission.
-    pub fn schema_changes<'a>(&'a self, baseline: &'a Self) -> impl Iterator<Item = String> + 'a {
-        baseline.schemas.iter().filter_map(|(name, before)| {
-            let after = self.schemas.get(name)?;
-            if before == after {
-                return None;
-            }
-            Some(match (before, after) {
-                (Shape::Record(old), Shape::Record(new)) => {
-                    member_change(name, old, new, String::clone)
-                }
-                (Shape::Enum(old), Shape::Enum(new)) => {
-                    member_change(name, old, new, |payload| match payload {
-                        Payload::Unit => "unit".into(),
-                        Payload::Single(value) => value.clone(),
-                        Payload::Tuple(fields) => format!("({})", fields.join(", ")),
-                        Payload::Record(fields) => fields
-                            .iter()
-                            .map(|field| format!("{}: {}", field.label, field.value))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    })
-                }
-                _ => format!("changed schema of `{name}`"),
-            })
-        })
-    }
-
-    /// Bounded wire identity used for both grant selection and dispatch.
-    ///
-    /// # Errors
-    /// Returns an error if the contract cannot be encoded.
-    pub fn identity(&self) -> Result<String, String> {
-        let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
-        let digest = Sha256::digest(bytes);
-        let mut identity = format!("{}#1:", self.declaration);
-        for byte in digest {
-            write!(identity, "{byte:02x}").map_err(|error| error.to_string())?;
-        }
-        Ok(identity)
+        )?;
+        contract.retain_reachable();
+        Ok(contract)
     }
 }

@@ -202,8 +202,8 @@ pub(crate) struct ServiceOffer {
     pub(crate) grant_id: u64,
     pub(crate) target: WireLocation,
     pub(crate) recipient: WireSession,
-    pub(crate) handlers: Vec<String>,
     pub(crate) request_id: u64,
+    pub(crate) contract: Vec<u8>,
 }
 impl ServiceOffer {
     pub(crate) fn encode(&self, format: Format) -> Vec<u8> {
@@ -219,8 +219,8 @@ impl ServiceOffer {
         Member::new("grant_id", 1, 0),
         Member::new("target", 2, 0),
         Member::new("recipient", 3, 0),
-        Member::new("handlers", 4, 0),
         Member::new("request_id", 5, 0),
+        Member::new("contract", 6, 0),
     ];
     fn write(&self, sink: &mut Sink<'_>) {
         sink.record_begin(Table::new(Self::MEMBERS, true));
@@ -234,15 +234,11 @@ impl ServiceOffer {
         let value = &self.recipient;
         (value).write(sink);
         sink.field(3);
-        let value = &self.handlers;
-        sink.seq_begin((value).len());
-        for value in value {
-            sink.str(value);
-        }
-        sink.seq_end();
-        sink.field(4);
         let value = &self.request_id;
         sink.u64(*value);
+        sink.field(4);
+        let value = &self.contract;
+        sink.bytes(value);
         sink.record_end();
     }
     fn read(source: &mut Source<'_>) -> Result<Self, DecodeError> {
@@ -250,8 +246,8 @@ impl ServiceOffer {
         let mut grant_id = None;
         let mut target = None;
         let mut recipient = None;
-        let mut handlers = None;
         let mut request_id = None;
+        let mut contract = None;
         while let Some(index) = source.record_next()? {
             match index {
                 0 => {
@@ -264,17 +260,10 @@ impl ServiceOffer {
                     recipient = Some(WireSession::read(source)?);
                 }
                 3 => {
-                    handlers = Some({
-                        let len = source.seq_begin()?;
-                        let mut values = Vec::with_capacity(len);
-                        while source.seq_next()? {
-                            values.push(source.read_str()?);
-                        }
-                        values
-                    });
+                    request_id = Some(source.read_u64(u64::MAX)?);
                 }
                 4 => {
-                    request_id = Some(source.read_u64(u64::MAX)?);
+                    contract = Some(source.read_bytes()?);
                 }
                 _ => unreachable!("checked record index"),
             }
@@ -283,8 +272,8 @@ impl ServiceOffer {
             grant_id: grant_id.expect("checked required field"),
             target: target.expect("checked required field"),
             recipient: recipient.expect("checked required field"),
-            handlers: handlers.expect("checked required field"),
             request_id: request_id.expect("checked required field"),
+            contract: contract.expect("checked required field"),
         })
     }
 }

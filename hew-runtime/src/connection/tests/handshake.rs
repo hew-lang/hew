@@ -178,3 +178,13 @@ fn generated_handshake_u16_bounds_share_existing_formats() {
     invalid.splice(3..3, [0, 1, 0, 0]); // Protocol version 65536 exceeds u16.
     assert!(HewHandshake::deserialize(&invalid).is_none());
 }
+
+#[test]
+fn structural_contract_support_is_signed_and_required() {
+    let mut peer = signed_handshake();
+    assert!(supports_structural_contracts(peer.feature_flags));
+    peer.feature_flags &= !HEW_FEATURE_STRUCTURAL_CONTRACTS;
+    let peer = HewHandshake::deserialize(&peer.serialize()).unwrap();
+    assert!(!supports_structural_contracts(peer.feature_flags));
+    assert!(!peer.authenticates(&[5; 32]));
+}

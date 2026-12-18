@@ -223,7 +223,7 @@ impl Checker {
                         continue;
                     }
                     let message = Self::not_data_message(
-                        &format!("wire handler `{}`", handler.wire_identity),
+                        &format!("wire handler `{}`", handler.wire_declaration),
                         &reason,
                     );
                     let mut error = crate::TypeError::new(
@@ -330,12 +330,14 @@ impl Checker {
                 {
                     errors.push(format!(
                         "receive handler `{identity}.{}` has a different signature from `{}`",
-                        handler.name, required.wire_identity
+                        handler.name, required.wire_declaration
                     ));
                     continue;
                 }
                 handler.wire = true;
-                handler.wire_identity.clone_from(&required.wire_identity);
+                handler
+                    .wire_declaration
+                    .clone_from(&required.wire_declaration);
             }
             provider.wire_owner.clone_from(&contract.wire_owner);
             provider.service_interface = Some((owner, arguments));

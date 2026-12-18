@@ -11,7 +11,8 @@ use crate::envelope::{NodeSessionIdentity, ServiceOfferPayload};
 use crate::node_identity::{HewNodeId, NodeId};
 use crate::request_deadline::RequestDeadline;
 use crate::util::MutexExt;
-use std::ffi::{c_char, c_void, CStr};
+use hew_codec::contract::Contract;
+use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -192,40 +193,17 @@ pub unsafe extern "C" fn hew_service_export_close(handle: *mut c_void) {
     }
 }
 
-unsafe fn handler_interface(
-    handlers: *const *const c_char,
-    count: usize,
-) -> Result<Vec<String>, AskError> {
-    if count == 0 || count > crate::envelope::MAX_SERVICE_HANDLERS || handlers.is_null() {
-        return Err(AskError::Unauthorized);
-    }
-    // SAFETY: generated code supplies this bounded array of declaration IDs.
-    unsafe { std::slice::from_raw_parts(handlers, count) }
-        .iter()
-        .map(|handler| {
-            if handler.is_null() {
-                return Err(AskError::Unauthorized);
-            }
-            // SAFETY: each generated declaration ID is a live C string.
-            unsafe { CStr::from_ptr(*handler) }
-                .to_str()
-                .map(str::to_owned)
-                .map_err(|_| AskError::Unauthorized)
-        })
-        .collect()
-}
-
 /// Begin an acknowledged offer or a cancellable wait for an offer.
 ///
 /// # Safety
-/// `peer` is borrowed, `actor` is a local actor token for exports, `handlers`
-/// contains `count` live declaration-ID C strings and `waker` is live.
+/// `peer` is borrowed, `actor` is a local actor token for exports, `data`
+/// contains `len` immutable contract bytes and `waker` is live.
 #[no_mangle]
 pub unsafe extern "C" fn hew_service_acquire_new(
     peer: *const c_void,
     actor: crate::lifetime::local_handles::HewLocalPidId,
-    handlers: *const *const c_char,
-    count: usize,
+    data: *const u8,
+    len: usize,
     export: bool,
     deadline_ns: i64,
     waker: *const crate::wake::HewWaker,
@@ -247,8 +225,12 @@ pub unsafe extern "C" fn hew_service_acquire_new(
     let setup = unsafe { peer.cast::<PeerSession>().as_ref() }
         .ok_or(AskError::StaleRef)
         .and_then(|peer| {
-            // SAFETY: forwards the generated declaration array contract.
-            let handlers = unsafe { handler_interface(handlers, count) }?;
+            if data.is_null() || len > hew_codec::contract::MAX_BYTES {
+                return Err(AskError::Refused);
+            }
+            // SAFETY: generated code lends the immutable descriptor for this call.
+            let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+            let contract = Contract::decode(bytes).map_err(|_| AskError::Refused)?;
             with_manager(|manager| {
                 if deadline.expired() {
                     return Err(AskError::Timeout);
@@ -265,12 +247,12 @@ pub unsafe extern "C" fn hew_service_acquire_new(
                 let (request_id, pending) =
                     reply_table().register_with_waker(connection, Some(owned), kind);
                 let result = if export {
-                    start_export(manager, peer, actor, handlers, request_id, claim)
+                    start_export(manager, peer, actor, contract, request_id, claim)
                         .map(|lease| RemoteCallRoute::Offer(Arc::clone(&pending), Some(lease)))
                 } else {
                     manager
                         .service_exports
-                        .receive(peer.peer, handlers, &pending)
+                        .receive(peer.peer, contract, &pending)
                         .map(|()| {
                             RemoteCallRoute::Import(
                                 Arc::clone(&pending),
@@ -307,7 +289,7 @@ fn start_export(
     manager: &HewConnMgr,
     peer: &PeerSession,
     actor: crate::lifetime::local_handles::HewLocalPidId,
-    handlers: Vec<String>,
+    contract: Contract,
     request_id: u64,
     claim: SendClaim,
 ) -> Result<ExportLease, AskError> {
@@ -331,7 +313,7 @@ fn start_export(
     };
     let (lease, offer) = manager
         .service_exports
-        .export(peer.peer, request_id, location, handlers)?;
+        .export(peer.peer, request_id, location, contract)?;
     if claim.service_sessions() {
         // The recorded grant is offered on the session's current publication
         // and again on each successor until the recipient acknowledges it.
@@ -451,11 +433,11 @@ fn imported_actor_target(
         }
         let handler =
             crate::xnode_serial::lookup_request(dispatch, message).ok_or(AskError::Unauthorized)?;
-        if service
+        if !service
             .offer
-            .handlers
-            .binary_search_by(|candidate| candidate.as_str().cmp(handler.identity.as_ref()))
-            .is_err()
+            .contract
+            .operations
+            .contains_key(handler.declaration.as_ref())
         {
             return Err(AskError::Unauthorized);
         }

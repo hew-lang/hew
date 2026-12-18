@@ -1314,7 +1314,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_xml_last_error", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_xml_parse", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_xml_to_string", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
-    ("hew_xnode_register_codec", Some(Abi::Scalar("pippppwpv", "")), Some(Abi::Scalar("pippppwpv", ""))),
+    ("hew_xnode_register_codec", Some(Abi::Scalar("pippppwppwv", "")), Some(Abi::Scalar("pippppwppwv", ""))),
     ("hew_xnode_register_reply_codec", Some(Abi::Scalar("pippppwpv", "")), Some(Abi::Scalar("pippppwpv", ""))),
     ("hew_xnode_unregister_code", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_yaml_array_get_checked", Some(Abi::Scalar("pippp", "")), Some(Abi::Scalar("pippp", ""))),

@@ -119,8 +119,8 @@ pub const CTRL_RELAY_CLOSE: u64 = 15;
 /// The issuer closed a service grant. Sent only to peers that advertise the
 /// service-session handshake capability.
 pub const CTRL_SERVICE_RETRACT: u64 = 16;
-pub const MAX_SERVICE_HANDLERS: usize = 256;
-pub const MAX_SERVICE_OFFER_BYTES: usize = 65_536;
+pub const MAX_SERVICE_HANDLERS: usize = hew_codec::contract::MAX_OPERATIONS;
+pub const MAX_SERVICE_OFFER_BYTES: usize = hew_codec::contract::MAX_BYTES;
 
 /// Maximum accepted cross-node link request/unlink payload size, in bytes.
 ///
@@ -409,7 +409,7 @@ pub struct ServiceOfferPayload {
     pub grant_id: u64,
     pub target: Location,
     pub recipient: NodeSessionIdentity,
-    pub handlers: Vec<String>,
+    pub contract: hew_codec::contract::Contract,
 }
 
 /// The closed grant and the issuer location it named.
@@ -1190,16 +1190,7 @@ fn valid_handler_identity(identity: &str) -> bool {
 }
 
 fn valid_service_offer(offer: &ServiceOfferPayload) -> bool {
-    offer.request_id != 0
-        && offer.grant_id != 0
-        && offer.recipient.session_incarnation != 0
-        && !offer.handlers.is_empty()
-        && offer.handlers.len() <= MAX_SERVICE_HANDLERS
-        && offer
-            .handlers
-            .iter()
-            .all(|handler| valid_handler_identity(handler))
-        && offer.handlers.windows(2).all(|pair| pair[0] < pair[1])
+    offer.request_id != 0 && offer.grant_id != 0 && offer.recipient.session_incarnation != 0
 }
 
 /// Encode one bounded, canonical authenticated service offer.
@@ -1217,7 +1208,12 @@ pub fn encode_service_offer_payload(offer: &ServiceOfferPayload) -> Result<Vec<u
         grant_id: offer.grant_id,
         target: wire_location(offer.target),
         recipient: wire_session(offer.recipient),
-        handlers: offer.handlers.clone(),
+        contract: offer
+            .contract
+            .encode()
+            .map_err(|_| EncodeError::InvalidEnvelope {
+                reason: "invalid structural service contract",
+            })?,
     }
     .encode(hew_codec::Format::Cbor);
     if bytes.len() > MAX_SERVICE_OFFER_BYTES {
@@ -1245,7 +1241,11 @@ pub fn decode_service_offer_payload(bytes: &[u8]) -> Result<ServiceOfferPayload,
         grant_id: wire.grant_id,
         target: checked_location(&wire.target, 2)?,
         recipient: checked_session(&wire.recipient, 3)?,
-        handlers: wire.handlers,
+        contract: hew_codec::contract::Contract::decode(&wire.contract).map_err(|_| {
+            DecodeError::MalformedFrame {
+                reason: "invalid structural service contract",
+            }
+        })?,
     };
     if !valid_service_offer(&offer) {
         return Err(DecodeError::MalformedFrame {

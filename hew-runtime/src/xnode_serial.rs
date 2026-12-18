@@ -21,8 +21,8 @@
 //! ## What this module is
 //!
 //! The registry maps each actor type's local dispatch index to its portable
-//! declaration identity and value codecs. An inbound frame resolves its dotted
-//! identity within the target actor type, then uses that receiver's local index.
+//! declaration and value codecs. An inbound frame resolves its dotted
+//! declaration within the target actor type, then uses that receiver's local index.
 //! Registration stores codegen-emitted adapter pointers; `hew-codec` remains
 //! the authority for payload bytes.
 //!
@@ -73,7 +73,9 @@ pub type DropThunk = unsafe extern "C" fn(value: *mut c_void);
 /// the runtime holds but never delivers, and the value's in-memory size.
 #[derive(Clone)]
 pub(crate) struct CodecData {
-    pub(crate) identity: Arc<str>,
+    pub(crate) declaration: Arc<str>,
+    /// Request entries bind the dispatch to its concrete service graph.
+    pub(crate) contract: Option<Arc<hew_codec::contract::Contract>>,
     pub(crate) serialize: SerializeThunk,
     pub(crate) deserialize: DeserializeThunk,
     pub(crate) drop: Option<DropThunk>,
@@ -118,7 +120,8 @@ impl CodecData {
     /// Codegen shares these adapters only within one concrete actor type;
     /// interceptor variants share them, distinct generic substitutions do not.
     pub(crate) fn same_codec(&self, other: &Self) -> bool {
-        self.identity == other.identity
+        self.contract == other.contract
+            && self.declaration == other.declaration
             && self.serialize as usize == other.serialize as usize
             && self.deserialize as usize == other.deserialize as usize
             && self.drop.map(|drop| drop as usize) == other.drop.map(|drop| drop as usize)
@@ -145,35 +148,43 @@ impl CodecKey {
 static THUNK_REGISTRY: Mutex<Vec<(CodecKey, CodecData)>> = Mutex::new(Vec::new());
 
 /// Register the request codec and canonical declaration for one local handler.
-/// Re-registration must agree on identity, layout and adapters.
+/// Re-registration must agree on declaration, layout and adapters.
 ///
 /// # Panics
 /// Panics on invalid UTF-8 or conflicting codec registration.
 ///
 /// # Safety
-/// The thunks must match the declared ABI. `identity` must be valid, static,
+/// The thunks must match the declared ABI. `declaration` must be valid, static,
 /// NUL-terminated UTF-8. `dispatch` is an opaque key, never dereferenced.
+/// `data` lends the canonical service descriptor for `len` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn hew_xnode_register_codec(
     dispatch: *const c_void,
     msg_type: i32,
-    identity: *const std::ffi::c_char,
+    declaration: *const std::ffi::c_char,
     serialize: SerializeThunk,
     deserialize: DeserializeThunk,
     drop: Option<DropThunk>,
     size: usize,
     layout: *const hew_cabi::value::HewValueLayout,
+    data: *const u8,
+    len: usize,
 ) {
+    // SAFETY: generated registration lends the descriptor for this call.
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    let contract =
+        hew_codec::contract::Contract::decode(bytes).expect("invalid compiler service contract");
     register_codec_into(
         &THUNK_REGISTRY,
         "request",
         dispatch,
         msg_type,
         CodecData {
-            // SAFETY: codegen supplies a static NUL-terminated UTF-8 declaration identity.
-            identity: unsafe { std::ffi::CStr::from_ptr(identity) }
+            contract: Some(Arc::new(contract)),
+            // SAFETY: codegen supplies a static NUL-terminated UTF-8 declaration.
+            declaration: unsafe { std::ffi::CStr::from_ptr(declaration) }
                 .to_str()
-                .expect("wire identity is UTF-8")
+                .expect("wire declaration is UTF-8")
                 .into(),
             serialize,
             deserialize,
@@ -184,7 +195,7 @@ pub unsafe extern "C" fn hew_xnode_register_codec(
     );
 }
 
-/// Replies use the same local request key; their identity agrees with the request.
+/// Replies use the same local request key; their declaration agrees with the request.
 static REPLY_REGISTRY: Mutex<Vec<(CodecKey, CodecData)>> = Mutex::new(Vec::new());
 
 /// Register the reply serialize/deserialize thunk pair for an ask, keyed by
@@ -196,13 +207,13 @@ static REPLY_REGISTRY: Mutex<Vec<(CodecKey, CodecData)>> = Mutex::new(Vec::new()
 ///
 /// # Safety
 /// `serialize` / `deserialize` must be valid codegen-emitted reply-type thunks.
-/// `dispatch` is an opaque key (never dereferenced). `identity` must be valid,
+/// `dispatch` is an opaque key (never dereferenced). `declaration` must be valid,
 /// static, NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn hew_xnode_register_reply_codec(
     dispatch: *const c_void,
     msg_type: i32,
-    identity: *const std::ffi::c_char,
+    declaration: *const std::ffi::c_char,
     serialize: SerializeThunk,
     deserialize: DeserializeThunk,
     drop: Option<DropThunk>,
@@ -215,10 +226,11 @@ pub unsafe extern "C" fn hew_xnode_register_reply_codec(
         dispatch,
         msg_type,
         CodecData {
-            // SAFETY: codegen supplies a static NUL-terminated UTF-8 declaration identity.
-            identity: unsafe { std::ffi::CStr::from_ptr(identity) }
+            contract: None,
+            // SAFETY: codegen supplies a static NUL-terminated UTF-8 declaration.
+            declaration: unsafe { std::ffi::CStr::from_ptr(declaration) }
                 .to_str()
-                .expect("wire identity is UTF-8")
+                .expect("wire declaration is UTF-8")
                 .into(),
             serialize,
             deserialize,
@@ -240,12 +252,26 @@ fn register_codec_into(
     which: &str,
     dispatch: *const c_void,
     msg_type: i32,
-    codec: CodecData,
+    mut codec: CodecData,
 ) {
     let key = CodecKey::new(dispatch, msg_type);
     let Ok(mut reg) = registry.lock() else {
         return;
     };
+    if let Some(contract) = &codec.contract {
+        assert!(
+            contract.operations.contains_key(codec.declaration.as_ref()),
+            "codec declaration missing from service contract"
+        );
+        if let Some(shared) = reg.iter().find_map(|(other, entry)| {
+            entry
+                .contract
+                .as_ref()
+                .filter(|candidate| other.dispatch == key.dispatch && *candidate == contract)
+        }) {
+            codec.contract = Some(Arc::clone(shared));
+        }
+    }
     if let Some(slot) = reg.iter_mut().find(|(k, _)| *k == key) {
         let same = slot.1.same_codec(&codec);
         // Fail closed in release AND debug: a TRUE collision on the full
@@ -264,7 +290,7 @@ fn register_codec_into(
         assert!(
             !reg.iter()
                 .any(|(existing, registered)| existing.dispatch == key.dispatch
-                    && registered.identity == codec.identity),
+                    && registered.declaration == codec.declaration),
             "two local handlers claim one wire declaration"
         );
         reg.push((key, codec));
@@ -294,15 +320,45 @@ pub(crate) fn lookup_request(dispatch: *const c_void, msg_type: i32) -> Option<T
 
 /// Resolve a portable handler declaration to this actor type's local dispatch index.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn local_message(dispatch: *const c_void, identity: &str) -> Option<i32> {
+pub(crate) fn local_message(dispatch: *const c_void, declaration: &str) -> Option<i32> {
     THUNK_REGISTRY
         .lock()
         .ok()?
         .iter()
         .find(|(key, codec)| {
-            key.dispatch == dispatch as usize && codec.identity.as_ref() == identity
+            key.dispatch == dispatch as usize && codec.declaration.as_ref() == declaration
         })
         .map(|(key, _)| key.msg_type)
+}
+
+/// Resolve a local projection against the actor's registered dispatch. An
+/// interface can ask for fewer operations than the actor implements. Always
+/// publish the provider's actual shapes for those operations.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn local_contract(
+    dispatch: *const c_void,
+    requested: hew_codec::contract::Contract,
+) -> Option<hew_codec::contract::Contract> {
+    use hew_codec::contract::Comparison;
+    let mut selected: Option<Arc<hew_codec::contract::Contract>> = None;
+    for declaration in requested.operations.keys() {
+        let message = local_message(dispatch, declaration)?;
+        let request = lookup_request(dispatch, message)?;
+        let reply = lookup_reply(dispatch, message)?;
+        let provider = request.contract.as_ref()?;
+        if reply.declaration != request.declaration
+            || selected.as_ref().is_some_and(|prior| prior != provider)
+        {
+            return None;
+        }
+        selected = Some(Arc::clone(provider));
+    }
+    let provider = selected?;
+    if *provider == requested {
+        return Some(requested);
+    }
+    provider.compare(&requested, Comparison::Admission).ok()?;
+    Some(provider.projection(&requested))
 }
 
 /// The complete reply codec for `(dispatch, request msg_type)`, if registered.
@@ -385,6 +441,22 @@ pub unsafe extern "C" fn hew_xnode_unregister_code(owner: *const hew_cabi::code:
     }
 }
 
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn service_contract(name: &str) -> hew_codec::contract::Contract {
+    use hew_codec::contract::{Contract, Shape, Signature};
+    Contract::single(
+        name,
+        Signature {
+            arguments: vec![],
+            request: vec![],
+            reply: "unit".into(),
+            fails: false,
+        },
+        [("unit".into(), Shape::Unit)].into(),
+    )
+    .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,7 +470,7 @@ mod tests {
     // registry key is `(dispatch_ptr, msg_type)`: the per-actor-type dispatch
     // function pointer disambiguates colliding `msg_type` integers. A frame for
     // actor B can only ever select B's codec; A's codec is keyed under A's
-    // dispatch pointer and is unreachable from B's identity. Without the
+    // dispatch pointer and is unreachable from B's declaration. Without the
     // dispatch key the second
     // registration overwrites the first, so one actor's frames are silently
     // decoded by the other actor's codec — remote type-confusion.
@@ -471,6 +543,7 @@ mod tests {
             code_owner: &raw const owner,
             managed: std::ptr::null(),
         };
+        let live = service_contract("tests.Live.run").encode().unwrap();
         // SAFETY: all metadata remains live until unregister and snapshot release.
         unsafe {
             hew_xnode_register_codec(
@@ -482,6 +555,8 @@ mod tests {
                 None,
                 size_of::<i64>(),
                 &raw const layout,
+                live.as_ptr(),
+                live.len(),
             );
         };
         let codec = lookup_request(dispatch_a(), 73).unwrap();
@@ -631,6 +706,8 @@ mod tests {
         // Both actors share one SipHash-colliding msg_type.
         const COLLIDING_MSG_TYPE: i32 = 0x5151_5151;
 
+        let alpha = service_contract("tests.Alpha.handle").encode().unwrap();
+        let beta = service_contract("tests.Beta.handle").encode().unwrap();
         // SAFETY: register two distinct codecs under the SAME msg_type but
         // DIFFERENT dispatch keys (modeling two distinct actor types).
         unsafe {
@@ -643,6 +720,8 @@ mod tests {
                 None,
                 8,
                 core::ptr::null(),
+                alpha.as_ptr(),
+                alpha.len(),
             );
             hew_xnode_register_codec(
                 dispatch_b(),
@@ -653,6 +732,8 @@ mod tests {
                 None,
                 8,
                 core::ptr::null(),
+                beta.as_ptr(),
+                beta.len(),
             );
         }
 

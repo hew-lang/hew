@@ -167,28 +167,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.module.actors.get(actor.0 as usize).ok_or_else(|| {
                 CodegenError::FailClosed("service acquisition lacks actor".into())
             })?;
-        let name = format!("__hew_service_interface_{}", actor.0);
-        let interface = if let Some(global) = self.llvm.get_global(&name) {
-            global
-        } else {
-            let handlers = descriptor
-                .handlers
-                .iter()
-                .filter(|handler| handler.codec.is_some())
-                .map(|handler| {
-                    self.builder
-                        .build_global_string_ptr(&handler.wire_identity, "service.handler")
-                        .llvm_ctx("encode service handler identity")
-                        .map(|value| value.as_pointer_value())
-                })
-                .collect::<CodegenResult<Vec<_>>>()?;
-            let initializer = ptr.const_array(&handlers);
-            let global = self.llvm.add_global(initializer.get_type(), None, &name);
-            global.set_initializer(&initializer);
-            global.set_constant(true);
-            global.set_linkage(Linkage::Private);
-            global
-        };
+        let (interface, len) = actor_codec::service_descriptor(self.ctx, self.llvm, descriptor)?;
         let source = |index: usize| {
             args.get(index)
                 .and_then(|argument| match argument {
@@ -235,17 +214,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 } else {
                     self.ctx.i64_type().const_zero().into()
                 },
-                interface.as_pointer_value().into(),
-                size_ty
-                    .const_int(
-                        descriptor
-                            .handlers
-                            .iter()
-                            .filter(|handler| handler.codec.is_some())
-                            .count() as u64,
-                        false,
-                    )
-                    .into(),
+                interface.into(),
+                size_ty.const_int(len, false).into(),
                 self.ctx
                     .bool_type()
                     .const_int(u64::from(export), false)

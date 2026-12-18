@@ -91,6 +91,8 @@ impl InstanceService<'_> {
                     plan.kind = SemWireKind::Enum {
                         shape: *shape,
                         table: SemWireTable {
+                            reserved: Vec::new(),
+                            version: None,
                             tagged: false,
                             open: false,
                             members,

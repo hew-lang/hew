@@ -1343,8 +1343,8 @@ fn main() -> i64 {
         assert!(output.errors.is_empty(), "{:?}", output.errors);
         let alpha = &output.actor_protocol_descriptors["Alpha"].handlers[0];
         let beta = &output.actor_protocol_descriptors["Beta"].handlers[0];
-        assert_eq!(alpha.wire_identity, "Alpha.h69862");
-        assert_eq!(beta.wire_identity, "Beta.h103299");
+        assert_eq!(alpha.wire_declaration, "Alpha.h69862");
+        assert_eq!(beta.wire_declaration, "Beta.h103299");
         assert_eq!(
             alpha.msg_id, beta.msg_id,
             "dispatch indices are actor-local"
@@ -1471,8 +1471,8 @@ fn main() -> i64 {
         assert_eq!(left.handlers[0].symbol, "left.render.Worker__handle");
         assert_eq!(right.handlers[0].symbol, "right.render.Worker__handle");
         assert_ne!(
-            left.handlers[0].wire_identity,
-            right.handlers[0].wire_identity
+            left.handlers[0].wire_declaration,
+            right.handlers[0].wire_declaration
         );
         assert!(!descriptors.contains_key("render.Worker"));
     }
@@ -1554,11 +1554,11 @@ fn main() -> i64 {
         );
         assert!(output.errors.is_empty(), "{:?}", output.errors);
         assert_eq!(
-            output.actor_protocol_descriptors["a.b.Alpha"].handlers[0].wire_identity,
+            output.actor_protocol_descriptors["a.b.Alpha"].handlers[0].wire_declaration,
             "a.b.Alpha.h804959"
         );
         assert_eq!(
-            output.actor_protocol_descriptors["c.d.Beta"].handlers[0].wire_identity,
+            output.actor_protocol_descriptors["c.d.Beta"].handlers[0].wire_declaration,
             "c.d.Beta.h3600"
         );
     }

@@ -244,6 +244,7 @@ impl InstanceService<'_> {
             methods: Vec::new(),
             method_fields: std::collections::BTreeMap::new(),
             handlers: Vec::new(),
+            service_contract: None,
             mailbox_capacity: protocol.mailbox.capacity(),
             overflow,
             coalesce: None,
@@ -408,6 +409,7 @@ impl InstanceService<'_> {
         source: &hew_hir::HirActorDecl,
         substitution: &TypeSubstitution,
     ) -> Result<(), SirLoweringError> {
+        let mut contract: Option<hew_codec::contract::Contract> = None;
         for handler in &source.receive_handlers {
             let row = source
                 .protocol_descriptor
@@ -525,27 +527,28 @@ impl InstanceService<'_> {
                             .map(|arg| substitution.apply(arg))
                             .collect::<Vec<_>>()
                     });
-            let wire_identity = if codec.is_some() {
-                self.checked_facts
-                    .service_operation(
-                        &row.wire_identity,
-                        public_args.as_deref().unwrap_or(&substitution.args),
-                        &params,
-                        &return_ty,
-                        row.declared_failure,
-                        self.pointer_width,
-                    )?
-                    .identity()?
-            } else {
-                row.wire_identity.clone()
-            };
+            if codec.is_some() {
+                let operation = self.checked_facts.service_operation(
+                    &row.wire_declaration,
+                    public_args.as_deref().unwrap_or(&substitution.args),
+                    &params,
+                    &return_ty,
+                    row.declared_failure,
+                    self.pointer_width,
+                )?;
+                if let Some(contract) = &mut contract {
+                    contract.extend(operation)?;
+                } else {
+                    contract = Some(operation);
+                }
+            }
             self.actors[id.0 as usize]
                 .handlers
                 .push(crate::SemActorHandler {
                     declaration: handler.declaration,
                     name: handler.name.clone(),
                     message_id: row.msg_id,
-                    wire_identity,
+                    wire_declaration: row.wire_declaration.clone(),
                     every_ns: handler.every_ns,
                     callable,
                     params,
@@ -555,6 +558,18 @@ impl InstanceService<'_> {
                     failure_display,
                     codec,
                 });
+        }
+        if let Some(contract) = contract {
+            let bytes = contract.encode()?;
+            let descriptor = if let Some(previous) = self.service_contracts.get(bytes.as_slice()) {
+                std::sync::Arc::clone(previous)
+            } else {
+                let descriptor: std::sync::Arc<[u8]> = bytes.into();
+                self.service_contracts
+                    .insert(std::sync::Arc::clone(&descriptor));
+                descriptor
+            };
+            self.actors[id.0 as usize].service_contract = Some(descriptor);
         }
         Ok(())
     }

@@ -24,7 +24,7 @@ fn offer() -> ServiceOffer {
             node: b"fedcba9876543210".to_vec(),
             incarnation: 2,
         },
-        handlers: vec!["tests.Service.read".into(), "tests.Service.write".into()],
+        contract: b"portable contract".to_vec(),
         request_id: 3,
     }
 }

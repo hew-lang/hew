@@ -23,11 +23,12 @@ down-reason = {
 }
 
 service-offer = {
+    ; reserved @4
     1 => uint, ; grant_id
     2 => wire-location, ; target
     3 => wire-session, ; recipient
-    4 => [* tstr], ; handlers
     5 => uint, ; request_id
+    6 => bstr, ; contract
 }
 
 service-retract = {

@@ -106,7 +106,7 @@ pub struct ActorHandlerDescriptor {
     /// Surface name (`"increment"`).
     pub name: String,
     /// Canonical dotted declaration identity, independent of surface aliases.
-    pub wire_identity: String,
+    pub wire_declaration: String,
     /// Only explicitly declared wire handlers may enter an exported interface.
     pub wire: bool,
     /// Receiver-local dispatch index.
@@ -170,7 +170,7 @@ pub enum ReceiveFailureDisplay {
 #[derive(Debug, Clone)]
 pub struct ActorHandlerSpec {
     pub declaration: crate::DefId,
-    pub wire_identity: String,
+    pub wire_declaration: String,
     pub wire: bool,
     pub name: String,
     pub param_tys: Vec<ResolvedTy>,
@@ -179,7 +179,7 @@ pub struct ActorHandlerSpec {
 }
 
 impl ActorProtocolDescriptor {
-    /// Assign local dispatch indices. Only `wire_identity` crosses a node boundary.
+    /// Assign local dispatch indices. Only `wire_declaration` crosses a node boundary.
     ///
     /// # Panics
     /// Panics if a handler index exceeds `u32::MAX`.
@@ -198,7 +198,7 @@ impl ActorProtocolDescriptor {
                 .map(|(index, spec)| ActorHandlerDescriptor {
                     coalesce_key: None,
                     declaration: spec.declaration,
-                    wire_identity: spec.wire_identity.clone(),
+                    wire_declaration: spec.wire_declaration.clone(),
                     wire: spec.wire,
                     name: spec.name.clone(),
                     msg_id: u32::try_from(index)

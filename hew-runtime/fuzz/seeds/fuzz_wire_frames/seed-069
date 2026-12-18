@@ -7,7 +7,5 @@ target:
 recipient:
   node: SAAAAAAAAAAAAAAAAAAAAQ==
   incarnation: 1
-handlers:
-- tests.Service.read
-- tests.Service.write
 request_id: 3
+contract: eyJ2ZXJzaW9uIjoyLCJvd25lciI6InRlc3RzLlNlcnZpY2UiLCJvcGVyYXRpb25zIjp7InRlc3RzLlNlcnZpY2UucmVhZCI6eyJhcmd1bWVudHMiOltdLCJyZXF1ZXN0IjpbXSwicmVwbHkiOiJ1bml0IiwiZmFpbHMiOmZhbHNlfX0sInNjaGVtYXMiOnsidW5pdCI6IlVuaXQifX0=

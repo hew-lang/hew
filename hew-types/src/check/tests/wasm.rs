@@ -1243,14 +1243,20 @@ fn register() {
 
     #[test]
     fn wasm_service_acquisition_requires_native_transport() {
-        let output = check_wasm_with_registry(
+        for source in [
             "import std.net.service; fn discover() { let _ = service.wait_peer(); }",
-        );
-        assert!(
-            platform_error_contains(&output, "Distributed node"),
-            "{:?}",
-            output.errors
-        );
+            r#"import std.net.service;
+               #[open] #[wire] enum Event { A @0; }
+               interface Worker { receive fn next() -> Event; }
+               fn discover() { let _ = service.acquire<Worker>("worker"); }"#,
+        ] {
+            let output = check_wasm_with_registry(source);
+            assert!(
+                platform_error_contains(&output, "Distributed node"),
+                "{:?}",
+                output.errors
+            );
+        }
     }
 
     #[test]

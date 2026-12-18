@@ -203,6 +203,37 @@ impl Generator<'_> {
         })
     }
 
+    fn write_cddl(
+        &self,
+        cddl: &mut String,
+        name: &str,
+        table: &hew_types::data_plan::DataTable,
+        fields: &[ResolvedTy],
+    ) -> crate::Result<()> {
+        writeln!(cddl, "{} = {{", cddl_name(name)).unwrap();
+        for tag in &table.reserved {
+            writeln!(cddl, "    ; reserved @{tag}").unwrap();
+        }
+        for (member, child) in table.members.iter().zip(fields) {
+            if member.flags != 0 {
+                return Err(format!(
+                    "protocol field flags unsupported: {name}.{}",
+                    member.key
+                ));
+            }
+            writeln!(
+                cddl,
+                "    {} => {}, ; {}",
+                member.tag,
+                self.cddl_type(child)?,
+                member.key
+            )
+            .unwrap();
+        }
+        writeln!(cddl, "}}\n").unwrap();
+        Ok(())
+    }
+
     fn generate(&self) -> crate::Result<(String, String)> {
         let mut rust = String::from("// Generated from hew-runtime/protocol/node_controls.hew; run make node-protocol.\n// Checked data plans own structure; runtime adapters own semantic validation.\nuse hew_codec::{DecodeError, Format, Member, Sink, Source, Table};\n");
         let mut cddl = String::from("; Generated from hew-runtime/protocol/node_controls.hew; run make node-protocol.\n; Structural types only. Runtime owners enforce identity and resource policy.\n");
@@ -282,24 +313,7 @@ impl Generator<'_> {
                 writeln!(rust, "{field}: {field}.expect(\"checked required field\"),").unwrap();
             }
             writeln!(rust, "}}) }} }}").unwrap();
-            writeln!(cddl, "{} = {{", cddl_name(&name)).unwrap();
-            for (member, child) in table.members.iter().zip(fields) {
-                if member.flags != 0 {
-                    return Err(format!(
-                        "protocol field flags unsupported: {ty}.{}",
-                        member.key
-                    ));
-                }
-                writeln!(
-                    cddl,
-                    "    {} => {}, ; {}",
-                    member.tag,
-                    self.cddl_type(child)?,
-                    member.key
-                )
-                .unwrap();
-            }
-            writeln!(cddl, "}}\n").unwrap();
+            self.write_cddl(&mut cddl, &name, table, fields)?;
         }
         Ok((rust, cddl))
     }

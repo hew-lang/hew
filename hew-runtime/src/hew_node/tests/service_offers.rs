@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::envelope::{NodeSessionIdentity, ServiceOfferPayload};
+use hew_codec::contract::{Key, Member, Shape, Table};
 use std::time::Instant;
 
 const HANDLER: &str = "tests.Counter.handle";
@@ -114,7 +115,7 @@ impl Pair {
                 self.recipient_session(),
                 request_id,
                 location,
-                vec![HANDLER.into()],
+                service_contract(HANDLER),
             )
             .unwrap()
     }
@@ -135,7 +136,7 @@ impl Pair {
         let pending = self.register_receive();
         self.recipient_manager()
             .service_exports
-            .receive(self.issuer_session(), vec![HANDLER.into()], &pending)
+            .receive(self.issuer_session(), service_contract(HANDLER), &pending)
             .unwrap();
         pending
     }
@@ -305,14 +306,14 @@ fn import_history_capacity_preserves_queued_and_waiting_receives() {
     exports.offer(queued.clone(), true).unwrap();
     let pending = pair.register_receive();
     assert_eq!(
-        exports.receive(issuer, vec![HANDLER.into()], &pending),
+        exports.receive(issuer, service_contract(HANDLER), &pending),
         Err(AskError::WorkerAtCapacity)
     );
     assert_eq!(imported(&pending), None);
     assert!(exports.holds_offer(issuer, queued.grant_id));
     exports.retract(issuer, remembered[0]);
     exports
-        .receive(issuer, vec![HANDLER.into()], &pending)
+        .receive(issuer, service_contract(HANDLER), &pending)
         .unwrap();
     assert_eq!(imported(&pending), Some(queued.grant_id));
     assert!(!exports.holds_offer(issuer, queued.grant_id));
@@ -490,7 +491,13 @@ fn duplicate_session_offer_is_deduplicated() {
     exports.offer(offer.clone(), true).unwrap();
     exports.offer(offer.clone(), true).unwrap();
     let mut altered = offer.clone();
-    altered.handlers = vec!["tests.Counter.other".into()];
+    altered
+        .contract
+        .operations
+        .get_mut(HANDLER)
+        .unwrap()
+        .arguments
+        .push("Private".into());
     assert!(exports.offer(altered.clone(), true).is_err());
 
     let first = pair.receive();
@@ -628,7 +635,7 @@ fn buried_session_fails_its_pending_offers_and_receives() {
         reply_table().register_with_waker(pair.issuer_connection(), None, PendingReplyKind::Import);
     issuer_manager
         .service_exports
-        .receive(recipient, vec![HANDLER.into()], &receive_pending)
+        .receive(recipient, service_contract(HANDLER), &receive_pending)
         .unwrap();
 
     // SAFETY: the issuer node and its cluster are live.
@@ -758,27 +765,27 @@ fn independent_services_match_by_contract_in_both_directions() {
     let issuer = pair.issuer_session();
     let (first, mut a) = pair.export(130_001);
     let (second, mut b) = pair.export(130_002);
-    a.handlers = vec!["vendor.A.read#1:one".into()];
-    b.handlers = vec!["vendor.B.read#1:two".into()];
+    a.contract = service_contract("vendor.A.read");
+    b.contract = service_contract("vendor.B.read");
     let waiting = pair.register_receive();
     exports
-        .receive(issuer, a.handlers.clone(), &waiting)
+        .receive(issuer, a.contract.clone(), &waiting)
         .unwrap();
     exports.offer(b.clone(), true).unwrap();
     assert_eq!(imported(&waiting), None);
     exports.offer(a.clone(), true).unwrap();
     assert_eq!(imported(&waiting), Some(a.grant_id));
     let (third, mut next) = pair.export(130_003);
-    next.handlers.clone_from(&a.handlers);
+    next.contract.clone_from(&a.contract);
     exports.offer(next.clone(), true).unwrap();
     let later = pair.register_receive();
     exports
-        .receive(issuer, next.handlers.clone(), &later)
+        .receive(issuer, next.contract.clone(), &later)
         .unwrap();
     assert_eq!(imported(&later), Some(next.grant_id));
     let queued = pair.register_receive();
     exports
-        .receive(issuer, b.handlers.clone(), &queued)
+        .receive(issuer, b.contract.clone(), &queued)
         .unwrap();
     assert_eq!(imported(&queued), Some(b.grant_id));
     drop((first, second, third));
@@ -791,17 +798,15 @@ fn additive_revisions_preserve_exact_matches_in_both_arrival_orders() {
     let pair = Pair::start(423, 424);
     let exports = &pair.recipient_manager().service_exports;
     let issuer = pair.issuer_session();
-    let old = vec!["Store.read#1:one".to_owned()];
-    let new = vec![
-        "Store.read#1:one".to_owned(),
-        "Store.write#1:two".to_owned(),
-    ];
+    let old = service_contract("Store.read");
+    let mut new = old.clone();
+    new.extend(service_contract("Store.write")).unwrap();
     let (lease_a, mut a) = pair.export(131_001);
     let (lease_b, mut b) = pair.export(131_002);
     let (lease_c, mut c) = pair.export(131_003);
-    a.handlers.clone_from(&new);
-    b.handlers.clone_from(&old);
-    c.handlers.clone_from(&new);
+    a.contract.clone_from(&new);
+    b.contract.clone_from(&old);
+    c.contract.clone_from(&new);
     exports.offer(a.clone(), true).unwrap();
     exports.offer(b.clone(), true).unwrap();
     let exact = pair.register_receive();
@@ -815,5 +820,117 @@ fn additive_revisions_preserve_exact_matches_in_both_arrival_orders() {
     exports.offer(c.clone(), true).unwrap();
     assert_eq!(imported(&waiting), Some(c.grant_id));
     drop((lease_a, lease_b, lease_c));
+    pair.stop();
+}
+
+#[test]
+fn structural_selection_preserves_priority_and_fifo_in_both_arrival_orders() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(425, 426);
+    let exports = &pair.recipient_manager().service_exports;
+    let issuer = pair.issuer_session();
+    let mut v1 = service_contract(HANDLER);
+    v1.operations
+        .get_mut(HANDLER)
+        .unwrap()
+        .request
+        .push("Value".into());
+    v1.schemas.insert(
+        "Value".into(),
+        Shape::Record(Table {
+            tagged: true,
+            open: false,
+            reserved: vec![],
+            version: None,
+            members: vec![Member {
+                label: "value".into(),
+                key: Key::Tag(1),
+                flags: 0,
+                value: "i64".into(),
+            }],
+        }),
+    );
+    v1.schemas.insert("i64".into(), Shape::Scalar(None));
+    let mut v2 = v1.clone();
+    v2.schemas
+        .insert("Option<string>".into(), Shape::Option("string".into()));
+    v2.schemas.insert("string".into(), Shape::Scalar(None));
+    let Shape::Record(table) = v2.schemas.get_mut("Value").unwrap() else {
+        unreachable!()
+    };
+    table.members.push(Member {
+        label: "memo".into(),
+        key: Key::Tag(2),
+        flags: hew_codec::Member::ACCEPT_ABSENT | hew_codec::Member::OMIT_NULL,
+        value: "Option<string>".into(),
+    });
+    let mut v3 = v2.clone();
+    let Shape::Record(table) = v3.schemas.get_mut("Value").unwrap() else {
+        unreachable!()
+    };
+    table.members[1].flags = 0;
+    for exact in [false, true] {
+        let mut candidates = vec![v2.clone(), v3.clone(), v2.clone()];
+        if exact {
+            candidates.push(v1.clone());
+        }
+        let winner = if exact { 3 } else { 0 };
+        let mut grants = Vec::new();
+        for candidate in &candidates {
+            let (lease, mut offer) = pair.export(132_000);
+            offer.contract.clone_from(candidate);
+            exports.offer(offer.clone(), true).unwrap();
+            grants.push((lease, offer));
+        }
+        let pending = pair.register_receive();
+        exports.receive(issuer, v1.clone(), &pending).unwrap();
+        assert_eq!(imported(&pending), Some(grants[winner].1.grant_id));
+        for (_, offer) in grants {
+            exports.retract(issuer, offer.grant_id);
+        }
+        let waits: Vec<_> = candidates
+            .into_iter()
+            .map(|candidate| {
+                let wait = pair.register_receive();
+                exports.receive(issuer, candidate, &wait).unwrap();
+                wait
+            })
+            .collect();
+        let (lease, mut offer) = pair.export(133_000);
+        offer.contract.clone_from(&v1);
+        exports.offer(offer.clone(), true).unwrap();
+        for (index, wait) in waits.iter().enumerate() {
+            assert_eq!(imported(wait), (index == winner).then_some(offer.grant_id));
+            reply_table().remove(wait.request_id);
+        }
+        drop(lease);
+    }
+    pair.stop();
+}
+
+#[test]
+fn local_export_checks_the_registered_contract_before_allocating_a_grant() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(427, 428);
+    let manager = pair.issuer_manager();
+    // SAFETY: the pair retains the live test actor for this lookup.
+    let location =
+        connection::local_location_for_actor(manager, unsafe { (*pair.actor).id }).unwrap();
+    let mut wrong = service_contract(HANDLER);
+    wrong
+        .operations
+        .get_mut(HANDLER)
+        .unwrap()
+        .arguments
+        .push("Other".into());
+    assert!(matches!(
+        manager
+            .service_exports
+            .export(pair.recipient_session(), 147_001, location, wrong),
+        Err(AskError::Refused)
+    ));
+    let (lease, offer) = pair.export(147_002);
+    assert_eq!(offer.grant_id, 1);
+    drop(lease);
     pair.stop();
 }

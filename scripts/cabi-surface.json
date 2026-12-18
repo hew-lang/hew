@@ -17700,10 +17700,10 @@
       ],
       "classification": "non-declarable",
       "extent": "length-or-count",
-      "nul": "nul-terminated",
+      "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_service_acquire_new( *const c_void, HewLocalPidId, *const *const c_char, usize, bool, i64, *const HewWaker, ) -> *mut HewRemoteCall"
+        "native": "fn hew_service_acquire_new( *const c_void, HewLocalPidId, *const u8, usize, bool, i64, *const HewWaker, ) -> *mut HewRemoteCall"
       },
       "symbol": "hew_service_acquire_new"
     },
@@ -23673,8 +23673,8 @@
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_xnode_register_codec( *const c_void, i32, *const c_char, SerializeThunk, DeserializeThunk, Option<DropThunk>, usize, *const hew_cabi::value::HewValueLayout, )",
-        "wasm32-wasip1": "fn hew_xnode_register_codec( *const c_void, i32, *const c_char, SerializeThunk, DeserializeThunk, Option<DropThunk>, usize, *const hew_cabi::value::HewValueLayout, )"
+        "native": "fn hew_xnode_register_codec( *const c_void, i32, *const c_char, SerializeThunk, DeserializeThunk, Option<DropThunk>, usize, *const hew_cabi::value::HewValueLayout, *const u8, usize, )",
+        "wasm32-wasip1": "fn hew_xnode_register_codec( *const c_void, i32, *const c_char, SerializeThunk, DeserializeThunk, Option<DropThunk>, usize, *const hew_cabi::value::HewValueLayout, *const u8, usize, )"
       },
       "symbol": "hew_xnode_register_codec"
     },

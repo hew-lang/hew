@@ -64,6 +64,7 @@ impl<'a> InstanceService<'a> {
             bytes_literals: BTreeMap::new(),
             value_capabilities: BTreeMap::new(),
             structural_display: BTreeMap::new(),
+            service_contracts: std::collections::HashSet::new(),
             wire_plans: HashMap::new(),
             hit_limit: false,
         }

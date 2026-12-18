@@ -303,7 +303,7 @@ impl Generated for protocol::ServiceOffer {
             grant_id: 7,
             target: wire_location(2, 4),
             recipient: wire_session(1),
-            handlers: vec!["tests.Service.read".into(), "tests.Service.write".into()],
+            contract: service_offer().contract.encode().unwrap(),
             request_id: 3,
         }
     }
@@ -488,7 +488,7 @@ fn service_offer() -> ServiceOfferPayload {
         grant_id: 7,
         target: location(2, 4),
         recipient: session(1),
-        handlers: vec!["tests.Service.read".into(), "tests.Service.write".into()],
+        contract: crate::xnode_serial::service_contract("tests.Service.read"),
     }
 }
 

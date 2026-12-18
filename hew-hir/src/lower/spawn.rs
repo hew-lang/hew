@@ -334,7 +334,7 @@ impl LowerCtx<'_> {
             identity.path.clone(),
             &[hew_types::actor_protocol::ActorHandlerSpec {
                 declaration: identity.handler,
-                wire_identity: String::new(),
+                wire_declaration: String::new(),
                 wire: false,
                 name: handler_name.clone(),
                 param_tys,

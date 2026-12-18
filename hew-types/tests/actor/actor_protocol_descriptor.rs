@@ -47,12 +47,12 @@ fn main() -> i64 {
     );
 
     // External identities are independent of local dispatch indices.
-    assert_eq!(descriptor.handlers[0].wire_identity, "Counter.increment");
-    assert_eq!(descriptor.handlers[1].wire_identity, "Counter.total");
+    assert_eq!(descriptor.handlers[0].wire_declaration, "Counter.increment");
+    assert_eq!(descriptor.handlers[1].wire_declaration, "Counter.total");
 }
 
 #[test]
-fn actor_protocol_wire_identity_is_stable_across_handler_reorder() {
+fn actor_protocol_wire_declaration_is_stable_across_handler_reorder() {
     let original = typecheck(
         r"actor Counter {
     let count: i64;
@@ -85,11 +85,11 @@ fn actor_protocol_wire_identity_is_stable_across_handler_reorder() {
     let reord = reordered.actor_protocol_descriptors.get("Counter").unwrap();
 
     assert_eq!(
-        orig.handlers[0].wire_identity, reord.handlers[1].wire_identity,
+        orig.handlers[0].wire_declaration, reord.handlers[1].wire_declaration,
         "`increment` wire identity must be stable across handler reorder",
     );
     assert_eq!(
-        orig.handlers[1].wire_identity, reord.handlers[0].wire_identity,
+        orig.handlers[1].wire_declaration, reord.handlers[0].wire_declaration,
         "`total` wire identity must be stable across handler reorder",
     );
 }
@@ -119,12 +119,12 @@ fn main() -> i64 {
     let counter_tick = output
         .actor_protocol_descriptors
         .get("Counter")
-        .map(|d| d.handlers[0].wire_identity.as_str())
+        .map(|d| d.handlers[0].wire_declaration.as_str())
         .expect("Counter::tick descriptor missing");
     let gauge_tick = output
         .actor_protocol_descriptors
         .get("Gauge")
-        .map(|d| d.handlers[0].wire_identity.as_str())
+        .map(|d| d.handlers[0].wire_declaration.as_str())
         .expect("Gauge::tick descriptor missing");
     assert_ne!(
         counter_tick, gauge_tick,

@@ -129,17 +129,6 @@ impl crate::TypeFactService {
     /// # Errors
     /// Refuses non-data types and incomplete declaration metadata.
     pub fn data_plans(&self, root: &ResolvedTy, property: bool) -> Result<DataPlans, String> {
-        self.data_plans_while(root, property, |_| true)
-    }
-
-    /// The complete root must be data even if the consumer treats some
-    /// plans as leaves (for instance, open enums in service identities).
-    pub(crate) fn data_plans_while(
-        &self,
-        root: &ResolvedTy,
-        property: bool,
-        descend: impl Fn(&DataKind<(), ()>) -> bool,
-    ) -> Result<DataPlans, String> {
         let error = if property {
             self.property_error(root)
         } else {
@@ -163,9 +152,7 @@ impl crate::TypeFactService {
                 kind: self.data_plan_kind(&ty)?,
                 ty: ty.clone(),
             };
-            if descend(&plan.kind) {
-                work.extend(plan.children().into_iter().cloned());
-            }
+            work.extend(plan.children().into_iter().cloned());
             plans.insert(ty, plan);
         }
         Ok(DataPlans {
@@ -251,6 +238,8 @@ impl crate::TypeFactService {
                     DataKind::Enum {
                         shape: (),
                         table: DataTable {
+                            reserved: Vec::new(),
+                            version: None,
                             tagged: false,
                             open: false,
                             members: variants
@@ -285,8 +274,15 @@ impl crate::TypeFactService {
                     }
                     DataKind::Record {
                         shape: (),
-                        table: (!layout.positional)
-                            .then(|| data_table(layout.tagged, layout.open, &layout.members)),
+                        table: (!layout.positional).then(|| {
+                            data_table(
+                                layout.tagged,
+                                layout.open,
+                                &layout.members,
+                                &layout.reserved,
+                                layout.version,
+                            )
+                        }),
                         fields,
                     }
                 } else {
@@ -296,7 +292,13 @@ impl crate::TypeFactService {
                     }
                     DataKind::Enum {
                         shape: (),
-                        table: data_table(layout.tagged, layout.open, &layout.members),
+                        table: data_table(
+                            layout.tagged,
+                            layout.open,
+                            &layout.members,
+                            &layout.reserved,
+                            layout.version,
+                        ),
                         variants: variants
                             .iter()
                             .zip(&layout.members)
@@ -310,8 +312,16 @@ impl crate::TypeFactService {
     }
 }
 
-fn data_table(tagged: bool, open: bool, members: &[crate::data_shape::SerialMember]) -> DataTable {
+fn data_table(
+    tagged: bool,
+    open: bool,
+    members: &[crate::data_shape::SerialMember],
+    reserved: &[u64],
+    version: Option<u32>,
+) -> DataTable {
     DataTable {
+        reserved: reserved.to_vec(),
+        version,
         tagged,
         open,
         members: members
@@ -339,11 +349,13 @@ fn data_payload(
         (true, _) => DataPayload::Record {
             table: member.map_or_else(
                 || DataTable {
+                    reserved: Vec::new(),
+                    version: None,
                     tagged: false,
                     open: false,
                     members: Vec::new(),
                 },
-                |member| data_table(false, false, &member.fields),
+                |member| data_table(false, false, &member.fields, &[], None),
             ),
             fields,
         },
@@ -415,6 +427,8 @@ pub enum DataKind<A, V> {
 /// The runtime table of a record's fields or an enum's variants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataTable {
+    pub reserved: Vec<u64>,
+    pub version: Option<u32>,
     pub tagged: bool,
     pub open: bool,
     pub members: Vec<DataMember>,

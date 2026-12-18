@@ -1,11 +1,11 @@
 [[case]]
 id = "actor-start-fault-contained"
-intent = "A child start fault after suspension releases unpublished owned state and reaches the caller's checked error edge without trapping the module."
+intent = "A direct or supervised child start fault after suspension releases unpublished owned state and is re-raised in the spawning receive handler with its original message and InHandler stage."
 source = "cases/actor-start-fault-contained.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "startup fault contained\ncaller survived startup rollback\n"
+stdout = "startup fault contained\nstartup fault contained\ncaller survived startup rollback\n"
 exit = 1

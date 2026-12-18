@@ -954,10 +954,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let frame = self.frame.as_ref().ok_or_else(|| {
             CodegenError::FailClosed("resumable call requires a resumable caller".into())
         })?;
-        let child = if matches!(
+        let construction = matches!(
             self.module.callables[callee.0 as usize].instance,
             hew_mir::physical::CallableInstance::ActorConstruction { .. }
-        ) {
+        );
+        let child = if construction {
             frame.init_child_with(
                 self.ctx,
                 self.llvm,
@@ -1003,6 +1004,22 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             child,
             child_frame,
         )?;
+        if construction {
+            // Releasing the child invocation restored the spawning delivery.
+            let pointer = self.ctx.ptr_type(AddressSpace::default());
+            let fault = self
+                .builder
+                .build_load(pointer, self.active_fault, "construction.fault")
+                .llvm_ctx("load the construction result")?;
+            let rethrow = get_or_declare_external(
+                self.llvm,
+                "hew_fault_rethrow_construction",
+                self.ctx.void_type().fn_type(&[pointer.into()], false),
+            )?;
+            self.builder
+                .build_call(rethrow, &[fault.into()], "")
+                .llvm_ctx("re-raise a failed construction in its caller")?;
+        }
         self.builder
             .build_store(self.active_status, status)
             .llvm_ctx("retain child status")?;

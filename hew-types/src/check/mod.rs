@@ -1327,7 +1327,7 @@ impl Checker {
         decl: &hew_parser::ast::ImportDecl,
         span: &Span,
     ) {
-        self.bind_import_to(file, decl, span, None);
+        self.bind_import_to(file, decl, Some(span), None);
     }
 
     /// Bind an import declaration whose module registration minted `target`;
@@ -1337,9 +1337,12 @@ impl Checker {
         &mut self,
         file: crate::ModuleId,
         decl: &hew_parser::ast::ImportDecl,
-        span: &Span,
+        span: Option<&Span>,
         target: Option<crate::ModuleId>,
     ) {
+        if Self::is_synthetic_declaration_only_import(decl, span) {
+            return;
+        }
         let Some(target) = target.or_else(|| {
             decl.resolved_source_paths
                 .first()
@@ -1348,7 +1351,7 @@ impl Checker {
         }) else {
             return;
         };
-        let site = scope::ImportSite::new(file, span);
+        let site = scope::ImportSite::new(file, span.unwrap_or(&(0..0)));
         let namespace = self.scopes.namespace_of(target);
         if decl.publishes_file_items() {
             for (name, binding) in self.scopes.items(namespace) {

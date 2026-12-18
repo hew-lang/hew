@@ -27,143 +27,47 @@ use crate::DefId;
 
 use strum::{EnumIter, IntoEnumIterator};
 
-/// Closed compiler-recognized lang-item key vocabulary.
-///
-/// The stdlib may move these attributes between declarations, but adding a new
-/// semantic hook requires a compiler change so misspelled keys fail closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumIter)]
-pub enum LangItem {
-    Add,
-    AddAdd,
-    Sub,
-    SubSub,
-    Neg,
-    NegNeg,
-    Mul,
-    MulMul,
-    Div,
-    DivDiv,
-    Rem,
-    RemRem,
-    MulBy,
-    MulByMulBy,
-    DivBy,
-    DivByDivBy,
-    Index,
-    IndexGet,
-    IndexAt,
-    Display,
-    DisplayFmt,
-    From,
-    FromFrom,
-    Option,
-    OptionIsSome,
-    OptionIsNone,
-    OptionExpect,
-    Result,
-    ResultIsOk,
-    ResultIsErr,
-    ResultExpect,
-    VecIterState,
-    Iterator,
-    Machine,
-    IteratorNext,
-    IntoIterator,
-    Error,
-    CollectionNew,
-    MarkerSend,
-    MarkerSync,
-    MarkerCopy,
-    MarkerClone,
-    MarkerEq,
-    MarkerPartialOrd,
-    MarkerOrd,
-    MarkerNum,
-    MarkerHash,
-    MarkerDebug,
-    MarkerDrop,
-    MarkerDecode,
-    MarkerEncode,
-    MarkerSerializable,
-    MarkerResource,
-}
+include!("lang_item_table.rs");
 
-impl LangItem {
-    pub(crate) const ARITHMETIC: [Self; 8] = [
-        Self::Add,
-        Self::Sub,
-        Self::Neg,
-        Self::Mul,
-        Self::Div,
-        Self::Rem,
-        Self::MulBy,
-        Self::DivBy,
-    ];
-
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Add => "add",
-            Self::AddAdd => "add_add",
-            Self::Sub => "sub",
-            Self::SubSub => "sub_sub",
-            Self::Neg => "neg",
-            Self::NegNeg => "neg_neg",
-            Self::Mul => "mul",
-            Self::MulMul => "mul_mul",
-            Self::Div => "div",
-            Self::DivDiv => "div_div",
-            Self::Rem => "rem",
-            Self::RemRem => "rem_rem",
-            Self::MulBy => "mul_by",
-            Self::MulByMulBy => "mul_by_mul_by",
-            Self::DivBy => "div_by",
-            Self::DivByDivBy => "div_by_div_by",
-            Self::Index => "index",
-            Self::IndexGet => "index_get",
-            Self::IndexAt => "index_at",
-            Self::Display => "display",
-            Self::DisplayFmt => "display_fmt",
-            Self::From => "from",
-            Self::FromFrom => "from.from",
-            Self::Option => "option",
-            Self::OptionIsSome => "option.is_some",
-            Self::OptionIsNone => "option.is_none",
-            Self::OptionExpect => "option.expect",
-            Self::Result => "result",
-            Self::ResultIsOk => "result.is_ok",
-            Self::ResultIsErr => "result.is_err",
-            Self::ResultExpect => "result.expect",
-            Self::VecIterState => "vec.iter_state",
-            Self::Iterator => "iterator",
-            Self::Machine => "machine",
-            Self::IteratorNext => "iterator.next",
-            Self::IntoIterator => "into_iterator",
-            Self::Error => "error",
-            Self::CollectionNew => "collection.new",
-            Self::MarkerSend => "marker.send",
-            Self::MarkerSync => "marker.sync",
-            Self::MarkerCopy => "marker.copy",
-            Self::MarkerClone => "marker.clone",
-            Self::MarkerEq => "marker.eq",
-            Self::MarkerPartialOrd => "marker.partial_ord",
-            Self::MarkerOrd => "marker.ord",
-            Self::MarkerNum => "marker.num",
-            Self::MarkerHash => "marker.hash",
-            Self::MarkerDebug => "marker.debug",
-            Self::MarkerDrop => "marker.drop",
-            Self::MarkerDecode => "marker.decode",
-            Self::MarkerEncode => "marker.encode",
-            Self::MarkerSerializable => "marker.serializable",
-            Self::MarkerResource => "marker.resource",
+macro_rules! define_lang_item_enum {
+    ($($variant:ident => $key:literal,)*) => {
+        /// Closed compiler-recognized lang-item key vocabulary.
+        ///
+        /// The stdlib may move these attributes between declarations, but adding a new
+        /// semantic hook requires a compiler change so misspelled keys fail closed.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, EnumIter)]
+        pub enum LangItem {
+            $($variant,)*
         }
-    }
 
-    #[must_use]
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::iter().find(|item| item.key() == key)
-    }
+        impl LangItem {
+            pub(crate) const ARITHMETIC: [Self; 8] = [
+                Self::Add,
+                Self::Sub,
+                Self::Neg,
+                Self::Mul,
+                Self::Div,
+                Self::Rem,
+                Self::MulBy,
+                Self::DivBy,
+            ];
+
+            #[must_use]
+            pub const fn key(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $key,)*
+                }
+            }
+
+            #[must_use]
+            pub fn from_key(key: &str) -> Option<Self> {
+                Self::iter().find(|item| item.key() == key)
+            }
+        }
+    };
 }
+
+for_each_lang_item!(define_lang_item_enum);
 
 /// Well-known lang-item key for the trait through which f-string
 /// interpolation dispatches.

@@ -1,12 +1,16 @@
 //! Expansion of parsed declarative macro fragments before semantic checking.
 
 mod attributes;
+mod detect;
 mod matcher;
 mod tokens;
 mod transcribe;
 
 use hew_parser::ast::Span;
 
+pub use detect::{
+    graph_has_macro_syntax, item_contains_macro_syntax, source_contains_non_builtin_attribute,
+};
 pub use matcher::{Capture, Captures, Pattern};
 pub use transcribe::{transcribe, Generated, OriginKind, TokenOrigin};
 
@@ -50,6 +54,18 @@ pub fn expand_program(
     let Some(graph) = program.module_graph.as_mut() else {
         return Ok(());
     };
+    if program.expansions.is_empty()
+        && !detect::graph_has_macro_syntax(graph)
+        && !graph.modules.values().any(|module| {
+            module.source_paths.iter().any(|path| {
+                sources
+                    .get(path)
+                    .is_some_and(|text| detect::source_contains_non_builtin_attribute(text))
+            })
+        })
+    {
+        return Ok(());
+    }
     let registry = Rc::new(RefCell::new(registry::Registry::new(
         graph,
         sources,
@@ -119,8 +135,10 @@ fn expand_item(
     registry: &Rc<RefCell<registry::Registry>>,
     cache: &mut ExpandedItems,
 ) -> Result<Vec<Spanned<Item>>, (PathBuf, ParseError)> {
-    let key = (source.to_path_buf(), item.1.start, item.1.end);
-    if let Some(expanded) = cache.get(&key) {
+    // Synthetic items share `0..0` spans and must not alias in the expansion cache.
+    let cache_key =
+        (item.1.start < item.1.end).then(|| (source.to_path_buf(), item.1.start, item.1.end));
+    if let Some(expanded) = cache_key.as_ref().and_then(|key| cache.get(key)) {
         return Ok(expanded.clone());
     }
     let expanded = match &item.0 {
@@ -146,78 +164,87 @@ fn expand_item(
             }
             vec![(Item::Import(import), item.1.clone())]
         }
-        _ => {
-            let text = registry
-                .borrow()
-                .map
-                .sources
-                .get(source)
-                .and_then(|text| text.get(item.1.clone()))
-                .map(str::to_owned);
-            if let Some(text) = text.filter(|text| text.contains('!') || text.contains("#[")) {
-                let before = registry.borrow().map.expansions.len();
-                let expander: SharedExpander = registry.clone();
-                let result =
-                    Parser::with_contexts(&text, item.1.start, Arc::new(TokenContexts::default()))
-                        .with_expander(expander, source.to_path_buf())
-                        .finish_expanded();
-                if let Some(error) = result
-                    .errors
-                    .into_iter()
-                    .find(|error| error.severity == Severity::Error)
-                {
-                    let mut error = error;
-                    let path = if let Some((path, span)) =
-                        registry.borrow().map.source_origin(source, &error.span)
-                    {
-                        error.span = span;
-                        // Expansion origins can name a whole invocation, not
-                        // an exact authored token suitable for replacement.
-                        error.fixes.clear();
-                        path
-                    } else {
-                        source.to_path_buf()
-                    };
-                    return Err((path, error));
-                }
-                if registry.borrow().map.expansions.len() == before {
-                    let unchanged = vec![item.clone()];
-                    cache.insert(key, unchanged.clone());
-                    return Ok(unchanged);
-                }
-                let mut items = result.program.items;
-                if let [expanded] = items.as_mut_slice() {
-                    preserve_doc_comment(&item.0, &mut expanded.0);
-                }
-                let registry = registry.borrow();
-                let mut control = control::Control::new(&registry.map);
-                for (item, span) in &mut items {
-                    if let Err(error) = control.item(item, span) {
-                        let (path, span) = registry
-                            .map
-                            .source_origin(source, &error.span)
-                            .unwrap_or_else(|| (source.to_path_buf(), error.span));
-                        return Err((
-                            path,
-                            ParseError {
-                                fixes: Vec::new(),
-                                message: error.message,
-                                span,
-                                hint: None,
-                                severity: Severity::Error,
-                                kind: ParseDiagnosticKind::Other,
-                            },
-                        ));
-                    }
-                }
-                items
-            } else {
-                vec![item.clone()]
-            }
-        }
+        _ => expand_source_item(item, source, registry)?,
     };
-    cache.insert(key, expanded.clone());
+    if let Some(key) = cache_key {
+        cache.insert(key, expanded.clone());
+    }
     Ok(expanded)
+}
+
+#[allow(
+    clippy::result_large_err,
+    reason = "cold diagnostics use the same parser error as expand_program"
+)]
+fn expand_source_item(
+    item: &Spanned<Item>,
+    source: &Path,
+    registry: &Rc<RefCell<registry::Registry>>,
+) -> Result<Vec<Spanned<Item>>, (PathBuf, ParseError)> {
+    let has_macro_call = detect::item_contains_macro_syntax(&item.0);
+    let text = registry
+        .borrow()
+        .map
+        .sources
+        .get(source)
+        .and_then(|text| text.get(item.1.clone()))
+        .filter(|text| has_macro_call || detect::source_contains_non_builtin_attribute(text))
+        .map(str::to_owned);
+    let Some(text) = text else {
+        return Ok(vec![item.clone()]);
+    };
+    let before = registry.borrow().map.expansions.len();
+    let expander: SharedExpander = registry.clone();
+    let result = Parser::with_contexts(&text, item.1.start, Arc::new(TokenContexts::default()))
+        .with_expander(expander, source.to_path_buf())
+        .finish_expanded();
+    if let Some(error) = result
+        .errors
+        .into_iter()
+        .find(|error| error.severity == Severity::Error)
+    {
+        let mut error = error;
+        let path =
+            if let Some((path, span)) = registry.borrow().map.source_origin(source, &error.span) {
+                error.span = span;
+                // Expansion origins can name a whole invocation, not
+                // an exact authored token suitable for replacement.
+                error.fixes.clear();
+                path
+            } else {
+                source.to_path_buf()
+            };
+        return Err((path, error));
+    }
+    if registry.borrow().map.expansions.len() == before {
+        return Ok(vec![item.clone()]);
+    }
+    let mut items = result.program.items;
+    if let [expanded] = items.as_mut_slice() {
+        preserve_doc_comment(&item.0, &mut expanded.0);
+    }
+    let registry = registry.borrow();
+    let mut control = control::Control::new(&registry.map);
+    for (item, span) in &mut items {
+        if let Err(error) = control.item(item, span) {
+            let (path, span) = registry
+                .map
+                .source_origin(source, &error.span)
+                .unwrap_or_else(|| (source.to_path_buf(), error.span));
+            return Err((
+                path,
+                ParseError {
+                    fixes: Vec::new(),
+                    message: error.message,
+                    span,
+                    hint: None,
+                    severity: Severity::Error,
+                    kind: ParseDiagnosticKind::Other,
+                },
+            ));
+        }
+    }
+    Ok(items)
 }
 
 fn preserve_doc_comment(original: &Item, expanded: &mut Item) {

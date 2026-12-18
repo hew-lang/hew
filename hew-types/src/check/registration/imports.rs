@@ -159,7 +159,7 @@ impl Checker {
     ) {
         let saved_importer_file_idx = self.current_module_idx;
         let span_indices = std::sync::Arc::clone(&self.file_span_indices);
-        for (item_idx, (item, _)) in module.items.iter().enumerate() {
+        for (item_idx, (item, span)) in module.items.iter().enumerate() {
             // These bindings are written before the ordinary import pass, but
             // they still belong to the importing SOURCE FILE. A directory
             // module can assemble imports from several peers, so module-level
@@ -214,14 +214,18 @@ impl Checker {
             // that owner fact only for whole-module imports would leave the
             // type resolver to compare a short surface name against a full
             // declaration identity.
-            self.module_import_bindings.insert(
-                (
-                    importer.map(str::to_owned),
-                    self.current_module_idx,
-                    module_binding.clone(),
-                ),
-                canonical_module.clone(),
-            );
+            // Synthetic declaration-only prelude loads (`0..0`, empty selection)
+            // load declarations without exposing a lexical module qualifier.
+            if !Self::is_synthetic_declaration_only_import(decl, Some(span)) {
+                self.module_import_bindings.insert(
+                    (
+                        importer.map(str::to_owned),
+                        self.current_module_idx,
+                        module_binding.clone(),
+                    ),
+                    canonical_module.clone(),
+                );
+            }
 
             let lifecycle_names: &[&str] = match owner {
                 "std.failure" => &["CrashNotification", "CrashKind", "DownTarget"],
@@ -420,10 +424,32 @@ impl Checker {
         }
     }
 
+    /// Whether `decl` is a synthetic prelude module load injected at `0..0`
+    /// with an empty selection list to load declarations without binding any
+    /// lexical names in the importing scope.
+    ///
+    /// Authored macro-only selective imports (`import helper.{my_macro};`) also
+    /// carry an empty `ImportSpec::Names` after expansion strips macro names,
+    /// but keep their real source span (or `None` on sub-module internal loads)
+    /// and retain their implicit module qualifier.
+    pub(in crate::check) fn is_synthetic_declaration_only_import(
+        decl: &ImportDecl,
+        span: Option<&Span>,
+    ) -> bool {
+        span.is_some_and(|span| span.start == 0 && span.end == 0)
+            && decl.file_path.is_none()
+            && decl.module_alias.is_none()
+            && matches!(&decl.spec, Some(ImportSpec::Names(names)) if names.is_empty())
+    }
+
     pub(in crate::check) fn import_publication_candidates(
         decl: &ImportDecl,
+        span: &Span,
     ) -> Vec<(String, String)> {
         let mut candidates = Vec::new();
+        if Self::is_synthetic_declaration_only_import(decl, Some(span)) {
+            return candidates;
+        }
         let mut implicit = decl.module_binding();
         if let Some(ImportSpec::Names(names)) = &decl.spec {
             for selected in names {
@@ -492,7 +518,7 @@ impl Checker {
     }
 
     pub(super) fn preflight_import_publication(&mut self, decl: &ImportDecl, span: &Span) -> bool {
-        let candidates = Self::import_publication_candidates(decl);
+        let candidates = Self::import_publication_candidates(decl, span);
         let source_owner = if decl.path.segments.is_empty() {
             decl.file_path.as_deref().map_or_else(
                 || "<file-import>".to_string(),
@@ -663,7 +689,7 @@ impl Checker {
         let importer = self.scope_site().map(|site| site.file);
         let target = self.register_import_publications(decl, import_span);
         if let Some(file) = importer {
-            self.bind_import_to(file, decl, import_span.unwrap_or(&(0..0)), target);
+            self.bind_import_to(file, decl, import_span, target);
         }
     }
 
@@ -900,17 +926,19 @@ impl Checker {
                         }
                     }
 
-                    self.modules.insert(short.to_string());
-                    self.module_import_bindings.insert(
-                        (
-                            self.current_module.clone(),
-                            self.current_module_idx,
-                            short.to_string(),
-                        ),
-                        canonical_owner.clone(),
-                    );
-                    if let Some(span) = import_span {
-                        self.record_reportable_import(&short.to_string(), span);
+                    if !Self::is_synthetic_declaration_only_import(decl, import_span) {
+                        self.modules.insert(short.to_string());
+                        self.module_import_bindings.insert(
+                            (
+                                self.current_module.clone(),
+                                self.current_module_idx,
+                                short.to_string(),
+                            ),
+                            canonical_owner.clone(),
+                        );
+                        if let Some(span) = import_span {
+                            self.record_reportable_import(&short.to_string(), span);
+                        }
                     }
                     // Register opaque handles and fielded resource wrappers so
                     // registry-only imports can use either in type annotations.
@@ -1059,24 +1087,26 @@ impl Checker {
                     &full_dot_path,
                     &decl.resolved_source_paths,
                 );
-                self.modules.insert(short.clone());
-                self.modules.insert(full_dot_path.clone());
-                self.user_modules.insert(short.clone());
-                self.user_modules.insert(full_dot_path.clone());
-                // Selective imports retain the lexical module spelling for
-                // qualified siblings (`m.Type`) just as whole-module imports
-                // do. The table maps that surface binding to the exact source
-                // owner; it never grants a short-name fallback.
-                self.module_import_bindings.insert(
-                    (
-                        self.current_module.clone(),
-                        self.current_module_idx,
-                        short.clone(),
-                    ),
-                    full_dot_path.clone(),
-                );
-                if let Some(span) = import_span {
-                    self.record_reportable_import(&short, span);
+                if !Self::is_synthetic_declaration_only_import(decl, import_span) {
+                    self.modules.insert(short.clone());
+                    self.modules.insert(full_dot_path.clone());
+                    self.user_modules.insert(short.clone());
+                    self.user_modules.insert(full_dot_path.clone());
+                    // Selective imports retain the lexical module spelling for
+                    // qualified siblings (`m.Type`) just as whole-module imports
+                    // do. The table maps that surface binding to the exact source
+                    // owner; it never grants a short-name fallback.
+                    self.module_import_bindings.insert(
+                        (
+                            self.current_module.clone(),
+                            self.current_module_idx,
+                            short.clone(),
+                        ),
+                        full_dot_path.clone(),
+                    );
+                    if let Some(span) = import_span {
+                        self.record_reportable_import(&short, span);
+                    }
                 }
                 // Dedup pure-Hew modules (e.g. `std::fs`) that may be transitively
                 // imported by multiple stdlib sub-modules.  Without this guard,

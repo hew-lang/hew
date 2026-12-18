@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use hew_parser::ast::{ImportDecl, Item, Program, Spanned};
 use hew_parser::module::ModulePath;
@@ -67,37 +67,77 @@ pub(crate) fn resolve_imports_internal(
         diagnostics,
     )?;
     program.module_graph = Some(module_graph);
-    let mut sources = BTreeMap::new();
-    for module in program
-        .module_graph
-        .as_ref()
-        .expect("graph was built")
-        .modules
-        .values()
+    let has_prepared_expansions = !options.documents.prepared_expansions.templates.is_empty()
+        || !options.documents.prepared_expansions.expansions.is_empty();
+    let needs_expansion = has_prepared_expansions
+        || !program.expansions.is_empty()
+        || module_graph_needs_expansion(
+            program.module_graph.as_ref().expect("graph was built"),
+            &input_canonical,
+            source,
+            &options.documents,
+        );
+    if needs_expansion {
+        let mut sources = BTreeMap::new();
+        for module in program
+            .module_graph
+            .as_ref()
+            .expect("graph was built")
+            .modules
+            .values()
+        {
+            for path in &module.source_paths {
+                if let Ok(text) = read_source(&options.documents, path) {
+                    sources.insert(path.clone(), text.to_string());
+                }
+            }
+        }
+        sources.insert(input_canonical, source.to_string());
+        if has_prepared_expansions {
+            program.expansions = (*options.documents.prepared_expansions).clone();
+        }
+        if let Err((path, error)) = hew_expand::expand_program(program, sources) {
+            let text = options
+                .documents
+                .admitted_text(&path)
+                .unwrap_or_else(|| Arc::from(source));
+            return Err(FrontendFailure::new(
+                "macro expansion failed",
+                vec![FrontendDiagnostic::parse(text, &display_path(&path), error)],
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Fast-path check before reading module sources and constructing a macro
+/// expansion registry. Returns `true` if any module contains macro syntax or
+/// a non-builtin `#[...]` attribute.
+fn module_graph_needs_expansion(
+    graph: &hew_parser::module::ModuleGraph,
+    input_canonical: &Path,
+    root_source: &str,
+    documents: &SourceSet,
+) -> bool {
+    if hew_expand::graph_has_macro_syntax(graph)
+        || hew_expand::source_contains_non_builtin_attribute(root_source)
     {
+        return true;
+    }
+    for module in graph.modules.values() {
         for path in &module.source_paths {
-            if let Ok(text) = read_source(&options.documents, path) {
-                sources.insert(path.clone(), text.to_string());
+            let text = documents
+                .admitted_text(path)
+                .or_else(|| read_source(documents, path).ok());
+            if path == input_canonical {
+                continue;
+            }
+            if text.is_some_and(|text| hew_expand::source_contains_non_builtin_attribute(&text)) {
+                return true;
             }
         }
     }
-    sources.insert(input_canonical, source.to_string());
-    if !options.documents.prepared_expansions.templates.is_empty()
-        || !options.documents.prepared_expansions.expansions.is_empty()
-    {
-        program.expansions = (*options.documents.prepared_expansions).clone();
-    }
-    if let Err((path, error)) = hew_expand::expand_program(program, sources) {
-        let text = options
-            .documents
-            .admitted_text(&path)
-            .unwrap_or_else(|| Arc::from(source));
-        return Err(FrontendFailure::new(
-            "macro expansion failed",
-            vec![FrontendDiagnostic::parse(text, &display_path(&path), error)],
-        ));
-    }
-    Ok(())
+    false
 }
 
 pub fn inject_implicit_imports(items: &mut Vec<Spanned<Item>>, source: &str) {
@@ -186,6 +226,10 @@ fn inject_prelude_module_loads(
 }
 
 fn source_contains_regex_literal(source: &str) -> bool {
+    // Regex literals always begin with the `re"` token prefix.
+    if !source.contains("re\"") {
+        return false;
+    }
     hew_lexer::Lexer::new(source)
         .any(|(token, _)| matches!(token, hew_lexer::Token::RegexLiteral(_)))
 }
@@ -458,6 +502,26 @@ pub fn attach_prelude_std_modules(program: &mut Program) {
     .expect("the compiled-in prelude sources parse");
 }
 
+fn cached_embedded_prelude_items(index: usize, source: &str) -> Option<Vec<Spanned<Item>>> {
+    static CACHE: [OnceLock<Option<Vec<Spanned<Item>>>>;
+        hew_types::stdlib_authority::IMPLICIT_PRELUDE_STD_SOURCES.len()] = [const { OnceLock::new() };
+        hew_types::stdlib_authority::IMPLICIT_PRELUDE_STD_SOURCES.len()];
+    CACHE[index]
+        .get_or_init(|| {
+            let parsed = hew_parser::parse(source);
+            if parsed
+                .errors
+                .iter()
+                .any(|error| error.severity == hew_parser::Severity::Error)
+            {
+                None
+            } else {
+                Some(parsed.program.items)
+            }
+        })
+        .clone()
+}
+
 /// Methods on builtin types are always available, like `.len()`: the
 /// standard-library modules that own them join every program as ordinary
 /// modules unless the program already imports them. A filesystem-selected
@@ -469,37 +533,32 @@ fn add_prelude_std_modules(
     mut source_for: impl FnMut(&str) -> Result<(Option<PathBuf>, Arc<str>), FrontendFailure>,
 ) -> Result<(), FrontendFailure> {
     use hew_parser::module::Module;
-    for (name, _) in hew_types::stdlib_authority::IMPLICIT_PRELUDE_STD_SOURCES {
-        let id = ModulePath::new(["std", name]);
+    for (index, (name, embedded_source)) in
+        hew_types::stdlib_authority::IMPLICIT_PRELUDE_STD_SOURCES
+            .iter()
+            .enumerate()
+    {
+        let id = ModulePath::new(["std", *name]);
         if graph.modules.contains_key(&id) {
             continue;
         }
         let (path, source) = source_for(name)?;
-        if name == "builtins" && path.is_none() {
+        if *name == "builtins" && path.is_none() {
             continue;
         }
-        let filename = path
-            .as_ref()
-            .map_or_else(|| format!("std/{name}.hew"), |path| display_path(path));
-        let parsed = hew_parser::parse(&source);
-        if parsed
-            .errors
-            .iter()
-            .any(|error| error.severity == hew_parser::Severity::Error)
-        {
-            return Err(FrontendFailure::new(
-                format!("Error: the standard library source {filename} does not parse"),
-                parsed
-                    .errors
-                    .into_iter()
-                    .map(|error| FrontendDiagnostic::parse(Arc::clone(&source), &filename, error))
-                    .collect(),
-            ));
-        }
+        let items = if source.as_ref() == *embedded_source {
+            if let Some(items) = cached_embedded_prelude_items(index, embedded_source) {
+                items
+            } else {
+                parse_prelude_std_items(name, path.as_deref(), &source)?
+            }
+        } else {
+            parse_prelude_std_items(name, path.as_deref(), &source)?
+        };
         graph
             .add_module(Module {
                 id: id.clone(),
-                items: parsed.program.items,
+                items,
                 imports: Vec::new(),
                 source_paths: path.into_iter().collect(),
                 doc: None,
@@ -508,6 +567,30 @@ fn add_prelude_std_modules(
         graph.topo_order.push(id);
     }
     Ok(())
+}
+
+fn parse_prelude_std_items(
+    name: &str,
+    path: Option<&Path>,
+    source: &Arc<str>,
+) -> Result<Vec<Spanned<Item>>, FrontendFailure> {
+    let filename = path.map_or_else(|| format!("std/{name}.hew"), display_path);
+    let parsed = hew_parser::parse(source);
+    if parsed
+        .errors
+        .iter()
+        .any(|error| error.severity == hew_parser::Severity::Error)
+    {
+        return Err(FrontendFailure::new(
+            format!("Error: the standard library source {filename} does not parse"),
+            parsed
+                .errors
+                .into_iter()
+                .map(|error| FrontendDiagnostic::parse(Arc::clone(source), &filename, error))
+                .collect(),
+        ));
+    }
+    Ok(parsed.program.items)
 }
 
 fn check_ambiguous_module_import_bindings(

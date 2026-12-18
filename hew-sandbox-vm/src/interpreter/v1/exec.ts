@@ -41,6 +41,10 @@ import {
   UNIT,
   cloneValue,
   compareUtf8,
+  dynamicValue,
+  mutableDynamic,
+  releaseDynamic,
+  type VmDyn,
   releaseVector,
   releaseMap,
   occupiedSlots,
@@ -657,7 +661,7 @@ interface Activation {
   /// Where the caller binds the receiver a failing `var self` method hands
   /// back on the unwind edge.
   handback?: ValueDef | null;
-  erasedHandback?: Extract<VmValue, { kind: "dyn" }>;
+  erasedHandback?: VmDyn;
   /// A consuming invocation of a borrowed closure body owns this receiver
   /// until both the body and its capture cleanup have completed.
   consumedCallable?: Extract<VmValue, { kind: "closure" }>;
@@ -2350,14 +2354,11 @@ class ExecutorV1 {
         return;
       }
       case "dyn.make":
-        this.define(act, op.dst, {
-          kind: "dyn",
-          vtable: op.vtable,
-          // A trivial payload is copied by stored(). Its new identity
-          // cannot recover the source descriptor from the weak map.
-          managedPayload: act.managedTypes.get(op.value),
-          value: this.stored(act, op.value),
-        });
+        this.define(
+          act,
+          op.dst,
+          this.dynamicBox(act, op, this.stored(act, op.value)),
+        );
         this.invalidate(act, op.value);
         this.passOn(act, this.read(act, op.dst));
         return;
@@ -2654,10 +2655,12 @@ class ExecutorV1 {
           true,
         );
         group.tasks.push(task);
+        let consumedBox: ManagedLease | undefined;
         let releaseReturn = () => {};
         const settle = (value: VmValue, fault: Fault | null) => {
           if (task.done || task.finishing) return;
           task.finishing = true;
+          consumedBox?.release();
           if (
             fault &&
             !(fault.kind === "panic" && (fault.cancelled || fault.deadline)) &&
@@ -2704,7 +2707,7 @@ class ExecutorV1 {
             this.erasedReceiver(
               act,
               dynamic.receiver,
-              dynamicReceiver.value,
+              dynamicReceiver,
               dynamicEntry.receiver,
             ),
           );
@@ -2777,7 +2780,7 @@ class ExecutorV1 {
                 throw new Error(
                   "prepared dynamic method omitted its dual result",
                 );
-              dynamicReceiver.value = value.fields[1]!;
+              this.handBackDynamic(act, dynamicReceiver, value.fields[1]!);
               settle(value.fields[0]!, null);
             } else if (!mutable) settle(value, null);
             else if (value.kind === "record" && value.fields.length === 2)
@@ -2796,7 +2799,7 @@ class ExecutorV1 {
                 throw new Error(
                   "prepared dynamic method omitted its fault handback",
                 );
-              dynamicReceiver.value = value;
+              this.handBackDynamic(act, dynamicReceiver, value);
             }
             if (mutable) handback(value ?? null, fault, UNIT);
             else settle(UNIT, fault);
@@ -2811,6 +2814,22 @@ class ExecutorV1 {
           null,
           context,
         );
+        // A consuming task owns the box until the method completes, even
+        // across suspension. Its frame already owns the concrete fields.
+        if (
+          dynamicEntry?.receiver === "move" &&
+          dynamicReceiver?.kind === "dyn" &&
+          dynamicReceiver.storage.managedPayload != null
+        ) {
+          consumedBox = this.retainCleanup(frame, [
+            {
+              value: UNIT,
+              type: dynamicReceiver.storage.managedPayload,
+              identity: dynamicReceiver.storage,
+              slots: true,
+            },
+          ]);
+        }
         task.frame = frame;
         task.callable = callable;
         task.invocationPending = true;
@@ -3007,6 +3026,11 @@ class ExecutorV1 {
       }
 
       case "dyn.call": {
+        if (act.context.actor?.budget) {
+          const detached = this.previewDynamic(act, term.receiver, term.slot);
+          if (detached && !this.checkRuntimePayload(act, term, 0n, [detached]))
+            return;
+        }
         const receiver = this.boundary(act, term.receiver);
         if (receiver.kind !== "dyn") {
           throw new TypeError(
@@ -3018,12 +3042,7 @@ class ExecutorV1 {
         // arguments, passed under the decision the slot records: the erasure
         // the concrete type was made under, not something read off the method.
         const args = [
-          this.erasedReceiver(
-            act,
-            term.receiver,
-            receiver.value,
-            entry.receiver,
-          ),
+          this.erasedReceiver(act, term.receiver, receiver, entry.receiver),
           ...term.args.map((operand) => this.boundary(act, operand)),
         ];
         this.current = this.activate(
@@ -3613,12 +3632,7 @@ class ExecutorV1 {
         };
         break;
       case "dyn.make":
-        value = {
-          kind: "dyn",
-          vtable: op.vtable,
-          managedPayload: act.managedTypes.get(op.value),
-          value: read(op.value),
-        };
+        value = this.dynamicBox(act, op, read(op.value));
         break;
       case "generator.make": {
         const row = this.managed.row(type);
@@ -3644,6 +3658,14 @@ class ExecutorV1 {
             : BigInt(row.invocation_slot_bytes!);
         const children: ManagedRoot[] = [];
         if (op.op === "task.invoke") {
+          if ("dyn" in op.callee) {
+            const detached = this.previewDynamic(
+              act,
+              op.callee.receiver,
+              op.callee.dyn,
+            );
+            if (detached) children.push(detached);
+          }
           const operands = [...op.args];
           if ("receiver" in op.callee) operands.push(op.callee.receiver);
           for (const operand of operands) {
@@ -3736,7 +3758,7 @@ class ExecutorV1 {
    * follows the call's existing input ownership and authored cleanup edge. */
   private checkRuntimePayload(
     act: Activation,
-    term: Extract<TermV1, { op: "runtime.call" | "extern.call" }>,
+    term: Extract<TermV1, { op: "runtime.call" | "extern.call" | "dyn.call" }>,
     bytes: bigint,
     children: readonly ManagedRoot[],
   ): boolean {
@@ -3753,7 +3775,9 @@ class ExecutorV1 {
         this.raiseFault(act, fault, term.unwind);
         return false;
       }
-      const consumed = term.args
+      const operands =
+        term.op === "dyn.call" ? [term.receiver, ...term.args] : term.args;
+      const consumed = operands
         .filter((operand) => operand.decision === "move")
         .map((operand) => this.boundary(act, operand));
       this.running = false;
@@ -4228,7 +4252,7 @@ class ExecutorV1 {
       if (value.kind !== "record" || value.fields.length !== 2) {
         throw new Error(`${act.fn.name}: invalid erased receiver dual return`);
       }
-      act.erasedHandback.value = value.fields[1]!;
+      this.handBackDynamic(act, act.erasedHandback, value.fields[1]!);
       value = value.fields[0]!;
     }
     // The result is defined on the normal edge, like a block parameter, so it
@@ -4241,10 +4265,41 @@ class ExecutorV1 {
     for (const lease of act.managedInputs.splice(0)) lease.release();
   }
 
-  private dynamicEntry(
-    receiver: Extract<VmValue, { kind: "dyn" }>,
+  private dynamicBox(
+    act: Activation,
+    op: Extract<OpV1, { op: "dyn.make" }>,
+    value: VmValue,
+  ): VmDyn {
+    return dynamicValue(
+      op.vtable,
+      this.pkg.vtables[op.vtable]!.shared === true,
+      value,
+      act.managedTypes.get(op.value),
+    );
+  }
+
+  private handBackDynamic(act: Activation, owner: VmDyn, value: VmValue): void {
+    owner.storage.value = value;
+    act.context.actor?.budget?.changed();
+  }
+
+  private previewDynamic(
+    act: Activation,
+    operand: BoundaryOperand,
     slot: number,
-  ) {
+  ): ManagedRoot | undefined {
+    const owner = this.read(act, operand.value);
+    if (owner.kind !== "dyn") throw new Error("missing dynamic receiver");
+    const { receiver } = this.dynamicEntry(owner, slot);
+    if (
+      (receiver === "borrow_mut" || receiver === "move") &&
+      owner.storage.owners > 1
+    )
+      return this.managed.detachedDynamic(owner);
+    return undefined;
+  }
+
+  private dynamicEntry(receiver: VmDyn, slot: number) {
     const table =
       this.pkg.vtables[receiver.vtable] ??
       this.pkg.vtables.find((table) => table.id === receiver.vtable);
@@ -4254,25 +4309,40 @@ class ExecutorV1 {
     return entry;
   }
 
-  /// The wrapped value on its way to a trait method's `self`. A `copy` receiver
-  /// deep-clones, a `move` invalidates the trait object it came out of, and a
-  /// borrow passes the live value.
+  /** Both ordinary and prepared dispatch must establish uniqueness before
+   * exposing the concrete receiver. A consuming slot takes the unique payload
+   * and leaves no box to release it a second time. */
   private erasedReceiver(
     act: Activation,
     operand: BoundaryOperand,
-    wrapped: VmValue,
+    owner: VmDyn,
     decision: BoundaryDecision,
   ): VmValue {
+    if (owner.closed) throw new Error("released dynamic receiver");
     switch (decision) {
       case "copy":
       case "snapshot":
-        return cloneValue(wrapped);
-      case "move":
-        this.invalidate(act, operand.value);
-        this.passOn(act, wrapped);
+        return cloneValue(owner.storage.value);
+      case "borrow":
+        return owner.storage.value;
+      case "borrow_mut":
+      case "move": {
+        const before = owner.storage;
+        const wrapped = mutableDynamic(owner);
+        if (owner.storage !== before) {
+          act.context.actor?.budget?.changed();
+          if (this.host.observe.hot) {
+            const type = act.managedTypes.get(operand.value);
+            if (type != null) this.managed.produced({ value: owner, type });
+          }
+        }
+        if (decision === "move") {
+          if (operand.decision !== "move") this.invalidate(act, operand.value);
+          releaseDynamic(owner);
+          this.passOn(act, wrapped);
+        }
         return wrapped;
-      default:
-        return wrapped;
+      }
     }
   }
 
@@ -4328,7 +4398,7 @@ class ExecutorV1 {
       this.define(caller, act.handback.value, handback);
     }
     if (handback !== null && act.erasedHandback) {
-      act.erasedHandback.value = handback;
+      this.handBackDynamic(act, act.erasedHandback, handback);
     }
     caller.fault = fault;
     this.current = caller;
@@ -5878,9 +5948,11 @@ class ExecutorV1 {
           case "closure":
             pending.push(value.environment);
             break;
-          case "dyn":
-            pending.push(value.value);
+          case "dyn": {
+            const payload = releaseDynamic(value);
+            if (payload) pending.push(payload);
             break;
+          }
           case "record": {
             const resource = (this.pkg.resources ?? []).find(
               (resource) =>
@@ -11628,7 +11700,7 @@ function holds(value: VmValue, target: object): boolean {
     case "closure":
       return holds(value.environment, target);
     case "dyn":
-      return holds(value.value, target);
+      return holds(value.storage.value, target);
     default:
       return false;
   }

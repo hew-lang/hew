@@ -9034,6 +9034,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "shared": {
+          "description": "Copies retain this box. Mutable and consuming dispatch need uniqueness.",
+          "type": "boolean"
+        },
         "slots": {
           "items": {
             "$ref": "#/$defs/VtableSlot"

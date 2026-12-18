@@ -957,6 +957,31 @@ test("actor-owned supervised restart releases the old incarnation before fresh c
   assert.equal(result.exit_code, 0, JSON.stringify(result));
 });
 
+test("prepared consume self keeps the erased box charged until completion", async () => {
+  const source = `import std.observe;
+trait Measured {
+    fn[suspends] read(self) -> i64;
+    fn[suspends] take(consume self) -> i64;
+}
+type Count { n: i64; tag: string; }
+impl Measured for Count {
+    fn read(self) -> i64 { observe.read("heap.live_bytes") ?? 0 }
+    fn take(consume self) -> i64 { observe.read("heap.live_bytes") ?? 0 }
+}
+fn main() {
+    let counter: dyn (Measured + Clone + Send + Sync) = Count { n: 42, tag: "counter" };
+    let first = select { n from counter.read() => n, };
+    let last = select { n from counter.take() => n, };
+    assert(first > 0);
+    assert(last == first);
+    assert((observe.read("heap.live_bytes") ?? 0) < last);
+    println("released");
+}`;
+  const result = await runProgram(source, "");
+  assert.equal(result.stdout, "released\n", JSON.stringify(result));
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+});
+
 test("actor-owned final payload remains charged across suspended authored cleanup", async () => {
   const source = fs.readFileSync(
     path.join(

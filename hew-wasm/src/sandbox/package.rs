@@ -439,6 +439,9 @@ pub struct SupervisorChild {
 #[ts(rename = "VtableShape")]
 pub struct Vtable {
     pub id: u32,
+    /// Copies retain this box. Mutable and consuming dispatch need uniqueness.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     pub slots: Vec<VtableSlot>,
 }
 

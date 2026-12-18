@@ -6634,6 +6634,11 @@ const schema19 = {
           minimum: 0,
           type: "integer",
         },
+        shared: {
+          description:
+            "Copies retain this box. Mutable and consuming dispatch need uniqueness.",
+          type: "boolean",
+        },
         slots: { items: { $ref: "#/$defs/VtableSlot" }, type: "array" },
       },
       required: ["id", "slots"],
@@ -84670,6 +84675,11 @@ validate348.evaluated = {
 const schema123 = {
   properties: {
     id: { format: "uint32", maximum: 4294967295, minimum: 0, type: "integer" },
+    shared: {
+      description:
+        "Copies retain this box. Mutable and consuming dispatch need uniqueness.",
+      type: "boolean",
+    },
     slots: { items: { $ref: "#/$defs/VtableSlot" }, type: "array" },
   },
   required: ["id", "slots"],
@@ -85035,51 +85045,71 @@ function validate352(
           var valid0 = true;
         }
         if (valid0) {
-          if (data.slots !== undefined) {
-            let data1 = data.slots;
+          if (data.shared !== undefined) {
             const _errs3 = errors;
-            if (errors === _errs3) {
-              if (Array.isArray(data1)) {
-                var valid1 = true;
-                const len0 = data1.length;
-                for (let i0 = 0; i0 < len0; i0++) {
-                  const _errs5 = errors;
-                  if (
-                    !validate353(data1[i0], {
-                      instancePath: instancePath + "/slots/" + i0,
-                      parentData: data1,
-                      parentDataProperty: i0,
-                      rootData,
-                      dynamicAnchors,
-                    })
-                  ) {
-                    vErrors =
-                      vErrors === null
-                        ? validate353.errors
-                        : vErrors.concat(validate353.errors);
-                    errors = vErrors.length;
-                  }
-                  var valid1 = _errs5 === errors;
-                  if (!valid1) {
-                    break;
-                  }
-                }
-              } else {
-                validate352.errors = [
-                  {
-                    instancePath: instancePath + "/slots",
-                    schemaPath: "#/properties/slots/type",
-                    keyword: "type",
-                    params: { type: "array" },
-                    message: "must be array",
-                  },
-                ];
-                return false;
-              }
+            if (typeof data.shared !== "boolean") {
+              validate352.errors = [
+                {
+                  instancePath: instancePath + "/shared",
+                  schemaPath: "#/properties/shared/type",
+                  keyword: "type",
+                  params: { type: "boolean" },
+                  message: "must be boolean",
+                },
+              ];
+              return false;
             }
             var valid0 = _errs3 === errors;
           } else {
             var valid0 = true;
+          }
+          if (valid0) {
+            if (data.slots !== undefined) {
+              let data2 = data.slots;
+              const _errs5 = errors;
+              if (errors === _errs5) {
+                if (Array.isArray(data2)) {
+                  var valid1 = true;
+                  const len0 = data2.length;
+                  for (let i0 = 0; i0 < len0; i0++) {
+                    const _errs7 = errors;
+                    if (
+                      !validate353(data2[i0], {
+                        instancePath: instancePath + "/slots/" + i0,
+                        parentData: data2,
+                        parentDataProperty: i0,
+                        rootData,
+                        dynamicAnchors,
+                      })
+                    ) {
+                      vErrors =
+                        vErrors === null
+                          ? validate353.errors
+                          : vErrors.concat(validate353.errors);
+                      errors = vErrors.length;
+                    }
+                    var valid1 = _errs7 === errors;
+                    if (!valid1) {
+                      break;
+                    }
+                  }
+                } else {
+                  validate352.errors = [
+                    {
+                      instancePath: instancePath + "/slots",
+                      schemaPath: "#/properties/slots/type",
+                      keyword: "type",
+                      params: { type: "array" },
+                      message: "must be array",
+                    },
+                  ];
+                  return false;
+                }
+              }
+              var valid0 = _errs5 === errors;
+            } else {
+              var valid0 = true;
+            }
           }
         }
       }
@@ -85100,7 +85130,7 @@ function validate352(
   return errors === 0;
 }
 validate352.evaluated = {
-  props: { id: true, slots: true },
+  props: { id: true, shared: true, slots: true },
   dynamicProps: false,
   dynamicItems: false,
 };

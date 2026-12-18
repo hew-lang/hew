@@ -433,7 +433,6 @@ export function resolveRuntime(
             family: "Vector",
             operation: entry.detail,
           });
-        case "GetBorrow":
         case "TakeFirst":
           return refused(`Vector::${entry.detail}`);
         default:
@@ -1264,6 +1263,16 @@ const UNIT_FAMILIES = {
   Record<RuntimeFamilyEntry["family"], RuntimeShim | RuntimeRegistration>
 >;
 
+function vectorGet(copy: boolean): RuntimeShim {
+  return (host, args, shape) => {
+    if (!shape) throw new TypeError("vector get has no Option result shape");
+    const item = vectorElement(vec(args, 0), index(args, 1));
+    return item
+      ? host.enumValue(shape, "OptionSome", [copy ? cloneValue(item) : item])
+      : host.enumValue(shape, "OptionNone", []);
+  };
+}
+
 const VECTOR_SHIMS = {
   IsUnique: (_host, args) => ({
     kind: "bool",
@@ -1333,17 +1342,8 @@ const VECTOR_SHIMS = {
         : mutableVector(target).items.splice(at, 1)[0]!;
     return { kind: "record", typeId: "", fields: [target, item!] };
   },
-  Get: (host, args, shape) => {
-    if (!shape) {
-      throw new TypeError(
-        "Vector::Get names no result shape to build its Option against",
-      );
-    }
-    const item = vectorElement(vec(args, 0), index(args, 1));
-    return item
-      ? host.enumValue(shape, "OptionSome", [cloneValue(item)])
-      : host.enumValue(shape, "OptionNone", []);
-  },
+  Get: vectorGet(true),
+  GetBorrow: vectorGet(false),
   Index: (_host, args) => cloneValue(sequenceElement(args)),
   IndexBorrow: (_host, args) => sequenceElement(args),
   Len: (_host, args) => int(BigInt(vectorLength(vec(args, 0)))),

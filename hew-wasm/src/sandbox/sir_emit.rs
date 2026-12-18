@@ -787,6 +787,7 @@ impl<'m> Walker<'m> {
                 .map(|vtable| {
                     Ok(Vtable {
                         id: vtable.id.0,
+                        shared: vtable.shared,
                         slots: vtable
                             .slots
                             .iter()

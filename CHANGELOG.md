@@ -166,6 +166,9 @@
 - `#[open]` enums need `_` outside their package; standard library errors
   are open and lose `Other`. An open wire enum decodes an unknown tag to an
   unnamed value that a wildcard or an irrefutable binding matches.
+- Supervisors mix named children with `children` sets under any restart
+  strategy. A set starts `count:` members, grows by `spawn sup.set { ... }`,
+  and is bounded by `max:` when one is given.
 
 - Writes through a `var` binding's fields, vector elements and map entries
   happen in place when the storage is unique, including rows that own

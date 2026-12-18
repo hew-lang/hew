@@ -182,6 +182,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   `ScopeFailure` stay closed.
 - `IoError.Other` and `NetError.Other` are removed. An unclassified OS
   error is a `Message` carrying the error number and the OS description.
+- Supervisor `pool` members and the `simple_one_for_one` strategy are
+  retired (`E_SUPERVISOR_POOL_RETIRED`). Declare a `children` set under any
+  of the three strategies, for example
+  `children workers: Worker {} count: 4 restart: permanent;`. Sets default to
+  `temporary`; omit `max:` for no count limit. Start a member with
+  `spawn farm.workers { ... }` and keep the returned handle. Pool indexing
+  and `.get()` are removed; a `Children<Worker>` reports live membership with
+  `.len()`.
 
 - `HashMap.update` takes `fn(consume V) -> V`. Change explicit callback
   types and write `|consume value| ...` for closures. A missing key still
@@ -265,6 +273,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   on recovery; a fault before the transfer leaves the map unchanged. A
   compound write such as `m[k] += x` faults when its right side removes the
   key, instead of reinserting it.
+- A refused member start returns its keys with `.retry()`, and an
+  initialization fault returns `Faulted(info)`.
 
 ### Native, ABI and wire changes
 
@@ -383,6 +393,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   representation changed for open enums. Rebuild native packages and
   embedders with the matching compiler and runtime. `hew wire check`
   accepts added variants on open baselines only.
+- The fixed-extent supervisor pool ABI is replaced by children-set
+  declaration descriptors and start operations. Rebuild native and sandbox
+  artefacts.
 
 ## Hew 0.14.0
 

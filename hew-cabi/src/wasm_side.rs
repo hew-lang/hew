@@ -25,10 +25,11 @@ pub const LOADER_PROVIDED: [&str; 5] = [
 pub const LOADER_EXPORTS: [&str; 4] = ["malloc", "free", "__wasm_call_ctors", "__stack_pointer"];
 
 /// C symbols LLVM lowers generated code to on wasm32: 128-bit integer
-/// arithmetic, the libm calls behind float intrinsics, and the C library
-/// entry points codegen names directly. The runtime module exports those it
-/// defines; a side module importing one it lacks is refused at build time.
-pub const C_EXPORTS: [&str; 52] = [
+/// arithmetic, compiler-rt helpers, the libm calls behind float intrinsics,
+/// and the C library entry points codegen names directly. The runtime module
+/// exports those it defines; a side module importing one it lacks is refused
+/// at build time.
+pub const C_EXPORTS: [&str; 64] = [
     "abort",
     "memcmp",
     "memcpy",
@@ -36,11 +37,23 @@ pub const C_EXPORTS: [&str; 52] = [
     "memset",
     "__ashlti3",
     "__ashrti3",
+    "__divmodti4",
     "__divti3",
+    "__fixdfti",
+    "__fixsfti",
+    "__fixunsdfti",
+    "__fixunssfti",
+    "__floattidf",
+    "__floattisf",
+    "__floatuntidf",
+    "__floatuntisf",
     "__lshrti3",
     "__modti3",
     "__multi3",
     "__muloti4",
+    "__powidf2",
+    "__powisf2",
+    "__udivmodti4",
     "__udivti3",
     "__umodti3",
     "acos",

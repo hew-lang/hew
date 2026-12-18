@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * Build both Hew npm packages and stage them under target/npm/<pkg>.
+ * Build all Hew npm packages and stage them under target/npm/<pkg>.
  *
  * Packages produced:
  *   target/npm/@hew-lang/wasm          ← hew-wasm crate (wasm-pack --target web)
  *   target/npm/@hew-lang/sandbox-vm    ← hew-sandbox-vm (tsc)
+ *   target/npm/@hew-lang/wasm-host     ← hew-wasm-host (plain ESM)
  *
  * Environment:
  *   NPM_WASM_PROFILE=dev   — use debug wasm-pack profile (fast local builds)
@@ -167,6 +168,62 @@ function buildSandboxVm({ version, source }) {
   return stagingDir;
 }
 
+/**
+ * Validate hew-wasm-host and stage its plain-ESM runtime and CLI entry points.
+ */
+function buildWasmHost({ version, source }) {
+  const hostDir = join(REPO_ROOT, "hew-wasm-host");
+  const stagingDir = join(STAGING_ROOT, "wasm-host");
+
+  console.log(`\n==> Staging hew-wasm-host → @hew-lang/wasm-host`);
+
+  // Run the dependency-free unit and brotli-budget suite before staging.
+  run(process.execPath, ["--test", "test/wasi.test.mjs"], { cwd: hostDir });
+
+  rmSync(stagingDir, { recursive: true, force: true });
+  mkdirSync(stagingDir, { recursive: true });
+
+  cpSync(join(hostDir, "src"), join(stagingDir, "src"), { recursive: true });
+  cpSync(join(hostDir, "bin"), join(stagingDir, "bin"), { recursive: true });
+
+  const readmeSrc = join(hostDir, "README.md");
+  try {
+    cpSync(readmeSrc, join(stagingDir, "README.md"));
+  } catch {
+    // No README — that is fine.
+  }
+
+  const srcPkg = JSON.parse(readFileSync(join(hostDir, "package.json"), "utf8"));
+  const publishPkg = {
+    name: "@hew-lang/wasm-host",
+    version,
+    hewSource: source,
+    description:
+      srcPkg.description ??
+      "Runs compiled Hew programs in browsers, WebViews and Node against the shared Hew runtime module",
+    type: "module",
+    exports: srcPkg.exports,
+    bin: srcPkg.bin,
+    files: ["bin/", "src/"],
+    keywords: srcPkg.keywords ?? ["hew", "wasi", "webassembly"],
+    license: srcPkg.license ?? "MIT OR Apache-2.0",
+    repository: srcPkg.repository ?? {
+      type: "git",
+      url: "git+https://github.com/hew-lang/hew.git",
+      directory: "hew-wasm-host",
+    },
+    engines: srcPkg.engines ?? { node: ">=20" },
+    publishConfig: { access: "public" },
+  };
+  writeFileSync(
+    join(stagingDir, "package.json"),
+    JSON.stringify(publishPkg, null, 2) + "\n"
+  );
+
+  console.log(`  ✓ staged @hew-lang/wasm-host@${version}`);
+  return stagingDir;
+}
+
 function stageNotices(directory) {
   const manifest = join(directory, "package.json");
   const pkg = JSON.parse(readFileSync(manifest, "utf8"));
@@ -186,6 +243,7 @@ async function main() {
 
   stageNotices(buildWasmCrate({ crate: "hew-wasm", outName: "wasm", version, source }));
   stageNotices(buildSandboxVm({ version, source }));
+  stageNotices(buildWasmHost({ version, source }));
   if (JSON.stringify(sourceIdentity()) !== JSON.stringify(source)) {
     throw new Error("Source checkout changed while building npm packages.");
   }
@@ -193,6 +251,7 @@ async function main() {
   console.log(`\nAll packages staged under ${STAGING_ROOT}`);
   console.log(`  @hew-lang/wasm@${version}`);
   console.log(`  @hew-lang/sandbox-vm@${version}`);
+  console.log(`  @hew-lang/wasm-host@${version}`);
   console.log(`\nTo verify: npm pack --dry-run  in each staged directory.`);
 }
 

@@ -234,15 +234,21 @@ class Registry(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.server.writes and "wasm" in self.path:
+        name = (
+            "sandbox-vm"
+            if "sandbox-vm" in self.path
+            else "wasm-host"
+            if "wasm-host" in self.path
+            else "wasm"
+        )
+        if self.server.writes and name == "wasm":
             self.server.published_reads += 1
         if self.server.mode == "unreadable":
             self.send_error(503)
             return
-        if self.server.mode == "absent" and "wasm" in self.path:
+        if self.server.mode == "absent" and name == "wasm":
             self.send_error(404)
             return
-        name = "sandbox-vm" if "sandbox-vm" in self.path else "wasm"
         data = self.server.packages[name]
         if "/tarballs/" in self.path:
             self.send_error(404)
@@ -286,7 +292,9 @@ class NpmDelivery(unittest.TestCase):
         (self.root / "packages").mkdir()
         (self.root / "user.npmrc").touch()
         (self.root / "global.npmrc").touch()
-        self.packages = {name: package(name) for name in ("wasm", "sandbox-vm")}
+        self.packages = {
+            name: package(name) for name in ("wasm", "sandbox-vm", "wasm-host")
+        }
         for name, data in self.packages.items():
             (self.root / f"packages/hew-lang-{name}-{VERSION}.tgz").write_bytes(data)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Registry)

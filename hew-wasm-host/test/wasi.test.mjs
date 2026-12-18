@@ -498,13 +498,113 @@ test('a program built for another runtime is refused before it runs', async () =
     run({ runtime: identified('hew-runtime 1 aaaa'), program: identified('hew-runtime 1 bbbb') }),
     RuntimeMismatch,
   );
-  // Last identity section wins, matching Rust side_module.rs.
+  // Duplicate identity sections are rejected, matching Rust side_module.rs.
   const dual = new Uint8Array([
     0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
     ...customSection('hew.runtime', new TextEncoder().encode('first')),
     ...customSection('hew.runtime', new TextEncoder().encode('second')),
   ]);
-  assert.equal(identity(await WebAssembly.compile(dual)), 'second');
+  assert.equal(identity(await WebAssembly.compile(dual)), null);
+  await assert.rejects(
+    run({ runtime: identified('second'), program: dual }),
+    RuntimeMismatch,
+  );
+  await assert.rejects(
+    run({ runtime: dual, program: identified('second') }),
+    RuntimeMismatch,
+  );
+  // Empty identity sections are rejected consistently with Rust side_module.rs.
+  const emptyId = identified('');
+  assert.equal(identity(await WebAssembly.compile(emptyId)), null);
+  await assert.rejects(
+    run({ runtime: emptyId, program: emptyId }),
+    RuntimeMismatch,
+  );
+  // Leading UTF-8 BOM is preserved (not stripped), matching Rust str::from_utf8.
+  const bomPayload = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('hew-runtime 1')]);
+  const bomModule = new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...customSection('hew.runtime', bomPayload),
+  ]);
+  assert.equal(identity(await WebAssembly.compile(bomModule)), '\uFEFFhew-runtime 1');
+  await assert.rejects(
+    run({ runtime: identified('hew-runtime 1'), program: bomModule }),
+    RuntimeMismatch,
+  );
+});
+
+const EXPECTED_PREVIEW1_SYSCALLS = [
+  'args_get',
+  'args_sizes_get',
+  'clock_res_get',
+  'clock_time_get',
+  'environ_get',
+  'environ_sizes_get',
+  'fd_advise',
+  'fd_allocate',
+  'fd_close',
+  'fd_datasync',
+  'fd_fdstat_get',
+  'fd_fdstat_set_flags',
+  'fd_fdstat_set_rights',
+  'fd_filestat_get',
+  'fd_filestat_set_size',
+  'fd_filestat_set_times',
+  'fd_pread',
+  'fd_prestat_dir_name',
+  'fd_prestat_get',
+  'fd_pwrite',
+  'fd_read',
+  'fd_readdir',
+  'fd_renumber',
+  'fd_seek',
+  'fd_sync',
+  'fd_tell',
+  'fd_write',
+  'path_create_directory',
+  'path_filestat_get',
+  'path_filestat_set_times',
+  'path_link',
+  'path_open',
+  'path_readlink',
+  'path_remove_directory',
+  'path_rename',
+  'path_symlink',
+  'path_unlink_file',
+  'poll_oneoff',
+  'proc_exit',
+  'proc_raise',
+  'random_get',
+  'sched_yield',
+  'sock_accept',
+  'sock_recv',
+  'sock_send',
+  'sock_shutdown',
+];
+
+test('wasi import table exposes all standard preview1 syscalls and fails closed on unknown imports', async () => {
+  const g = guest({});
+  assert.equal(Object.getPrototypeOf(g.wasi.imports), null);
+  assert.deepEqual(Object.keys(g.wasi.imports).sort(), EXPECTED_PREVIEW1_SYSCALLS);
+  // Unimplemented standard preview1 syscalls return ENOSYS and check deadlines.
+  assert.equal(g.call('fd_tell', 1, 0), 52);
+  assert.equal(g.call('sock_recv', 0, 0, 0, 0, 0, 0), 52);
+  assert.equal(g.call('path_readlink', 3, 0, 0, 0, 0, 0), 52);
+  const expired = guest({ deadline: 0 });
+  assert.throws(() => expired.call('fd_tell', 1, 0), BudgetExceeded);
+  assert.throws(() => expired.call('sock_shutdown', 0, 0), BudgetExceeded);
+  // Unknown/misspelled WASI imports are absent and fail closed at instantiation.
+  assert.equal(g.wasi.imports.fd_writ, undefined);
+  assert.equal(g.wasi.imports.toString, undefined);
+  const bogusImportModule = new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...section(1, [1, 0x60, 0, 1, 0x7f]),
+    ...section(2, [1, ...str('wasi_snapshot_preview1'), ...str('not_a_wasi_syscall'), 0x00, 0]),
+  ]);
+  await assert.rejects(
+    WebAssembly.instantiate(bogusImportModule, { wasi_snapshot_preview1: g.wasi.imports }),
+    WebAssembly.LinkError,
+  );
 });
 
 test('dynamic linker rejects malloc() === 0, zero-initializes static memory, and isolates sink errors', async () => {

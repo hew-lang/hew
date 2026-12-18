@@ -36,15 +36,33 @@ if [[ "$old" == "$new" ]]; then
 else
     python3 - "$old" "$new" Cargo.toml \
         hew-sandbox-vm/package.json \
-        hew-sandbox-vm/package-lock.json \
         hew-sandbox-vm/bytecode/package-v1.md \
-        hew-sandbox-vm/test/*.mjs <<'PY'
+        hew-sandbox-vm/test/*.mjs \
+        hew-wasm-host/package.json \
+        --optional \
+        hew-sandbox-vm/package-lock.json \
+        hew-wasm-host/package-lock.json <<'PY'
 from pathlib import Path
 import sys
 
-old, new, cargo_toml, *other_files = sys.argv[1:]
+old, new, cargo_toml, *rest = sys.argv[1:]
+if "--optional" in rest:
+    split = rest.index("--optional")
+    required_files = rest[:split]
+    optional_files = rest[split + 1 :]
+else:
+    required_files = rest
+    optional_files = []
 
+# Validate and stage all edits in memory before writing any file so a missing
+# required manifest cannot leave the checkout half-bumped.
 cargo_path = Path(cargo_toml)
+if not cargo_path.is_file():
+    raise SystemExit(f"missing required version file: {cargo_toml}")
+missing = [raw for raw in required_files if not Path(raw).is_file()]
+if missing:
+    raise SystemExit(f"missing required version file(s): {', '.join(missing)}")
+
 lines = cargo_path.read_text(encoding="utf-8").splitlines(keepends=True)
 in_section = False
 updated_lines = []
@@ -58,11 +76,18 @@ for line in lines:
         newline = line[len(line.rstrip("\r\n")) :]
         line = f'version = "{new}"{newline}'
     updated_lines.append(line)
-cargo_path.write_text("".join(updated_lines), encoding="utf-8")
 
-for raw_path in other_files:
+planned = [(cargo_path, "".join(updated_lines))]
+for raw_path in required_files:
     path = Path(raw_path)
-    path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+    planned.append((path, path.read_text(encoding="utf-8").replace(old, new)))
+for raw_path in optional_files:
+    path = Path(raw_path)
+    if path.is_file():
+        planned.append((path, path.read_text(encoding="utf-8").replace(old, new)))
+
+for path, content in planned:
+    path.write_text(content, encoding="utf-8")
 PY
 fi
 

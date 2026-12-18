@@ -8,7 +8,7 @@ export { BudgetExceeded, createWasi, Exit };
 
 const IDENTITY_SECTION = "hew.runtime";
 const MAX_TIMEOUT_MS = 0x7fffffff;
-const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
+const utf8Fatal = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export class RuntimeMismatch extends Error {}
 
@@ -24,13 +24,13 @@ const validateTimeLimit = (ms) => {
   }
 };
 
-/** The `hew.runtime` identity a module carries, or null. */
+/** The unique non-empty `hew.runtime` identity a module carries, or null. */
 export function identity(module) {
   const sections = WebAssembly.Module.customSections(module, IDENTITY_SECTION);
-  const section = sections.at(-1);
-  if (!section) return null;
+  if (sections.length !== 1) return null;
   try {
-    return utf8Fatal.decode(section);
+    const value = utf8Fatal.decode(sections[0]);
+    return value.length ? value : null;
   } catch {
     return null;
   }

@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const stagingRoot = resolve(sourceRoot, process.argv[2] ?? process.env.HEW_NPM_STAGE_ROOT ?? "target/npm/@hew-lang");
@@ -29,7 +30,7 @@ async function loadPackage(name, wasm = false) {
     }
     await module.default({ module_or_path: bytes });
   }
-  return { module, version: metadata.version, source: metadata.hewSource };
+  return { module, metadata, root, version: metadata.version, source: metadata.hewSource };
 }
 
 const hello = 'fn main() { println("Hello, npm!"); }';
@@ -70,9 +71,12 @@ fn main() {
 const analysis = await loadPackage("wasm", true);
 const compiler = analysis;
 const vm = await loadPackage("sandbox-vm");
+const wasmHost = await loadPackage("wasm-host");
 assert.equal(analysis.version, compiler.version, "analysis and compiler package versions differ");
 assert.equal(compiler.version, vm.version, "compiler and VM package versions differ");
+assert.equal(compiler.version, wasmHost.version, "compiler and wasm-host package versions differ");
 assert.deepEqual(compiler.source, vm.source, "compiler and VM source revisions differ");
+assert.deepEqual(compiler.source, wasmHost.source, "compiler and wasm-host source revisions differ");
 assert.match(compiler.source?.commit ?? "", /^[a-f0-9]{40}$/, "package source revision is missing");
 assert.equal(typeof compiler.source.dirty, "boolean", "package source state is missing");
 
@@ -119,4 +123,38 @@ assert.equal(live.replay.replayable, false);
 assert.deepEqual(live.replay.inputs, []);
 assert.match(live.final_state.stdout.join(""), /password checks passed\n$/);
 
-console.log(`PASS @hew-lang packages ${vm.version}: browser analysis and sandbox execution`);
+// Verify the staged @hew-lang/wasm-host package: WASI shim, identity checks and
+// worker entry point.
+const wasi = wasmHost.module.createWasi({ files: { "hello.txt": "ok" } });
+assert.equal(wasi.replayable, true);
+assert.equal(new TextDecoder().decode(wasi.files()["hello.txt"]), "ok");
+assert.equal(typeof wasi.imports.fd_write, "function");
+assert.equal(wasi.imports.unknown_wasi_call, undefined);
+
+const identifiedModule = (id) => {
+  const name = new TextEncoder().encode("hew.runtime");
+  const payload = new TextEncoder().encode(id);
+  const body = [name.length, ...name, ...payload];
+  return new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 0, body.length, ...body]);
+};
+const rtA = await WebAssembly.compile(identifiedModule("hew-runtime smoke a"));
+const rtB = await WebAssembly.compile(identifiedModule("hew-runtime smoke b"));
+assert.equal(wasmHost.module.identity(rtA), "hew-runtime smoke a");
+await assert.rejects(
+  wasmHost.module.run({ runtime: rtA, program: rtB }),
+  wasmHost.module.RuntimeMismatch,
+);
+const workerEntry = wasmHost.metadata.exports["./worker"];
+assert.equal(typeof workerEntry, "string", "wasm-host ./worker export is missing");
+const worker = new Worker(pathToFileURL(join(wasmHost.root, workerEntry)));
+try {
+  await assert.rejects(
+    wasmHost.module.runInWorker(worker, { runtime: rtA, program: rtB }).result,
+    wasmHost.module.RuntimeMismatch,
+  );
+} finally {
+  await worker.terminate();
+}
+console.log("PASS staged npm wasm-host: WASI shim, dynamic linker and worker entry");
+
+console.log(`PASS @hew-lang packages ${vm.version}: browser analysis, sandbox execution and wasm-host`);

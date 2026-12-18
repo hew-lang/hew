@@ -240,6 +240,7 @@ class CandidateGuards(unittest.TestCase):
         files = {
             "Cargo.toml": '[workspace.package]\nversion = "1.2.3"\n',
             "hew-sandbox-vm/package.json": '{"version":"1.2.3"}\n',
+            "hew-wasm-host/package.json": '{"version":"1.2.3"}\n',
             "docs/syntax-data.json": '{"version":"1.2.3"}\n',
             "docs/releases/v1.2.3.md": "Release notes\n",
             "BREAKING.md": "# Breaking changes\n\n## Hew 1.2.3\n\nNo breaking changes.\n",

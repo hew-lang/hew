@@ -1,0 +1,26 @@
+[[case]]
+id = "writable-map-probe"
+intent = "Indexed writes and consuming updates probe once and preserve the original key. Hash and equality faults leave the value intact, while a callback fault removes the entry."
+source = "cases/writable-map-probe.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+hash stored
+hash push
+eq stored push
+hash grow
+eq stored grow
+hash absent
+eq stored absent
+hash hash fault
+hash eq fault
+eq stored eq fault
+hash consume
+eq stored consume
+transferred
+absent after transfer
+"""
+exit = 0

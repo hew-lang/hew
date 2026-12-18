@@ -1,0 +1,39 @@
+// The inner method suspends on an actor reply, then faults. Its receiver
+// and the enclosing slots must survive both edges with distinct owners.
+actor Source {
+    receive fn next() -> i64 {
+        42
+    }
+}
+
+type Cell {
+    name: string;
+    values: Vec<i64>;
+}
+
+impl Cell {
+    fn collect(var self, source: Source) {
+        self.values.push(source.next().expect("reply"));
+        self.name += "!";
+        panic("after reply");
+    }
+}
+
+fn main() {
+    let source = spawn Source;
+    var groups: HashMap<string, Vec<Cell>> = HashMap.new();
+    groups.insert("a", [Cell { name: "one", values: [1] }, Cell { name: "two", values: [2] }]);
+    let saved = groups;
+    let failed = scope {
+        groups["a"][0].collect(source);
+        false
+    } handle failure { true };
+    stop(source);
+    stopped(source);
+    assert(failed);
+    assert(groups["a"][0].values == [1, 42]);
+    assert(groups["a"][0].name == "one!");
+    assert(groups["a"][1].name == "two");
+    assert(saved["a"][0].values == [1]);
+    println("handed back");
+}

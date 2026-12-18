@@ -1,0 +1,11 @@
+[[case]]
+id = "writable-handback"
+intent = "A method that faults after an actor reply hands its latest receiver back through both open slots."
+source = "cases/writable-handback.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 60
+
+[case.expected]
+stdout = "handed back\n"
+exit = 0

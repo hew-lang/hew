@@ -21,6 +21,7 @@ const counters = [
   "actors.turns_total",
   "heap.allocated_total",
   "heap.freed_total",
+  "collection.detaches_total",
 ];
 const gauges = [
   "observe.hot_enabled",
@@ -36,6 +37,7 @@ const gauges = [
 export class RuntimeObservation {
   readonly hot: boolean;
   private turns = 0n;
+  private detaches = 0n;
   private readonly counts = new WeakMap<Mailbox, Map<Loss, bigint>>();
   private readonly retired = new Map<Mailbox["layout"], bigint>();
 
@@ -54,6 +56,10 @@ export class RuntimeObservation {
 
   completedTurn(): void {
     if (this.hot) this.turns++;
+  }
+
+  collectionDetached(): void {
+    if (this.hot) this.detaches++;
   }
 
   record(actor: Mailbox, loss: Loss, count = 1): void {
@@ -85,6 +91,7 @@ export class RuntimeObservation {
     if (name === "heap.live_bytes") return this.measure().live;
     if (this.hot) {
       if (name === "actors.turns_total") return this.turns;
+      if (name === "collection.detaches_total") return this.detaches;
       if (name === "heap.allocated_total") return this.measure().allocated;
       if (name === "heap.freed_total") return this.measure().freed;
     }
@@ -122,7 +129,7 @@ export class RuntimeObservation {
           ? heap.allocated
           : name === "heap.freed_total"
             ? heap.freed
-            : this.turns;
+            : this.read(name);
       text += `# TYPE ${key} counter\n${key} ${value}\n`;
     }
     for (const name of losses) {

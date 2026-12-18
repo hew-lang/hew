@@ -1708,6 +1708,7 @@ impl Checker {
                     }
                 }
                 if let Some(source) = value {
+                    self.record_cleanup_initializer(&pattern.1, &source.1);
                     self.record_pattern_value_sources(pattern, &val_ty, source);
                 }
             }
@@ -1791,6 +1792,9 @@ impl Checker {
                 self.record_local_resolution(*name, span);
                 self.record_binding_value_candidates(*name, value.as_ref());
                 self.record_local_resolution(*name, name_span);
+                if let Some(source) = value {
+                    self.record_cleanup_initializer(span, &source.1);
+                }
                 self.env.set_borrowed_value(*name, borrowed_value);
             }
             Stmt::Assign { target, op, value } => {

@@ -321,6 +321,7 @@ pub(super) struct EffectGraph {
     pub(super) send_obligations: HashMap<SpanKey, Vec<SendObligation>>,
     pub builtin_suspensions: HashSet<CallTarget>,
     pub current_body: Option<EffectBody>,
+    pub(super) enclosing_interceptor: Option<EffectBody>,
     expression_owners: HashMap<SpanKey, EffectBody>,
     receivers: HashMap<SpanKey, Ty>,
     value_operations: HashMap<SpanKey, (Ty, crate::ValueCapability)>,
@@ -339,11 +340,20 @@ pub(super) struct EffectGraph {
     submission_effects: HashMap<SpanKey, bool>,
     fork_transfers: Vec<PendingForkTransfer>,
     obligations: Vec<SuspensionObligation>,
+    /// The authored expression that owns each intermediate release.
+    pub(super) cleanup_origins: HashMap<SpanKey, SpanKey>,
     pub(super) releases: Vec<super::cleanup_effects::CleanupEffect>,
     pub(super) once_releases: HashMap<EffectBody, Vec<super::cleanup_effects::CleanupValue>>,
 }
 
 impl EffectGraph {
+    fn cleanup_origin<'a>(&'a self, mut key: &'a SpanKey) -> &'a SpanKey {
+        while let Some(outer) = self.cleanup_origins.get(key) {
+            key = outer;
+        }
+        key
+    }
+
     fn generator_pull(&self, site: &EffectCallSite) -> Option<&Ty> {
         self.iteration_operations
             .get(site.diagnostic_span())
@@ -773,6 +783,13 @@ impl Checker {
         std::mem::replace(&mut self.effect_graph.current_body, body)
     }
 
+    /// Only a send authored in the restricted body can use immediate
+    /// admission. An ordinary helper retains its own effect and calling path.
+    pub(super) fn in_interceptor_body(&self) -> bool {
+        self.effect_graph.enclosing_interceptor.is_some()
+            && self.effect_graph.enclosing_interceptor == self.effect_graph.current_body
+    }
+
     /// Consume the actor policy checker's immutable submission verdict.
     pub(super) fn record_submission_suspension(&mut self, span: &Span, may_suspend: bool) {
         let key = SpanKey::in_module(span, self.current_module_idx);
@@ -864,6 +881,9 @@ impl Checker {
                 "intercept" => MethodContract::Interceptor,
                 _ => continue,
             };
+            if contract == MethodContract::Interceptor {
+                self.effect_graph.enclosing_interceptor = Some(body.clone());
+            }
             self.require_no_wait(body.clone(), &fd.fn_span, contract);
         }
     }
@@ -1104,6 +1124,7 @@ impl Checker {
     pub(super) fn record_expression_effect(&mut self, expr: &Expr, span: &Span) {
         let key = SpanKey::in_module(span, self.current_module_idx);
         self.record_expression_owner(&key);
+        self.record_cleanup_receiver(expr, span);
         self.record_value_operation_effects(expr, span);
         self.record_receiver_release_effect(&key);
         let checked_invocation = self.selected_callable_target(span).is_some()

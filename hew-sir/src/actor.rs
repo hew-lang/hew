@@ -894,7 +894,7 @@ pub enum ActorOperation {
     },
     Submit {
         actor: ActorId,
-        may_suspend: bool,
+        admission: hew_types::actor_delivery::Admission,
         policy: hew_types::actor_delivery::SendPolicy,
         message_ty: ResolvedTy,
         result_ty: ResolvedTy,
@@ -954,7 +954,7 @@ impl ActorOperation {
                     | LocalObservationKind::Monitor,
                 ..
             } => true,
-            Self::Submit { may_suspend, .. } => *may_suspend,
+            Self::Submit { admission, .. } => admission.may_suspend(),
             _ => false,
         }
     }

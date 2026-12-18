@@ -2153,6 +2153,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             } => self.emit_actor_timer(actor, message, policy, &sources, result)?,
             ActorOperation::Submit {
                 policy,
+                admission,
                 message_ty,
                 result_ty,
                 ..
@@ -2168,6 +2169,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 self.emit_actor_submit(
                     actor,
                     policy,
+                    admission,
                     &message_ty,
                     &result_ty,
                     *source,
@@ -3247,6 +3249,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         &self,
         actor: &SemActor,
         policy: hew_types::actor_delivery::SendPolicy,
+        admission: hew_types::actor_delivery::Admission,
         message_ty: &ResolvedTy,
         result_ty: &ResolvedTy,
         source: StorageId,
@@ -3384,6 +3387,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             source,
             unwind,
             policy,
+            admission,
             dispatch.as_global_value().as_pointer_value(),
             true,
         )?;

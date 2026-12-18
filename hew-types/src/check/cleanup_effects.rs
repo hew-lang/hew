@@ -30,6 +30,43 @@ pub struct CleanupEffect {
 }
 
 impl Checker {
+    /// A pattern may bind several parts of one owned result. Their implicit
+    /// releases are all consequences of the same initializer.
+    pub(super) fn record_cleanup_initializer(&mut self, pattern: &Span, initializer: &Span) {
+        if !self.in_interceptor_body() {
+            return;
+        }
+        let source = SpanKey::in_module(initializer, self.current_module_idx);
+        for binding in self.env.visible_bindings_from_depth(self.env.depth() - 1) {
+            let Some(span) = &binding.def_span else {
+                continue;
+            };
+            if pattern.start <= span.start && span.end <= pattern.end && span.start < source.start {
+                self.effect_graph.cleanup_origins.insert(
+                    SpanKey::in_module(span, self.current_module_idx),
+                    source.clone(),
+                );
+            }
+        }
+    }
+
+    /// Follow a temporary through a chain of projections and calls. Arguments
+    /// are independent expressions with their own cleanup sites.
+    pub(super) fn record_cleanup_receiver(&mut self, expr: &Expr, span: &Span) {
+        let receiver = match expr {
+            Expr::MethodCall { receiver, .. } => receiver,
+            Expr::FieldAccess { object, .. } | Expr::Index { object, .. } => object,
+            Expr::Call { function, .. } => function,
+            _ => return,
+        };
+        if receiver.1.end < span.end && self.in_interceptor_body() {
+            self.effect_graph.cleanup_origins.insert(
+                SpanKey::in_module(&receiver.1, self.current_module_idx),
+                SpanKey::in_module(span, self.current_module_idx),
+            );
+        }
+    }
+
     pub(super) fn resource_close_instances(&self, ty: &Ty) -> Vec<(crate::DefId, Ty, Vec<Ty>)> {
         cleanup_targets(
             &CleanupValue {

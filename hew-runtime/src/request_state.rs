@@ -29,10 +29,43 @@ impl RequestKind {
         }
     }
 
+    /// Compiler-to-runtime submission tag. The caller's permission to park
+    /// is local to one attempt and must never travel with a wire request.
+    #[must_use]
+    pub const fn submission_tag(self, immediate: bool) -> u8 {
+        self as u8 | if immediate { IMMEDIATE } else { 0 }
+    }
+
     /// Completion calls and stream starts cannot be discarded. The latter
     /// enter through the separate obligated stream submission operation.
     pub(crate) const fn is_completion(self) -> bool {
         matches!(self, Self::CallWait | Self::CallReject)
+    }
+}
+
+const IMMEDIATE: u8 = 1 << 7;
+
+#[derive(Clone, Copy)]
+pub(crate) struct RequestAdmission {
+    pub kind: RequestKind,
+    pub immediate: bool,
+}
+
+impl RequestAdmission {
+    pub(crate) const fn acknowledged(kind: RequestKind) -> Self {
+        Self {
+            kind,
+            immediate: false,
+        }
+    }
+
+    pub(crate) fn submission(tag: u8) -> Option<Self> {
+        let kind = RequestKind::from_wire(tag & !IMMEDIATE)?;
+        let immediate = tag & IMMEDIATE != 0;
+        match kind {
+            RequestKind::SendReject | RequestKind::SendDeclared => Some(Self { kind, immediate }),
+            _ => None,
+        }
     }
 }
 

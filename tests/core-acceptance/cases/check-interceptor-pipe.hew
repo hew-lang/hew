@@ -1,0 +1,12 @@
+import std.stream;
+
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let (_tx, _s): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        call.proceed()
+    }
+    receive fn run() {}
+}
+
+fn main() {}

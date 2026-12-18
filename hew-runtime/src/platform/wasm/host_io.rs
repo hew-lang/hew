@@ -223,7 +223,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
     _reply_size: usize,
     _deadline_ns: i64,
     _waker: *const HewWaker,
-    _kind: crate::request_state::RequestKind,
+    _mode: crate::request_state::RequestAdmission,
 ) -> Option<ImportedActorCall> {
     None
 }

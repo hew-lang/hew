@@ -470,8 +470,9 @@ pub unsafe extern "C" fn hew_supervisor_member_poll(
 }
 
 /// Transfer the successful handle or borrow the init failure until free.
-/// Full and Stopping transfer this same operation as the sealed keys.
-/// StoppingConsumed leaves no keys and the caller frees the operation.
+/// For `Full` (1) and `Stopping` (2), transfer this operation to the
+/// sealed keys. For `StoppingConsumed` (5), return `Stopping(.None)`.
+/// The caller frees the operation on every path without sealed keys.
 ///
 /// # Safety
 /// `op` is final and the caller provides writable result slots.

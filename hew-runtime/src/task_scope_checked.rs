@@ -1026,7 +1026,7 @@ pub unsafe extern "C" fn hew_checked_scope_wait_new(
         }
     };
     Box::into_raw(Box::new(HewCheckedScopeWait {
-        _join: crate::program_end::TaskJoin::new(tasks.iter().map(|wait| wait.task)),
+        _join: crate::program_end::TaskJoin::drain(tasks.iter().map(|wait| wait.task)),
         scope,
         tasks,
         cancellation: ScopeCancellation::Ordinary,

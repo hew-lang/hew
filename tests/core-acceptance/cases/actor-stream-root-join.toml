@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-root-join"
+intent = "The root receives a trapped completion directly or through nested joins. The producer skips withdrawn requests and can serve a call when a sibling closes its stream."
+source = "cases/actor-stream-root-join.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "local actor wait cycle at ask: 0 -> 1 -> 0\nlocal actor wait cycle at ask: 0 -> 1 -> 0\nreleased\n"
+exit = 0

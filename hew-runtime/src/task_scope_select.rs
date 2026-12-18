@@ -4,7 +4,7 @@
 //! winning branch performs the ordinary await or receive.
 
 use super::{checked, retain, HewCheckedTaskWait, HewTask, COMPLETION_ORDER, PENDING, TAKEN};
-use crate::actor_call_native::{hew_actor_call_poll, HewActorCall};
+use crate::actor_call_native::HewActorCall;
 use crate::actor_native::wait_graph::{
     hew_actor_wait_edge_fault, hew_actor_wait_edge_free, hew_actor_wait_edge_pending,
     hew_actor_wait_edge_prepare, polled_in_turn, select_alternatives, Alternatives,
@@ -381,7 +381,7 @@ impl HewCheckedTaskSelect {
                         order
                     } else {
                         // SAFETY: readiness borrows the owned operation without taking.
-                        let status = unsafe { hew_actor_call_poll(*operation) };
+                        let status = unsafe { (**operation).poll() };
                         if status == -1 {
                             continue;
                         }

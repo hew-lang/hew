@@ -105,15 +105,30 @@ export class ActorTurns<T> {
     this.reportFrom(context, wait);
   }
 
+  /** The last sender can move as soon as work resumes. Its ownership is
+   * evidence only for this check at quiescence. */
+  checkPipeWait(context: TurnContext<T>, sender: T): boolean {
+    if (context.state !== "outside") return false;
+    const edge = { operation: "stream read", targets: [sender], producers: [] };
+    context.state = edge;
+    try {
+      return this.reportFrom(context);
+    } finally {
+      if (context.state === edge) context.state = "outside";
+    }
+  }
+
   /** A step of `context` can close a cycle through its turn, or through that
    * of a frame it runs for. */
-  private reportFrom(context: TurnContext<T>, closing?: TurnWait<T>): void {
+  private reportFrom(context: TurnContext<T>, closing?: TurnWait<T>): boolean {
     for (
       let running: TurnContext<T> | null = context;
       running !== null;
       running = running.invoker
     )
-      if (running.actor !== null && this.report(running.actor, closing)) return;
+      if (running.actor !== null && this.report(running.actor, closing))
+        return true;
+    return false;
   }
 
   /** The stuck turns reachable from `start`, or null when one can proceed. A

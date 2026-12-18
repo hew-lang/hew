@@ -18,6 +18,7 @@ pub(super) struct State {
     pub(super) width: u64,
     owner: Option<ValueOwner>,
     pub(super) binding: Option<transfer::DestinationBinding>,
+    pipe_owner: Option<crate::program_end::observer::Owner>,
     frozen: Option<usize>,
     prepared_children: bool,
     pub(super) active: bool,
@@ -68,6 +69,7 @@ impl ChannelCore {
             width,
             owner,
             binding: transfer::current_binding(),
+            pipe_owner: crate::actor_native::wait_graph::join::root_owner(),
             frozen: None,
             prepared_children: false,
             active: false,
@@ -469,7 +471,7 @@ impl TypedWrite {
                 // committed image. The generated test only loads its tag.
                 if unsafe { is_error(slot.as_ptr()) } != 0 {
                     // The declared error is final even if cleanup also faults.
-                    inner.actor_result = Some(ActorResult::Ended);
+                    inner.actor_result = Some(ActorResult::Declared);
                 }
             }
             inner.queue.push_back(QueueItem::Typed(slot));
@@ -630,6 +632,7 @@ pub(crate) struct TypedRead {
     owner: Option<ValueOwner>,
     watch: Option<Box<WatchRead>>,
     terminal: Option<Terminal>,
+    pipe_wait: Option<crate::actor_native::wait_graph::join::Hold>,
     deadline: ReadDeadline,
     pub(crate) wait: super::actor::ReadWait,
 }
@@ -645,6 +648,7 @@ impl TypedRead {
             owner: None,
             watch: None,
             terminal: None,
+            pipe_wait: None,
             deadline: ReadDeadline::default(),
             wait: super::actor::ReadWait::new(std::ptr::null()),
         })
@@ -699,11 +703,31 @@ impl TypedRead {
             self.wait.prepare(self.core.start_actor_read(waker));
             let status = self.poll_queue();
             if status != 0 || self.waker.is_none() {
-                self.core.end_actor_read(status == 2);
+                self.core
+                    .end_actor_read(status == 2 || self.terminal.is_some());
             }
             return status;
         }
-        self.poll_queue()
+        self.pipe_wait = None;
+        let status = self.poll_queue();
+        if status == 0 && self.waker.is_some() && self.watch.is_none() {
+            let inner = self.core.locked();
+            if inner.sink_handles == 1 && inner.queue.is_empty() {
+                if let Some(owner) = inner.typed.as_ref().and_then(|state| state.pipe_owner) {
+                    let actor = crate::actor::hew_actor_self();
+                    // SAFETY: the active handler pins its own actor through this poll.
+                    let target =
+                        unsafe { crate::lifetime::live_actors::ActorIncarnation::of(actor) };
+                    if !target.is_none() {
+                        self.pipe_wait =
+                            Some(crate::actor_native::wait_graph::join::Hold::install(
+                                target, owner, true,
+                            ));
+                    }
+                }
+            }
+        }
+        status
     }
 
     fn poll_queue(&mut self) -> i32 {
@@ -798,6 +822,7 @@ impl TypedRead {
     }
 
     pub(crate) fn cancel(&mut self) {
+        self.pipe_wait = None;
         self.core.end_actor_read(false);
         if let Some(watch) = &mut self.watch {
             watch.cancel();

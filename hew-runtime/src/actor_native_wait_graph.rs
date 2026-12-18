@@ -33,6 +33,8 @@ mod sync {
     pub(super) use std::sync::{Mutex, MutexGuard};
 }
 
+#[path = "actor_native_wait_graph_join.rs"]
+pub(crate) mod join;
 #[path = "actor_native_wait_graph_slot.rs"]
 mod slot;
 #[path = "actor_native_wait_graph_turn.rs"]

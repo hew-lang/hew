@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-failure-release"
+intent = "An actor can call the producer after reading its terminal failure, before polling for EOF."
+source = "cases/actor-stream-failure-release.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "5\n"
+exit = 0

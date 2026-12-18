@@ -1,5 +1,5 @@
-//! The reader owns the unpublished request. Only close or committed EOF
-//! releases a successful producer, independently of queue occupancy.
+//! The reader owns the unpublished request. Close, committed EOF or a terminal failure
+//! release a successful producer, independently of queue occupancy.
 use super::ChannelCore;
 use crate::actor_native::wait_graph::{self, StreamRelease};
 use crate::coro_state::HewCoroState;
@@ -16,6 +16,8 @@ pub(crate) struct Producer {
     request: Option<Request>,
     target: Option<ActorIncarnation>,
     release: Option<StreamRelease>,
+    root: Option<crate::program_end::observer::Owner>,
+    root_release: Option<wait_graph::join::Hold>,
     reading: bool,
     acknowledged: bool,
     pub(super) refused: bool,
@@ -96,6 +98,8 @@ pub unsafe extern "C" fn hew_actor_stream_request(
         request: Some(request),
         target: None,
         release: None,
+        root: None,
+        root_release: None,
         reading: false,
         acknowledged: false,
         refused: false,
@@ -106,9 +110,14 @@ pub unsafe extern "C" fn hew_actor_stream_request(
 impl Producer {
     pub(super) fn rebind(&mut self, reader: Option<ActorIncarnation>) -> bool {
         self.release = None;
+        self.root_release = None;
         if !self.reading && !self.acknowledged && self.request.is_none() {
-            if let (Some(target), Some(reader)) = (self.target, reader) {
-                self.release = StreamRelease::install(target, reader);
+            if let Some(target) = self.target {
+                if let Some(reader) = reader.filter(|actor| !actor.is_none()) {
+                    self.release = StreamRelease::install(target, reader);
+                } else if let Some(owner) = self.root {
+                    self.root_release = Some(wait_graph::join::Hold::install(target, owner, false));
+                }
             }
         }
         self.release.is_some()
@@ -142,6 +151,8 @@ impl ChannelCore {
                 return None;
             }
             producer.reading = true;
+            producer.root = wait_graph::join::root_owner();
+            producer.root_release = None;
             producer.release = None;
             let Some(request) = producer.request.take() else {
                 return producer.target;
@@ -186,6 +197,12 @@ impl ChannelCore {
     pub(crate) fn end_actor_read(&self, eof: bool) {
         let mut inner = self.locked();
         let bound = inner.actor_stream_cancellation.is_some();
+        let declared = inner.queue.is_empty()
+            && matches!(
+                inner.actor_result,
+                Some(super::actor_result::ActorResult::Declared)
+            );
+        let eof = eof || declared;
         let Some(state) = inner.typed.as_mut() else {
             return;
         };

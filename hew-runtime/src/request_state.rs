@@ -108,12 +108,19 @@ impl RequestState {
     }
 
     pub(crate) fn withdraw(&self) {
+        self.try_withdraw();
+    }
+
+    pub(crate) fn try_withdraw(&self) -> bool {
         if self
             .dispatch
             .compare_exchange(1, 3, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
             self.notify();
+            true
+        } else {
+            false
         }
     }
 

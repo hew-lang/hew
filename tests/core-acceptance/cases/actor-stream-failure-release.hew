@@ -1,0 +1,29 @@
+actor Source {
+    receive gen fn rows() -> i64 fails string {
+        yield 1;
+        return error "bad";
+    }
+    receive fn ping() -> i64 {
+        5
+    }
+}
+
+actor Reader {
+    receive fn run(source: Source) -> i64 {
+        let rows = source.rows();
+        assert(rows.recv().expect("first").expect("item") == 1);
+        match rows.recv() {
+            .Some(.Err(.Failed(reason))) => assert(reason == "bad"),
+            _ => panic("expected declared failure"),
+        }
+        let answer = source.ping().expect("released before EOF");
+        assert(rows.recv().is_none());
+        answer
+    }
+}
+
+fn main() {
+    let source = spawn Source;
+    let reader = spawn Reader;
+    println(reader.run(source).expect("reader"));
+}

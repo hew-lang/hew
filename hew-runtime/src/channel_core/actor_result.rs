@@ -18,6 +18,8 @@ pub type ResultIsError = unsafe extern "C" fn(*const c_void) -> i32;
 
 pub(super) enum ActorResult {
     Pending(ResultWriter, ResultIsError),
+    /// The last queued slot is the producer's declared failure.
+    Declared,
     Ready(Terminal),
     Ended,
 }

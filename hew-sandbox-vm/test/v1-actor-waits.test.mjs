@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ActorTurns } from "../dist/interpreter/v1/actor-waits.js";
+import { Pipes } from "../dist/interpreter/v1/pipes.js";
 
 /** Turns whose frames run only when a test says so. */
 function fixture() {
@@ -154,4 +155,58 @@ test("a selection reports for the producers it awaits", () => {
   b.state = "running";
   park(b, "stop", ["a"], { faultable: false });
   assert.deepEqual(faults[1], ["select", "a", "b", "a"]);
+});
+
+test("a pipe can close a join cycle only while its last sender is held", () => {
+  const { turns, handler, park, faults } = fixture();
+  const root = handler("main");
+  const child = handler("task");
+  const producer = handler("actor");
+  const pipes = new Pipes();
+  const pair = pipes.create("gate", 1);
+  const sink = pipes.extract(pair, "sink");
+  const stream = pipes.extract(pair, "stream");
+  const other = pipes.cloneSink(sink);
+  producer.state = "outside";
+  park(child, "ask", ["actor"]);
+  park(root, "await", ["task"], { faultable: false });
+  assert.equal(pipes.soleSender(stream, sink), false);
+  pipes.close(other);
+  assert.equal(pipes.soleSender(stream, sink), true);
+  assert.equal(turns.checkPipeWait(producer, "main"), true);
+  assert.deepEqual(faults, [["ask", "task", "actor", "main", "task"]]);
+  assert.equal(producer.state, "outside");
+  root.state = "running";
+  assert.equal(turns.checkPipeWait(producer, "main"), false);
+});
+
+test("only reading a terminal failure releases a buffered actor stream", () => {
+  const pipes = new Pipes();
+  const pair = pipes.create("items", 1);
+  const sink = pipes.extract(pair, "sink");
+  const stream = pipes.extract(pair, "stream");
+  const item = { kind: "enum", tag: 0, payload: [] };
+  const failure = { ...item, tag: 1 };
+  let releases = 0;
+  pipes.deferStart(
+    sink,
+    item,
+    () => {},
+    () => {},
+    () => releases++,
+  );
+  pipes.submitted(sink);
+  pipes.prepareStreamResult(sink, failure, failure, 1);
+  pipes.bindStreamResult(sink);
+  pipes.send(sink, item, true, (status) => assert.equal(status, 0));
+  pipes.send(sink, failure, true, (status) => assert.equal(status, 0));
+  pipes.receive(stream, true, (value) => assert.equal(value, item));
+  pipes.finishStreamResult(sink);
+  assert.equal(pipes.readable(stream), true);
+  assert.equal(releases, 0);
+  pipes.receive(stream, true, (value) => assert.equal(value, failure));
+  assert.equal(releases, 1);
+  pipes.receive(stream, true, (value) => assert.equal(value, null));
+  pipes.close(stream);
+  assert.equal(releases, 1);
 });

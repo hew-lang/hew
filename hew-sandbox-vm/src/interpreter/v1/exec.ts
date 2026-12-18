@@ -195,10 +195,14 @@ const CANCELLED_MAIN: Fault = {
 /// unbounded recursion failing well inside the default step budget.
 const MAX_FRAME_DEPTH = 20_000;
 
+/** Main and each of its forked tasks can progress independently. They
+ * have distinct wait nodes but share the root identity in diagnostics. */
+type WaitOwner = ActorInstance | { readonly identity: 0n };
+
 interface FrameContext {
   periodic?: boolean;
   /** Set when the context's first frame is activated. */
-  turn?: TurnContext<ActorInstance>;
+  turn?: TurnContext<WaitOwner>;
   activeFrame?: Activation;
   /** A forked task can charge an actor without executing its handler. */
   task?: boolean;
@@ -211,6 +215,7 @@ interface FrameContext {
   randomError?: number;
   parked?: boolean;
   waitingOnTasks?: TaskEntry[];
+  waitingOnPipe?: VmValue;
   rcOwner?: RcOwner | null;
   pollBudget?: { remaining: number };
   pollSuppression?: number;
@@ -339,7 +344,7 @@ type TurnWait =
 
 interface ActorStream {
   refused?: boolean;
-  reader: ActorInstance | null;
+  reader: WaitOwner;
   target?: ActorInstance;
   reading: boolean;
   acknowledged: boolean;
@@ -607,7 +612,7 @@ interface TaskEntry {
   resultInitialized?: boolean;
   invocationPending?: boolean;
   frame?: Activation;
-  turn?: TurnContext<ActorInstance>;
+  turn?: TurnContext<WaitOwner>;
   callable?: VmValue;
   managedLease?: ManagedLease;
   taken?: boolean;
@@ -848,13 +853,17 @@ class ExecutorV1 {
   private readonly ids: DeterministicIds;
   private readonly actors = new ActorRegistry<ActorInstance>();
   private readonly actorStreams = new WeakMap<object, ActorStream>();
-  private readonly turns = new ActorTurns<ActorInstance>(
+  private readonly mainTurn = { identity: 0n } as const;
+  private readonly turns = new ActorTurns<WaitOwner>(
     (context) =>
       (this.running && this.current.context.turn === context) ||
       this.scheduler.isReady(context.id),
     (actor) =>
-      actor.stream && !actor.stream.reading && !actor.stream.acknowledged
-        ? (actor.stream.reader ?? undefined)
+      "stream" in actor &&
+      actor.stream &&
+      !actor.stream.reading &&
+      !actor.stream.acknowledged
+        ? actor.stream.reader
         : undefined,
   );
   private readonly supervisors = new Map<string, SupervisorInstance>();
@@ -1124,6 +1133,7 @@ class ExecutorV1 {
       null,
       this.root,
     );
+    this.turns.join(this.root.turn!);
   }
 
   /// One instruction or terminator executed is one step, ownership ops
@@ -1223,12 +1233,17 @@ class ExecutorV1 {
 
   // ── frames ───────────────────────────────────────────────────────────────
 
+  private waitOwner(context: FrameContext): WaitOwner {
+    return context.actor ?? context.turn?.actor ?? this.mainTurn;
+  }
+
   /** A frame context runs for the frame that invoked it until it ends. */
   private beginTurnContext(context: FrameContext): void {
+    const invoker = this.current?.context.turn ?? null;
     const turn = this.turns.context(
       context.id,
-      context.actor,
-      this.current?.context.turn ?? null,
+      context.actor ?? invoker?.actor ?? this.mainTurn,
+      invoker,
     );
     const { returned, failed } = context;
     context.turn = turn;
@@ -1315,7 +1330,7 @@ class ExecutorV1 {
         this.stampManaged(
           args[index]!,
           param.managed_type,
-          executionContext.actor,
+          this.waitOwner(executionContext),
         );
     return {
       accountActor: executionContext.actor,
@@ -1404,7 +1419,8 @@ class ExecutorV1 {
     try {
       const value = readRef(this.refOf(act, id));
       const type = act.managedTypes.get(id);
-      if (type != null) this.stampManaged(value, type, act.context.actor);
+      if (type != null)
+        this.stampManaged(value, type, this.waitOwner(act.context));
       return value;
     } catch (error) {
       throw new Error(
@@ -1422,16 +1438,14 @@ class ExecutorV1 {
       return;
     }
     const type = act.managedTypes.get(id);
-    if (type != null) this.stampManaged(value, type, act.context.actor);
+    if (type != null)
+      this.stampManaged(value, type, this.waitOwner(act.context));
     const budget = act.owned.has(id) ? act.context.actor?.budget : undefined;
     act.env.set(id, ownedRef(value, budget, type));
   }
 
-  private stampManaged(
-    value: VmValue,
-    type: number,
-    actor: ActorInstance | null,
-  ): void {
+  private stampManaged(value: VmValue, type: number, owner: WaitOwner): void {
+    const actor = "layout" in owner ? owner : null;
     const budget = actor?.budget;
     this.managed.stamp(value, type);
     if (value.kind === "record" || value.kind === "enum") {
@@ -1474,7 +1488,7 @@ class ExecutorV1 {
       task.handles.add(value);
     }
     if (value.kind === "stream" && !this.generatorStreams.has(value.channelId))
-      this.bindManagedStream(value, type, actor);
+      this.bindManagedStream(value, type, owner);
     if (value.kind === "generator") this.generatorFor(value).managedType = type;
     if (value.kind === "encoding") {
       value.prepareMutation = budget
@@ -1611,7 +1625,7 @@ class ExecutorV1 {
   private bindManagedStream(
     value: VmValue,
     type: number,
-    actor: ActorInstance | null,
+    owner: WaitOwner,
   ): void {
     const row = this.managed.row(type);
     if (
@@ -1622,7 +1636,8 @@ class ExecutorV1 {
     )
       return;
     const stream = this.actorStreams.get(this.pipes.identity(value));
-    if (stream) stream.reader = actor;
+    if (stream) stream.reader = owner;
+    const actor = "layout" in owner ? owner : null;
     const budget = actor?.budget;
     this.pipes.bind(
       value,
@@ -1644,7 +1659,7 @@ class ExecutorV1 {
     );
   }
 
-  private adoptManaged(root: ManagedRoot, actor: ActorInstance): void {
+  private adoptManaged(root: ManagedRoot, owner: WaitOwner): void {
     if (!this.managed.needsAdoption(root.type)) return;
     this.managed.collect(
       root,
@@ -1652,7 +1667,9 @@ class ExecutorV1 {
       undefined,
       undefined,
       (value, type) => {
-        this.bindManagedStream(value, type, actor);
+        this.bindManagedStream(value, type, owner);
+        if (!("layout" in owner)) return;
+        const actor = owner;
         const row = this.managed.row(type);
         if (value.kind === "rc" && value.cell && !value.closed) {
           if (row.kind !== "shared")
@@ -2032,7 +2049,7 @@ class ExecutorV1 {
         // A new collection handle needs its own admission callback. Its
         // children already carry the source backing's typed descriptors.
         if (type != null && (copy.kind === "vector" || copy.kind === "map"))
-          this.stampManaged(copy, type, act.context.actor);
+          this.stampManaged(copy, type, this.waitOwner(act.context));
         else if (!budget && transferable && type != null)
           this.managed.stampGraph({ value: copy, type });
         if (type != null)
@@ -2791,7 +2808,8 @@ class ExecutorV1 {
             else settle(result, fault);
           }
         };
-        task.turn = this.turns.context(task.id, act.context.actor, null);
+        const taskOwner = act.context.actor ?? ({ identity: 0n } as const);
+        task.turn = this.turns.context(task.id, taskOwner, null);
         this.turns.join(task.turn);
         const context: FrameContext = {
           id: task.id,
@@ -2855,6 +2873,15 @@ class ExecutorV1 {
               slots: true,
             },
           ]);
+        }
+        // A child can release the producer before the next poll. Move
+        // captured stream obligations when the fork takes its inputs.
+        if (!act.context.actor) {
+          for (const value of [callable, ...args]) {
+            const layout = this.managed.layoutOf(value);
+            if (layout)
+              this.adoptManaged({ value, type: layout.id }, taskOwner);
+          }
         }
         task.frame = frame;
         task.callable = callable;
@@ -4802,7 +4829,7 @@ class ExecutorV1 {
         );
         const producer = this.actorStreams.get(this.pipes.identity(stream));
         if (producer) {
-          producer.reader = act.context.actor;
+          producer.reader = this.waitOwner(act.context);
           producer.reading = true;
           const deadline = act.context.requestDeadline;
           if (deadline !== undefined && this.pipes.awaitsStreamResult(stream)) {
@@ -4833,7 +4860,7 @@ class ExecutorV1 {
           this.parkInTurn(act, "stream read", [producer.target], [], (fault) =>
             wake(UNIT, fault),
           );
-        }
+        } else if (act.context.parked) act.context.waitingOnPipe = stream;
         return;
       }
       case "Await": {
@@ -4997,7 +5024,7 @@ class ExecutorV1 {
                 this.pipes.identity(value),
               );
               if (producer && value.remaining !== 0n) {
-                producer.reader = act.context.actor;
+                producer.reader = this.waitOwner(act.context);
                 producer.reading = true;
                 unwatch.push(() => {
                   producer.reading = false;
@@ -5064,7 +5091,22 @@ class ExecutorV1 {
           cancelRequest((closeFault) => cancel(closeFault ?? fault));
         checkWait = () =>
           this.parkInTurn(act, "ask", [target], [], (fault) =>
-            cancelRequest((closeFault) => wake(UNIT, closeFault ?? fault)),
+            cancelRequest((closeFault) => {
+              // An actor faults its turn. Main and its tasks have no
+              // supervising caller, so their own call receives the error.
+              if (act.context.actor || closeFault)
+                wake(UNIT, closeFault ?? fault);
+              else
+                wake(
+                  this.completion(
+                    term.result_shape,
+                    term.error_shape,
+                    null,
+                    "Trapped",
+                    fault,
+                  ),
+                );
+            }),
           );
         checkWait();
         return;
@@ -5359,7 +5401,7 @@ class ExecutorV1 {
     timed: boolean,
     fail: (fault: Fault) => void,
   ): void {
-    const targets: Array<ActorInstance | undefined> = [];
+    const targets: Array<WaitOwner | undefined> = [];
     const producers: GeneratorEntry[] = [];
     for (const source of sources) {
       if (source.kind === "stream") {
@@ -5373,6 +5415,8 @@ class ExecutorV1 {
       } else {
         const task = this.taskFor(source);
         if (task.close) targets.push(task.actorTarget);
+        else if (!act.context.actor && !act.context.waitingOnTasks)
+          targets.push(task.turn?.actor ?? undefined);
       }
     }
     if (timed) return;
@@ -5390,28 +5434,44 @@ class ExecutorV1 {
   private parkInTurn(
     act: Activation,
     operation: string,
-    targets: Array<ActorInstance | undefined>,
+    targets: Array<WaitOwner | undefined>,
     producers: GeneratorEntry[],
     fail?: (fault: Fault) => void,
   ): void {
     const turn = act.context.turn!;
     if (turn.state === "running") return;
     turn.state = "outside";
+    // Actor tasks already belong to their actor's turn. Main depends only
+    // on the tasks being joined; a runnable sibling is not a way to wake it.
+    if (!act.context.actor && act.context.waitingOnTasks) {
+      const pending = new Set(act.context.waitingOnTasks);
+      for (const task of pending) {
+        if (task.done || task.close) continue;
+        if (task.members) {
+          for (const member of task.members) pending.add(this.taskFor(member));
+        } else targets.push(task.turn?.actor ?? undefined);
+      }
+    }
     const actors = targets.filter((target) => target !== undefined);
     if (actors.length < targets.length) return;
     for (const producer of producers)
-      producer.frame.context.turn!.actor = act.context.actor;
+      producer.frame.context.turn!.actor = turn.actor;
     this.turns.park(turn, {
       operation,
       targets: actors,
       producers: producers.map((producer) => producer.frame.context.turn!),
       ...(fail && {
-        fail: (path) =>
+        fail: (path) => {
+          // Nested root task joins are one participant in a public report.
+          const ids = path
+            .map((node) => node.identity)
+            .filter((id, i, all) => id !== 0n || all[i - 1] !== 0n);
           fail({
             kind: "panic",
             waitCycle: true,
-            message: `local actor wait cycle at ${operation}: ${path.map((actor) => actor.identity).join(" -> ")}`,
-          }),
+            message: `local actor wait cycle at ${operation}: ${ids.join(" -> ")}`,
+          });
+        },
       }),
     });
   }
@@ -5521,6 +5581,7 @@ class ExecutorV1 {
       }
       pending = { value, fault, edge };
       act.context.waitingOnTasks = undefined;
+      act.context.waitingOnPipe = undefined;
       act.context.parked = false;
       act.context.turn!.state = "running";
       cleanup();
@@ -7105,7 +7166,7 @@ class ExecutorV1 {
         );
         const sink = fields.at(-1)!;
         const stream: ActorStream = {
-          reader: act.context.actor,
+          reader: this.waitOwner(act.context),
           reading: false,
           acknowledged: false,
         };
@@ -7118,13 +7179,14 @@ class ExecutorV1 {
         const discard = (reason: string) => {
           stream.refused = !this.pipes.awaitsStreamResult(sink);
           this.pipes.submitted(sink);
+          const reader = "layout" in stream.reader ? stream.reader : null;
           this.closeValueAsync(
             payload!,
             reason,
             (fault) => {
-              if (fault && stream.reader) this.crashActor(stream.reader, fault);
+              if (fault && reader) this.crashActor(reader, fault);
             },
-            stream.reader,
+            reader,
           );
         };
         const admit = () => {
@@ -11308,6 +11370,35 @@ class ExecutorV1 {
     return true;
   }
 
+  /** At quiescence a pipe remains external unless its only sender is
+   * retained by a suspended joiner. Test that temporary dependency against
+   * the actual task waits before declaring a program-wide stall. */
+  private resumeJoinedPipeWait(): boolean {
+    const holders = [this.root];
+    for (const task of this.tasks.values()) {
+      if (!task.done && task.frame && !task.frame.context.actor)
+        holders.push(task.frame.context);
+    }
+    for (const actor of this.actors.live.values()) {
+      const turn = actor.active?.turn;
+      const stream = actor.active?.waitingOnPipe;
+      if (!stream || turn?.state !== "outside") continue;
+      for (const holder of holders) {
+        const owner = holder.turn?.actor;
+        if (!owner || !holder.activeFrame || !holder.waitingOnTasks?.length)
+          continue;
+        if (
+          !this.frameManagedRoots(holder.activeFrame).some(({ value }) =>
+            this.pipes.soleSender(stream, value),
+          )
+        )
+          continue;
+        if (this.turns.checkPipeWait(turn, owner)) return true;
+      }
+    }
+    return false;
+  }
+
   /// Run until `pending` clears, or until what it waits for can neither wake
   /// nor be cancelled. A stall, work that remains with nothing to wake it, is
   /// reported once and cancelled so the program can still stop in order.
@@ -11317,6 +11408,7 @@ class ExecutorV1 {
       const status = await this.scheduler.run(pending, stepwise);
       if (status === "done") return;
       if (status === "budget") this.exhaustBudget("scheduler");
+      if (this.resumeJoinedPipeWait()) continue;
       if (!this.stallReported) this.reportStall();
       if (!this.cancelStalledWork()) return;
     }

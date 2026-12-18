@@ -32,7 +32,7 @@
 //! a deadline can cut. Installing a runtime starts a new program.
 
 #[path = "program_end_observers.rs"]
-mod observer;
+pub(crate) mod observer;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use observer::awaits_external_request;
 pub use observer::CloseObserver;
@@ -1181,6 +1181,9 @@ pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
         return Recovery::Changed;
     }
     let main = main_waits_while_running();
+    if main && crate::actor_native::wait_graph::join::report_cycle(true) {
+        return Recovery::Changed;
+    }
     end_running_stage();
     write_stall_report();
     if main {

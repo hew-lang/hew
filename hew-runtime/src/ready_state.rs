@@ -97,6 +97,11 @@ impl<A: AtomicByte> ReadyState<A> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn parked(&self) -> bool {
+        self.0.load(Ordering::Acquire) == IDLE
+    }
+
     pub(crate) fn begin(&self) {
         assert!(self.try_begin());
     }

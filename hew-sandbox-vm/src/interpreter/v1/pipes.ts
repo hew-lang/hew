@@ -16,6 +16,7 @@ interface PendingRead {
 
 interface Envelope {
   value: VmValue;
+  terminal?: boolean;
   release?: () => void;
 }
 
@@ -189,6 +190,15 @@ export class Pipes {
     return this.get(value).pipe;
   }
 
+  /** Only the last live sender can prove a dependency on its holder. */
+  soleSender(stream: VmValue, sink: VmValue): boolean {
+    if (sink.kind !== "sink" || !isPipeHandle(sink)) return false;
+    const half = sink[endpoint];
+    return (
+      half.open && half.pipe.sinks === 1 && half.pipe === this.get(stream).pipe
+    );
+  }
+
   deferStart(
     sink: VmValue,
     payload: VmValue,
@@ -214,8 +224,7 @@ export class Pipes {
     this.get(value).pipe.pendingStart = undefined;
   }
 
-  acknowledge(value: VmValue): void {
-    const pipe = this.get(value).pipe;
+  private acknowledge(pipe: Pipe): void {
     const done = pipe.acknowledge;
     pipe.acknowledge = undefined;
     done?.();
@@ -268,7 +277,8 @@ export class Pipes {
       const envelope = this.admit(pipe, error);
       if (envelope) {
         const reader = pipe.reading.shift();
-        if (reader) reader.complete(error, null, envelope.release);
+        envelope.terminal = true;
+        if (reader) this.deliver(pipe, envelope, reader.complete);
         else pipe.queue.push(envelope);
       }
     }
@@ -299,7 +309,7 @@ export class Pipes {
         pending.withdraw();
         discarded.push(pending.payload);
       }
-      this.acknowledge(value);
+      this.acknowledge(half.pipe);
       half.pipe.pull = undefined;
       if (half.pipe.receiver) this.managedReceivers--;
       half.pipe.receiver = undefined;
@@ -345,8 +355,10 @@ export class Pipes {
         pipe.terminalResult &&
         value.kind === "enum" &&
         value.tag === pipe.terminalResult.errTag
-      )
+      ) {
         pipe.terminalResult.declared = true;
+        envelope.terminal = true;
+      }
       return envelope;
     } catch (error) {
       if (!(error instanceof HeapExceeded)) throw error;
@@ -382,6 +394,17 @@ export class Pipes {
     return () => observers.delete(changed);
   }
 
+  /** Only a committed read releases the turn. A queued failure survives
+   * handler cleanup and a losing selection leaves it untouched. */
+  private deliver(
+    pipe: Pipe,
+    envelope: Envelope,
+    complete: PendingRead["complete"],
+  ): void {
+    if (envelope.terminal) this.acknowledge(pipe);
+    complete(envelope.value, null, envelope.release);
+  }
+
   send(
     value: VmValue,
     item: VmValue,
@@ -400,7 +423,7 @@ export class Pipes {
         complete(1);
         return () => {};
       }
-      pipe.reading.shift()!.complete(item, null, envelope.release);
+      this.deliver(pipe, envelope, pipe.reading.shift()!.complete);
       complete(0);
     } else if (pipe.queue.length < pipe.capacity) {
       const envelope = this.admit(pipe, item);
@@ -434,13 +457,13 @@ export class Pipes {
     const pipe = half.pipe;
     if (pipe.queue.length > 0) {
       const envelope = pipe.queue.shift()!;
-      complete(envelope.value, null, envelope.release);
+      this.deliver(pipe, envelope, complete);
       this.flush(pipe);
     } else if (pipe.sending.length > 0) {
       const sender = pipe.sending.shift()!;
       const envelope = this.admit(pipe, sender.value);
       if (envelope) {
-        complete(sender.value, null, envelope.release);
+        this.deliver(pipe, envelope, complete);
         sender.complete(0);
       } else {
         complete(null, pipe.fault);
@@ -452,7 +475,7 @@ export class Pipes {
       !pipe.readerOpen ||
       !park
     ) {
-      if (!pipe.sinks && pipe.fault === null) this.acknowledge(value);
+      if (!pipe.sinks && pipe.fault === null) this.acknowledge(half.pipe);
       complete(null, pipe.fault);
     } else {
       const pending = { complete };
@@ -481,7 +504,7 @@ export class Pipes {
           break;
         }
         const reader = pipe.reading.shift();
-        if (reader) reader.complete(sender.value, null, envelope.release);
+        if (reader) this.deliver(pipe, envelope, reader.complete);
         else pipe.queue.push(envelope);
         sender.complete(0);
       }
@@ -491,11 +514,8 @@ export class Pipes {
       pipe.queue.length === 0 &&
       (pipe.sinks === 0 || pipe.fault !== null || !pipe.readerOpen)
     ) {
-      if (pipe.reading.length && !pipe.sinks && pipe.fault === null) {
-        const done = pipe.acknowledge;
-        pipe.acknowledge = undefined;
-        done?.();
-      }
+      if (pipe.reading.length && !pipe.sinks && pipe.fault === null)
+        this.acknowledge(pipe);
       for (const reader of pipe.reading.splice(0))
         reader.complete(null, pipe.fault);
     }

@@ -289,11 +289,14 @@ impl ChannelCore {
             // later message before dispatch even binds this invocation.
             #[cfg(not(hew_protocol_host))]
             if let Some(state) = &mut inner.typed {
-                if let (Some(producer), Some(binding)) = (&mut state.producer, &state.binding) {
-                    let reader = binding.actor_turn;
-                    if producer.rebind(Some(reader)) {
-                        drop(inner);
-                        crate::actor_native::wait_graph::report_closed(reader);
+                if let Some(producer) = &mut state.producer {
+                    let reader = state.binding.as_ref().map(|binding| binding.actor_turn);
+                    let installed = producer.rebind(reader);
+                    drop(inner);
+                    if let Some(actor) = reader.filter(|_| installed) {
+                        crate::actor_native::wait_graph::report_closed(actor);
+                    } else {
+                        crate::actor_native::wait_graph::join::report_cycle(false);
                     }
                 }
             }

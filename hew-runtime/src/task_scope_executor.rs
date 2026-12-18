@@ -67,8 +67,23 @@ impl TaskExecution {
         (task != 0 && context == current_context() as usize).then_some(task)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn parked(&self) -> bool {
+        self.phase.parked()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn can_progress() -> bool {
+        let live = Self::live_count();
+        live != 0 && live > crate::program_end::observer::passive_tasks()
+    }
+
+    pub(crate) fn live_count() -> usize {
+        LIVE_TASKS.load(Ordering::Acquire)
+    }
+
     pub(crate) fn has_live_tasks() -> bool {
-        LIVE_TASKS.load(Ordering::Acquire) > crate::program_end::observing_tasks()
+        Self::live_count() > crate::program_end::observing_tasks()
     }
 
     /// Caller transfers one execution reference, independent of scope/handle.

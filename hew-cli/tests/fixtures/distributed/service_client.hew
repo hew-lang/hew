@@ -130,6 +130,36 @@ interface SpecializedProbe<T> {
     receive fn handle() -> i64;
 }
 
+#[open]
+#[wire]
+enum Input {
+    A @0;
+    C @1;
+    D @2;
+}
+
+#[wire]
+type InputBag {
+    keys: HashSet<Input> @1;
+    entries: HashMap<Input, i64> @2;
+}
+
+#[open]
+#[wire]
+enum Output {
+    A @0;
+}
+
+#[wire]
+type OutputBag {
+    keys: HashSet<Output> @1;
+    entries: HashMap<Output, i64> @2;
+}
+
+interface Exchange {
+    receive fn count(request: InputBag) -> OutputBag;
+}
+
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
@@ -141,7 +171,24 @@ fn main() {
     let server = cluster.wait_registered("server").expect("discover server");
     let peer: net.PeerSession = Node.peer(server.node_id()).expect("server session");
     // A contract refusal is distinct from a missing route or authority.
-    if scenario == "open_reply" {
+    if scenario == "unknown_keys" {
+        let exchange = peer.receive_service<Exchange>().expect("mixed upgrade");
+        var keys: HashSet<Input> = HashSet.new();
+        keys.insert(Input.C);
+        keys.insert(Input.D);
+        var entries: HashMap<Input, i64> = HashMap.new();
+        entries.insert(Input.C, 40);
+        entries.insert(Input.D, 2);
+        let reply = exchange.count(InputBag { keys: keys, entries: entries }).expect("count keys");
+        assert(reply.keys.len() == 2);
+        assert(reply.entries.len() == 2);
+        var total: i64 = 0;
+        for (key, value) in reply.entries {
+            assert(reply.keys.contains(key));
+            total += value;
+        }
+        assert(total == 42);
+    } else if scenario == "open_reply" {
         let worker = service.acquire<Worker>("worker").expect("acquire newer worker");
         match worker.next().expect("new reply") {
             .A => panic("expected a fresh tag"),
@@ -159,8 +206,14 @@ fn main() {
         assert(receipt.amount.memo.is_none());
     } else if scenario == "Open" {
         match peer.receive_service<OpenProbe>() {
-            .Err(ActorError.Refused) => {}
-            _ => panic("expected typed refusal for Open"),
+            .Err(error) => {
+                assert(f"{error}".contains("incompatible service contract"));
+                match error {
+                    .Refused => {}
+                    _ => panic("expected typed refusal for Open"),
+                }
+            }
+            _ => panic("admitted incompatible open enum"),
         }
     } else if scenario == "Closed" {
         match peer.receive_service<ClosedProbe>() {

@@ -953,7 +953,6 @@ struct InstanceService<'a> {
     completed_shape_closures: std::collections::HashSet<ResolvedTy>,
     string_literals: BTreeMap<StringLiteralId, String>,
     bytes_literals: BTreeMap<BytesLiteralId, Vec<u8>>,
-    service_contracts: std::collections::HashSet<std::sync::Arc<[u8]>>,
     wire_plans: HashMap<ResolvedTy, std::sync::Arc<crate::SemWirePlans>>,
     value_capabilities:
         BTreeMap<(ResolvedTy, hew_types::ValueCapability), crate::SemValueMethodPlan>,

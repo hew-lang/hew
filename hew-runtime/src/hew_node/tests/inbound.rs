@@ -1756,7 +1756,7 @@ fn peer_without_responder_commit_is_refused_at_both_ends() {
 fn peer_without_structural_contracts_is_refused_at_both_ends() {
     check_missing_feature(
         connection::HEW_FEATURE_STRUCTURAL_CONTRACTS,
-        "lacks structural service contracts",
+        "lacks structural service contracts (feature 8), upgrade the peer",
     );
 }
 

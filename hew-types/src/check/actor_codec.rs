@@ -89,22 +89,55 @@ impl Checker {
         if !matches!(operation, ServiceOp::Receive | ServiceOp::Export) {
             return;
         }
-        if matches!(
+        self.record_generic_requirement(
+            super::types::GenericRequirementKind::Service(operation),
             actor,
-            Ty::Var(_)
-                | Ty::Named {
-                    head: crate::TypeHead::Param(_),
-                    ..
-                }
-        ) {
-            self.record_generic_requirement(
-                super::types::GenericRequirementKind::Service(operation),
-                actor,
-                span,
-            );
-        } else if let Some(mut error) = self.service_interface_error(actor, operation, span) {
-            error.source_module.clone_from(&self.current_module);
-            self.errors.push(error);
+            span,
+        );
+    }
+
+    /// Intern the exact descriptor checked at this concrete acquisition.
+    pub(super) fn check_service_contract(
+        &mut self,
+        actor: &Ty,
+        operation: ServiceOp,
+        span: &super::Span,
+        facts: &crate::TypeFactService,
+    ) -> Option<crate::TypeError> {
+        if let Some(error) = self.service_interface_error(actor, operation, span) {
+            return Some(error);
+        }
+        let (head, args) = actor.actor_handle_identity()?;
+        let args = args
+            .iter()
+            .map(ResolvedTy::from_ty)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let parameters = &self.type_defs.get(&head.id)?.type_params;
+        let protocol = self
+            .actor_protocol_descriptors
+            .get_mut(self.defs.path(head.id.declaration()))?;
+        if protocol.service_contracts.contains_key(&args) || parameters.len() != args.len() {
+            return None;
+        }
+        match facts.service_descriptor(protocol, parameters, &args, self.pointer_width) {
+            Ok(bytes) => {
+                protocol.service_contracts.insert(args, bytes.into());
+                None
+            }
+            Err(reason) => Some(
+                crate::TypeError::new(
+                    super::TypeErrorKind::WireServiceContract,
+                    span.clone(),
+                    format!(
+                        "cannot exchange service `{}`: {reason}",
+                        actor.user_facing()
+                    ),
+                )
+                .with_suggestion(
+                    "expose a smaller interface or split the service into separate interfaces",
+                ),
+            ),
         }
     }
 

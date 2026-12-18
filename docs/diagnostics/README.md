@@ -329,6 +329,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_VISIBILITY_PRIVATE`](E_VISIBILITY_PRIVATE.md)                                   | A declaration that is private to its module was used from another module.                                                 |
 | [`E_WILDCARD_VALUE`](E_WILDCARD_VALUE.md)                                           | `_` was used as a value.                                                                                                  |
 | [`E_WIRE_OPTIONAL_REQUIRES_OPTION`](E_WIRE_OPTIONAL_REQUIRES_OPTION.md)             | A `#[wire]` field is marked `optional` but its type is not an `Option`.                                                   |
+| [`E_WIRE_SERVICE_CONTRACT`](E_WIRE_SERVICE_CONTRACT.md)                             | A service contract cannot be encoded within the size of a peer offer.                                                     |
 | [`E_WORKSPACE_CYCLE`](E_WORKSPACE_CYCLE.md)                                         | Workspace members depend on each other in a loop.                                                                         |
 | [`E_WORKSPACE_MANIFEST`](E_WORKSPACE_MANIFEST.md)                                   | A `hew.toml` declares both `[package]` and `[workspace]`.                                                                 |
 | [`E_WORKSPACE_MEMBER`](E_WORKSPACE_MEMBER.md)                                       | A workspace member is not a valid package directory.                                                                      |

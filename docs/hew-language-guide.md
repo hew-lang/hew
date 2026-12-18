@@ -6202,7 +6202,13 @@ returning a handle. An identical contract takes priority, followed by the
 earliest compatible one. A mismatch returns `ActorError.Refused` or
 `ServiceError.Incompatible` before an interceptor or handler runs.
 
-During a rolling upgrade either peer can run the newer schema. You can add
+The compiler checks the encoded contract at `export` and `receive_service`.
+The descriptor may list up to 256 operations and must fit in 65,408 bytes so the complete offer fits in 64 KiB.
+Local actors need no offer. A peer without structural contract support is
+refused during the node handshake.
+
+During a rolling upgrade either peer can have newer members, even in
+different parts of the same request. You can add
 `memo: Option<string> @2 optional;` at a fresh tag, or remove that field and
 write `reserved @2;` in its place. You can add variants to an `#[open]` enum.
 Peers still check the payload of every shared variant.

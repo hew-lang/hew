@@ -1040,3 +1040,92 @@ fn wire_check_refuses_unreserved_deletion_and_required_additions_even_with_since
         assert!(String::from_utf8_lossy(&output.stderr).contains("Value.memo"));
     }
 }
+
+#[test]
+fn service_payloads_with_the_same_leaf_keep_their_declaration_paths() {
+    let roots = [support::tempdir(), support::tempdir()];
+    let service = |root: &Path, field: &str| {
+        std::fs::write(
+            root.join("left.hew"),
+            "#[wire] pub type Value { n: i64 @1; }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("right.hew"),
+            format!("#[wire] pub type Value {{ s: {field} @1; }}"),
+        )
+        .unwrap();
+        let file = root.join("main.hew");
+        std::fs::write(&file, "import left; import right as r; interface Api { receive fn put(a: left.Value, b: r.Value) -> i64; }").unwrap();
+        file
+    };
+    let baseline = service(roots[0].path(), "string");
+    let current = service(roots[1].path(), "string");
+    support::assert_success(
+        &check_paths(&current, &baseline),
+        "independent Value declarations",
+    );
+    service(roots[1].path(), "bytes");
+    let changed = check_paths(&current, &baseline);
+    let error = String::from_utf8_lossy(&changed.stderr);
+    assert!(
+        !changed.status.success() && error.contains("right.Value.s"),
+        "{error}"
+    );
+}
+
+#[test]
+fn large_actor_needs_an_encodable_contract_only_for_peer_operations() {
+    use std::fmt::Write as _;
+    let root = support::tempdir();
+    let file = root.path().join("main.hew");
+    let program = |count, width| {
+        let mut source = String::from("import std.net; actor Big {\n");
+        let suffix = "a".repeat(width);
+        for i in 0..count {
+            writeln!(
+                source,
+                "#[wire] receive fn op_{i}_{suffix}() -> i64 {{ 1 }}"
+            )
+            .unwrap();
+        }
+        source.push_str("}\nfn main() { let _ = spawn Big; }\n");
+        source
+    };
+    std::fs::write(&file, program(257, 256)).unwrap();
+    let local = Command::new(hew_binary())
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
+    support::assert_success(&local, "local wide actor");
+
+    for (mut source, reason) in [
+        (program(257, 1), "257 operations"),
+        (program(256, 256), "encoded bytes"),
+    ] {
+        source.push_str(
+            r"
+            fn publish(peer: net.PeerSession, target: Big) {
+                let _grant = peer.export(target);
+            }
+            fn acquire(peer: net.PeerSession) {
+                let _ = peer.receive_service<Big>();
+            }
+        ",
+        );
+        std::fs::write(&file, source).unwrap();
+        let check = Command::new(hew_binary())
+            .arg("check")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&check.stderr);
+        assert!(!check.status.success() && error.contains(reason), "{error}");
+        assert_eq!(
+            error.matches("error[E_WIRE_SERVICE_CONTRACT]").count(),
+            2,
+            "{error}"
+        );
+    }
+}

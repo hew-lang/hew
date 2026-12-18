@@ -1,7 +1,5 @@
 //! Contract validation and comparison without a transport.
-use hew_codec::contract::{
-    Comparison, Contract, Key, Member, Shape, Signature, Table, MAX_BYTES, MAX_OPERATIONS,
-};
+use hew_codec::contract::{Comparison, Contract, Key, Member, Shape, Signature, Table, MAX_BYTES};
 
 fn tree() -> Contract {
     Contract::single(
@@ -83,11 +81,17 @@ fn declared_versions_disambiguate_reservation_reuse() {
 
 #[test]
 fn descriptors_refuse_duplicate_keys_dangling_edges_invalid_shapes_and_trailing_bytes() {
-    let encoded = String::from_utf8(tree().encode().unwrap()).unwrap();
-    let duplicate=encoded.replace(r#""operations":{"#,
-        r#""operations":{"tree.Store.put":{"arguments":[],"request":[],"reply":"unit","fails":false},"#);
-    assert!(Contract::decode(duplicate.as_bytes()).is_err());
-    assert!(Contract::decode(format!("{encoded} ").as_bytes()).is_err());
+    let mut encoded = tree().encode().unwrap();
+    assert!(encoded.len() < serde_json::to_vec(&tree()).unwrap().len());
+    // Duplicate the only key/value pair in the operations fixmap.
+    let offset = encoded.iter().position(|&byte| byte == 0x81).unwrap();
+    let end = encoded.iter().position(|&byte| byte == 0x83).unwrap();
+    let mut duplicate = encoded.clone();
+    duplicate[offset] = 0x82;
+    duplicate.splice(end..end, encoded[offset + 1..end].iter().copied());
+    assert!(Contract::decode(&duplicate).is_err());
+    encoded.push(0);
+    assert!(Contract::decode(&encoded).is_err());
     assert!(Contract::decode(&vec![0; MAX_BYTES + 1]).is_err());
     for corrupt in [
         (|c: &mut Contract| {
@@ -105,15 +109,110 @@ fn descriptors_refuse_duplicate_keys_dangling_edges_invalid_shapes_and_trailing_
         },
         |c| c.owner = "other".into(),
         |c| {
-            let signature = c.operations["tree.Store.put"].clone();
-            for i in 0..MAX_OPERATIONS {
-                c.operations
-                    .insert(format!("tree.Store.put{i}"), signature.clone());
-            }
+            c.operations.clear();
         },
     ] {
         let mut contract = tree();
         corrupt(&mut contract);
-        assert!(Contract::decode(&serde_json::to_vec(&contract).unwrap()).is_err());
+        assert!(Contract::decode(&rmp_serde::to_vec(&contract).unwrap()).is_err());
     }
+}
+
+#[test]
+fn tuples_need_their_canonical_name_and_cannot_name_themselves() {
+    let mut contract = tree();
+    let signature = contract.operations.values_mut().next().unwrap();
+    signature.request.push("i64".into());
+    contract
+        .schemas
+        .insert("i64".into(), Shape::Tuple(vec!["i64".into()]));
+    assert!(!contract.valid());
+    assert!(Contract::decode(&rmp_serde::to_vec(&contract).unwrap()).is_err());
+}
+
+#[test]
+fn admission_checks_each_fresh_optional_number_independently() {
+    let with_note = |tag| {
+        let mut contract = tree();
+        record(&mut contract).members.push(Member {
+            label: format!("note{tag}"),
+            key: Key::Tag(tag),
+            flags: hew_codec::Member::ACCEPT_ABSENT | hew_codec::Member::OMIT_NULL,
+            value: "Option<string>".into(),
+        });
+        contract
+            .schemas
+            .insert("Option<string>".into(), Shape::Option("string".into()));
+        contract
+            .schemas
+            .insert("string".into(), Shape::Scalar(None));
+        contract
+    };
+    let (left, right) = (with_note(3), with_note(4));
+    left.compare(&right, Comparison::Admission).unwrap();
+    right.compare(&left, Comparison::Admission).unwrap();
+    assert!(left.compare(&right, Comparison::Against).is_err());
+    let mut moved = right;
+    record(&mut moved).members[1].label = "note3".into();
+    assert!(left.compare(&moved, Comparison::Admission).is_err());
+}
+
+#[test]
+fn distributed_operation_limit_is_inclusive() {
+    use hew_codec::contract::MAX_OPERATIONS;
+    let mut contract = tree();
+    let signature = contract.operations["tree.Store.put"].clone();
+    for i in 1..MAX_OPERATIONS {
+        contract
+            .operations
+            .insert(format!("tree.Store.put{i}"), signature.clone());
+    }
+    let bytes = contract.encode().unwrap();
+    assert_eq!(Contract::decode(&bytes).unwrap(), contract);
+    contract
+        .operations
+        .insert("tree.Store.extra".into(), signature);
+    assert!(contract.encode().is_err());
+    assert!(Contract::decode(&rmp_serde::to_vec(&contract).unwrap()).is_err());
+}
+
+#[test]
+fn differences_identify_openness_reservations_and_text_presence_separately() {
+    use hew_codec::contract::compare_shape;
+    let mut old = tree();
+    let mut current = old.clone();
+    record(&mut current).reserved.clear();
+    let diff = current.compare(&old, Comparison::Against).unwrap_err();
+    assert_eq!(diff.reason, "removed a reservation in `Tree` for @2");
+    let empty = |open| {
+        Shape::Enum(Table {
+            tagged: true,
+            version: None,
+            open,
+            reserved: vec![],
+            members: vec![],
+        })
+    };
+    let diff =
+        compare_shape("Event", &empty(true), &empty(false), Comparison::Against).unwrap_err();
+    assert_eq!(diff.reason, "changed openness of `Event`");
+    let text = record(&mut old);
+    text.tagged = false;
+    text.reserved.clear();
+    text.members = vec![Member {
+        key: Key::Text("note".into()),
+        label: "note".into(),
+        flags: hew_codec::Member::ACCEPT_ABSENT,
+        value: "Option<string>".into(),
+    }];
+    let mut removed = text.clone();
+    removed.members.clear();
+    let diff = compare_shape(
+        "Note",
+        &Shape::Record(text.clone()),
+        &Shape::Record(removed),
+        Comparison::Against,
+    )
+    .unwrap_err();
+    assert_eq!(diff.reason, "removed optional field `Note.note`");
 }

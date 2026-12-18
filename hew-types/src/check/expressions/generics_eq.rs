@@ -753,7 +753,7 @@ impl Checker {
     }
 
     fn generic_requirement_error(
-        &self,
+        &mut self,
         requirement: &GenericRequirement,
         concrete: &Ty,
         service: &mut TypeFactService,
@@ -820,7 +820,7 @@ impl Checker {
                 }
             }
             GenericRequirementKind::Service(operation) => {
-                self.service_interface_error(concrete, *operation, span)?
+                self.check_service_contract(concrete, *operation, span, service)?
             }
             GenericRequirementKind::ActorOperand(operand) => {
                 let error = self.actor_operand_error(concrete, *operand, span.clone())?;

@@ -4,7 +4,81 @@
 use crate::data_plan::{DataKind, DataPayload, DataTable};
 use crate::{DefTable, PointerWidth, ResolvedTy, TypeFactService};
 use hew_codec::contract::{Contract, Key, Member, Payload, Shape, Signature, Table};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Flat projections keep their public names. When two declarations share
+/// one spelling, their checked module paths distinguish every graph edge.
+#[derive(Debug, Default)]
+pub struct Payloads(BTreeMap<hew_parser::ast::Symbol, BTreeSet<crate::NominalId>>);
+
+impl Payloads {
+    /// Follow each declaration once, including recursive schemas.
+    pub fn collect(&mut self, ty: &ResolvedTy, facts: &TypeFactService) {
+        let children = match ty {
+            ResolvedTy::Named { head, args, .. } => {
+                if let crate::TypeHead::Nominal(nominal) = head {
+                    let name = facts.defs().name(nominal.id.declaration());
+                    if self.0.entry(name).or_default().insert(nominal.id) {
+                        if let Some(declaration) = facts.context().declarations().get(&nominal.id) {
+                            for member in &declaration.members {
+                                self.collect(member, facts);
+                            }
+                        }
+                    }
+                }
+                args
+            }
+            ResolvedTy::Tuple(items) => items,
+            ResolvedTy::Array(element, _) => return self.collect(element, facts),
+            _ => return,
+        };
+        for child in children {
+            self.collect(child, facts);
+        }
+    }
+
+    pub fn declarations(&self) -> impl Iterator<Item = crate::NominalId> + '_ {
+        self.0.values().flatten().copied()
+    }
+
+    #[must_use]
+    pub fn contains(&self, defs: &DefTable, id: crate::NominalId) -> bool {
+        self.0
+            .get(&defs.name(id.declaration()))
+            .is_some_and(|ids| ids.contains(&id))
+    }
+
+    #[must_use]
+    pub fn has_name(&self, name: hew_parser::ast::Symbol) -> bool {
+        self.0.contains_key(&name)
+    }
+
+    #[must_use]
+    pub fn name(&self, defs: &DefTable, id: crate::NominalId) -> String {
+        let name = defs.name(id.declaration());
+        if self.0.get(&name).is_some_and(|ids| ids.len() > 1) {
+            defs.dotted_declaration_path(id.declaration())
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// # Errors
+    /// A standalone module cannot declare two types with one name.
+    pub fn require_flat(&self, defs: &DefTable) -> Result<(), String> {
+        for (name, ids) in &self.0 {
+            let mut ids = ids.iter();
+            if let (Some(a), Some(b)) = (ids.next(), ids.next()) {
+                return Err(format!(
+                    "ambiguous wire name `{name}`: `{}` and `{}`",
+                    defs.path(a.declaration()),
+                    defs.path(b.declaration())
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 fn schema_table<T>(table: &DataTable, members: Vec<Member<T>>) -> Table<T> {
     Table {
@@ -42,35 +116,73 @@ fn members<T, U>(
     Ok(result)
 }
 
-fn portable(defs: &DefTable, ty: &crate::Ty) -> crate::Ty {
-    let mut ty = ty.map_children_pub(&|child| portable(defs, child));
+fn portable(defs: &DefTable, payloads: &Payloads, ty: &crate::Ty) -> crate::Ty {
+    let mut ty = ty.map_children_pub(&|child| portable(defs, payloads, child));
     if let crate::Ty::Named {
         head: crate::TypeHead::Nominal(nominal) | crate::TypeHead::Actor(nominal),
         ..
     } = &mut ty
     {
-        *nominal =
-            crate::NominalHead::new(nominal.id, defs.name(nominal.id.declaration()).as_str());
+        *nominal = crate::NominalHead::new(nominal.id, &payloads.name(defs, nominal.id));
     }
     ty
 }
 
 impl TypeFactService {
+    pub(crate) fn service_descriptor(
+        &self,
+        protocol: &crate::ActorProtocolDescriptor,
+        parameters: &[crate::ParamHead],
+        arguments: &[ResolvedTy],
+        width: PointerWidth,
+    ) -> Result<Vec<u8>, String> {
+        let substitute = |ty: &ResolvedTy| ty.substitute_type_params(parameters, arguments);
+        let public = protocol
+            .service_interface
+            .as_ref()
+            .map(|(_, args)| args.iter().map(substitute).collect::<Vec<_>>());
+        let public = public.as_deref().unwrap_or(arguments);
+        let mut payloads = Payloads::default();
+        let mut handlers = Vec::new();
+        for handler in protocol.handlers.iter().filter(|h| h.wire) {
+            let request = handler.param_tys.iter().map(substitute).collect::<Vec<_>>();
+            let reply = substitute(&handler.return_ty);
+            for ty in request.iter().chain([&reply]) {
+                payloads.collect(ty, self);
+            }
+            handlers.push((handler, request, reply));
+        }
+        for ty in public {
+            payloads.collect(ty, self);
+        }
+        let mut contract: Option<Contract> = None;
+        for (handler, request, reply) in handlers {
+            let operation =
+                self.service_operation(handler, public, &request, &reply, width, &payloads)?;
+            if let Some(graph) = &mut contract {
+                graph.extend(operation)?;
+            } else {
+                contract = Some(operation);
+            }
+        }
+        contract.ok_or("empty service contract")?.encode()
+    }
+
     /// Describe a checked, fully substituted handler using the codec's own plans.
     ///
     /// # Errors
     /// Returns an error if a payload cannot be planned or has ambiguous names.
     pub fn service_operation(
         &self,
-        declaration: &str,
+        handler: &crate::ActorHandlerDescriptor,
         arguments: &[ResolvedTy],
         request: &[ResolvedTy],
         reply: &ResolvedTy,
-        fails: bool,
         width: PointerWidth,
+        payloads: &Payloads,
     ) -> Result<Contract, String> {
         let name = |ty: &ResolvedTy| {
-            ResolvedTy::from_ty(&portable(self.defs(), &ty.to_ty()))
+            ResolvedTy::from_ty(&portable(self.defs(), payloads, &ty.to_ty()))
                 .map(|ty| ty.canonical_string())
                 .map_err(|error| error.to_string())
         };
@@ -89,12 +201,12 @@ impl TypeFactService {
                         matches!(ty, ResolvedTy::Usize | ResolvedTy::Isize).then(|| width.bits()),
                     ),
                     DataKind::Unit => Shape::Unit,
-                    DataKind::Tuple(fields)
-                    | DataKind::Record {
+                    DataKind::Tuple(fields) => Shape::Tuple(names(fields)?),
+                    DataKind::Record {
                         table: None,
                         fields,
                         ..
-                    } => Shape::Tuple(names(fields)?),
+                    } => Shape::PositionalRecord(names(fields)?),
                     DataKind::Array { element, len } => Shape::Array(name(element)?, *len),
                     DataKind::Vector(value) => Shape::Vector(name(value)?),
                     DataKind::Set(value) => Shape::Set(name(value)?),
@@ -135,12 +247,12 @@ impl TypeFactService {
             }
         }
         let mut contract = Contract::single(
-            declaration,
+            &handler.wire_declaration,
             Signature {
                 arguments: names(arguments)?,
                 request: names(request)?,
                 reply: name(reply)?,
-                fails,
+                fails: handler.declared_failure,
             },
             schemas,
         )?;

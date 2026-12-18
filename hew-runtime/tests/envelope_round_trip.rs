@@ -2847,3 +2847,33 @@ fn monitor_and_link_req_refuse_nested_unknown_duplicate_and_missing_fields() {
         }
     }
 }
+
+#[test]
+fn maximum_service_contract_fits_the_complete_offer() {
+    use hew_codec::contract::MAX_BYTES;
+    use hew_runtime::envelope::{
+        decode_service_offer_payload, encode_service_offer_payload, ServiceOfferPayload,
+        MAX_SERVICE_OFFER_BYTES,
+    };
+    let mut contract = service_contract("tests.Service.read");
+    // An opaque generic argument pads the descriptor to its exact binary limit.
+    let arguments = |contract: &mut hew_codec::contract::Contract, size| {
+        contract.operations.values_mut().next().unwrap().arguments = vec!["A".repeat(size)];
+    };
+    arguments(&mut contract, 512);
+    let padding = MAX_BYTES - contract.encode().unwrap().len() + 512;
+    arguments(&mut contract, padding + 1);
+    assert!(contract.encode().is_err());
+    arguments(&mut contract, padding);
+    assert_eq!(contract.encode().unwrap().len(), MAX_BYTES);
+    let offer = ServiceOfferPayload {
+        request_id: u64::MAX,
+        grant_id: u64::MAX,
+        target: location(1, u64::MAX, u32::MAX),
+        recipient: node_session(2, u32::MAX),
+        contract,
+    };
+    let bytes = encode_service_offer_payload(&offer).unwrap();
+    assert!(bytes.len() <= MAX_SERVICE_OFFER_BYTES);
+    assert_eq!(decode_service_offer_payload(&bytes).unwrap(), offer);
+}

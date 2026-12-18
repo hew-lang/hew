@@ -75,6 +75,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         && candidate.handle_ty == actor.handle_ty
                 })
                 .expect("the current actor has its own codec identity");
+            // Only an acquired service has a descriptor. Publish it on the
+            // first request registration for this dispatch.
+            let mut descriptor = actor
+                .service_contract
+                .as_ref()
+                .map(|_| service_descriptor(self.ctx, &self.llvm, actor))
+                .transpose()?;
             for handler in &actor.handlers {
                 let Some(codec) = &handler.codec else {
                     continue;
@@ -145,7 +152,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         dispatch,
                         handler.message_id,
                         handler.wire_declaration.clone(),
-                        service_descriptor(self.ctx, &self.llvm, actor)?,
+                        descriptor.take().unwrap_or((ptr.const_null(), 0)),
                         encode,
                         decode,
                         drop,

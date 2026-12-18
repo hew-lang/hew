@@ -61,6 +61,8 @@ pub struct ActorProtocolDescriptor {
     pub wire_owner: Option<String>,
     /// Public arguments selected by an implementation's declared interface.
     pub service_interface: Option<(crate::NominalId, Vec<ResolvedTy>)>,
+    /// Canonical descriptor for each concrete instance offered or received.
+    pub service_contracts: std::collections::BTreeMap<Vec<ResolvedTy>, std::sync::Arc<[u8]>>,
     /// The actor-owned interceptor entered around each receive handler.
     pub interceptor: Option<crate::DefId>,
     pub mailbox: MailboxContract,
@@ -189,6 +191,7 @@ impl ActorProtocolDescriptor {
             is_interface: false,
             wire_owner: None,
             service_interface: None,
+            service_contracts: std::collections::BTreeMap::new(),
             interceptor: None,
             mailbox: MailboxContract::Unbounded,
             actor_name: actor_name.into(),

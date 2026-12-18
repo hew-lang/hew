@@ -156,7 +156,8 @@ static THUNK_REGISTRY: Mutex<Vec<(CodecKey, CodecData)>> = Mutex::new(Vec::new()
 /// # Safety
 /// The thunks must match the declared ABI. `declaration` must be valid, static,
 /// NUL-terminated UTF-8. `dispatch` is an opaque key, never dereferenced.
-/// `data` lends the canonical service descriptor for `len` bytes.
+/// The first request for a distributed dispatch lends its descriptor in
+/// `data` for `len` bytes. Subsequent requests and local codecs pass null/0.
 #[no_mangle]
 pub unsafe extern "C" fn hew_xnode_register_codec(
     dispatch: *const c_void,
@@ -170,17 +171,21 @@ pub unsafe extern "C" fn hew_xnode_register_codec(
     data: *const u8,
     len: usize,
 ) {
-    // SAFETY: generated registration lends the descriptor for this call.
-    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
-    let contract =
-        hew_codec::contract::Contract::decode(bytes).expect("invalid compiler service contract");
+    let contract = (len != 0).then(|| {
+        // SAFETY: generated registration lends the descriptor for this call.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        Arc::new(
+            hew_codec::contract::Contract::decode(bytes)
+                .expect("invalid compiler service contract"),
+        )
+    });
     register_codec_into(
         &THUNK_REGISTRY,
         "request",
         dispatch,
         msg_type,
         CodecData {
-            contract: Some(Arc::new(contract)),
+            contract,
             // SAFETY: codegen supplies a static NUL-terminated UTF-8 declaration.
             declaration: unsafe { std::ffi::CStr::from_ptr(declaration) }
                 .to_str()
@@ -258,18 +263,24 @@ fn register_codec_into(
     let Ok(mut reg) = registry.lock() else {
         return;
     };
-    if let Some(contract) = &codec.contract {
-        assert!(
-            contract.operations.contains_key(codec.declaration.as_ref()),
-            "codec declaration missing from service contract"
-        );
+    if which == "request" {
         if let Some(shared) = reg.iter().find_map(|(other, entry)| {
             entry
                 .contract
                 .as_ref()
-                .filter(|candidate| other.dispatch == key.dispatch && *candidate == contract)
+                .filter(|_| other.dispatch == key.dispatch)
         }) {
+            assert!(
+                codec.contract.as_ref().is_none_or(|graph| graph == shared),
+                "conflicting service contracts for one dispatch"
+            );
             codec.contract = Some(Arc::clone(shared));
+        }
+        if let Some(contract) = &codec.contract {
+            assert!(
+                contract.operations.contains_key(codec.declaration.as_ref()),
+                "codec declaration missing from service contract"
+            );
         }
     }
     if let Some(slot) = reg.iter_mut().find(|(k, _)| *k == key) {
@@ -347,7 +358,9 @@ pub(crate) fn local_contract(
         let reply = lookup_reply(dispatch, message)?;
         let provider = request.contract.as_ref()?;
         if reply.declaration != request.declaration
-            || selected.as_ref().is_some_and(|prior| prior != provider)
+            || selected
+                .as_ref()
+                .is_some_and(|prior| !Arc::ptr_eq(prior, provider))
         {
             return None;
         }
@@ -699,6 +712,51 @@ mod tests {
         // SAFETY: bytes came from hew_ser_finish_raw.
         unsafe { hew_ser_free_bytes(bytes) };
         v
+    }
+
+    #[test]
+    fn one_descriptor_serves_every_request_on_the_dispatch() {
+        static DISPATCH: u8 = 0;
+        let dispatch = std::ptr::addr_of!(DISPATCH).cast();
+        let mut graph = service_contract("tests.Shared.first");
+        graph
+            .extend(service_contract("tests.Shared.second"))
+            .unwrap();
+        let bytes = graph.encode().unwrap();
+        // SAFETY: both adapters use i64 slots and static declarations. The
+        // first request lends the graph, the second supplies no descriptor.
+        unsafe {
+            hew_xnode_register_codec(
+                dispatch,
+                0,
+                c"tests.Shared.first".as_ptr(),
+                ser_a,
+                de_a,
+                None,
+                8,
+                std::ptr::null(),
+                bytes.as_ptr(),
+                bytes.len(),
+            );
+            hew_xnode_register_codec(
+                dispatch,
+                1,
+                c"tests.Shared.second".as_ptr(),
+                ser_a,
+                de_a,
+                None,
+                8,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
+        }
+        let first = lookup_request(dispatch, 0).unwrap();
+        let second = lookup_request(dispatch, 1).unwrap();
+        assert!(Arc::ptr_eq(
+            first.contract.as_ref().unwrap(),
+            second.contract.as_ref().unwrap()
+        ));
     }
 
     #[test]

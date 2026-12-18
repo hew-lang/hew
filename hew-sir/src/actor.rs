@@ -233,7 +233,8 @@ impl SemActor {
             .iter()
             .filter(|handler| handler.codec.is_some());
         let Some(bytes) = &self.service_contract else {
-            return handlers.next().is_none();
+            // Local codecs need no distributed descriptor.
+            return true;
         };
         let Ok(contract) = hew_codec::contract::Contract::decode(bytes) else {
             return false;
@@ -253,6 +254,9 @@ impl SemActor {
     /// operation on its public handle can be encoded and called.
     #[must_use]
     pub fn admits_service(&self, export: bool) -> bool {
+        if self.service_contract.is_none() {
+            return false;
+        }
         if export {
             self.handlers.iter().any(|handler| handler.codec.is_some())
         } else {

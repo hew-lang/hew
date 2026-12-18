@@ -2360,6 +2360,11 @@ fn independent_service_structural_priority() {
 }
 
 #[test]
+fn independent_service_preserves_unknown_keys_in_both_directions() {
+    independent_peers("unknown_keys");
+}
+
+#[test]
 fn independent_service_reverse_contract() {
     independent_peers("Reverse");
 }

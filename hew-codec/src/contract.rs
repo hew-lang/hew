@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const VERSION: u8 = 2;
 pub const MAX_OPERATIONS: usize = 256;
-pub const MAX_BYTES: usize = 65_536;
+/// Bound the complete CBOR offer. Its two 16-byte node IDs, integer
+/// values, map keys and byte-string headers fit in 128 bytes at full width.
+pub const MAX_OFFER_BYTES: usize = 65_536;
+pub const MAX_BYTES: usize = MAX_OFFER_BYTES - 128;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contract {
@@ -29,6 +32,7 @@ pub enum Shape {
     Scalar(Option<u8>),
     Unit,
     Tuple(Vec<String>),
+    PositionalRecord(Vec<String>),
     Array(String, u64),
     Vector(String),
     Set(String),
@@ -103,7 +107,9 @@ impl Shape {
         let mut children = Vec::new();
         match self {
             Self::Scalar(_) | Self::Unit | Self::Timestamp(_) => {}
-            Self::Tuple(items) => children.extend(items.iter().map(String::as_str)),
+            Self::Tuple(items) | Self::PositionalRecord(items) => {
+                children.extend(items.iter().map(String::as_str));
+            }
             Self::Array(item, _) | Self::Vector(item) | Self::Set(item) | Self::Option(item) => {
                 children.push(item.as_str());
             }
@@ -169,7 +175,14 @@ impl Shape {
             Self::Set(item) => name == format!("HashSet<{item}>"),
             Self::Map(key, value) => name == format!("HashMap<{key},{value}>"),
             Self::Timestamp(limit) => *limit == 999_999_999,
-            Self::Tuple(_) => true,
+            Self::Tuple(items) => name == format!("({})", items.join(",")),
+            Self::PositionalRecord(items) => {
+                !items.iter().any(|item| item == name)
+                    && !name.starts_with('(')
+                    && name != "unit"
+                    && !Self::Scalar(None).valid(name, schemas)
+                    && !matches!(name, "isize" | "usize")
+            }
         }
     }
 }
@@ -297,12 +310,21 @@ impl Contract {
     /// # Errors
     /// Refuses malformed or oversized graphs.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
+        if self.operations.len() > MAX_OPERATIONS {
+            return Err(format!(
+                "{} operations exceed the limit of {MAX_OPERATIONS}",
+                self.operations.len()
+            ));
+        }
         if !self.valid() {
             return Err("invalid service contract".into());
         }
-        let data = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        let data = rmp_serde::to_vec(self).map_err(|e| e.to_string())?;
         if data.len() > MAX_BYTES {
-            return Err("oversized service contract".into());
+            return Err(format!(
+                "{} encoded bytes exceed the limit of {MAX_BYTES}",
+                data.len()
+            ));
         }
         Ok(data)
     }
@@ -314,7 +336,7 @@ impl Contract {
         if bytes.len() > MAX_BYTES {
             return Err("oversized service contract".into());
         }
-        let contract: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let contract: Self = rmp_serde::from_slice(bytes).map_err(|e| e.to_string())?;
         if contract.encode()? != bytes {
             return Err("noncanonical service contract".into());
         }
@@ -353,9 +375,46 @@ fn removed_kind(variant: bool, flags: u32) -> &'static str {
         "variant"
     } else if flags & crate::Member::OMIT_NULL != 0 {
         "optional field without reservation"
+    } else if flags & crate::Member::ACCEPT_ABSENT != 0 {
+        "optional field"
     } else {
         "required field"
     }
+}
+
+fn missing_member<T>(
+    name: &str,
+    before: &Member<T>,
+    new: &Table<T>,
+    variant: bool,
+    unordered: bool,
+) -> Result<(), Difference> {
+    let label = &before.label;
+    let issue = |reason| Difference::new(vec![name.into(), label.clone()], reason);
+    let tag = match before.key {
+        Key::Tag(from) => {
+            if let Some(Key::Tag(to)) = new
+                .members
+                .iter()
+                .find(|m| m.label == *label)
+                .map(|m| &m.key)
+            {
+                return Err(issue(format!(
+                    "changed tag of `{name}.{label}` from @{from} to @{to}"
+                )));
+            }
+            let reserved = new.reserved.binary_search(&from).is_ok();
+            if before.flags & crate::Member::OMIT_NULL != 0 && (reserved || unordered)
+                || new.open && unordered && !reserved
+            {
+                return Ok(());
+            }
+            format!(" @{from}")
+        }
+        Key::Text(_) => String::new(),
+    };
+    let what = removed_kind(variant, before.flags);
+    Err(issue(format!("removed {what} `{name}.{label}{tag}`")))
 }
 
 fn compare_table<T: PartialEq>(
@@ -368,13 +427,20 @@ fn compare_table<T: PartialEq>(
 ) -> Result<(), Difference> {
     let issue = |reason| Difference::new(vec![name.into()], reason);
     let item = |label: &str, reason| Difference::new(vec![name.into(), label.into()], reason);
-    if old.tagged != new.tagged
-        || mode == Comparison::Admission && old.version.zip(new.version).is_some_and(|(a, b)| a > b)
-    {
-        return Err(issue(format!(
-            "changed encoding or reversed version of `{name}`"
-        )));
+    if old.tagged != new.tagged {
+        return Err(issue(format!("changed encoding of `{name}`")));
     }
+    // Versions order reservation history within this table only. Without
+    // that evidence a fresh optional number can be on either side.
+    let (old, new) = if mode == Comparison::Admission
+        && old.version.zip(new.version).is_some_and(|(a, b)| a > b)
+    {
+        (new, old)
+    } else {
+        (old, new)
+    };
+    let unordered =
+        mode == Comparison::Admission && old.version.zip(new.version).is_none_or(|(a, b)| a == b);
     for before in &old.members {
         let label = &before.label;
         let path = format!("{name}.{label}");
@@ -383,27 +449,8 @@ fn compare_table<T: PartialEq>(
             Key::Text(_) => String::new(),
         };
         let Ok(index) = new.members.binary_search_by(|m| m.key.cmp(&before.key)) else {
-            if let Key::Tag(from) = before.key {
-                if !variant
-                    && before.flags & crate::Member::OMIT_NULL != 0
-                    && new.reserved.binary_search(&from).is_ok()
-                {
-                    continue;
-                }
-                if let Some(Key::Tag(to)) = new
-                    .members
-                    .iter()
-                    .find(|m| m.label == *label)
-                    .map(|m| &m.key)
-                {
-                    return Err(item(
-                        label,
-                        format!("changed tag of `{path}` from @{from} to @{to}"),
-                    ));
-                }
-            }
-            let what = removed_kind(variant, before.flags);
-            return Err(item(label, format!("removed {what} `{path}{tag}`")));
+            missing_member(name, before, new, variant, unordered)?;
+            continue;
         };
         let after = &new.members[index];
         if mode == Comparison::Against && before.label != after.label {
@@ -440,10 +487,13 @@ fn compare_table<T: PartialEq>(
         let label = &added.label;
         let tag = match added.key {
             Key::Tag(n) if old.reserved.binary_search(&n).is_ok() => {
+                if unordered && added.flags & crate::Member::OMIT_NULL != 0 {
+                    continue;
+                }
                 return Err(item(
                     label,
                     format!("reused reserved number `{name}.{label} @{n}`"),
-                ))
+                ));
             }
             Key::Tag(n) => format!(" @{n}"),
             Key::Text(_) => String::new(),
@@ -453,15 +503,19 @@ fn compare_table<T: PartialEq>(
             return Err(item(label, format!("added {what} `{name}.{label}{tag}`")));
         }
     }
-    if old.open != new.open
-        || old
+    if old.open != new.open {
+        return Err(issue(format!("changed openness of `{name}`")));
+    }
+    if !unordered {
+        if let Some(tag) = old
             .reserved
             .iter()
-            .any(|n| new.reserved.binary_search(n).is_err())
-    {
-        return Err(issue(format!(
-            "changed openness or removed a reservation in `{name}`"
-        )));
+            .find(|n| new.reserved.binary_search(n).is_err())
+        {
+            return Err(issue(format!(
+                "removed a reservation in `{name}` for @{tag}"
+            )));
+        }
     }
     Ok(())
 }
@@ -493,8 +547,7 @@ pub fn compare_shape(
 
 impl Contract {
     /// The provider must supply every requested operation even when it has
-    /// the older payload definitions. Check one evolution direction for the
-    /// whole graph at a time, so two incompatible edits cannot cancel.
+    /// the older payload definitions. Each shared node has its own history.
     ///
     /// # Errors
     /// Returns a declaration and member path for a breaking difference.
@@ -528,42 +581,35 @@ impl Contract {
             }
             roots.extend(required.roots(want).map(|name| (operation, name)));
         }
-        let direction = |old: &Self, new: &Self| {
-            let mut seen = BTreeSet::new();
-            let mut work = roots.clone();
-            while let Some((operation, name)) = work.pop() {
-                // Portable names must agree on each shared edge. The name
-                // therefore identifies the pair, including for recursive data.
-                if !seen.insert(name) {
-                    continue;
-                }
-                let (Some(before), Some(after)) = (old.schemas.get(name), new.schemas.get(name))
-                else {
-                    return Err(Difference {
-                        operation: Some(operation.clone()),
-                        path: vec![name.into()],
-                        reason: format!("missing payload `{name}`"),
-                    });
-                };
-                compare_shape(name, before, after, mode).map_err(|mut difference| {
-                    difference.operation = Some(operation.clone());
-                    difference
-                })?;
-                let children: BTreeSet<_> = after.children().into_iter().collect();
-                work.extend(
-                    before
-                        .children()
-                        .into_iter()
-                        .filter(|child| children.contains(child))
-                        .map(|child| (operation, child)),
-                );
+        let mut seen = BTreeSet::new();
+        let mut work = roots;
+        while let Some((operation, name)) = work.pop() {
+            // Portable names must agree on each shared edge. The name
+            // therefore identifies the pair, including for recursive data.
+            if !seen.insert(name) {
+                continue;
             }
-            Ok(())
-        };
-        let forward = direction(required, self);
-        if mode == Comparison::Admission && forward.is_err() && direction(self, required).is_ok() {
-            return Ok(());
+            let (Some(before), Some(after)) = (required.schemas.get(name), self.schemas.get(name))
+            else {
+                return Err(Difference {
+                    operation: Some(operation.clone()),
+                    path: vec![name.into()],
+                    reason: format!("missing payload `{name}`"),
+                });
+            };
+            compare_shape(name, before, after, mode).map_err(|mut difference| {
+                difference.operation = Some(operation.clone());
+                difference
+            })?;
+            let children: BTreeSet<_> = after.children().into_iter().collect();
+            work.extend(
+                before
+                    .children()
+                    .into_iter()
+                    .filter(|child| children.contains(child))
+                    .map(|child| (operation, child)),
+            );
         }
-        forward
+        Ok(())
     }
 }

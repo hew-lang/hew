@@ -10,6 +10,7 @@ use hew_parser::ast::{
     ActorDecl, Item, Program, Spanned, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, VariantKind,
     Visibility,
 };
+use hew_types::service_contract::Payloads;
 use hew_types::{
     ActorHandlerDescriptor, DeclarationKind, DeclarationOccurrence, ModuleId, ParamHead,
     ResolvedTy, TypeFactService, TypeHead,
@@ -225,9 +226,6 @@ impl ServiceSignature {
     }
 }
 
-// Each reachable declaration needs a unique name in the standalone module.
-type Payloads = BTreeMap<hew_parser::ast::Symbol, hew_types::NominalId>;
-
 // A package entry is checked through a synthetic importing root. Use the
 // selected file's module for both the items and their declaration identities.
 struct WireModule<'a> {
@@ -267,7 +265,7 @@ impl<'a> WireModule<'a> {
         let defs = &checked.defs;
         if module == defs.root_module() {
             return Some(Self {
-                payloads: Payloads::new(),
+                payloads: Payloads::default(),
                 checked,
                 program,
                 items: &program.items,
@@ -296,7 +294,7 @@ impl<'a> WireModule<'a> {
             .map(|path| defs.module_for_source(path))
             .collect();
         Some(Self {
-            payloads: Payloads::new(),
+            payloads: Payloads::default(),
             checked,
             program,
             items: &source.items,
@@ -354,6 +352,12 @@ fn service_signatures(
         if !local && (protocol.is_interface || protocol.wire_owner.is_none()) {
             continue;
         }
+        let mut payloads = Payloads::default();
+        for handler in protocol.handlers.iter().filter(|h| h.wire) {
+            for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
+                payloads.collect(ty, &facts);
+            }
+        }
         for handler in protocol.handlers.iter().filter(|h| h.wire) {
             if published
                 .is_some_and(|operations| !operations.contains_key(&handler.wire_declaration))
@@ -361,7 +365,7 @@ fn service_signatures(
                 continue;
             }
             for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-                collect_data(ty, &facts, &mut module.payloads)?;
+                module.payloads.collect(ty, &facts);
             }
             let decl = facts
                 .context()
@@ -374,12 +378,12 @@ fn service_signatures(
                     .as_ref()
                     .map_or(&[][..], |(_, args)| args.as_slice());
                 let operation = facts.service_operation(
-                    &handler.wire_declaration,
+                    handler,
                     args,
                     &handler.param_tys,
                     &handler.return_ty,
-                    handler.declared_failure,
                     hew_types::PointerWidth::Bits64,
+                    &payloads,
                 )?;
                 ServiceSignature::new(handler, Some(operation), &[], module)?
             } else {
@@ -475,9 +479,9 @@ fn emit_interface(
         .ok_or_else(|| format!("cannot locate service declaration for `{actor}`"))?;
     let facts = TypeFactService::new(checked.type_fact_context.clone(), BTreeMap::new());
     validate_payloads(provider, &facts)?;
-    let mut needed = Payloads::new();
+    let mut needed = Payloads::default();
     let interface = public_interface(declaration, protocol, &facts, &mut needed)?;
-    let mut output = wire_data_program(&module, &facts, needed)?;
+    let mut output = wire_data_program(&module, &facts, &needed)?;
     output.items.push((Item::Actor(interface), 0..0));
     let source = hew_parser::fmt::format_program(&output);
     // A source alias or a bound may still depend on names outside this module.
@@ -516,7 +520,7 @@ fn write_contract_package(
         contract.extend(operation.contract)?;
     }
     if contract.schemas.is_empty() {
-        for schema in extract_wire_schemas(&selected, &Payloads::new())? {
+        for schema in extract_wire_schemas(&selected, &Payloads::default())? {
             contract.schemas.insert(schema.name, schema.shape);
         }
     }
@@ -588,7 +592,7 @@ fn wire_declaration<'a>(
 fn wire_data_program(
     module: &WireModule<'_>,
     facts: &TypeFactService,
-    needed: Payloads,
+    needed: &Payloads,
 ) -> Result<Program, String> {
     let mut output = Program {
         items: Vec::new(),
@@ -597,7 +601,8 @@ fn wire_data_program(
         expansions: hew_parser::macro_syntax::ExpansionMap::default(),
     };
     let defs = facts.defs();
-    for id in needed.into_values().collect::<BTreeSet<_>>() {
+    needed.require_flat(defs)?;
+    for id in needed.declarations().collect::<BTreeSet<_>>() {
         let name = defs.name(id.declaration());
         let mut data = wire_declaration(module, id)?.clone();
         if !module.owns(id) && data.visibility != Visibility::Pub {
@@ -786,7 +791,7 @@ fn public_interface(
             ));
         }
         for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-            collect_data(ty, facts, needed)?;
+            needed.collect(ty, facts);
         }
         let project = |ty: &ResolvedTy| projected_type(ty, facts.defs(), &actor.type_params);
         let mut signature = method.clone();
@@ -823,51 +828,6 @@ fn public_interface(
     Ok(interface)
 }
 
-/// Follow checked identities once per declaration, including recursive enums.
-fn collect_data(
-    ty: &ResolvedTy,
-    facts: &TypeFactService,
-    needed: &mut Payloads,
-) -> Result<(), String> {
-    let children = match ty {
-        ResolvedTy::Named { head, args, .. } => {
-            if let TypeHead::Nominal(nominal) = head {
-                let defs = facts.defs();
-                let name = defs.name(nominal.id.declaration());
-                if let Some(previous) = needed.insert(name, nominal.id) {
-                    if previous != nominal.id {
-                        return Err(format!(
-                            "ambiguous wire name `{name}`: `{}` and `{}`",
-                            defs.path(previous.declaration()),
-                            defs.path(nominal.id.declaration())
-                        ));
-                    }
-                } else {
-                    let declaration =
-                        facts
-                            .context()
-                            .declarations()
-                            .get(&nominal.id)
-                            .ok_or_else(|| {
-                                format!("no checked wire declaration for `{}`", ty.user_facing())
-                            })?;
-                    for member in &declaration.members {
-                        collect_data(member, facts, needed)?;
-                    }
-                }
-            }
-            args
-        }
-        ResolvedTy::Tuple(items) => items,
-        ResolvedTy::Array(element, _) => return collect_data(element, facts, needed),
-        _ => return Ok(()),
-    };
-    for child in children {
-        collect_data(child, facts, needed)?;
-    }
-    Ok(())
-}
-
 fn extract_wire_schemas(
     module: &WireModule<'_>,
     counterpart: &Payloads,
@@ -897,11 +857,9 @@ fn extract_wire_schemas(
             .nominal(module.site(ordinal, kind))
             .ok_or_else(|| format!("wire `{}` has no checked declaration", declaration.name))?;
         let name = declaration.name.name;
-        if counterpart.contains_key(&name)
-            && module
-                .payloads
-                .get(&name)
-                .is_some_and(|selected| *selected != identity)
+        if counterpart.has_name(name)
+            && module.payloads.has_name(name)
+            && !module.payloads.contains(&checked.defs, identity)
         {
             continue;
         }
@@ -914,8 +872,8 @@ fn extract_wire_schemas(
     }
     // Compare the service's own payload, even when one side imports it and
     // the other side carries a standalone projection. Do not export imports.
-    for (name, &id) in &module.payloads {
-        if !module.owns(id) && counterpart.contains_key(name) {
+    for id in module.payloads.declarations() {
+        if !module.owns(id) && counterpart.has_name(checked.defs.name(id.declaration())) {
             schemas.push(schema_from_declaration(
                 wire_declaration(module, id)?,
                 id,
@@ -1035,7 +993,7 @@ fn schema_from_declaration(
         }
     };
     Ok(VersionedWireSchema {
-        name: td.name.to_string(),
+        name: local.payloads.name(&local.checked.defs, identity),
         parameters: parameters.len(),
         shape,
         version: wire.version,
@@ -1153,10 +1111,8 @@ fn schema_type_identity(
                 TypeHead::Nominal(identity) => {
                     let id = identity.id.declaration();
                     let defs = &local.checked.defs;
-                    if local.owns(identity.id)
-                        || local.payloads.get(&defs.name(id)) == Some(&identity.id)
-                    {
-                        defs.name(id).to_string()
+                    if local.owns(identity.id) || local.payloads.contains(defs, identity.id) {
+                        local.payloads.name(defs, identity.id)
                     } else {
                         defs.path(id).to_string()
                     }
@@ -1227,7 +1183,7 @@ mod tests {
                     failure.message
                 ));
             }
-            extract_wire_schemas(&WireModule::select(&state, label)?, &Payloads::new())
+            extract_wire_schemas(&WireModule::select(&state, label)?, &Payloads::default())
         }
 
         let mut frontend =
@@ -1411,6 +1367,25 @@ mod tests {
                 "",
                 "#[wire]\ntype Request {\n    id: string @1;\n    payload: string @2;\n}\n",
                 &["Request.id @1"],
+            ),
+        ];
+        assert_incompatible_cases(cases);
+    }
+
+    #[test]
+    fn wire_schema_distinguishes_openness_from_reservation_loss() {
+        let cases: &[(&str, &str, &str, &[&str])] = &[
+            (
+                "changed_openness",
+                "#[open] #[wire] enum Event { A @0; }",
+                "#[wire] enum Event { A @0; }",
+                &["changed openness of `Event`"],
+            ),
+            (
+                "removed_reservation",
+                "#[wire] type Msg { value: i64 @1; }",
+                "#[wire] type Msg { value: i64 @1; reserved @2; }",
+                &["removed a reservation in `Msg` for @2"],
             ),
         ];
         assert_incompatible_cases(cases);

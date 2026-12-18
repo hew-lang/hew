@@ -409,7 +409,11 @@ impl InstanceService<'_> {
         source: &hew_hir::HirActorDecl,
         substitution: &TypeSubstitution,
     ) -> Result<(), SirLoweringError> {
-        let mut contract: Option<hew_codec::contract::Contract> = None;
+        self.actors[id.0 as usize].service_contract = source
+            .protocol_descriptor
+            .service_contracts
+            .get(&substitution.args)
+            .cloned();
         for handler in &source.receive_handlers {
             let row = source
                 .protocol_descriptor
@@ -517,31 +521,6 @@ impl InstanceService<'_> {
             } else {
                 None
             };
-            let public_args =
-                source
-                    .protocol_descriptor
-                    .service_interface
-                    .as_ref()
-                    .map(|(_, args)| {
-                        args.iter()
-                            .map(|arg| substitution.apply(arg))
-                            .collect::<Vec<_>>()
-                    });
-            if codec.is_some() {
-                let operation = self.checked_facts.service_operation(
-                    &row.wire_declaration,
-                    public_args.as_deref().unwrap_or(&substitution.args),
-                    &params,
-                    &return_ty,
-                    row.declared_failure,
-                    self.pointer_width,
-                )?;
-                if let Some(contract) = &mut contract {
-                    contract.extend(operation)?;
-                } else {
-                    contract = Some(operation);
-                }
-            }
             self.actors[id.0 as usize]
                 .handlers
                 .push(crate::SemActorHandler {
@@ -558,18 +537,6 @@ impl InstanceService<'_> {
                     failure_display,
                     codec,
                 });
-        }
-        if let Some(contract) = contract {
-            let bytes = contract.encode()?;
-            let descriptor = if let Some(previous) = self.service_contracts.get(bytes.as_slice()) {
-                std::sync::Arc::clone(previous)
-            } else {
-                let descriptor: std::sync::Arc<[u8]> = bytes.into();
-                self.service_contracts
-                    .insert(std::sync::Arc::clone(&descriptor));
-                descriptor
-            };
-            self.actors[id.0 as usize].service_contract = Some(descriptor);
         }
         Ok(())
     }

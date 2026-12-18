@@ -229,6 +229,53 @@ actor SpecializedProbe<T> {
     }
 }
 
+#[open]
+#[wire]
+enum Input {
+    A @0;
+}
+
+#[wire]
+type InputBag {
+    keys: HashSet<Input> @1;
+    entries: HashMap<Input, i64> @2;
+}
+
+#[open]
+#[wire]
+enum Output {
+    A @0;
+    C @1;
+    D @2;
+}
+
+#[wire]
+type OutputBag {
+    keys: HashSet<Output> @1;
+    entries: HashMap<Output, i64> @2;
+}
+
+actor Exchange {
+    #[wire]
+    receive fn count(request: InputBag) -> OutputBag {
+        assert(request.keys.len() == 2);
+        assert(request.entries.len() == 2);
+        var keys: HashSet<Output> = HashSet.new();
+        keys.insert(Output.C);
+        keys.insert(Output.D);
+        var entries: HashMap<Output, i64> = HashMap.new();
+        for (key, value) in request.entries {
+            assert(request.keys.contains(key));
+            match key {
+                .A => panic("expected an unknown tag"),
+                _ => {}
+            }
+            entries.insert(if value == 40 { Output.C } else { Output.D }, value);
+        }
+        OutputBag { keys: keys, entries: entries }
+    }
+}
+
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
@@ -241,7 +288,12 @@ fn main() {
     let peer: net.PeerSession = Node.peer(client.node_id()).expect("client session");
     let requests = spawn RequestProbe;
     let replies = spawn ReplyProbe;
-    if scenario == "open_reply" {
+    if scenario == "unknown_keys" {
+        let exchange = spawn Exchange;
+        let grant = peer.export(exchange).expect("offer mixed contract");
+        wait_done(kx);
+        grant.close();
+    } else if scenario == "open_reply" {
         let worker = spawn Engine;
         Node.register("worker", worker).expect("register worker");
         let grant = service.offer(client.node_id(), worker).expect("offer worker");

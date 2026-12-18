@@ -207,7 +207,11 @@ pub(super) unsafe fn handshake_exchange(
         return None;
     }
     if !supports_structural_contracts(local.feature_flags & peer.feature_flags) {
-        set_last_error("hew_connmgr_add: peer lacks structural service contracts (feature 8), upgrade the peer");
+        // An older dialler only understands an eight-byte commit or EOF.
+        // Report the cause here even when no caller reads the accept thread's error.
+        let reason = format!("connection {conn_id} refused: peer {} lacks structural service contracts (feature 8), upgrade the peer", peer.node_id);
+        crate::log_core::runtime_warning(&reason);
+        set_last_error(reason);
         return None;
     }
     Some(peer)

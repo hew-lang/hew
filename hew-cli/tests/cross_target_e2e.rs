@@ -281,7 +281,7 @@ extern void hew_actor_payload_free(void *);
 struct Ping { int64_t seq; };
 struct Message { uint8_t active; struct Ping ping; };
 void __wrap_hew_xnode_register_codec(const void *dispatch, int id, const char *identity, Encode encode, Decode decode, Drop drop, size_t size, const void *layout, const unsigned char *contract, size_t len) {
-    assert(contract && len && len <= 65536);
+    assert(!contract && !len); /* Local codec, no service acquisition. */
     assert(strcmp(identity, "Echo.handle") == 0);
     assert(dispatch && !encoders[0] && drop && size == sizeof(struct Message));
     encoders[0] = encode; decoders[0] = decode;

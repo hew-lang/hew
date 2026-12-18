@@ -120,7 +120,7 @@ pub const CTRL_RELAY_CLOSE: u64 = 15;
 /// service-session handshake capability.
 pub const CTRL_SERVICE_RETRACT: u64 = 16;
 pub const MAX_SERVICE_HANDLERS: usize = hew_codec::contract::MAX_OPERATIONS;
-pub const MAX_SERVICE_OFFER_BYTES: usize = hew_codec::contract::MAX_BYTES;
+pub const MAX_SERVICE_OFFER_BYTES: usize = hew_codec::contract::MAX_OFFER_BYTES;
 
 /// Maximum accepted cross-node link request/unlink payload size, in bytes.
 ///

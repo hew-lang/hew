@@ -164,8 +164,9 @@ envelope-frame = {
 ; ── Primitive aliases ────────────────────────────────────────────────────────
 
 service-offer-payload = service-offer
-; Runtime admission policy: nonzero grant/request/session, 1..256 strictly
-; sorted unique handler identities; complete offer <= 65536 bytes.
+; Runtime admission requires nonzero grant/request/session and a canonical
+; MessagePack service contract with 1..256 operations. The descriptor
+; and complete offer limits are defined in hew_codec::contract.
 
 service-request = {
     1 => handler-identity, ; handler

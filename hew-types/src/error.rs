@@ -1218,6 +1218,8 @@ pub enum TypeErrorKind {
     /// codecs may only rely on absence semantics after the field's Hew type
     /// proves it can represent `None`.
     WireOptionalFieldRequiresOption,
+    /// A distributed service cannot fit in the bounded offer.
+    WireServiceContract,
     /// A supervisor-declaration check failed. `subkind` names the specific
     /// `E_SUPERVISOR_*` diagnostic so JSON `code` / LSP `data.kind` consumers
     /// can differentiate the supervisor family instead of collapsing every
@@ -1886,6 +1888,7 @@ impl TypeErrorKind {
             Self::SpawnArgUnknown => "E_SPAWN_ARG_UNKNOWN",
             Self::SpawnArgDuplicate => "E_SPAWN_ARG_DUPLICATE",
             Self::ConstInitializer => "E_CONST_INITIALIZER",
+            Self::WireServiceContract => "E_WIRE_SERVICE_CONTRACT",
             Self::WireOptionalFieldRequiresOption => "E_WIRE_OPTIONAL_REQUIRES_OPTION",
             Self::SupervisorError { subkind } => subkind.as_kind_str(),
             Self::ContextReaderOutsideHandler => "E_CONTEXT_READER_OUTSIDE_HANDLER",
@@ -2108,6 +2111,7 @@ impl TypeErrorKind {
             Self::ConstInitializer => {
                 "Module `const` initializer uses an unsupported expression, forms a dependency cycle, or fails compile-time evaluation."
             }
+            Self::WireServiceContract => "A service descriptor cannot be sent in a bounded offer.",
             Self::WireOptionalFieldRequiresOption => {
                 "`#[wire]` field marked `optional` must have type `Option<T>`."
             }
@@ -2404,6 +2408,7 @@ impl TypeErrorKind {
             Self::SpawnArgUnknown,
             Self::SpawnArgDuplicate,
             Self::ConstInitializer,
+            Self::WireServiceContract,
             Self::WireOptionalFieldRequiresOption,
         ];
         variants.extend(

@@ -61,7 +61,7 @@ impl LowerCtx<'_> {
                 kind: HirExprKind::BindingRef {
                     name: self
                         .checked_type_defs
-                        .get(&owner.declaration())
+                        .get(&owner)
                         .and_then(|actor| actor.field_order.get(index as usize))
                         .cloned()
                         .unwrap_or_else(|| format!("field {index}")),

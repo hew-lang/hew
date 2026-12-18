@@ -1284,15 +1284,17 @@ pub fn lower_program(
         .module_graph
         .as_ref()
         .is_none_or(|graph| !graph.modules.keys().any(|id| id.dotted() == "std.failure"))
-        .then(|| hew_parser::parse(include_str!("../../../std/failure.hew")));
+        .then(|| {
+            static EMBEDDED_FAILURE_PARSE: std::sync::LazyLock<hew_parser::ParseResult> =
+                std::sync::LazyLock::new(|| {
+                    hew_parser::parse(include_str!("../../../std/failure.hew"))
+                });
+            &EMBEDDED_FAILURE_PARSE.program
+        });
     let prelude_sources = builtin_program
         .into_iter()
         .map(|program| ("std.builtins", program))
-        .chain(
-            embedded_failure
-                .as_ref()
-                .map(|parsed| ("std.failure", &parsed.program)),
-        );
+        .chain(embedded_failure.map(|program| ("std.failure", program)));
     for (owner, prelude) in prelude_sources {
         for (source, span) in prelude.items.iter().filter_map(|(item, span)| {
             if let Item::TypeDecl(decl) = item {
@@ -2035,13 +2037,13 @@ pub fn lower_program(
     admit_opaque_resource_lifecycles(
         &ctx.defs,
         &items,
-        &ctx.opaque_resource_candidates,
+        ctx.opaque_resource_candidates,
         &mut ctx.type_classes,
         &mut ctx.diagnostics,
     );
     admit_declared_opaque_resource_lifecycles(
         &items,
-        &ctx.opaque_resource_candidates,
+        ctx.opaque_resource_candidates,
         &ctx.defs,
         ctx.resource_close,
         &mut ctx.type_classes,

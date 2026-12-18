@@ -3738,6 +3738,10 @@ impl Checker {
         program: &Program,
         mut normalized_program: Option<std::sync::Arc<machine_normalize::NormalizedProgram>>,
     ) -> TypeCheckOutput {
+        fn ty_contains_var(ty: &Ty) -> bool {
+            matches!(ty, Ty::Var(_)) || ty.any_child(&ty_contains_var)
+        }
+
         if let Some(normalized) = normalized_program.as_mut() {
             let origins = &mut std::sync::Arc::make_mut(normalized).source_origins;
             let origins = std::sync::Arc::make_mut(origins);
@@ -3768,13 +3772,6 @@ impl Checker {
         self.finish_deferred_constants();
         self.finish_supervisor_set_sizes();
         self.check_supervisor_child_cycles();
-
-        // Apply final substitutions to all recorded types
-        let expr_types: HashMap<SpanKey, Ty> = self
-            .expr_types
-            .iter()
-            .map(|(k, v)| (k.clone(), self.normalize_for_use(v)))
-            .collect();
 
         for (source, span) in &self.expansions.used_imports {
             if let Some(module) = self.defs.module_for_source(source) {
@@ -3954,16 +3951,35 @@ impl Checker {
         // Resolve any remaining type variables in expr_types via the
         // substitution so the enrichment layer sees concrete types, then
         // materialize surviving literal kinds at the checked-output boundary.
-        let mut resolved_expr_types: HashMap<SpanKey, Ty> = expr_types
-            .into_iter()
-            .map(|(k, v)| {
-                let mut resolved = self.finalize_type_for_handoff(&v);
-                if let Some((ok_ty, err_ty)) = resolved_builtin_result_output_type_args.get(&k) {
-                    resolved = patch_builtin_result_output_type(resolved, ok_ty, err_ty);
-                }
-                (k, resolved)
-            })
-            .collect();
+        // A second pass is only needed when alias expansion or literal
+        // defaulting exposes an associated-type projection or inference var.
+        let has_type_aliases = !self.type_aliases.is_empty();
+        let ty_needs_repass = |ty: &Ty| ty.contains_assoc_type() || ty_contains_var(ty);
+        let fn_sig_needs_repass = |sig: &FnSig| {
+            ty_needs_repass(&sig.return_type)
+                || sig.params.iter().any(|param| ty_needs_repass(&param.ty))
+        };
+        let type_def_needs_repass = |type_def: &TypeDef| {
+            type_def.fields.values().any(ty_needs_repass)
+                || type_def.variants.values().any(|variant| match variant {
+                    VariantDef::Unit => false,
+                    VariantDef::Tuple(fields) => fields.iter().any(ty_needs_repass),
+                    VariantDef::Struct(fields) => fields.iter().any(|(_, ty)| ty_needs_repass(ty)),
+                })
+                || type_def.methods.values().any(fn_sig_needs_repass)
+        };
+        let mut resolved_expr_types: HashMap<SpanKey, Ty> =
+            HashMap::with_capacity(self.expr_types.len());
+        for (k, v) in &self.expr_types {
+            let mut resolved = self.finalize_type_for_handoff(v);
+            if let Some((ok_ty, err_ty)) = resolved_builtin_result_output_type_args.get(k) {
+                resolved = patch_builtin_result_output_type(resolved, ok_ty, err_ty);
+            }
+            if resolved.contains_assoc_type() || (has_type_aliases && ty_contains_var(&resolved)) {
+                resolved = self.finalize_type_for_handoff(&resolved);
+            }
+            resolved_expr_types.insert(k.clone(), resolved);
+        }
 
         // Resolve declarations against the live declaration table. Taking
         // `type_defs` here left `canonical_nominal_name` with nothing to prove
@@ -3972,18 +3988,21 @@ impl Checker {
         // with the table populated - carried the canonical `probe.cfg.Config`.
         // Only std spellings survived, through the `canonical_std_module_sources`
         // disjunct.
-        let rendering_members = self
-            .type_defs
-            .iter()
-            .map(|(id, definition)| {
-                (
-                    *id,
-                    crate::type_facts::RenderingMembers::new(definition, |ty| {
-                        self.subst.resolve(ty).materialize_literal_defaults()
-                    }),
-                )
-            })
-            .collect();
+        let rendering_members = if self.errors.is_empty() {
+            self.type_defs
+                .iter()
+                .map(|(id, definition)| {
+                    (
+                        *id,
+                        crate::type_facts::RenderingMembers::new(definition, |ty| {
+                            self.subst.resolve(ty).materialize_literal_defaults()
+                        }),
+                    )
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let mut resolved_type_defs: HashMap<crate::NominalId, TypeDef> = self
             .type_defs
             .iter()
@@ -4010,48 +4029,18 @@ impl Checker {
         );
         let mut dispatch = self.dispatch.clone();
         dispatch.retain_declarations(|declaration| resolved_fn_sigs.contains_key(&declaration));
-        // The output-contract validator may rebuild a surviving expression
-        // type while pruning invalid siblings.  Re-run the same finalizer at
-        // that mutation boundary so layout facts and
-        // the published expression table observe one nominal identity.  In
-        // particular, a source module's `CryptoError` match arms must not keep
-        // their provisional bare spelling after the enclosing match has its
-        // exact declaration owner.
-        let saved_output_module = self.current_module.clone();
-        for (key, ty) in &mut resolved_expr_types {
-            self.current_module = self.expr_type_source_modules.get(key).cloned().flatten();
-            *ty = self.finalize_type_for_handoff(ty);
+        if has_type_aliases {
+            for (declaration, sig) in &mut resolved_fn_sigs {
+                if fn_sig_needs_repass(sig) {
+                    *sig = self.resolve_source_fn_sig(*declaration, sig);
+                }
+            }
+            for type_def in resolved_type_defs.values_mut() {
+                if type_def_needs_repass(type_def) {
+                    *type_def = self.resolve_type_def(type_def);
+                }
+            }
         }
-        self.current_module = saved_output_module;
-        for (declaration, sig) in &mut resolved_fn_sigs {
-            *sig = self.resolve_source_fn_sig(*declaration, sig);
-        }
-        let imported_impl_body_facts = checked_impl_body_callees
-            .into_iter()
-            .filter_map(|(declaration, callees)| {
-                let sig = resolved_fn_sigs.get(&declaration)?;
-                let params = sig
-                    .params
-                    .iter()
-                    .map(|parameter| ResolvedTy::from_ty(&parameter.ty).ok())
-                    .collect::<Option<Vec<_>>>()?;
-                let return_type = ResolvedTy::from_ty(&sig.return_type).ok()?;
-                let receiver = sig
-                    .impl_method
-                    .as_ref()
-                    .and_then(|method| method.receiver)
-                    .map(crate::NominalId::of_declaration);
-                Some((
-                    declaration,
-                    ImportedImplBodyFact {
-                        receiver,
-                        params,
-                        return_type,
-                        callees,
-                    },
-                ))
-            })
-            .collect();
         let callable_value_specializations = self.finalize_callable_value_specializations();
         let test_entry_plans = self.classify_test_entry_plans(program, &resolved_fn_sigs);
         let entry_exit_plan = if self.test_entry_selections.is_some() {
@@ -4060,11 +4049,6 @@ impl Checker {
             self.classify_entry_exit_plan(program, &resolved_fn_sigs)
         };
         self.attach_receive_failure_displays(&resolved_fn_sigs);
-        for type_def in resolved_type_defs.values_mut() {
-            *type_def = self.resolve_type_def(type_def);
-        }
-        let opaque_resource_candidates =
-            self.derive_opaque_resource_candidate_graph(&resolved_fn_sigs);
         for cycle in crate::cycle::detect_recursive_value_type_cycles(
             crate::check::TypeDefView::new(&self.defs, &resolved_type_defs),
         ) {
@@ -4085,8 +4069,10 @@ impl Checker {
             ));
         }
         // Admission consumes the complete post-substitution declarations.
+        // Keep `self.type_defs` populated for post-`check_program` queries and
+        // `Checker::run_lints`, while moving `self.fn_sigs` into the output.
         self.type_defs = resolved_type_defs.clone();
-        self.fn_sigs.clone_from(&resolved_fn_sigs);
+        self.fn_sigs = resolved_fn_sigs;
         self.finalize_builtin_clone_admission();
         let mut resolved_lowering_facts = self.finalize_lowering_facts();
         admissibility::validate_lowering_facts_output_contract(
@@ -4244,38 +4230,72 @@ impl Checker {
         }
         let shorthand_field_labels = self.scopes.take_shorthand_labels();
         let contexts = self.scopes.contexts().clone();
-        let for_loop_plans = self
-            .for_loop_plans
-            .iter()
-            .map(|(key, plan)| {
-                let finalize_call = |call: &CheckedForMethod| {
-                    let mut call = call.clone();
+        let program_accepted = self.errors.is_empty();
+        let for_loop_plans = std::mem::take(&mut self.for_loop_plans)
+            .into_iter()
+            .map(|(key, mut plan)| {
+                let finalize_call = |call: &mut CheckedForMethod| {
                     call.return_type = self.finalize_type_for_handoff(&call.return_type);
                     for arguments in [&mut call.trait_args, &mut call.impl_args] {
                         for ty in arguments {
                             *ty = self.finalize_type_for_handoff(ty);
                         }
                     }
-                    call
                 };
-                let mut plan = plan.clone();
                 plan.item_type = self.finalize_type_for_handoff(&plan.item_type);
                 if let CheckedForLoopKind::Iterator(iterator) = &mut plan.kind {
-                    iterator.into_iter = iterator.into_iter.as_ref().map(finalize_call);
-                    iterator.next = finalize_call(&iterator.next);
+                    if let Some(into_iter) = &mut iterator.into_iter {
+                        finalize_call(into_iter);
+                    }
+                    finalize_call(&mut iterator.next);
                     iterator.cursor_type = self.finalize_type_for_handoff(&iterator.cursor_type);
                 }
-                (key.clone(), plan)
+                (key, plan)
             })
             .collect();
-        let source_function_targets = resolved_fn_sigs
-            .keys()
-            .filter(|&&declaration| {
-                self.defs.kind(declaration) == crate::DeclarationKind::Function
-                    && !self.defs.is_builtin_callable(declaration)
-            })
-            .map(|declaration| (*declaration, self.call_target_for_callable(*declaration)))
-            .collect();
+        let imported_impl_body_facts = if program_accepted {
+            checked_impl_body_callees
+                .into_iter()
+                .filter_map(|(declaration, callees)| {
+                    let sig = self.fn_sigs.get(&declaration)?;
+                    let params = sig
+                        .params
+                        .iter()
+                        .map(|parameter| ResolvedTy::from_ty(&parameter.ty).ok())
+                        .collect::<Option<Vec<_>>>()?;
+                    let return_type = ResolvedTy::from_ty(&sig.return_type).ok()?;
+                    let receiver = sig
+                        .impl_method
+                        .as_ref()
+                        .and_then(|method| method.receiver)
+                        .map(crate::NominalId::of_declaration);
+                    Some((
+                        declaration,
+                        ImportedImplBodyFact {
+                            receiver,
+                            params,
+                            return_type,
+                            callees,
+                        },
+                    ))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let opaque_resource_candidates = self.derive_opaque_resource_candidate_graph(&self.fn_sigs);
+        let source_function_targets = if program_accepted {
+            self.fn_sigs
+                .keys()
+                .filter(|&&declaration| {
+                    self.defs.kind(declaration) == crate::DeclarationKind::Function
+                        && !self.defs.is_builtin_callable(declaration)
+                })
+                .map(|declaration| (*declaration, self.call_target_for_callable(*declaration)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let mut output = TypeCheckOutput {
             pointer_width: self.pointer_width,
             file_span_indices: std::sync::Arc::clone(&self.file_span_indices),
@@ -4308,10 +4328,14 @@ impl Checker {
             supervisor_restart_budgets: std::mem::take(&mut self.supervisor_restart_budgets),
             expr_types: resolved_expr_types,
             // An alias that owns a `Display` impl keeps its authored head.
-            interpolation_display_types: std::mem::take(&mut self.interpolation_display_types)
-                .into_iter()
-                .map(|(key, ty)| (key, self.subst.resolve(&ty).materialize_literal_defaults()))
-                .collect(),
+            interpolation_display_types: if program_accepted {
+                std::mem::take(&mut self.interpolation_display_types)
+                    .into_iter()
+                    .map(|(key, ty)| (key, self.subst.resolve(&ty).materialize_literal_defaults()))
+                    .collect()
+            } else {
+                HashMap::new()
+            },
             unrendered_assertion_operands: std::mem::take(&mut self.unrendered_assertion_operands),
             unbounded_stops: std::mem::take(&mut self.unbounded_stops),
             user_comparison_dispatch: std::mem::take(&mut self.user_comparison_dispatch),
@@ -4348,8 +4372,16 @@ impl Checker {
             module_import_bindings: std::mem::take(&mut self.module_import_bindings),
             published_bare_const_owners: std::mem::take(&mut self.published_bare_const_owners),
             import_fn_name_aliases: std::mem::take(&mut self.import_fn_name_aliases),
-            width_cast_lowerings: self.width_cast_lowerings(),
-            try_width_cast_lowerings: self.try_width_cast_lowerings(),
+            width_cast_lowerings: if program_accepted {
+                self.width_cast_lowerings()
+            } else {
+                HashMap::new()
+            },
+            try_width_cast_lowerings: if program_accepted {
+                self.try_width_cast_lowerings()
+            } else {
+                HashMap::new()
+            },
             actor_method_dispatch: std::mem::take(&mut self.actor_method_dispatch),
             actor_delivery_calls: std::mem::take(&mut self.actor_delivery_calls),
             machine_method_dispatch: std::mem::take(&mut self.machine_method_dispatch),
@@ -4374,7 +4406,7 @@ impl Checker {
             entry_exit_plan,
             test_entry_plans,
             extern_contracts: std::mem::take(&mut self.extern_table),
-            fn_sigs: resolved_fn_sigs,
+            fn_sigs: std::mem::take(&mut self.fn_sigs),
             dispatch,
             direct_call_targets: std::mem::take(&mut self.direct_call_targets),
             source_function_targets,
@@ -4405,34 +4437,36 @@ impl Checker {
             dyn_trait_method_calls: std::mem::take(&mut self.dyn_trait_method_calls),
             trait_object_layouts,
             closure_capture_facts: resolved_closure_capture_facts,
-            generator_capture_facts: self
-                .generator_capture_facts
-                .iter()
-                .map(|(body, facts)| {
-                    let facts = facts
-                        .iter()
-                        .cloned()
-                        .map(|mut fact| {
+            generator_capture_facts: if program_accepted {
+                std::mem::take(&mut self.generator_capture_facts)
+                    .into_iter()
+                    .map(|(body, mut facts)| {
+                        for fact in &mut facts {
                             fact.ty = self.finalize_type_for_handoff(&fact.ty);
-                            fact
-                        })
-                        .collect();
-                    (body.clone(), facts)
-                })
-                .collect(),
+                        }
+                        (body, facts)
+                    })
+                    .collect()
+            } else {
+                HashMap::new()
+            },
             closure_escape_facts: std::mem::take(&mut self.closure_escape_facts),
             actor_protocol_descriptors,
             lambda_actor_declarations: std::mem::take(&mut self.lambda_actor_declarations),
             intrinsic_declarations: std::mem::take(&mut self.intrinsic_declarations),
-            variant_constructor_plans: std::mem::take(&mut self.variant_constructor_plans)
-                .into_iter()
-                .map(|(key, mut plan)| {
-                    for field in &mut plan.fields {
-                        field.ty = self.finalize_type_for_handoff(&field.ty);
-                    }
-                    (key, plan)
-                })
-                .collect(),
+            variant_constructor_plans: if program_accepted {
+                std::mem::take(&mut self.variant_constructor_plans)
+                    .into_iter()
+                    .map(|(key, mut plan)| {
+                        for field in &mut plan.fields {
+                            field.ty = self.finalize_type_for_handoff(&field.ty);
+                        }
+                        (key, plan)
+                    })
+                    .collect()
+            } else {
+                HashMap::new()
+            },
             pattern_resolutions: std::mem::take(&mut self.pending_pattern_resolutions)
                 .into_iter()
                 .map(|(k, mut arm)| {
@@ -4446,15 +4480,19 @@ impl Checker {
                     (k, arm)
                 })
                 .collect(),
-            pattern_plans: std::mem::take(&mut self.pending_pattern_plans)
-                .into_iter()
-                .map(|(key, mut plan)| {
-                    for field in &mut plan.fields {
-                        field.ty = self.finalize_type_for_handoff(&field.ty);
-                    }
-                    (key, plan)
-                })
-                .collect(),
+            pattern_plans: if program_accepted {
+                std::mem::take(&mut self.pending_pattern_plans)
+                    .into_iter()
+                    .map(|(key, mut plan)| {
+                        for field in &mut plan.fields {
+                            field.ty = self.finalize_type_for_handoff(&field.ty);
+                        }
+                        (key, plan)
+                    })
+                    .collect()
+            } else {
+                HashMap::new()
+            },
             lang_items: std::mem::take(&mut self.lang_items),
             // Publish after the remaining pattern/signature finalization has
             // finished crediting lexical and implementation-provider routes.

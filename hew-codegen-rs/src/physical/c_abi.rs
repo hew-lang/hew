@@ -22,8 +22,11 @@
 //! before LLVM verification, so an unwidened narrow argument cannot reach an
 //! object file.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use inkwell::attributes::{Attribute, AttributeLoc};
-use inkwell::values::{CallSiteValue, InstructionOpcode};
+use inkwell::values::{AsValueRef, CallSiteValue, InstructionOpcode};
 
 use super::*;
 
@@ -50,10 +53,12 @@ impl Widen {
     }
 
     fn kind_id(self) -> u32 {
-        Attribute::get_named_enum_kind_id(match self {
-            Self::Zero => "zeroext",
-            Self::Sign => "signext",
-        })
+        static ZEROEXT: OnceLock<u32> = OnceLock::new();
+        static SIGNEXT: OnceLock<u32> = OnceLock::new();
+        match self {
+            Self::Zero => *ZEROEXT.get_or_init(|| Attribute::get_named_enum_kind_id("zeroext")),
+            Self::Sign => *SIGNEXT.get_or_init(|| Attribute::get_named_enum_kind_id("signext")),
+        }
     }
 
     /// The attribute, in the context that owns `function`.
@@ -278,6 +283,7 @@ pub(super) fn param_widening(function: FunctionValue<'_>, index: u32) -> Option<
     })
 }
 
+#[cfg(test)]
 pub(super) fn return_widening(function: FunctionValue<'_>) -> Option<Widen> {
     Widen::KINDS.into_iter().find(|kind| {
         function
@@ -341,6 +347,44 @@ pub(super) fn emit_call<'ctx>(
 /// carries its widening. A definition trusts no caller's widening, and
 /// widens every narrow value it returns.
 pub(super) fn seal_c_scalar_widening(module: &Module<'_>) -> CodegenResult<()> {
+    struct CalleeContract {
+        is_runtime_export: bool,
+        param_widenings: Vec<(u32, Attribute)>,
+        return_widening: Option<Attribute>,
+    }
+
+    let ctx = module.get_context();
+    let zeroext_kind = Widen::Zero.kind_id();
+    let signext_kind = Widen::Sign.kind_id();
+    let zeroext_attr = ctx.create_enum_attribute(zeroext_kind, 0);
+    let signext_attr = ctx.create_enum_attribute(signext_kind, 0);
+    let attr_for = |function: FunctionValue<'_>, loc: AttributeLoc| {
+        if function.get_enum_attribute(loc, zeroext_kind).is_some() {
+            Some(zeroext_attr)
+        } else if function.get_enum_attribute(loc, signext_kind).is_some() {
+            Some(signext_attr)
+        } else {
+            None
+        }
+    };
+    let inspect_callee = |callee: FunctionValue<'_>| -> CalleeContract {
+        let is_runtime_export =
+            runtime_abi::is_runtime_export(&callee.get_name().to_string_lossy());
+        let mut param_widenings = Vec::new();
+        for index in 0..callee.count_params() {
+            if let Some(attr) = attr_for(callee, AttributeLoc::Param(index)) {
+                param_widenings.push((index, attr));
+            }
+        }
+        let return_widening = attr_for(callee, AttributeLoc::Return);
+        CalleeContract {
+            is_runtime_export,
+            param_widenings,
+            return_widening,
+        }
+    };
+
+    let mut contracts: HashMap<_, CalleeContract> = HashMap::new();
     for function in module.get_functions() {
         // Intrinsics are LLVM's own contract, and some take tokens, which have
         // no basic type to inspect.
@@ -352,7 +396,8 @@ pub(super) fn seal_c_scalar_widening(module: &Module<'_>) -> CodegenResult<()> {
         let params = ty.get_param_types();
         if function.count_basic_blocks() == 0 {
             for (index, param) in params.iter().enumerate() {
-                if narrow_bits(*param).is_some() && param_widening(function, index as u32).is_none()
+                if narrow_bits(*param).is_some()
+                    && attr_for(function, AttributeLoc::Param(index as u32)).is_none()
                 {
                     return Err(CodegenError::FailClosed(format!(
                         "C declaration `{name}` passes narrow parameter {index} unwidened"
@@ -362,14 +407,14 @@ pub(super) fn seal_c_scalar_widening(module: &Module<'_>) -> CodegenResult<()> {
             continue;
         }
         for index in 0..params.len() {
-            if param_widening(function, index as u32).is_some() {
+            if attr_for(function, AttributeLoc::Param(index as u32)).is_some() {
                 return Err(CodegenError::FailClosed(format!(
                     "definition `{name}` assumes its caller widened parameter {index}"
                 )));
             }
         }
         if ty.get_return_type().and_then(narrow_bits).is_some()
-            && return_widening(function).is_none()
+            && attr_for(function, AttributeLoc::Return).is_none()
         {
             return Err(CodegenError::FailClosed(format!(
                 "definition `{name}` returns a narrow integer unwidened"
@@ -386,21 +431,20 @@ pub(super) fn seal_c_scalar_widening(module: &Module<'_>) -> CodegenResult<()> {
                 let Some(callee) = call.get_called_fn_value() else {
                     continue;
                 };
-                if runtime_abi::is_runtime_export(&callee.get_name().to_string_lossy())
-                    && call.get_call_convention() != 0
-                {
+                let contract = contracts
+                    .entry(callee.as_value_ref())
+                    .or_insert_with(|| inspect_callee(callee));
+                if contract.is_runtime_export && call.get_call_convention() != 0 {
                     return Err(CodegenError::FailClosed(format!(
                         "call to runtime export {} uses a non-C calling convention",
                         callee.get_name().to_string_lossy()
                     )));
                 }
-                for index in 0..callee.count_params() {
-                    if let Some(kind) = param_widening(callee, index) {
-                        call.add_attribute(AttributeLoc::Param(index), kind.attribute(callee));
-                    }
+                for &(index, attr) in &contract.param_widenings {
+                    call.add_attribute(AttributeLoc::Param(index), attr);
                 }
-                if let Some(kind) = return_widening(callee) {
-                    call.add_attribute(AttributeLoc::Return, kind.attribute(callee));
+                if let Some(attr) = contract.return_widening {
+                    call.add_attribute(AttributeLoc::Return, attr);
                 }
             }
         }

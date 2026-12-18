@@ -1,11 +1,12 @@
 //! Verify physical defer boundaries and fault park carriers.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     apply_edge, storage, BlockId, CallableId, DeferId, DeferScopeId, FaultParkId, FaultState,
-    FlowState, PhysicalBlock, PhysicalEdge, PhysicalError, PhysicalFunction, PhysicalModule,
-    PhysicalOp, PhysicalTerminator, TrapKind,
+    FlowState, PhysicalAggregateGlue, PhysicalBlock, PhysicalEdge, PhysicalError, PhysicalFunction,
+    PhysicalModule, PhysicalOp, PhysicalTerminator, PhysicalVariantGlue, TrapKind,
 };
 
 pub(super) const ORDINARY: u8 = 1;
@@ -234,11 +235,58 @@ pub(super) fn edges(term: &PhysicalTerminator) -> Vec<&PhysicalEdge> {
     }
 }
 
+/// Module-wide lazily initialized lookup tables shared across every function
+/// checked during physical module verification.
+pub(crate) struct ModuleCallContext<'a> {
+    module: &'a PhysicalModule,
+    functions: OnceCell<BTreeMap<CallableId, &'a PhysicalFunction>>,
+    release_graph: OnceCell<IndexedReleaseGraph<'a>>,
+}
+
+impl<'a> ModuleCallContext<'a> {
+    pub(super) fn new(module: &'a PhysicalModule) -> Self {
+        Self {
+            module,
+            functions: OnceCell::new(),
+            release_graph: OnceCell::new(),
+        }
+    }
+
+    fn functions(&self) -> &BTreeMap<CallableId, &'a PhysicalFunction> {
+        self.functions.get_or_init(|| {
+            let mut map = BTreeMap::new();
+            for candidate in &self.module.functions {
+                map.entry(candidate.callable).or_insert(candidate);
+            }
+            map
+        })
+    }
+
+    fn release_graph(&self) -> &IndexedReleaseGraph<'a> {
+        self.release_graph
+            .get_or_init(|| IndexedReleaseGraph::new(self.module))
+    }
+}
+
+#[cfg(test)]
 pub(super) fn verify_calls(
     module: &PhysicalModule,
     function: &PhysicalFunction,
     plan: &Plan,
 ) -> Result<(), PhysicalError> {
+    let context = ModuleCallContext::new(module);
+    verify_calls_with_context(module, function, plan, &context)
+}
+
+pub(super) fn verify_calls_with_context(
+    module: &PhysicalModule,
+    function: &PhysicalFunction,
+    plan: &Plan,
+    context: &ModuleCallContext<'_>,
+) -> Result<(), PhysicalError> {
+    if plan.is_empty() {
+        return Ok(());
+    }
     let blocks: BTreeSet<_> = plan
         .values()
         .flat_map(|r| r.blocks.iter().copied())
@@ -246,41 +294,102 @@ pub(super) fn verify_calls(
     let mut pending_calls = Vec::new();
     for block in &function.blocks {
         if blocks.contains(&block.id) {
-            deferred_callees(module, function, &block.terminator, &mut pending_calls)?;
+            deferred_callees(
+                module,
+                context,
+                function,
+                &block.terminator,
+                &mut pending_calls,
+            )?;
         }
     }
+    if pending_calls.is_empty() {
+        return Ok(());
+    }
+    let functions_by_callable = context.functions();
     let mut seen = BTreeSet::new();
     while let Some(callee) = pending_calls.pop() {
         if !seen.insert(callee) {
             continue;
         }
-        let body = module
-            .functions
-            .iter()
-            .find(|f| f.callable == callee)
-            .ok_or_else(|| {
-                PhysicalError::new("physical defer call has no proven non-suspending body")
-            })?;
+        let body = *functions_by_callable.get(&callee).ok_or_else(|| {
+            PhysicalError::new("physical defer call has no proven non-suspending body")
+        })?;
+        let mut body_blocks = BTreeMap::new();
+        for candidate in &body.blocks {
+            body_blocks.entry(candidate.id).or_insert(candidate);
+        }
         let mut pending = vec![body.entry];
         let mut visited = BTreeSet::new();
         while let Some(id) = pending.pop() {
             if !visited.insert(id) {
                 continue;
             }
-            let block = body
-                .blocks
-                .iter()
-                .find(|block| block.id == id)
+            let block = *body_blocks
+                .get(&id)
                 .ok_or_else(|| PhysicalError::new("physical defer call has no reachable block"))?;
             if let PhysicalTerminator::Safepoint { normal, .. } = &block.terminator {
                 pending.push(normal.target);
             } else {
-                deferred_callees(module, body, &block.terminator, &mut pending_calls)?;
+                deferred_callees(module, context, body, &block.terminator, &mut pending_calls)?;
                 pending.extend(edges(&block.terminator).iter().map(|edge| edge.target));
             }
         }
     }
     Ok(())
+}
+
+/// Indexed view of a [`PhysicalModule`]'s resource and composite release graph.
+/// Uses first-match insertion so lookups match linear scan tie-breaking.
+struct IndexedReleaseGraph<'a> {
+    resources: BTreeMap<&'a hew_types::ResolvedTy, &'a hew_sir::ResourceRelease>,
+    aggregates: BTreeMap<&'a hew_types::ResolvedTy, &'a PhysicalAggregateGlue>,
+    variants: BTreeMap<&'a hew_types::ResolvedTy, &'a PhysicalVariantGlue>,
+}
+
+impl<'a> IndexedReleaseGraph<'a> {
+    fn new(module: &'a PhysicalModule) -> Self {
+        let mut resources = BTreeMap::new();
+        for resource in &module.resources {
+            resources.entry(&resource.ty).or_insert(&resource.release);
+        }
+        let mut aggregates = BTreeMap::new();
+        for glue in &module.aggregate_glue {
+            aggregates.entry(&glue.ty).or_insert(glue);
+        }
+        let mut variants = BTreeMap::new();
+        for glue in &module.variant_glue {
+            variants.entry(&glue.ty).or_insert(glue);
+        }
+        Self {
+            resources,
+            aggregates,
+            variants,
+        }
+    }
+}
+
+impl hew_sir::ReleaseGraph for IndexedReleaseGraph<'_> {
+    fn resource_release(&self, ty: &hew_types::ResolvedTy) -> Option<&hew_sir::ResourceRelease> {
+        self.resources.get(ty).copied()
+    }
+
+    fn extend_release_fields(
+        &self,
+        ty: &hew_types::ResolvedTy,
+        pending: &mut Vec<hew_types::ResolvedTy>,
+    ) {
+        if let Some(glue) = self.aggregates.get(ty) {
+            pending.extend(glue.fields.iter().map(|field| field.ty.clone()));
+        }
+        if let Some(glue) = self.variants.get(ty) {
+            pending.extend(
+                glue.variants
+                    .iter()
+                    .flat_map(|case| case.fields.iter().map(|field| field.ty.clone())),
+            );
+        }
+    }
 }
 
 impl hew_sir::ReleaseGraph for PhysicalModule {
@@ -311,6 +420,7 @@ impl hew_sir::ReleaseGraph for PhysicalModule {
 
 fn deferred_callees(
     module: &PhysicalModule,
+    context: &ModuleCallContext<'_>,
     function: &PhysicalFunction,
     term: &PhysicalTerminator,
     dependencies: &mut Vec<CallableId>,
@@ -337,7 +447,7 @@ fn deferred_callees(
             ..
         } => {
             let (unbounded, cleanup) = hew_sir::semantic_release_dependencies(
-                module,
+                context.release_graph(),
                 &element.ty,
                 hew_sir::ReleaseDisposition::Whole,
             );
@@ -790,5 +900,125 @@ pub(super) fn successors(
             Ok(vec![apply_edge(function, borrows, cleanup, state, block)?])
         }
         _ => unreachable!("caller selected a defer boundary"),
+    }
+}
+
+#[cfg(test)]
+mod release_graph_tests {
+    use hew_sir::ReleaseGraph as _;
+    use hew_types::ResolvedTy;
+
+    use super::*;
+    use crate::physical::{
+        OwnKind, PhysicalAggregateId, PhysicalResourceDescriptor, PhysicalTarget,
+        PhysicalValueRecipe, PhysicalVariantCase, PhysicalVariantId,
+    };
+
+    fn recipe(ty: ResolvedTy, own: OwnKind) -> PhysicalValueRecipe {
+        PhysicalValueRecipe {
+            ty,
+            own,
+            clone: None,
+            destroy: None,
+        }
+    }
+
+    fn fixture_module(tuple: &ResolvedTy) -> PhysicalModule {
+        PhysicalModule {
+            c_abi: hew_types::c_abi::SourceCAbi::default(),
+            coverage: hew_sir::CoveragePlan::default(),
+            actors: vec![],
+            supervisors: vec![],
+            actor_recipes: BTreeMap::new(),
+            managed_types: BTreeMap::new(),
+            resources: vec![
+                PhysicalResourceDescriptor {
+                    ty: ResolvedTy::I64,
+                    release: hew_sir::ResourceRelease::Stream,
+                },
+                PhysicalResourceDescriptor {
+                    ty: ResolvedTy::I64,
+                    release: hew_sir::ResourceRelease::Sink,
+                },
+            ],
+            value_capabilities: BTreeMap::new(),
+            target: PhysicalTarget::new("x86_64-unknown-linux-gnu", ""),
+            closures: vec![],
+            callable_specializations: vec![],
+            vtables: vec![],
+            offloads: vec![],
+            environment_glue: vec![],
+            aggregate_glue: vec![
+                PhysicalAggregateGlue {
+                    id: PhysicalAggregateId(0),
+                    ty: tuple.clone(),
+                    own: OwnKind::Owned,
+                    fields: vec![
+                        recipe(ResolvedTy::I32, OwnKind::None),
+                        recipe(ResolvedTy::String, OwnKind::Owned),
+                    ],
+                },
+                PhysicalAggregateGlue {
+                    id: PhysicalAggregateId(1),
+                    ty: tuple.clone(),
+                    own: OwnKind::None,
+                    fields: vec![recipe(ResolvedTy::Bool, OwnKind::None)],
+                },
+            ],
+            variant_glue: vec![PhysicalVariantGlue {
+                id: PhysicalVariantId(0),
+                ty: tuple.clone(),
+                own: OwnKind::Owned,
+                is_indirect: false,
+                variants: vec![PhysicalVariantCase {
+                    fields: vec![recipe(ResolvedTy::Bytes, OwnKind::Owned)],
+                }],
+                runtime_tags: vec![],
+            }],
+            vector_glue: vec![],
+            map_glue: vec![],
+            set_glue: vec![],
+            shared_glue: vec![],
+            structural_glue: vec![],
+            releases: crate::physical::ReleaseEffects::default(),
+            type_facts: BTreeMap::new(),
+            callables: vec![],
+            functions: vec![],
+            entry_callable: None,
+            entry_exit_plan: None,
+            test_entries: vec![],
+            string_literals: BTreeMap::new(),
+            bytes_literals: BTreeMap::new(),
+            regex_patterns: vec![],
+            debug: crate::physical::PhysicalDebug::default(),
+            defs: std::sync::Arc::new(hew_types::DefTable::default()),
+        }
+    }
+
+    #[test]
+    fn indexed_release_graph_preserves_first_match_and_field_ordering() {
+        let tuple = ResolvedTy::Tuple(vec![ResolvedTy::I32, ResolvedTy::String]);
+        let module = fixture_module(&tuple);
+        let indexed = IndexedReleaseGraph::new(&module);
+
+        assert_eq!(
+            indexed.resource_release(&ResolvedTy::I64),
+            module.resource_release(&ResolvedTy::I64)
+        );
+        assert_eq!(
+            indexed.resource_release(&ResolvedTy::I64),
+            Some(&hew_sir::ResourceRelease::Stream)
+        );
+        assert_eq!(indexed.resource_release(&ResolvedTy::Bool), None);
+
+        let mut expected = Vec::new();
+        module.extend_release_fields(&tuple, &mut expected);
+        let mut actual = Vec::new();
+        indexed.extend_release_fields(&tuple, &mut actual);
+        assert_eq!(actual, expected);
+        assert_eq!(
+            actual,
+            vec![ResolvedTy::I32, ResolvedTy::String, ResolvedTy::Bytes]
+        );
     }
 }

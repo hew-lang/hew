@@ -1381,6 +1381,10 @@ pub(crate) fn lower_function(
     // A runtime family whose contract result is a loan names argument zero as
     // the owner the result depends on. The dependency travels to the normal
     // successor's parameter, which is the loan the body reads.
+    let mut blocks_by_id = std::collections::HashMap::with_capacity(function.blocks.len());
+    for block in &function.blocks {
+        blocks_by_id.entry(block.id).or_insert(block);
+    }
     for block in &function.blocks {
         let hew_sir::SemTerminator::RtCall {
             family,
@@ -1409,13 +1413,12 @@ pub(crate) fn lower_function(
         if lowerer.storage[dest.0 as usize].own == OwnKind::Guaranteed {
             lowerer.storage[dest.0 as usize].borrow_parent = Some(source);
         }
-        for parameter in blocks_by_id(function, normal.target)
-            .map(|target| target.args.iter().map(|arg| arg.value).collect::<Vec<_>>())
-            .unwrap_or_default()
-        {
-            let parameter = lowerer.value(parameter)?;
-            if lowerer.storage[parameter.0 as usize].own == OwnKind::Guaranteed {
-                lowerer.storage[parameter.0 as usize].borrow_parent = Some(source);
+        if let Some(target) = blocks_by_id.get(&normal.target) {
+            for arg in &target.args {
+                let parameter = lowerer.value(arg.value)?;
+                if lowerer.storage[parameter.0 as usize].own == OwnKind::Guaranteed {
+                    lowerer.storage[parameter.0 as usize].borrow_parent = Some(source);
+                }
             }
         }
     }
@@ -1440,13 +1443,12 @@ pub(crate) fn lower_function(
                     lowerer.storage[dest.0 as usize].borrow_parent = Some(source);
                 }
             }
-            for parameter in blocks_by_id(function, arm.target.target)
-                .map(|target| target.args.iter().map(|arg| arg.value).collect::<Vec<_>>())
-                .unwrap_or_default()
-            {
-                let parameter = lowerer.value(parameter)?;
-                if lowerer.storage[parameter.0 as usize].own == OwnKind::Guaranteed {
-                    lowerer.storage[parameter.0 as usize].borrow_parent = Some(source);
+            if let Some(target) = blocks_by_id.get(&arm.target.target) {
+                for arg in &target.args {
+                    let parameter = lowerer.value(arg.value)?;
+                    if lowerer.storage[parameter.0 as usize].own == OwnKind::Guaranteed {
+                        lowerer.storage[parameter.0 as usize].borrow_parent = Some(source);
+                    }
                 }
             }
         }
@@ -1714,11 +1716,4 @@ pub(crate) fn terminator_result(terminator: &SemTerminator) -> Option<&hew_sir::
         | SemTerminator::RecoverFault { result, .. } => Some(result),
         _ => None,
     }
-}
-
-pub(crate) fn blocks_by_id(
-    function: &hew_sir::SemFunction,
-    id: hew_sir::BlockId,
-) -> Option<&hew_sir::SemBlock> {
-    function.blocks.iter().find(|block| block.id == id)
 }

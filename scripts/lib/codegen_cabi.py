@@ -87,6 +87,54 @@ SCALARS = {
     "f64": "F64",
 }
 
+# Audited runtime exports whose return value is always either null or a freshly
+# allocated heap object that aliases no previously accessible object.
+# Never include functions that may return retained, shared or immortal pointers.
+NOALIAS_RETURN_SYMBOLS = frozenset(
+    {
+        "hew_actor_payload_alloc",
+        "hew_actor_payload_try_alloc",
+        "hew_alloc",
+        "hew_fault_from_cancellation",
+        "hew_fault_new",
+        "hew_fault_new_assertion",
+        "hew_fault_new_bounds",
+        "hew_fault_new_linked_exit",
+        "hew_fault_new_panic",
+        "hew_fault_new_unhandled_failure",
+        "hew_hashmap_new_with_layout",
+        "hew_hashmap_new_with_layout_checked",
+        "hew_string_builder_new",
+        "hew_vec_new",
+        "hew_vec_new_f64",
+        "hew_vec_new_i64",
+        "hew_vec_new_str",
+        "hew_vec_new_with_elem_layout",
+        "hew_vec_new_with_elem_layout_capacity",
+        "hew_vec_new_with_elem_size",
+        "hew_vec_new_with_layout",
+        "hew_vec_try_new_with_elem_layout_capacity",
+    }
+)
+
+# Audited pure read-only, non-trapping, always-terminating runtime queries that
+# never mutate global state, TLS, locks or refcounts.
+READONLY_WILLRETURN_SYMBOLS = frozenset(
+    {
+        "hew_bytes_len",
+        "hew_string_byte_length",
+        "hew_string_compare",
+        "hew_string_contains",
+        "hew_string_ends_with",
+        "hew_string_equals",
+        "hew_string_find_from",
+        "hew_string_hash_fnv1a",
+        "hew_string_is_empty",
+        "hew_string_length",
+        "hew_string_starts_with",
+    }
+)
+
 
 # Rust guarantees the nullable-pointer optimization for Option<extern fn>.
 # Resolve callback aliases, transparent carriers and integer reprs from source
@@ -157,7 +205,7 @@ def type_definitions(sources):
     return definitions
 
 
-def signature_text(row, definitions, split_arguments, balanced_end):
+def signature_text(symbol, row, definitions, split_arguments, balanced_end):
     if row is None:
         return "None"
     signature = row["signature"]
@@ -184,10 +232,22 @@ def signature_text(row, definitions, split_arguments, balanced_end):
         "Pointer": "p",
     }
     shape = "".join(encoded[ty] for ty in types)
+    noalias_return = symbol in NOALIAS_RETURN_SYMBOLS
+    readonly_willreturn = symbol in READONLY_WILLRETURN_SYMBOLS
+    if noalias_return and result != "Pointer":
+        raise ValueError(
+            f"noalias return attribute requires pointer result in {symbol}: {signature}"
+        )
+    if readonly_willreturn and (row["unwind"] or ret == "!"):
+        raise ValueError(
+            f"readonly+willreturn attribute forbids unwind/noreturn in {symbol}: {signature}"
+        )
     flags = (
         ("u" if row["unwind"] else "")
         + ("n" if ret == "!" else "")
         + ("c" if row["cold"] else "")
+        + ("a" if noalias_return else "")
+        + ("r" if readonly_willreturn else "")
     )
     if result == "Unsupported":
         matching = [
@@ -218,10 +278,16 @@ def codegen_abi_text(root, functions, split_arguments, balanced_end):
         "pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[",
     ]
     native, wasi = (functions[target] for target in ("native", "wasm32-wasip1"))
-    for symbol in sorted(native.keys() | wasi.keys()):
+    all_symbols = native.keys() | wasi.keys()
+    missing_attrs = (NOALIAS_RETURN_SYMBOLS | READONLY_WILLRETURN_SYMBOLS) - all_symbols
+    if missing_attrs:
+        raise ValueError(
+            f"C ABI optimizer attributes reference unknown exports: {sorted(missing_attrs)}"
+        )
+    for symbol in sorted(all_symbols):
         rows = [
             signature_text(
-                exports.get(symbol), definitions, split_arguments, balanced_end
+                symbol, exports.get(symbol), definitions, split_arguments, balanced_end
             )
             for exports in (native, wasi)
         ]

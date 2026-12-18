@@ -257,6 +257,47 @@ pub(super) const fn argument_source(transfer: &ArgumentTransfer) -> StorageId {
     }
 }
 
+/// Branch-weight ratio for guards whose failure path traps or unwinds,
+/// matching LLVM's `BranchProbabilityInfo` unlikely-trap convention (1 : 2000).
+pub(super) const TRAP_BRANCH_WEIGHT_COLD: u32 = 1;
+pub(super) const TRAP_BRANCH_WEIGHT_HOT: u32 = 2000;
+
+/// Attach LLVM `!prof` `branch_weights` metadata `(true_weight, false_weight)`
+/// to a conditional branch instruction.
+pub(super) fn attach_branch_weights<'ctx>(
+    ctx: &'ctx Context,
+    branch: inkwell::values::InstructionValue<'ctx>,
+    true_weight: u32,
+    false_weight: u32,
+) -> CodegenResult<()> {
+    let i32_ty = ctx.i32_type();
+    let weights = ctx.metadata_node(&[
+        ctx.metadata_string("branch_weights").into(),
+        i32_ty.const_int(u64::from(true_weight), false).into(),
+        i32_ty.const_int(u64::from(false_weight), false).into(),
+    ]);
+    branch
+        .set_metadata(weights, ctx.get_kind_id("prof"))
+        .map_err(|error| CodegenError::FailClosed(error.to_string()))
+}
+
+/// Mark a conditional branch whose `true` edge is an unlikely trap or fault.
+pub(super) fn mark_unlikely_branch<'ctx>(
+    ctx: &'ctx Context,
+    branch: inkwell::values::InstructionValue<'ctx>,
+) -> CodegenResult<()> {
+    attach_branch_weights(ctx, branch, TRAP_BRANCH_WEIGHT_COLD, TRAP_BRANCH_WEIGHT_HOT)
+}
+
+/// Mark a conditional branch whose `true` edge is the expected normal path
+/// and whose `false` edge is an unlikely trap or fault.
+pub(super) fn mark_likely_branch<'ctx>(
+    ctx: &'ctx Context,
+    branch: inkwell::values::InstructionValue<'ctx>,
+) -> CodegenResult<()> {
+    attach_branch_weights(ctx, branch, TRAP_BRANCH_WEIGHT_HOT, TRAP_BRANCH_WEIGHT_COLD)
+}
+
 pub(super) fn trap_code(kind: TrapKind) -> i32 {
     match kind {
         TrapKind::HeapExceeded => hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED,

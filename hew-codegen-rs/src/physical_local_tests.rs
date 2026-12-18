@@ -88,6 +88,20 @@ fn symbol(module: &PhysicalModule, name: &str) -> String {
             .unwrap(),
     )
 }
+/// Strip `memory(read)` and `willreturn` from `hew_string_length` before
+/// optimization passes run, because `bind_trace` substitutes it with an
+/// effectful TLS-recording test observer.
+fn traced_engine<'ctx>(llvm: &Module<'ctx>, optimized: bool) -> ExecutionEngine<'ctx> {
+    if let Some(function) = llvm.get_function("hew_string_length") {
+        for name in ["memory", "willreturn"] {
+            function.remove_enum_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                inkwell::attributes::Attribute::get_named_enum_kind_id(name),
+            );
+        }
+    }
+    engine(llvm, optimized)
+}
 fn bind_trace(llvm: &Module<'_>, engine: &ExecutionEngine<'_>) {
     engine.add_global_mapping(
         &llvm.get_function("hew_string_drop_managed").unwrap(),
@@ -134,7 +148,7 @@ fn local_join_assignment_loans_and_reentrant_empty_lifetimes_execute_at_o0_o2() 
             llvm.get_function(&name)
                 .unwrap()
                 .set_linkage(Linkage::External);
-            let engine = engine(&llvm, optimized);
+            let engine = traced_engine(&llvm, optimized);
             if !matches!(case, fixture::Case::ZeroSized) {
                 bind_trace(&llvm, &engine);
             }
@@ -188,7 +202,7 @@ fn allocated_capture_survives_zero_iterations_until_after_loop_work_at_o0_o2() {
                 .unwrap()
                 .set_linkage(Linkage::External);
         }
-        let engine = engine(&llvm, optimized);
+        let engine = traced_engine(&llvm, optimized);
         bind_trace(&llvm, &engine);
         type Factory =
             unsafe extern "C" fn(*mut c_void, *mut HewCallableValue, *mut *mut c_void) -> i32;
@@ -265,7 +279,7 @@ fn local_linear_trap_reclaims_representation_without_a_consume_call_at_o0_o2() {
         llvm.get_function(&name)
             .unwrap()
             .set_linkage(Linkage::External);
-        let engine = engine(&llvm, optimized);
+        let engine = traced_engine(&llvm, optimized);
         bind_trace(&llvm, &engine);
         let payload = string("linear representation");
         let mut token = payload;
@@ -429,7 +443,7 @@ fn duration_scaling_preserves_signed_values_and_overflow_at_o0_o2() {
     for optimized in [false, true] {
         let ctx = Context::create();
         let llvm = llvm(&ctx, &physical);
-        let engine = engine(&llvm, optimized);
+        let engine = traced_engine(&llvm, optimized);
         // SAFETY: probe has one i64 input and the verified private result/fault ABI.
         unsafe {
             let probe = engine
@@ -516,8 +530,11 @@ fn whole_program_bodies_declare_their_out_params_private() {
     };
     let whole = declaration(true);
     assert!(
-        whole.contains("ptr noalias noundef nonnull align 8 dereferenceable(16) %1")
-            && whole.contains("ptr noalias noundef nonnull align 8 dereferenceable(8) %2"),
+        whole.contains(
+            "ptr noalias noundef nonnull writeonly align 8 captures(none) dereferenceable(16) %1"
+        ) && whole.contains(
+            "ptr noalias noundef nonnull writeonly align 8 captures(none) dereferenceable(8) %2"
+        ),
         "{whole}"
     );
     assert!(!declaration(false).contains("noalias"));

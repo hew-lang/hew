@@ -971,3 +971,124 @@ fn macro_definitions_and_invocations_match_fresh_check_in_batch() {
     // expansion contexts or skipping `validate_macro_templates`.
     assert_eq!(batch.reused_roots(), 1);
 }
+
+#[test]
+fn macro_only_selective_import_keeps_qualifier_and_collision_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("helper.hew"),
+        "pub macro answer { () => expr { 42 } }\npub fn value() -> i64 { 7 }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("other.hew"),
+        "pub fn extra() -> i64 { 1 }\n",
+    )
+    .unwrap();
+    let mut options = test_options();
+    options.project_dir = Some(dir.path().to_path_buf());
+    let mut batch = SourceAnalysisBatch::new(options.clone());
+
+    let warmup_label = dir.path().join("warmup.hew");
+    let warmup = assert_equivalent(
+        "fn main() {}",
+        warmup_label.to_str().unwrap(),
+        &options,
+        &mut batch,
+    );
+    assert!(warmup.stopped.is_none(), "{:?}", warmup.diagnostics);
+    assert_eq!(batch.reused_roots(), 1);
+
+    let qualified_label = dir.path().join("qualified.hew");
+    let qualified = assert_equivalent(
+        "import helper.{ answer };\nfn main() {\n    let total: i64 = answer!() + helper.value();\n    println(total);\n}\n",
+        qualified_label.to_str().unwrap(),
+        &options,
+        &mut batch,
+    );
+    assert!(
+        qualified.stopped.is_none(),
+        "macro-only selective import must retain its module qualifier: {:?}",
+        qualified.diagnostics
+    );
+
+    let collision_label = dir.path().join("collision.hew");
+    let collision = assert_equivalent(
+        "import helper.{ answer };\nimport other as helper;\nfn main() {\n    let x: i64 = answer!();\n    println(x);\n}\n",
+        collision_label.to_str().unwrap(),
+        &options,
+        &mut batch,
+    );
+    assert!(
+        collision.stopped.is_some(),
+        "conflicting module alias must collide with macro-only selective import"
+    );
+    let codes: Vec<_> = collision
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| match &diagnostic.kind {
+            FrontendDiagnosticKind::Type(error) => {
+                hew_types::error::reported_code(error.kind.as_kind_str(), &error.message).0
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        codes
+            .iter()
+            .any(|code| code == "E_IMPORT_BINDING_COLLISION"),
+        "expected E_IMPORT_BINDING_COLLISION, got {codes:?}"
+    );
+}
+
+#[test]
+fn synthetic_stream_prelude_does_not_expose_qualified_module_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = test_options();
+    let mut batch = SourceAnalysisBatch::new(options.clone());
+    let label = dir.path().join("stream_check.hew");
+    let label = label.to_str().unwrap();
+
+    for (case_name, body) in [
+        ("stream.open", "fn main() { let _ = stream.open(\"a\"); }\n"),
+        (
+            "stream.pipe",
+            "fn main() { let _ = stream.pipe<i64>(1); }\n",
+        ),
+        ("stream.Lines", "fn main() { let _ = stream.Lines {}; }\n"),
+    ] {
+        // Test both the macro-free fast path and the expanded path.
+        for (variant, source) in [
+            ("without macro", body.to_string()),
+            (
+                "with macro",
+                format!("macro id {{ ($e:expr) => expr {{ $e }} }}\n{body}"),
+            ),
+        ] {
+            let state = assert_equivalent(&source, label, &options, &mut batch);
+            assert!(
+                state.stopped.is_some(),
+                "{case_name} ({variant}) must be rejected without `import std.stream;`"
+            );
+        }
+    }
+
+    // Implicit `Stream<T>` methods remain available without importing `std.stream`.
+    for (variant, source) in [
+        (
+            "without macro",
+            "fn drain(var s: Stream<string>) -> string { s.collect() }\nfn main() {}\n",
+        ),
+        (
+            "with macro",
+            "macro id { ($e:expr) => expr { $e } }\nfn drain(var s: Stream<string>) -> string { id!(s.collect()) }\nfn main() {}\n",
+        ),
+    ] {
+        let state = assert_equivalent(source, label, &options, &mut batch);
+        assert!(
+            state.stopped.is_none(),
+            "implicit Stream methods ({variant}) must remain available: {:?}",
+            state.diagnostics
+        );
+    }
+}

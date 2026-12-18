@@ -9,10 +9,27 @@ use std::path::{Path, PathBuf};
 
 #[path = "src/stdlib_authority/codegen.rs"]
 mod authority_codegen;
+#[path = "src/stdlib_authority/extract.rs"]
+mod authority_extract;
 #[path = "build_support/runtime_declarations.rs"]
 mod runtime_declarations;
 
 use authority_codegen::{derive_builtin_enums, derive_monitor_ref_projection, AuthoritySource};
+
+include!("src/lang_item_table.rs");
+
+macro_rules! define_lang_item_variant_lookup {
+    ($($variant:ident => $key:literal,)*) => {
+        fn lang_item_variant(key: &str) -> Option<&'static str> {
+            match key {
+                $($key => Some(stringify!($variant)),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+for_each_lang_item!(define_lang_item_variant_lookup);
 
 // This parser remains physically owned by the FFI-contract producer while the
 // typed table now lives at the lowest shared compiler layer. The parser
@@ -26,18 +43,49 @@ fn main() {
         .parent()
         .expect("hew-types should be in repo root");
 
-    let builtins_path = repo_root.join("std/builtins.hew");
-    let failure_path = repo_root.join("std/failure.hew");
-    let link_monitor_path = repo_root.join("std/link_monitor.hew");
     let ffi_contracts_path = repo_root.join("scripts/runtime-export-classification.toml");
-    for path in [&builtins_path, &failure_path, &link_monitor_path] {
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
     println!("cargo:rerun-if-changed={}", ffi_contracts_path.display());
 
-    let builtins = read_source("std.builtins", &builtins_path);
-    let failure = read_source("std.failure", &failure_path);
-    let link_monitor = read_source("std.link_monitor", &link_monitor_path);
+    let substrate_texts: Vec<(authority_extract::StdlibRoot, &'static str, String)> =
+        authority_extract::SUBSTRATE_SPECS
+            .iter()
+            .map(|&(root, rel_path)| {
+                let full_path = repo_root.join(rel_path);
+                println!("cargo:rerun-if-changed={}", full_path.display());
+                let text = fs::read_to_string(&full_path).unwrap_or_else(|error| {
+                    panic!("failed to read {}: {error}", full_path.display());
+                });
+                (root, rel_path, text)
+            })
+            .collect();
+    let substrate_sources: Vec<authority_extract::AuthoritySource<'_>> = substrate_texts
+        .iter()
+        .map(|(root, rel_path, text)| {
+            authority_extract::AuthoritySource::embedded(*root, rel_path, text)
+        })
+        .collect();
+    let extracted_authority =
+        authority_extract::extract_stdlib_authority(&substrate_sources, lang_item_variant)
+            .unwrap_or_else(|error| panic!("failed to precompute stdlib authority: {error}"));
+
+    let find_codegen_source =
+        |target_root: authority_extract::StdlibRoot, module: &'static str| -> AuthoritySource<'_> {
+            let (_, rel_path, text) = substrate_texts
+                .iter()
+                .find(|(root, _, _)| *root == target_root)
+                .expect("substrate source must be present");
+            AuthoritySource {
+                module,
+                path: rel_path,
+                source: text,
+            }
+        };
+    let builtins = find_codegen_source(authority_extract::StdlibRoot::Builtins, "std.builtins");
+    let failure = find_codegen_source(authority_extract::StdlibRoot::Failure, "std.failure");
+    let link_monitor = find_codegen_source(
+        authority_extract::StdlibRoot::LinkMonitor,
+        "std.link_monitor",
+    );
     let enums = derive_builtin_enums(&[builtins, failure, link_monitor])
         .unwrap_or_else(|error| panic!("failed to derive builtin enum ABI facts: {error}"));
     let monitor_projection = derive_monitor_ref_projection(builtins, link_monitor)
@@ -45,6 +93,11 @@ fn main() {
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set"));
     let declared_exports = runtime_declarations::generate(repo_root, &out_dir);
+    fs::write(
+        out_dir.join("stdlib_authority.rs"),
+        render_stdlib_authority(&extracted_authority),
+    )
+    .expect("write generated stdlib authority tables");
     fs::write(
         out_dir.join("builtin_enums.rs"),
         render_builtin_enums(&enums),
@@ -130,16 +183,72 @@ fn generate_ffi_ownership_table(contracts: &BTreeMap<String, ContractRow>, out_d
         .expect("write generated FFI ownership table");
 }
 
-fn read_source(module: &'static str, path: &Path) -> AuthoritySource<'static> {
-    let path_string = path.display().to_string();
-    let source = fs::read_to_string(path).unwrap_or_else(|error| {
-        panic!("failed to read {}: {error}", path.display());
-    });
-    AuthoritySource {
-        module,
-        path: Box::leak(path_string.into_boxed_str()),
-        source: Box::leak(source.into_boxed_str()),
+fn render_stdlib_authority(
+    authority: &authority_extract::ExtractedAuthority<&'static str>,
+) -> String {
+    let mut output = String::from(
+        "// @generated by hew-types/build.rs from stdlib substrate .hew declarations.\n\n",
+    );
+    output.push_str(
+        "const PRECOMPUTED_LANG_ITEMS: &[(LangItem, StdlibRoot, &str, AuthorityDeclarationKind)] = &[\n",
+    );
+    for (variant, binding) in &authority.lang_items {
+        writeln!(
+            output,
+            "    (LangItem::{variant}, StdlibRoot::{:?}, {:?}, AuthorityDeclarationKind::{:?}),",
+            binding.root, binding.declaration, binding.kind
+        )
+        .unwrap();
     }
+    output.push_str("];\n\n");
+
+    output.push_str(
+        "const PRECOMPUTED_EXTERN_RUNTIME_CAPABILITIES: &[(&str, StdlibRoot, &str, AuthorityDeclarationKind, ExternRuntimeCapability)] = &[\n",
+    );
+    for (qualified, entry) in &authority.extern_runtime_capabilities {
+        writeln!(
+            output,
+            "    ({qualified:?}, StdlibRoot::{:?}, {:?}, AuthorityDeclarationKind::{:?}, ExternRuntimeCapability::{:?}),",
+            entry.binding.root, entry.binding.declaration, entry.binding.kind, entry.capability
+        )
+        .unwrap();
+    }
+    output.push_str("];\n\n");
+
+    output.push_str(
+        "const PRECOMPUTED_ENUM_VARIANT_ORDERS: &[(&str, StdlibRoot, &str, &[&str])] = &[\n",
+    );
+    for (qualified, order) in &authority.enum_variant_orders {
+        let variants = order
+            .variants
+            .iter()
+            .map(|variant| format!("{variant:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(
+            output,
+            "    ({qualified:?}, StdlibRoot::{:?}, {:?}, &[{variants}]),",
+            order.root, order.declaration
+        )
+        .unwrap();
+    }
+    output.push_str("];\n\n");
+
+    output.push_str("const PRECOMPUTED_PRELUDE_EXPORTS: &[(&str, &str, Option<&str>)] = &[\n");
+    for export in &authority.prelude_exports {
+        let alias = export
+            .alias
+            .as_deref()
+            .map_or_else(|| "None".to_string(), |alias| format!("Some({alias:?})"));
+        writeln!(
+            output,
+            "    ({:?}, {:?}, {alias}),",
+            export.module, export.name
+        )
+        .unwrap();
+    }
+    output.push_str("];\n");
+    output
 }
 
 fn render_builtin_enums(enums: &[authority_codegen::DerivedBuiltinEnum]) -> String {

@@ -453,7 +453,7 @@ fn root_registration_is_independent(
     seed: &Checker,
 ) -> bool {
     let mut bindings = Vec::new();
-    for (item, _) in &program.items {
+    for (item, span) in &program.items {
         match item {
             Item::Function(function) => {
                 bindings.push(function.name.to_string());
@@ -472,7 +472,7 @@ fn root_registration_is_independent(
             }
             Item::Import(import) => {
                 bindings.extend(
-                    Checker::import_publication_candidates(import)
+                    Checker::import_publication_candidates(import, span)
                         .into_iter()
                         .map(|(binding, _)| binding),
                 );

@@ -2508,6 +2508,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             }
             _ => ptr.const_null(),
         };
+        let frame = self.frame.as_ref().ok_or_else(|| {
+            CodegenError::FailClosed("actor construction lacks its invocation owner".into())
+        })?;
+        let construction = frame.state;
         let rejected = self
             .builder
             .build_alloca(ptr, "spawn.rejected.release")
@@ -2550,15 +2554,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                         .into(),
                     state_release.into(),
                     rejected.into(),
-                    self.frame
-                        .as_ref()
-                        .ok_or_else(|| {
-                            CodegenError::FailClosed(
-                                "actor construction lacks its invocation owner".into(),
-                            )
-                        })?
-                        .state
-                        .into(),
+                    construction.into(),
                     self.ctx
                         .i32_type()
                         .const_int(u64::from(actor.max_heap_bytes.is_some()), false)
@@ -2580,14 +2576,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .basic()
             .unwrap()
             .into_int_value();
-        if let Some(frame) = &self.frame {
-            let cursor = self
-                .builder
-                .build_load(ptr, rejected, "spawn.rejected.cursor")
-                .llvm_ctx("take rejected state cleanup cursor")?
-                .into_pointer_value();
-            release::drain(&self.value_emitter(), Some(frame), cursor)?;
-        }
+        let cursor = self
+            .builder
+            .build_load(ptr, rejected, "spawn.rejected.cursor")
+            .llvm_ctx("take rejected state cleanup cursor")?
+            .into_pointer_value();
+        release::drain(&self.value_emitter(), Some(frame), cursor)?;
         self.store(result, token.into())?;
         let missing = self
             .builder
@@ -2627,11 +2621,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("finish refused actor construction")?;
         let unavailable_end = self.builder.get_insert_block().unwrap();
         self.builder.position_at_end(initialize);
-        let construction = self
-            .frame
-            .as_ref()
-            .ok_or_else(|| CodegenError::FailClosed("construction lacks its invocation".into()))?
-            .state;
         let prepare = get_or_declare_external(
             self.llvm,
             "hew_actor_prepare_managed_state",
@@ -2673,7 +2662,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("route initial managed adoption")?;
         self.builder.position_at_end(pending);
-        self.frame.as_ref().unwrap().suspend(
+        frame.suspend(
             self.ctx,
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
@@ -2725,11 +2714,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .llvm_ctx("select construction rollback")?;
             self.builder.position_at_end(next);
         }
-        let construction = self
-            .frame
-            .as_ref()
-            .ok_or_else(|| CodegenError::FailClosed("construction lacks its invocation".into()))?
-            .state;
         let publish = get_or_declare_external(
             self.llvm,
             "hew_actor_publish_native",
@@ -2771,6 +2755,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("publish or roll back actor")?;
         let published_end = self.builder.get_insert_block().unwrap();
         self.builder.position_at_end(rollback);
+        // Terminal cleanup runs on a separate activation. Publish the same
+        // unwind disposition as an in-frame release before handing it off.
+        release::publish_fault(&self.value_emitter(), frame)?;
         let abort = get_or_declare_external(
             self.llvm,
             "hew_actor_abort_construction",

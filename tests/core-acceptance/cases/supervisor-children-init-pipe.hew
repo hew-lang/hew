@@ -1,0 +1,65 @@
+import std.stream;
+
+actor Producer {
+    let out: Sink<i64>;
+
+    init() {
+        out.send(42).expect("send");
+        panic("init fault");
+    }
+}
+
+supervisor Farm {
+    children producers: Producer;
+}
+
+actor Spawner {
+    receive fn start(out: Sink<i64>) {
+        let _ = spawn Producer { out: out };
+    }
+}
+
+// Reading in an actor makes the diagnostic observable without ending main.
+// The queued item survives the crash, then the read must fault.
+actor Reader {
+    receive fn read(input: Stream<i64>) {
+        match input.recv() {
+            .Some(n) => println(f"queued {n}"),
+            .None => println("empty"),
+        }
+        match input.recv() {
+            .Some(_) => println("extra item"),
+            .None => println("clean EOF"),
+        }
+    }
+}
+
+fn check(consume input: Stream<i64>) {
+    let reader = spawn Reader;
+    match reader.read(input) {
+        .Err(.Trapped(info)) => {
+            assert(info.message.starts_with("pipe faulted:"));
+            println("pipe fault");
+        }
+        _ => panic("missing pipe fault"),
+    }
+}
+
+fn main() {
+    let farm = spawn Farm;
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    match spawn farm.producers { out: tx } {
+        .Err(.Faulted(info)) => println(f"supervised {info.message}"),
+        _ => panic("expected failed start"),
+    }
+    check(rx);
+    stop(farm);
+    stopped(farm);
+    let spawner = spawn Spawner;
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    match spawner.start(out) {
+        .Err(.Trapped(info)) => println(f"ordinary {info.message}"),
+        _ => panic("expected failed spawn"),
+    }
+    check(input);
+}

@@ -159,7 +159,7 @@ fn invoke<'ctx>(
     combine(values, frame.state, fault, status)
 }
 
-fn publish_fault<'ctx>(
+pub(super) fn publish_fault<'ctx>(
     values: &ValueEmitter<'_, 'ctx>,
     frame: &coro::Frame<'ctx>,
 ) -> CodegenResult<()> {

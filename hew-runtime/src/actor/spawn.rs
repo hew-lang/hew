@@ -1009,6 +1009,11 @@ pub unsafe extern "C" fn hew_actor_abort_construction(
     native.cleanup.set_stop_release(None);
     // SAFETY: construction relinquishes its Rc list and self identity before joining cleanup.
     unsafe {
+        // Preserve crash disclosure for resources in the unpublished state.
+        // The constructor keeps the diagnostic. Cancellation is a clean drop.
+        if let Some(owner) = crate::coro_state::cleanup_fault_owner(construction) {
+            crate::fault::note_actor_crash(owner);
+        }
         let execution = (*construction).execution_mut();
         execution.rc_owner = None;
         execution.actor_turn = live_actors::ActorIncarnation::NONE;

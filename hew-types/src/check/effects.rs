@@ -867,11 +867,12 @@ impl Checker {
         span: &Span,
     ) {
         let slot = ObligationSlot::Callable(expected.user_facing().to_string());
+        let key = SpanKey::in_module(span, self.current_module_idx);
         if self
             .effect_graph
             .obligations
             .iter()
-            .any(|owed| owed.body == body && owed.slot == slot)
+            .any(|owed| owed.key == key && owed.body == body && owed.slot == slot)
         {
             return;
         }
@@ -879,7 +880,7 @@ impl Checker {
             body,
             owner: self.effect_graph.current_body.clone(),
             once,
-            key: SpanKey::in_module(span, self.current_module_idx),
+            key,
             slot,
             source_module: self.current_module.clone(),
         });
@@ -1580,9 +1581,12 @@ impl Checker {
                 continue;
             }
             if failures.is_empty() {
-                // A pure concrete dyn filler does not establish purity for
-                // every instantiation of its generic impl method.
-                if matches!(obligation.slot, ObligationSlot::Callable(_)) {
+                // A pure concrete instantiation does not establish purity
+                // for every use of a generic declaration.
+                if matches!(obligation.slot, ObligationSlot::Callable(_))
+                    && !matches!(obligation.body, EffectBody::Declaration(id)
+                        if self.fn_sigs.get(&id).is_some_and(|sig| !sig.type_params.is_empty()))
+                {
                     output
                         .bodies
                         .insert(obligation.body.clone(), SuspensionEffect::Never);

@@ -4,6 +4,41 @@ use super::check_source;
 use crate::check::effects::SuspensionEffect;
 
 #[test]
+fn generic_function_value_uses_the_selected_trait_body_for_suspension() {
+    let declarations = r"
+        trait Use { fn use_it(self) -> i64; }
+        type Fast { value: i64; }
+        type Slow { value: i64; }
+        impl Use for Fast { fn use_it(self) -> i64 { self.value } }
+        impl Use for Slow { fn use_it(self) -> i64 { sleep(1ms); self.value } }
+        fn apply<T: Use>(item: T) -> i64 { item.use_it() }
+    ";
+    let source = format!(
+        "{declarations}
+        fn main() {{
+            let f: fn(Fast) -> i64 = apply;
+            println(f(Fast {{ value: 5 }}));
+            println(apply(Slow {{ value: 7 }}));
+        }}"
+    );
+    let output = check_source(&source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert_eq!(
+        call_effects(&output, &source, "apply(Slow { value: 7 })"),
+        [SuspensionEffect::MaySuspend]
+    );
+    let bad = check_source(&format!(
+        "{declarations}
+        fn main() {{
+            let f: fn(Fast) -> i64 = apply;
+            let g: fn(Slow) -> i64 = apply;
+        }}"
+    ));
+    assert_eq!(bad.errors.len(), 1, "{:?}", bad.errors);
+    assert!(bad.errors[0].message.contains("fn(Slow)"));
+}
+
+#[test]
 fn method_cleanup_uses_its_own_type_arguments_after_the_receiver() {
     let source = r"
         type Waiter { output: Option<Sink<i64>>; }

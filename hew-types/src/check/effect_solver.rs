@@ -790,6 +790,22 @@ impl<'a> EffectSolver<'a> {
         );
         let mut instances = Vec::new();
         for (mut actuals, boundary) in contexts {
+            // A generic function used as a value has its own application at
+            // the coercion site. The enclosing body's arguments alone cannot
+            // select a trait implementation inside that function.
+            if let (EffectBody::Declaration(id), super::ObligationSlot::Callable(_)) =
+                (&obligation.body, &obligation.slot)
+            {
+                let site = EffectCallSite::Authored(obligation.key.clone());
+                if matches!(self.checker.effect_call_target(&site),
+                    Some(CallTarget::User(target) | CallTarget::ImplMethod(target)) if target == id)
+                {
+                    actuals.extend(
+                        self.checker
+                            .call_cleanup_substitutions(*id, &site, None, &actuals),
+                    );
+                }
+            }
             if let (
                 EffectBody::Declaration(declaration),
                 super::ObligationSlot::Dyn { receiver, .. },

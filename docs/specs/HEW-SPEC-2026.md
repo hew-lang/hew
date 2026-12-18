@@ -421,7 +421,7 @@ impl Error for LoadError {}
 fn load(store: Store, index: i64) -> bytes fails LoadError {
     store.read(index).map_err(|error| match error {
         ActorError.Failed(why) => LoadError.Missing(why),
-        other => LoadError.Unavailable(f"{other}"),
+        _ => LoadError.Unavailable(f"{error}"),
     })?
 }
 
@@ -1784,8 +1784,8 @@ fn describe(error: IoError) -> string {
 An open enum needs no catch-all variant of its own: the `_` arm is the
 catch-all, so an open enum does not declare an `Other` variant that overlaps
 future ones. On the wire, an open `#[wire]` enum decodes a tag it does not know
-into a built-in unknown-variant value that only `_` matches (§7.3.1.3); a
-closed enum refuses an unknown tag.
+into a built-in unknown-variant value that a wildcard or binding matches
+(§7.3.1.3). A closed enum refuses an unknown tag.
 
 The standard library's open enums are `TrapKind`, `CrashKind`, `ActorError`,
 `SendError`, `LookupError`, `NodeError`, `IoError` and the transport error
@@ -10157,10 +10157,16 @@ enum Status {
 
 A closed wire enum refuses a tag it does not know. An `#[open]` wire enum
 decodes an unknown tag, with whatever payload it carries, into the enum's
-built-in unknown-variant value instead. That value has no name a program can
-write: only a `_` arm matches it, and it cannot be constructed. A newer peer can
-therefore send a variant an older reader does not know without faulting the
-reader's match.
+built-in unknown-variant value instead. A program cannot name or construct
+that variant. A wildcard or an irrefutable binding matches the value at any
+pattern depth. The final unguarded `_` arm remains mandatory for a direct
+match outside the declaring package (§3.1). Inside the declaring package,
+a match covering only known variants faults on this value. Encoding the
+value also raises a recoverable fault.
+
+Only the binary wire format carries unknown tags. Text formats such as JSON
+and YAML name variants, so decoding an unknown name fails with
+`UnknownVariant` for open and closed enums alike.
 
 ##### 7.3.1.4 Optional Field Handling
 
@@ -12563,8 +12569,6 @@ A row is removed when the toolchain enforces its rule.
 | An interceptor waits only through `proceed()` | [§2.1.4](#214-actor-interceptors) | An interceptor body is checked as ordinary turn code, so it may call actors, sleep and do I/O. |
 | An interceptor reads the incoming deadline, the trace context and caller-set metadata under typed `MetaKey<T>` keys | [§2.1.4](#214-actor-interceptors) | A call exposes only the request, the handler name and the caller; `MetaKey` does not exist and no metadata travels with a call. |
 | A trap during a delivery records its `DeliveryStage` | [§2.1.4](#214-actor-interceptors), [§2.1.1](#211-actor-message-protocol) | `CrashInfo` has no `stage`, so a caller cannot tell a trap in an interceptor before the handler from one in the handler. |
-| `#[open]` enums, and the standard library's open and closed enums | [Open enums](#open-enums-normative) | `#[open]` is `E_UNKNOWN_ATTRIBUTE`; every enum is closed, and `IoError` still has an `Other(i64)` variant. |
-| An open `#[wire]` enum decodes an unknown tag to the unknown-variant value | [§7.3.1.3](#7313-wire-enum-encoding) | Every wire enum refuses an unknown tag. |
 | Plain `dyn Trait` is an owned box; `dyn (Trait + Clone)` is the shared copy-on-write form | [§3.8.2](#382-type-erased-dispatch-with-dyn-trait) | `Clone` in a `dyn` bound is `E_UNDEFINED_TYPE`. |
 | A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
 | Ambient deadlines for standard-library I/O; per-call `timeout:` only shortens; `deadline_remaining()` | [§4.5.1](#451-deadlines) | I/O does not draw on the caller's deadline, standard I/O calls take no `timeout:` argument, `deadline_remaining` is undefined, and the HTTP client's `set_timeout` sets one process-wide timeout. |

@@ -232,6 +232,7 @@ impl CaptureMatchesMethods for CaptureMatches {
 
 // ── Module-level functions ────────────────────────────────────────────
 /// A pattern that the regular-expression engine cannot compile.
+#[open]
 pub enum RegexError {
     InvalidPattern(string);
 }

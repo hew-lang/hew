@@ -17638,6 +17638,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_ser_take_fault( *mut c_void, i8, ) -> *mut HewFault",
+        "wasm32-wasip1": "fn hew_ser_take_fault( *mut c_void, i8, ) -> *mut HewFault"
+      },
+      "symbol": "hew_ser_take_fault"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_ser_u64( *mut c_void, u64)",
         "wasm32-wasip1": "fn hew_ser_u64( *mut c_void, u64)"
       },

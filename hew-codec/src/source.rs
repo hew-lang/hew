@@ -601,6 +601,16 @@ impl<'t> Source<'t> {
             .iter()
             .position(|member| self.is_key(&table, member, &key))
         else {
+            // The whole value, including any payload, has already been
+            // removed from the parent. Close it like a fieldless variant.
+            if table.open
+                && table.tagged
+                && !self.format.is_text()
+                && matches!(key, Value::Int(tag) if u64::try_from(tag).is_ok())
+            {
+                self.stack.push(Frame::Variant { payload: false });
+                return Ok(table.members().len());
+            }
             return Err(DecodeError::UnknownVariant {
                 path: self.path(),
                 name: match key {

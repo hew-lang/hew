@@ -3,28 +3,7 @@ mod support;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use support::{hew_binary, repo_root};
-
-fn run_wire_check(current: &str, baseline: &str) -> Output {
-    let dir = support::tempdir();
-    let current_path = dir.path().join("current.hew");
-    let baseline_path = dir.path().join("baseline.hew");
-    std::fs::write(&current_path, current).unwrap();
-    std::fs::write(&baseline_path, baseline).unwrap();
-
-    check_paths(&current_path, &baseline_path)
-}
-
-fn check_paths(current: &Path, baseline: &Path) -> Output {
-    Command::new(hew_binary())
-        .args(["wire", "check"])
-        .arg(current)
-        .arg("--against")
-        .arg(baseline)
-        .current_dir(repo_root())
-        .output()
-        .unwrap()
-}
+use support::{check_paths, hew_binary, repo_root, run_wire_check};
 
 #[test]
 fn wire_check_cli_reports_compatible_warning_and_incompatible_exit_status() {
@@ -125,7 +104,7 @@ fn wire_emit_publishes_only_the_selected_protocol_and_reachable_data() {
 #[wire] type Unrelated { secret: i64 @1; }
 #[wire(version = 2)] type Page { text: string @3 since 1; }
 #[wire] type Document { pages: Vec<Page> @4; }
-#[wire] enum Analysis { Empty @1; Found(Page) @2; }
+#[open] #[wire] enum Analysis { Empty @1; Found(Page) @2; }
 #[wire] type Problem { code: i64 @5; }
 actor Analyzer {
     var secret: i64 = 19;
@@ -160,6 +139,7 @@ pub type Document {
     pages: Vec<Page> @4;
 }
 
+#[open]
 #[wire]
 pub enum Analysis {
     Empty @1;

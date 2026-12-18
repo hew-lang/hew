@@ -8,6 +8,7 @@
 //! Use timestamp.now() for wall time and instant.now() for elapsed time.
 
 /// Checked failures at the UTC calendar boundary.
+#[open]
 pub enum DateTimeError {
     Range(string);
     Format(string);

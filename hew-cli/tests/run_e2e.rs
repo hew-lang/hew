@@ -7,6 +7,32 @@ use std::time::{Duration, Instant};
 use support::{hew_binary, repo_root, require_codegen, run_bounded_hew_run, strip_ansi};
 
 #[test]
+fn closed_enum_alias_matches_declared_variants() {
+    require_codegen();
+    let dir = support::tempdir();
+    let source = dir.path().join("main.hew");
+    std::fs::write(
+        &source,
+        r"
+        enum Event { A; B(i64); }
+        type Local = Event;
+        fn read(e: Local) -> i64 { match e { .A => 0, .B(value) => value } }
+        fn fallback(e: Local) -> i64 { match e { .A => 1, other => read(other) } }
+        fn main() { println(fallback(Event.A)); println(fallback(Event.B(42))); }
+    ",
+    )
+    .unwrap();
+    let output = run_bounded_hew_run(&source, dir.path());
+    support::assert_success(&output, "match a closed enum through an alias");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["1", "42"]
+    );
+}
+
+#[test]
 fn timeout_zero_is_rejected() {
     let output = support::bounded_hew_command(
         ["run", "--timeout", "0", "placeholder.hew"],

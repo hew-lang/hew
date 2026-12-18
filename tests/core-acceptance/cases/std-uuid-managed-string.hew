@@ -41,6 +41,7 @@ fn main() {
         .Err(.Format(reason)) => println("format failed: " + reason),
         .Err(.Parse(reason)) => println("parse failed: " + reason),
         .Err(.Range(reason)) => println("range failed: " + reason),
+        .Err(_) => panic("unexpected DateTimeError variant"),
     }
     println(markdown.to_html_safe("# title").trim());
 

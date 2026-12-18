@@ -572,15 +572,8 @@ impl Checker {
         expected: Option<&Ty>,
     ) -> Ty {
         if arms.is_empty() {
-            let resolved = self.subst.resolve(scrutinee_ty);
-            let uninhabited = match &resolved {
-                Ty::Never => true,
-                Ty::Named { head, .. } => self.head_type_def(*head).is_some_and(|definition| {
-                    definition.kind == TypeDefKind::Enum && definition.variants.is_empty()
-                }),
-                _ => false,
-            };
-            if uninhabited {
+            let resolved = self.normalize_for_use(scrutinee_ty);
+            if self.is_uninhabited(&resolved) {
                 return Ty::Never;
             }
             if resolved != Ty::Error {

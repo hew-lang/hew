@@ -393,6 +393,7 @@ impl LowerCtx<'_> {
                     marker: ResourceMarker::None,
                     is_opaque: false,
                     is_indirect: false,
+                    open_wire: false,
                     type_params: definition.type_params,
                     fields: Vec::new(),
                     variants,

@@ -40,6 +40,7 @@ fn report_error(label: string, err: smtp.SmtpError) {
         smtp.SmtpError.Permanent(code, detail) => println(f"{label} permanent {code}: {detail}"),
         smtp.SmtpError.TimedOut(detail) => println(f"{label} timed out: {detail}"),
         smtp.SmtpError.Cancelled => println(f"{label} cancelled"),
+        _ => println(f"{label} SMTP error: {err}"),
     }
 }
 

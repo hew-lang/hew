@@ -12,6 +12,7 @@ import std.os;
 import std.path;
 
 /// A configuration could not be read, parsed, or validated.
+#[open]
 pub enum ConfigError {
     Io { source: string; cause: fs.IoError; }
     Parse { source: string; detail: string; }

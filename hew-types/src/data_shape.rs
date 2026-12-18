@@ -19,6 +19,8 @@ use crate::{BuiltinType, ResolvedTy, TypeFactService};
 pub struct SerialLayout {
     /// `#[wire]`: binary formats key members by tag.
     pub tagged: bool,
+    /// Only an open wire enum has a decode-only case.
+    pub open: bool,
     /// A positional (tuple-form) record: encoded as a sequence, no keys.
     pub positional: bool,
     pub members: Vec<SerialMember>,

@@ -33,6 +33,7 @@ enum Shape {
     Timestamp(u64),
     Record(Vec<Member<String>>),
     Enum(Vec<Member<Payload>>),
+    OpenEnum,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -131,7 +132,15 @@ impl TypeFactService {
             .iter()
             .filter(|ty| self.data_error(ty, false, &|_, _| false).is_none());
         for root in request.iter().chain([reply]).chain(data_arguments) {
-            for (ty, plan) in self.data_plans(root, false)?.plans {
+            // The portable name and open marker identify an open enum.
+            // A fresh case must not add its payload types to the grant key.
+            // A type also reached by another path still contributes there.
+            let plans = self.data_plans_while(
+                root,
+                false,
+                |kind| !matches!(kind, DataKind::Enum { table, .. } if table.open),
+            )?;
+            for (ty, plan) in plans.plans {
                 let shape = match &plan.kind {
                     DataKind::Scalar => Shape::Scalar(
                         matches!(ty, ResolvedTy::Usize | ResolvedTy::Isize).then(|| width.bits()),
@@ -156,18 +165,22 @@ impl TypeFactService {
                         fields,
                         ..
                     } => Shape::Record(members(table, fields, name)?),
+                    DataKind::Enum { table, .. } if table.open => Shape::OpenEnum,
                     DataKind::Enum {
                         table, variants, ..
-                    } => Shape::Enum(members(table, variants, |payload| {
-                        Ok(match payload {
-                            DataPayload::Unit => Payload::Unit,
-                            DataPayload::Single(value) => Payload::Single(name(value)?),
-                            DataPayload::Tuple(fields) => Payload::Tuple(names(fields)?),
-                            DataPayload::Record { table, fields } => {
-                                Payload::Record(members(table, fields, name)?)
-                            }
-                        })
-                    })?),
+                    } => {
+                        let cases = members(table, variants, |payload| {
+                            Ok(match payload {
+                                DataPayload::Unit => Payload::Unit,
+                                DataPayload::Single(value) => Payload::Single(name(value)?),
+                                DataPayload::Tuple(fields) => Payload::Tuple(names(fields)?),
+                                DataPayload::Record { table, fields } => {
+                                    Payload::Record(members(table, fields, name)?)
+                                }
+                            })
+                        })?;
+                        Shape::Enum(cases)
+                    }
                 };
                 let key = name(&ty)?;
                 if let Some(previous) = schemas.get(&key) {

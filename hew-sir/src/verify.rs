@@ -492,7 +492,11 @@ fn verify_variant_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic
         }
         let mut variant_names = HashSet::new();
         for variant in &shape.variants {
-            if variant.kind == crate::SemVariantKind::Unit && !variant.fields.is_empty() {
+            if matches!(
+                variant.kind,
+                crate::SemVariantKind::Unit | crate::SemVariantKind::UnknownWire
+            ) && !variant.fields.is_empty()
+            {
                 refuse(format!(
                     "unit variant `{}` carries payload fields",
                     variant.name

@@ -15,15 +15,15 @@ struct QualifiedCtorInput {
 impl QualifiedCtorInput {
     fn to_source(&self) -> String {
         let ctor = match self.variant % 4 {
-            0 => "fs.IoError::NotFound",
-            1 => "fs.IoError::PermissionDenied",
-            2 => "fs.IoError::TimedOut",
-            _ => "fs.IoError::Other",
+            0 => "fs.IoError.NotFound",
+            1 => "fs.IoError.PermissionDenied",
+            2 => "fs.IoError.TimedOut",
+            _ => "fs.IoError.AlreadyExists",
         };
         let pattern = if self.match_qualified {
             ctor.replace("fs.", "")
         } else {
-            "IoError::Other".to_string()
+            "IoError.AlreadyExists".to_string()
         };
 
         format!(

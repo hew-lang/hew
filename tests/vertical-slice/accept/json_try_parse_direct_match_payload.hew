@@ -25,6 +25,7 @@ fn report_line(line: string) -> string {
             let owned_error = error;
             match owned_error {
                 ParseError.Invalid(message) => return message,
+                _ => panic("unexpected ParseError variant"),
             }
         }
     }

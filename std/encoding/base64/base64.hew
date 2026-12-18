@@ -33,6 +33,7 @@ pub fn encode_url(data: bytes) -> string {
 }
 
 /// Text that is not Base64.
+#[open]
 pub enum DecodeError {
     /// The length cannot hold whole bytes: padded text that is not a multiple
     /// of four characters, or one character left after the last full group.

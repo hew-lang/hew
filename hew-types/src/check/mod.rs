@@ -3226,6 +3226,7 @@ impl Checker {
             root_value_bindings: self.root_value_bindings.clone(),
             handle_bearing_structs: self.handle_bearing_structs.clone(),
             c_abi: self.c_abi.clone(),
+            open_enums: self.open_enums.clone(),
             opaque_type_ids: self.opaque_type_ids.clone(),
             handle_bearing_dirty: self.handle_bearing_dirty.clone(),
             refresh_call_count: self.refresh_call_count.clone(),

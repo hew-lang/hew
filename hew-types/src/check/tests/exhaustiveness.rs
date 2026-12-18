@@ -14,6 +14,63 @@ fn typecheck_match_statement_exhaustive_enum_ok() {
 }
 
 #[test]
+fn open_enum_requires_a_literal_final_unguarded_wildcard() {
+    for arms in ["other => 0", "_ if true => 0", "_ => 0, .Closed => 1"] {
+        let (errors, _) = parse_and_check_with_stdlib(&format!(
+            "fn code(error: SendError) -> i64 {{ match error {{ {arms} }} }}"
+        ));
+        let [error] = errors.as_slice() else {
+            panic!("{errors:?}")
+        };
+        assert!(
+            matches!(error.kind, TypeErrorKind::NonExhaustiveMatch),
+            "{error:?}"
+        );
+        assert!(error.message.contains("open enum `SendError`"));
+        assert!(error.fixes[0].edits[0].new_text.contains("_ =>"));
+    }
+}
+
+#[test]
+fn nested_open_enum_needs_coverage_for_future_variants() {
+    let source = "fn code(value: Option<LookupError>) -> i64 {
+        match value {
+            .None => 0,
+            .Some(.NotFound) => 1, .Some(.Partition) => 2, .Some(.StaleRef) => 3,
+            .Some(.Cancelled) => 4, .Some(.LocalShutdown) => 5,
+            .Some(.VersionMismatch) => 6, .Some(.TypeMismatch) => 7,
+        }
+    }";
+    let (errors, _) = parse_and_check_with_stdlib(source);
+    let [error] = errors.as_slice() else {
+        panic!("{errors:?}")
+    };
+    assert!(
+        error.message.contains("open enum `LookupError`"),
+        "{error:?}"
+    );
+    assert!(error.fixes[0].edits[0].new_text.contains(".Some(_) =>"));
+    let (errors, _) =
+        parse_and_check_with_stdlib(&source.replace(".None =>", ".Some(_) => 8, .None =>"));
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn a_binding_covers_the_unknown_wire_case() {
+    let (errors, warnings) = parse_and_check(
+        "#[wire] #[open] enum Event { A @0; }
+        fn classify(value: Event) -> i64 { match value { known => 1, _ => 2 } }",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| matches!(w.kind, TypeErrorKind::UnreachableCode)),
+        "{warnings:?}"
+    );
+}
+
+#[test]
 fn typecheck_match_statement_missing_variant_errors() {
     let (errors, warnings) = parse_and_check(concat!(
         "enum Light {\n    Red;\n    Green;\n}\n",
@@ -1384,6 +1441,8 @@ fn empty_enum_match_has_never_type_and_inhabited_matches_are_rejected() {
     );
     for source in [
         "type Empty {} fn wrong(value: Empty) -> i64 { match value {} } fn main() {}",
+        "#[open] #[wire] enum Empty {} type Alias = Empty; fn wrong(value: Alias) -> i64 { match value {} }",
+        "#[open] #[wire] enum Empty {} type Alias = Empty; fn wrong(value: Option<Alias>) -> i64 { match value { .None => 0 } }",
         "enum One {\n    Only;\n}\n\nfn wrong(value: One) -> i64 {\n    match value {\n    }\n}\n\nfn main() {}\n",
         "fn wrong(value: bool) -> i64 { match value {} } fn main() {}",
     ] {

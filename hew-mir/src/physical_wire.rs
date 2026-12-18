@@ -137,13 +137,17 @@ pub(super) fn verify_wire_plan(
                     .collect::<Vec<_>>();
                 same(&expected, fields)?;
             }
-            SemWireKind::Enum { variants, .. } => {
+            SemWireKind::Enum {
+                variants, table, ..
+            } => {
                 let glue = module
                     .variant_glue
                     .iter()
                     .find(|glue| glue.ty == plan.ty)
                     .ok_or_else(mismatch)?;
-                if variants.len() != glue.variants.len() {
+                if variants.len() + usize::from(table.open) != glue.variants.len()
+                    || table.open && !glue.variants[variants.len()].fields.is_empty()
+                {
                     return Err(mismatch());
                 }
                 for (case, payload) in glue.variants.iter().zip(variants) {

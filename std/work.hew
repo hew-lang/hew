@@ -72,6 +72,7 @@ import std.semaphore;
 import std.stream;
 
 /// Why `serve` stopped before the hub finished.
+#[open]
 pub enum ServeError {
     /// No node is running on this process.
     NotRunning;

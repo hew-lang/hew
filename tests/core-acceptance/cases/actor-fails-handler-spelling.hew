@@ -61,6 +61,7 @@ fn main() {
             ActorError.ConnectionDropped => println("connection dropped"),
             ActorError.Partition => println("partition"),
             ActorError.Refused => println("refused"),
+            _ => panic("unexpected actor error"),
         }
     }
     match ledger.note(5) {

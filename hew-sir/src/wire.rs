@@ -93,7 +93,12 @@ impl SemWirePlans {
                         .get(shape.0 as usize)
                         .filter(|shape| shape.enum_ty == plan.ty)
                         .ok_or_else(|| bad(plan))?;
-                    if shape.variants.len() != variants.len()
+                    if shape.variants.len() != variants.len() + usize::from(table.open)
+                        || (table.open && !table.tagged)
+                        || shape.variants.iter().enumerate().any(|(index, variant)| {
+                            (variant.kind == crate::SemVariantKind::UnknownWire)
+                                != (index == variants.len())
+                        })
                         || table.members.len() != variants.len()
                         || shape
                             .variants

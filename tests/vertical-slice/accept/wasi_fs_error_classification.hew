@@ -14,7 +14,7 @@ fn variant(error: IoError) -> string {
         IoError.Unsupported(_) => "Unsupported",
         IoError.InvalidUtf8(_) => "InvalidUtf8",
         IoError.Message(_) => "Message",
-        IoError.Other(_) => "Other",
+        _ => "Unknown",
     }
 }
 

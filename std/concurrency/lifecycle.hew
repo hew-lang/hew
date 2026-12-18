@@ -1,6 +1,7 @@
 //! Generic lifecycle state machine for resource-owning services.
 
 /// Why a lifecycle-managed service faulted.
+#[open]
 pub enum LifecycleError {
     /// Initialization failed before the service started.
     StartFailed(string);

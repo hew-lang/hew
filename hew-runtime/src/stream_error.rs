@@ -69,7 +69,7 @@ thread_local! {
 //
 // Tag 0 means "unclassified": the consumer falls back to mapping the raw errno,
 // which preserves platform detail for kinds without a canonical tag (for
-// example `EISDIR`/`ENOTDIR` -> `IoError::Other(raw)`). Keep the tag values in
+// example `EISDIR` and `ENOTDIR` become `IoError.Message`). Keep the values in
 // sync with `io_error_from_kind` in `std/fs.hew`.
 
 /// The platform's cancellation code for socket waits and refused admission.
@@ -657,7 +657,7 @@ mod tests {
             IO_ERROR_KIND_TIMED_OUT
         );
         // Kinds without a canonical IoError variant stay unclassified so the
-        // consumer keeps the raw errno (e.g. EISDIR/ENOTDIR -> Other(raw)).
+        // consumer includes the raw errno in the message for EISDIR and ENOTDIR.
         assert_eq!(
             io_error_kind_tag(ErrorKind::WouldBlock),
             IO_ERROR_KIND_UNCLASSIFIED

@@ -41,6 +41,7 @@
 import std.crypto.hash;
 
 /// Inputs that cannot describe a random draw.
+#[open]
 pub enum RandomError {
     InvalidRange { lower: i64; upper: i64; }
     InvalidWeights(string);

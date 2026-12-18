@@ -127,6 +127,7 @@ fn test_parse_rejects_multiple_root_elements() {
             panic("expected a document with two roots to be rejected");
         }
         .Err(.Malformed(reason)) => assert(reason == "xml: document has more than one root element"),
+        .Err(_) => panic("unexpected XmlError variant"),
     }
 }
 
@@ -138,6 +139,7 @@ fn test_parse_rejects_a_close_tag_that_does_not_match() {
             panic("expected a mismatched close tag to be rejected");
         }
         .Err(.Malformed(reason)) => assert(reason.contains("</c>")),
+        .Err(_) => panic("unexpected XmlError variant"),
     }
 }
 
@@ -149,6 +151,7 @@ fn test_parse_rejects_a_malformed_attribute() {
             panic("expected a malformed attribute to be rejected");
         }
         .Err(.Malformed(reason)) => assert(reason == "xml: element `a` has a malformed attribute"),
+        .Err(_) => panic("unexpected XmlError variant"),
     }
 }
 
@@ -160,6 +163,7 @@ fn test_parse_rejects_an_unknown_entity_reference() {
             panic("expected an unknown entity reference to be rejected");
         }
         .Err(.Malformed(reason)) => assert(reason == "xml: `&nope;` is not a known entity reference"),
+        .Err(_) => panic("unexpected XmlError variant"),
     }
 }
 
@@ -171,6 +175,7 @@ fn test_parse_rejects_a_document_with_no_root_element() {
             panic("expected a document with no root element to be rejected");
         }
         .Err(.Malformed(reason)) => assert(reason == "xml: document has no root element"),
+        .Err(_) => panic("unexpected XmlError variant"),
     }
 }
 
@@ -218,6 +223,7 @@ fn test_parse_rejects_non_whitespace_outside_the_root() {
             panic("text before the root must be rejected");
         }
         .Err(.Malformed(reason)) => assert(reason.contains("outside the root")),
+        .Err(_) => panic("unexpected XmlError variant"),
     }
     match xml.parse("<root/>after") {
         .Ok(node) => {
@@ -225,6 +231,7 @@ fn test_parse_rejects_non_whitespace_outside_the_root() {
             panic("text after the root must be rejected");
         }
         .Err(.Malformed(reason)) => assert(reason.contains("outside the root")),
+        .Err(_) => panic("unexpected XmlError variant"),
     }
 }
 

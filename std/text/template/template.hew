@@ -91,6 +91,7 @@ pub type Template {
 }
 
 /// Structured template parse/render errors.
+#[open]
 pub enum TemplateError {
     UnclosedDirective(string);
     UnclosedBlock(string);

@@ -52,6 +52,7 @@ pub fn hmac_sha256(key: bytes, data: bytes) -> bytes {
 }
 
 /// A random-byte request that could not be served.
+#[open]
 pub enum RandomError {
     /// The requested length, which is negative.
     NegativeLength(i64);

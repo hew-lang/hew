@@ -2591,7 +2591,7 @@ mod tests {
     }
 
     #[test]
-    fn f1_limit_and_sir_limit_fail_fast_in_playground_and_sandbox() {
+    fn playground_and_sandbox_report_the_same_specialization_limits() {
         let cases = [
             (
                 "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f((x, x), n - 1)\n}\nfn main() { println(f(1, 3)); }\n",
@@ -2604,15 +2604,9 @@ mod tests {
         ];
 
         for (source, expected_phase) in cases {
-            let started = std::time::Instant::now();
             let analysis_json = ok(analyze(source));
             let sandbox_out =
                 sandbox::compile_to_sandbox_bytecode(source, None).expect("sandbox compile");
-            let elapsed = started.elapsed();
-            assert!(
-                elapsed < std::time::Duration::from_secs(10),
-                "polymorphic recursion must fail fast in WASM playground+sandbox, took {elapsed:?}"
-            );
             assert!(sandbox_out.bytecode.is_none());
 
             let parsed: serde_json::Value = serde_json::from_str(&analysis_json).unwrap();

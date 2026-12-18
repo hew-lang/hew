@@ -20,6 +20,7 @@ fn test_parse_invalid_returns_err_with_detail() {
     match toml.parse("[[not valid toml") {
         .Ok(_) => panic("expected Err, got Ok"),
         .Err(ParseError.Invalid(message)) => assert(!message.is_empty()),
+        .Err(_) => panic("unexpected ParseError variant"),
     }
 }
 
@@ -28,6 +29,7 @@ fn test_parse_duplicate_key_returns_err() {
     match toml.parse("a = 1\na = 2") {
         .Ok(_) => panic("expected Err for duplicate TOML key"),
         .Err(ParseError.Invalid(_)) => {}
+        .Err(_) => panic("unexpected ParseError variant"),
     }
 }
 
@@ -277,6 +279,7 @@ fn test_stringify_rejects_roots_toml_cannot_represent() {
     match toml.from_int(1).stringify() {
         .Ok(text) => panic(f"a bare integer root must be rejected, got {text.len()} bytes"),
         .Err(EncodeError.Invalid(reason)) => assert(!reason.is_empty()),
+        .Err(_) => panic("unexpected EncodeError variant"),
     }
     match toml.from_float(1.5).stringify() {
         .Ok(_) => panic("a bare float root must be rejected"),

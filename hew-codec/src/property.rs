@@ -51,6 +51,8 @@ pub enum Node {
     },
     Record(Vec<(Key, usize)>),
     Variant(Vec<(Key, Option<usize>)>),
+    /// Only declared cases have wire keys. The next index is decode-only.
+    OpenVariant(Vec<(Key, Option<usize>)>),
     Option(usize),
 }
 

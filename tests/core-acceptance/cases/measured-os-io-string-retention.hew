@@ -24,6 +24,7 @@ fn one_frame() -> i64 {
         .Err(.CodecFailed(reason)) => reason.len(),
         .Err(.InvalidLimit(_)) => 1,
         .Err(.OutputLimitExceeded(_)) => 1,
+        .Err(_) => panic("unexpected CompressError variant"),
     };
     let process_discard = match process.run("printf discarded") {
         .Ok(_) => 1,

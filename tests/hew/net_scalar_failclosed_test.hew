@@ -189,8 +189,8 @@ fn test_net_error_from_parts_preserves_closed_and_detail() {
     }
     let empty_other = net.net_error_from_parts(0, 0, "");
     match empty_other {
-        net.NetError.Other(code) => assert(code == 0),
-        _ => panic(f"expected Other(0), got {empty_other}"),
+        net.NetError.Message(detail) => assert(detail == "OS error(0)"),
+        _ => panic(f"expected OS error(0), got {empty_other}"),
     }
 }
 

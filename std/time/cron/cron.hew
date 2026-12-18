@@ -16,6 +16,7 @@ const MIN_INTEGER: i64 = -9223372036854775807 - 1;
 const MAX_INTEGER: i64 = 9223372036854775807;
 
 /// Checked expression and scheduling failures.
+#[open]
 pub enum CronError {
     NoNextOccurrence(string);
     InvalidInput(string);

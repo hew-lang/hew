@@ -839,6 +839,7 @@ fn main() {
     match fs.write_atomic("state", "next\0receipt".to_bytes()) {
         .Err(fs.CommitError.NotCommitted(_)) => println("unchanged"),
         .Err(fs.CommitError.Uncertain(_)) => println("durability unknown"),
+        .Err(_) => panic("unexpected commit error"),
         .Ok(()) => println("committed"),
     }
 }
@@ -908,7 +909,7 @@ fn filesystem_errors_classify_identically_on_native_and_wasi() {
         "locked: PermissionDenied\n"
     };
     let expected = format!(
-        "present: ok 4\nmissing: NotFound\n{locked_line}not-a-directory: Other\nnested: NotFound\nabsent: NotFound\n"
+        "present: ok 4\nmissing: NotFound\n{locked_line}not-a-directory: Message\nnested: NotFound\nabsent: NotFound\n"
     );
     let source = repo_root().join("tests/vertical-slice/accept/wasi_fs_error_classification.hew");
     for target in ["native", "wasm32-wasi"] {
@@ -967,8 +968,8 @@ fn raw_errno_helpers_use_the_wasi_errno_space() {
          AlreadyExists(20): File exists\n\
          TimedOut(73): Operation timed out\n\
          Cancelled(11): Operation canceled\n\
-         Other(17): Destination address required\n\
-         Other(125): Success\n\
+         OS error(17): Destination address required\n\
+         OS error(125): Success\n\
          NotFound(44): No such file or directory\n",
         "stderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
@@ -2276,4 +2277,16 @@ fn main() {
     let output = support::run_bounded_command(run, "host powi probe".to_owned());
     support::assert_success(&output, "host powi probe");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "81\n");
+}
+
+#[test]
+fn open_wire_enum_skips_unknown_payloads_and_rejects_encoding() {
+    require_wasi_runner();
+    let source = repo_root().join("tests/vertical-slice/accept/wire_cbor_open_enum.hew");
+    let output = run_wasi_example(&source);
+    support::assert_success(&output, "run WASI open wire enum");
+    assert_eq!(
+        output.stdout,
+        b"unknown\nunknown\nunknown\nunknown\nknown\n42\n"
+    );
 }

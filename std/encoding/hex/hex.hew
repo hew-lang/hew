@@ -33,6 +33,7 @@ pub fn encode_upper(data: bytes) -> string {
 }
 
 /// Text that is not hexadecimal.
+#[open]
 pub enum DecodeError {
     /// The text has an odd number of digits, so its last byte is incomplete.
     InvalidLength(i64);

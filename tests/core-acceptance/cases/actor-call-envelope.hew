@@ -31,6 +31,7 @@ fn main() {
             ActorError.ConnectionDropped => println("connection dropped"),
             ActorError.Partition => println("partition"),
             ActorError.Refused => println("refused"),
+            _ => panic("unexpected actor error"),
         }
     }
     match vault.withdraw(500) {
@@ -49,6 +50,7 @@ fn main() {
             ActorError.ConnectionDropped => println("connection dropped"),
             ActorError.Partition => println("partition"),
             ActorError.Refused => println("refused"),
+            _ => panic("unexpected actor error"),
         }
     }
     stop(vault);
@@ -71,6 +73,7 @@ fn main() {
             ActorError.ConnectionDropped => println("connection dropped"),
             ActorError.Partition => println("partition"),
             ActorError.Refused => println("refused"),
+            _ => panic("unexpected actor error"),
         }
     }
 }

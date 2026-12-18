@@ -92,7 +92,7 @@ fn wire_table_type<'ctx>(
 
 /// The `hew_codec::Table` global for `table`, emitted once per symbol: a
 /// pointer and count of `Member { key_ptr, key_len, tag: u64, flags: u32 }`
-/// records and a one-byte tagged flag, with pointer-sized lengths.
+/// records and one-byte tagged and open flags, with pointer-sized lengths.
 fn table_global<'ctx>(
     values: &ValueEmitter<'_, 'ctx>,
     symbol: &str,
@@ -150,6 +150,10 @@ fn table_global<'ctx>(
             .constant(
                 table_ty,
                 &[
+                    (
+                        runtime_abi::wire_table::OPEN,
+                        ctx.i8_type().const_int(u64::from(table.open), false).into(),
+                    ),
                     (runtime_abi::wire_table::MEMBERS_PTR, members.into()),
                     (
                         runtime_abi::wire_table::MEMBERS_LEN,
@@ -645,7 +649,7 @@ impl<'ctx> EncodeEmitter<'_, 'ctx> {
                 let tag = self.values.load_variant_tag(object, layout)?;
                 let invalid = ctx.append_basic_block(self.values.value, "wire.invalid.enum");
                 let done = ctx.append_basic_block(self.values.value, "wire.enum.done");
-                let cases = (0..variants.len())
+                let cases = (0..variants.len() + usize::from(table.open))
                     .map(|position| {
                         Ok((
                             tag.get_type().const_int(u64::from(index(position)?), false),
@@ -659,7 +663,7 @@ impl<'ctx> EncodeEmitter<'_, 'ctx> {
                 builder.position_at_end(invalid);
                 self.values.emit_invalid_variant_tag()?;
                 let enum_table = self.table(&plan.ty, None, table);
-                for (position, (payload, (_, block))) in variants.iter().zip(cases).enumerate() {
+                for (position, (_, block)) in cases.into_iter().enumerate() {
                     builder.position_at_end(block);
                     let variant = index(position)?;
                     self.void(
@@ -669,6 +673,13 @@ impl<'ctx> EncodeEmitter<'_, 'ctx> {
                             ctx.i32_type().const_int(u64::from(variant), false).into(),
                         ],
                     )?;
+                    let Some(payload) = variants.get(position) else {
+                        // The final, decode-only index latches an encoder fault.
+                        builder
+                            .build_unconditional_branch(done)
+                            .llvm_ctx("refuse unknown wire variant")?;
+                        continue;
+                    };
                     let slots = payload
                         .types()
                         .iter()
@@ -1548,7 +1559,7 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
                 self.check_cursor()?;
                 let invalid = ctx.append_basic_block(self.values.value, "wire.unknown.variant");
                 let done = ctx.append_basic_block(self.values.value, "wire.enum.done");
-                let cases = (0..variants.len())
+                let cases = (0..variants.len() + usize::from(table.open))
                     .map(|position| {
                         Ok((
                             ctx.i32_type().const_int(u64::from(index(position)?), false),
@@ -1561,6 +1572,15 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
                     .llvm_ctx("select decoded codec variant")?;
                 builder.position_at_end(invalid);
                 self.fail_now()?;
+                if table.open {
+                    builder.position_at_end(cases[variants.len()].1);
+                    self.void("hew_de_variant_end", &[])?;
+                    self.check_cursor()?;
+                    self.variant(plan, index(variants.len())?, &[], output)?;
+                    builder
+                        .build_unconditional_branch(done)
+                        .llvm_ctx("finish unknown wire variant")?;
+                }
                 for (position, (payload, (_, block))) in variants.iter().zip(cases).enumerate() {
                     builder.position_at_end(block);
                     let fields = match payload {
@@ -1892,6 +1912,39 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     "",
                 )
                 .llvm_ctx("encode borrowed codec value")?;
+            if plans
+                .plans
+                .values()
+                .any(|plan| matches!(&plan.kind, SemWireKind::Enum { table, .. } if table.open))
+            {
+                let json = self
+                    .ctx
+                    .i8_type()
+                    .const_int(u64::from(codec.format == CodecFormat::Json), false);
+                let fault = runtime_value(
+                    &values,
+                    "hew_ser_take_fault",
+                    pointer.into(),
+                    &[sink, json.into()],
+                )?;
+                let failed = self
+                    .builder
+                    .build_is_not_null(fault.into_pointer_value(), "wire.encode.failed")
+                    .llvm_ctx("check encoder fault")?;
+                let propagate = self
+                    .ctx
+                    .append_basic_block(self.value, "wire.encode.propagate");
+                let finish = self
+                    .ctx
+                    .append_basic_block(self.value, "wire.encode.finish");
+                self.builder
+                    .build_conditional_branch(failed, propagate, finish)
+                    .llvm_ctx("publish only complete documents")?;
+                self.builder.position_at_end(propagate);
+                self.store_active_fault(fault, HEW_TRAP_USER_PANIC)?;
+                self.emit_edge(unwind)?;
+                self.builder.position_at_end(finish);
+            }
             if !codec.format.is_text() {
                 runtime(
                     &values,
@@ -2174,6 +2227,10 @@ mod abi_tests {
             (
                 offset_of!(Table<'_>, tagged),
                 field_size(|table: &Table<'_>| &table.tagged),
+            ),
+            (
+                offset_of!(Table<'_>, open),
+                field_size(|table: &Table<'_>| &table.open),
             ),
         ];
         assert_eq!(

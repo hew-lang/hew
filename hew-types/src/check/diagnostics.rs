@@ -780,11 +780,16 @@ impl Checker {
     /// A type with no values: `Never` itself, or any enum declared with no
     /// variants (`std.builtins.Never` is exactly that declaration).
     pub(super) fn is_uninhabited(&self, ty: &Ty) -> bool {
-        match self.subst.resolve(ty) {
+        match self.normalize_for_use(ty) {
             Ty::Never => true,
-            Ty::Named { head, .. } => self.head_type_def(head).is_some_and(|definition| {
-                definition.kind == TypeDefKind::Enum && definition.variants.is_empty()
-            }),
+            ref resolved @ Ty::Named { head, .. } => {
+                self.head_type_def(head).is_some_and(|definition| {
+                    definition.kind == TypeDefKind::Enum
+                        && definition.variants.is_empty()
+                        && self.external_open_enum(resolved).is_none()
+                        && !self.is_open_wire_enum(resolved)
+                })
+            }
             _ => false,
         }
     }
@@ -807,18 +812,33 @@ impl Checker {
         {
             return;
         }
-        let scrutinee_ty = self.project_assoc_types(&self.subst.resolve(scrutinee_ty));
+        let scrutinee_ty = self.normalize_for_use(scrutinee_ty);
         // An unresolved or already-erroneous scrutinee has its own diagnostic;
         // coverage over it would only invent shapes.
         if matches!(scrutinee_ty, Ty::Error | Ty::Var(_)) {
             return;
         }
         self.warn_unreachable_arms(arms, &scrutinee_ty);
-        let missing = self.missing_match_shapes(arms, &scrutinee_ty);
+        let open = self.external_open_enum(&scrutinee_ty);
+        let mut missing = self.missing_match_shapes(arms, &scrutinee_ty);
+        if let Some(name) = &open {
+            if !arms.last().is_some_and(|arm| {
+                arm.guard.is_none() && matches!(arm.pattern.0, Pattern::Wildcard)
+            }) {
+                // A binding or an earlier wildcard covers the matrix but does
+                // not make the required final fallback explicit.
+                missing.retain(|shape| shape.pattern != "_");
+                missing.push(super::exhaustiveness::MatchWitness {
+                    display: format!("a final unguarded `_` arm for open enum `{name}`"),
+                    pattern: "_".into(),
+                });
+            }
+        }
         if !missing.is_empty() {
             self.error_non_exhaustive(
                 span,
                 &missing,
+                open.as_deref(),
                 arms.last().and_then(|arm| arm.append_separator),
             );
         }
@@ -840,6 +860,7 @@ impl Checker {
         &mut self,
         span: &Span,
         missing: &[super::exhaustiveness::MatchWitness],
+        open: Option<&str>,
         append_separator: Option<usize>,
     ) {
         let detail = if missing.is_empty() {
@@ -894,7 +915,11 @@ impl Checker {
             .iter()
             .map(|witness| format!("`{} => ...`", witness.pattern))
             .collect();
-        if let Some(help) = match arms.as_slice() {
+        if let Some(name) = open {
+            error = error.with_suggestion(format!(
+                "`{name}` is open outside its package. End the match with `_ => ...`"
+            ));
+        } else if let Some(help) = match arms.as_slice() {
             [] => None,
             [only] => Some(format!("add the arm {only}")),
             [rest @ .., last] => Some(format!("add the arms {} and {last}", rest.join(", "))),

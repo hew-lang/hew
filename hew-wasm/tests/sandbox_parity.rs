@@ -2854,3 +2854,14 @@ fn sandbox_refuses_late_range_bounds_lexical_mistakes_and_operators() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn open_wire_enum_matches_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    assert_inline_source_parity(
+        "wire_cbor_open_enum",
+        include_str!("../../tests/vertical-slice/accept/wire_cbor_open_enum.hew"),
+    );
+}

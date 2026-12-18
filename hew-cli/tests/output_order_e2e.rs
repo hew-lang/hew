@@ -160,12 +160,12 @@ fn main() {
         _ => panic("expected a read error"),
     }
     match io.write("cannot write") {
-        .Err(fs.IoError.Other(code)) => assert(code > 0),
+        .Err(fs.IoError.Message(detail)) => assert(detail.contains("OS error(28):")),
         .Err(error) => assert(!to_string(error).is_empty()),
         _ => panic("expected a stdout error"),
     }
     match io.write_err("cannot write") {
-        .Err(fs.IoError.Other(code)) => assert(code > 0),
+        .Err(fs.IoError.Message(detail)) => assert(detail.contains("OS error(28):")),
         .Err(error) => assert(!to_string(error).is_empty()),
         _ => panic("expected a stderr error"),
     }

@@ -22,6 +22,7 @@ pub type Lag {
     available_from: i64;
 }
 
+#[open]
 pub enum SubscribeError {
     Closed;
     Limit;
@@ -332,6 +333,7 @@ impl<M: Machine + Send> Registration<M> {
 }
 
 /// Why `watch.observe` rejected its configuration.
+#[open]
 pub enum WatchConfigError {
     /// The history capacity must be at least 1.
     InvalidCapacity(i64);

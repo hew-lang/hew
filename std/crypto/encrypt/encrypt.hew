@@ -27,6 +27,7 @@
 import std.encoding.base64;
 
 /// Structured errors returned by `open`.
+#[open]
 pub enum CryptoError {
     /// The key input was not a valid AES-256 key.
     InvalidKey;

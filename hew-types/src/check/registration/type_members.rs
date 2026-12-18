@@ -1254,6 +1254,9 @@ impl Checker {
         if td.repr_c {
             self.c_abi.records.insert(declaration);
         }
+        if td.is_open {
+            self.open_enums.insert(declaration);
+        }
         if td.is_opaque {
             self.opaque_type_ids.insert(declaration);
         }
@@ -1551,6 +1554,9 @@ impl Checker {
         }
         if td.repr_c {
             self.c_abi.records.insert(declaration);
+        }
+        if td.is_open {
+            self.open_enums.insert(declaration);
         }
         if td.is_opaque {
             self.opaque_type_ids.insert(declaration);

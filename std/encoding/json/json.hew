@@ -17,6 +17,7 @@ pub enum Kind {
 }
 
 /// Malformed JSON input.
+#[open]
 pub enum ParseError {
     Invalid(string);
 }
@@ -32,6 +33,7 @@ impl Display for ParseError {
 impl Error for ParseError {}
 
 /// A value cannot be represented as JSON text.
+#[open]
 pub enum EncodeError {
     Invalid(string);
     NonFiniteFloat;
@@ -49,6 +51,7 @@ impl Display for EncodeError {
 impl Error for EncodeError {}
 
 /// A checked access or mutation failed without changing the value.
+#[open]
 pub enum AccessError {
     /// Expected kind, followed by the actual kind.
     WrongKind(Kind, Kind);

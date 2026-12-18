@@ -35,6 +35,7 @@ fn main() {
             ActorError.ConnectionDropped => println("connection dropped"),
             ActorError.Partition => println("partition"),
             ActorError.Refused => println("refused"),
+            _ => panic("unexpected actor error"),
         }
     }
     match counter.divide(0) {
@@ -53,6 +54,7 @@ fn main() {
             ActorError.ConnectionDropped => println("connection dropped"),
             ActorError.Partition => println("partition"),
             ActorError.Refused => println("refused"),
+            _ => panic("unexpected actor error"),
         }
     }
     stop(counter);

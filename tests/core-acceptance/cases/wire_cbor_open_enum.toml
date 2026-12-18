@@ -1,0 +1,10 @@
+[[case]]
+id = "wire_cbor_open_enum"
+intent = "Skip unknown payloads and bare tags, continue decoding, and refuse a known-only match or re-encoding."
+source = "../vertical-slice/accept/wire_cbor_open_enum.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "unknown\nunknown\nunknown\nunknown\nknown\n42\n"
+exit = 0

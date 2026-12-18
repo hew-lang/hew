@@ -36,6 +36,7 @@ pub type GlobResult {
 }
 
 /// Errors produced by `std.path` glob expansion.
+#[open]
 pub enum PathError {
     /// The glob pattern is syntactically invalid or contains an illegal byte
     /// (such as an interior NUL).

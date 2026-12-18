@@ -501,6 +501,17 @@ fn code(c: Colour) -> i64 {
 
 Omit `_` when matching a closed enum so the compiler forces every variant. A missing variant is a hard error naming it. The same rule covers tuple and record scrutinees (D464): a match that does not cover every combination of a slot's constructors, literals, wildcards and bindings is a compile error naming the missing case, never a runtime fallthrough.
 
+Declare an enum `#[open]` when its package may add variants. Inside the
+package, a match may list every known variant. Outside the package, end
+the match with an unguarded `_` arm. A binding or a guarded wildcard alone
+still gives `E_NON_EXHAUSTIVE_MATCH`. For nested matches, cover future
+variants too, for example with `.Err(_)` after specific error patterns.
+
+Standard library errors are open, as are `TrapKind` and `CrashKind`.
+`DownReason`, `CrashAction`, `LinkPartition`, `CallOutcome` and
+`ScopeFailure` are closed. For an unclassified OS error, `IoError` and
+`NetError` carry a `Message` with the number and available OS description.
+
 ### Full-field record pattern
 
 ```hew
@@ -2196,7 +2207,7 @@ impl From<ActorError<string>> for LoadError {
     fn from(value: ActorError<string>) -> LoadError {
         match value {
             ActorError.Failed(why) => LoadError.Missing(why),
-            other => LoadError.Unavailable(f"{other}"),
+            _ => LoadError.Unavailable(f"{value}"),
         }
     }
 }
@@ -5419,6 +5430,14 @@ Use `reserved @N;` for a removed identity. Reordering automatically numbered
 members can break compatibility; pin the numbers when evolving a published
 schema (HEW-SPEC-2026.md §7.2).
 
+Add `#[open]` to a `#[wire]` enum to let older readers accept new numeric
+tags. The reader skips the payload and produces an unnamed value.
+A wildcard or a binding matches it, including inside a pattern like
+`.Some(x)`. Outside the declaring package, a direct match still needs
+a final unguarded `_` arm. You cannot construct the unnamed value.
+Encoding it or reaching a known-only match inside the declaring package
+raises a recoverable fault. Closed wire enums reject unknown tags on decode.
+
 Generic wire declarations use the same rules:
 
 ```hew
@@ -6091,7 +6110,11 @@ boundary. Combine declarations with `interface Store: Reader + Writer {}`
 to expose both sets of operations through one actor. The compiler checks
 each signature against the implementation. The receiving peer checks the
 required operations, including nested request and reply schemas, before
-returning a handle. Deploy providers first when adding an operation. Existing
+returning a handle. For an open wire enum, peers check its name and openness
+so a new variant can reach an older reader. Run `hew wire check` against the
+published interface to verify existing tags and payloads before deployment.
+
+Deploy providers first when adding an operation. Existing
 clients keep working, but clients that require the new operation cannot
 acquire an older provider. For incompatible changes, publish two named
 interfaces side by side and withdraw the old grant once its clients retire.

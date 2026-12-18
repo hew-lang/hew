@@ -60,7 +60,12 @@ impl<'a> Walk<'a> {
                 | Node::Option(element) => vec![*element],
                 Node::Map { key, value } => vec![*key, *value],
                 Node::Record(fields) => fields.iter().map(|(_, child)| *child).collect(),
-                Node::Variant(cases) => {
+                Node::Variant(cases) | Node::OpenVariant(cases) => {
+                    if matches!(node, Node::OpenVariant(_))
+                        && cases.iter().any(|(key, _)| key.tag.is_none())
+                    {
+                        return Err(invalid("open wire variant is missing its tag"));
+                    }
                     if cases
                         .iter()
                         .any(|(key, child)| (key.flags & Member::PAYLOAD != 0) != child.is_some())
@@ -81,7 +86,9 @@ impl<'a> Walk<'a> {
             .map(|node| {
                 let keys: Vec<&Key> = match node {
                     Node::Record(fields) => fields.iter().map(|(key, _)| key).collect(),
-                    Node::Variant(cases) => cases.iter().map(|(key, _)| key).collect(),
+                    Node::Variant(cases) | Node::OpenVariant(cases) => {
+                        cases.iter().map(|(key, _)| key).collect()
+                    }
                     _ => Vec::new(),
                 };
                 keys.into_iter()
@@ -105,6 +112,7 @@ impl<'a> Walk<'a> {
     fn table(&self, id: usize) -> Table<'_> {
         let tagged = match &self.shape.nodes[id] {
             Node::Record(fields) => fields.first().is_some_and(|(key, _)| key.tag.is_some()),
+            Node::OpenVariant(_) => return Table::open_enum(&self.tables[id]),
             Node::Variant(cases) => cases.first().is_some_and(|(key, _)| key.tag.is_some()),
             _ => false,
         };
@@ -246,13 +254,16 @@ impl<'a> Walk<'a> {
                 }
                 sink.record_end();
             }
-            Node::Variant(cases) => {
+            Node::Variant(cases) | Node::OpenVariant(cases) => {
                 let pair = array()?;
                 let tag = pair
                     .first()
                     .and_then(Bridge::as_u64)
                     .and_then(|tag| usize::try_from(tag).ok())
                     .ok_or_else(|| invalid("invalid variant index"))?;
+                if tag == cases.len() && self.table(id).open {
+                    return Err(invalid("cannot encode an unknown wire variant"));
+                }
                 let (_, child) = cases
                     .get(tag)
                     .ok_or_else(|| invalid("variant index out of range"))?;
@@ -400,9 +411,9 @@ impl<'a> Walk<'a> {
                 }
                 Bridge::Array(values)
             }
-            Node::Variant(cases) => {
+            Node::Variant(cases) | Node::OpenVariant(cases) => {
                 let tag = source.variant(self.table(id))?;
-                let payload = if let Some(child) = cases[tag].1 {
+                let payload = if let Some(child) = cases.get(tag).and_then(|case| case.1) {
                     self.decode(source, child, depth + 1, error)
                 } else {
                     Bridge::Null

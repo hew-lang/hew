@@ -110,6 +110,7 @@ impl Node {
 
 // ── Module-level functions ────────────────────────────────────────────
 /// Text that is not well-formed XML, with the parser's reason.
+#[open]
 pub enum XmlError {
     Malformed(string);
 }

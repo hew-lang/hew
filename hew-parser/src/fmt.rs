@@ -1810,6 +1810,10 @@ impl<'a> Formatter<'a> {
     /// The attributes a type declaration folds into flags, for a program
     /// with no source to reprint them from.
     fn format_type_decl_attributes(&mut self, decl: &TypeDecl) {
+        if decl.is_open {
+            self.write_indent();
+            self.write("#[open]\n");
+        }
         match decl.resource_marker {
             crate::ast::ResourceMarker::None => {}
             crate::ast::ResourceMarker::Resource => {
@@ -1955,6 +1959,10 @@ impl<'a> Formatter<'a> {
     /// The attributes a wire declaration folds into its metadata, for a
     /// program with no source to reprint them from.
     fn format_wire_attributes(&mut self, decl: &TypeDecl, wire: &WireMetadata) {
+        if decl.is_open {
+            self.write_indent();
+            self.write("#[open]\n");
+        }
         if let Some(lang_item) = &decl.lang_item {
             self.write_indent();
             self.write("#[lang_item(\"");
@@ -7037,7 +7045,7 @@ fn classify(e: IoError) -> string {
 fn classify(e: IoError) -> string {
     match e {
         IoError.NotFound(_) => \"missing\",
-        IoError.Other(_) => \"error\", // catch-all trailing
+        _ => \"error\", // catch-all trailing
     }
 }
 ";

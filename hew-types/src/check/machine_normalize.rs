@@ -1655,6 +1655,7 @@ impl Builder {
             doc_comment: None,
             wire: None,
             is_indirect: false,
+            is_open: false,
             resource_marker: ResourceMarker::None,
             serial_case: None,
             is_opaque: false,

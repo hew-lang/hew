@@ -819,7 +819,9 @@ fn position(index: usize) -> String {
 fn variant_field_name(kind: SemVariantKind, index: usize, field: &PhysicalDebugField) -> String {
     match kind {
         SemVariantKind::Struct => field.name.clone(),
-        SemVariantKind::Tuple | SemVariantKind::Unit => position(index),
+        SemVariantKind::Tuple | SemVariantKind::Unit | SemVariantKind::UnknownWire => {
+            position(index)
+        }
     }
 }
 

@@ -65,6 +65,7 @@ import std.stream;
 /// structured error propagation.
 ///
 /// For file-system errors see `fs.IoError`.
+#[open]
 pub enum NetError {
     /// The remote host actively refused the connection (ECONNREFUSED).
     ConnectionRefused(i64);
@@ -88,22 +89,19 @@ pub enum NetError {
     /// endpoint and duration validation below, which run before every native
     /// call whose C ABI narrows an `i64` to an `i32`.
     InvalidArgument(string);
-    /// Any other network-level failure.
-    Other(i64);
     /// A protocol, verification or transport failure with operation detail.
     Protocol(string);
     /// The connection, stream or endpoint was closed, reset by the peer,
     /// hit a broken pipe, or ended unexpectedly mid-stream.
     Closed(string);
-    /// A network, transport or resolver failure with diagnostic detail when
-    /// no OS errno code applies.
+    /// An unclassified OS error or a network, transport or resolver diagnostic.
     Message(string);
 }
 
 /// Map an OS errno integer to a structured `NetError` variant.
 ///
-/// The i64 payload carried in each variant is the raw OS errno so callers
-/// can inspect the platform value. errno=0 (no OS error) maps to `Other(0)`.
+/// Recognized failures carry the raw OS code. Other codes become a message
+/// with the number and, when available, the OS description.
 ///
 /// The runtime classifies the integer against the errno space of the target the
 /// program runs on (`hew_errno_kind`): a native build recognizes the POSIX codes
@@ -134,7 +132,7 @@ pub fn net_error_from_errno(errno: i64) -> NetError {
     } else if tag == IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE {
         NetError.AddressNotAvailable(errno)
     } else {
-        NetError.Other(errno)
+        NetError.Message(format_net_error("OS error", errno))
     }
 }
 
@@ -146,7 +144,7 @@ pub fn net_error_from_errno(errno: i64) -> NetError {
 /// raw errno spaces diverge. When `errno != 0` and the tag is unclassified,
 /// this falls back to `net_error_from_errno(errno)`. When `errno == 0` and a
 /// diagnostic message was recorded, `NetError.Message(detail)` preserves that
-/// message instead of collapsing to `NetError.Other(0)`.
+/// message.
 pub fn net_error_from_parts(kind: i64, errno: i64, detail: string) -> NetError {
     let tag = kind as i32;
     if tag == IO_ERROR_KIND_CONNECTION_REFUSED {
@@ -174,7 +172,7 @@ pub fn net_error_from_parts(kind: i64, errno: i64, detail: string) -> NetError {
     } else if !detail.is_empty() {
         NetError.Message(detail)
     } else {
-        NetError.Other(0)
+        net_error_from_errno(0)
     }
 }
 
@@ -202,7 +200,6 @@ impl Display for NetError {
             NetError.TimedOut(code) => format_net_error("TimedOut", code),
             NetError.Cancelled(code) => format_net_error("Cancelled", code),
             NetError.InvalidArgument(detail) => f"InvalidArgument({detail})",
-            NetError.Other(code) => format_net_error("Other", code),
             NetError.Protocol(detail) => f"Protocol({detail})",
             NetError.Closed(detail) => f"Closed({detail})",
             NetError.Message(detail) => f"Message({detail})",

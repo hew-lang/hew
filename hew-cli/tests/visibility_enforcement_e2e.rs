@@ -405,3 +405,89 @@ fn private_field_note_points_to_the_declaring_peer_file() {
         std::fs::canonicalize(&declaration).unwrap(),
     );
 }
+
+#[test]
+fn open_enum_known_variants_cover_sibling_module() {
+    let output = check_with_module(
+        "palette",
+        "#[open] pub enum Colour { Red; Green; }",
+        "import palette; fn code(c: palette.Colour) -> i64 { match c { .Red => 1, .Green => 2 } } fn main() {}",
+    );
+    assert!(output.status.success(), "{}", describe_output(&output));
+}
+
+#[test]
+fn open_enum_alias_preserves_the_declaring_package() {
+    let dir = support::tempdir();
+    let dependency = dir.path().join("palette");
+    fs::create_dir(&dependency).unwrap();
+    fs::write(
+        dir.path().join("hew.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\npalette = { path = \"palette\", version = \"0.1.0\" }\n",
+    ).unwrap();
+    fs::write(
+        dependency.join("hew.toml"),
+        "[package]\nname = \"palette\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dependency.join("colours.hew"),
+        "#[open] pub indirect enum Colour { Red; Green; } pub type Tint = Colour;",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    let source = "import palette.colours.{Colour as Shade};
+        fn code(c: Shade) -> i64 { match c { .Red => 1, .Green => 2 } }
+        fn main() {}";
+    let check = |text: &str| {
+        fs::write(&main, text).unwrap();
+        Command::new(hew_binary())
+            .arg("check")
+            .arg(&main)
+            .output()
+            .unwrap()
+    };
+    let refused = check(source);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(
+        stderr.contains("E_NON_EXHAUSTIVE_MATCH") && stderr.contains("open enum `Colour`"),
+        "{stderr}"
+    );
+    for alias in [
+        "import palette.colours.{Tint};",
+        "import palette.colours; type Tint = colours.Colour;",
+    ] {
+        let result = check(&format!(
+            "{alias} fn code(c: Tint) -> i64 {{ match c {{ .Red => 1, other => 2 }} }} fn main() {{}}"
+        ));
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains("open enum `Colour`"),
+            "{alias}: {stderr}"
+        );
+    }
+    let fixed = check(&source.replace(".Green => 2", ".Green => 2, _ => 0"));
+    assert!(fixed.status.success(), "{}", describe_output(&fixed));
+}
+
+#[test]
+fn unclassified_errors_have_no_other_constructor() {
+    for (module, name) in [("fs", "IoError"), ("net", "NetError")] {
+        let output = check_with_module(
+            "client",
+            &format!(
+                "import std.{module}; pub fn invalid() {{ let _ = {module}.{name}.Other(7); }}"
+            ),
+            "import client; fn main() { client.invalid(); }",
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            stderr.contains("E_UNDEFINED_FUNCTION")
+                && stderr.contains("Other")
+                && stderr.contains(name),
+            "{stderr}"
+        );
+    }
+}

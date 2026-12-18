@@ -81,6 +81,7 @@ impl TableMethods for Table {
 
 // ── Module-level functions ────────────────────────────────────────────
 /// CSV that is not well formed, or a file that could not be read.
+#[open]
 pub enum CsvError {
     /// A `"` inside a field that did not open with one (1-based location).
     UnescapedQuote { row: i64; column: i64; }

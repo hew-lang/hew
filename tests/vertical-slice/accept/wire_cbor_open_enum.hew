@@ -1,0 +1,133 @@
+import std.encoding.cbor;
+
+#[wire]
+enum Wide {
+    A @0;
+    B(string) @1;
+    C(string) @2;
+    D @3;
+}
+
+#[open]
+#[wire]
+enum Narrow {
+    A @0;
+    B(string) @1;
+}
+
+#[wire]
+type Sent {
+    first: Wide @1;
+    second: Wide @2;
+    items: Vec<Wide> @3;
+    tail: i64 @4;
+}
+
+#[wire]
+type Received {
+    first: Narrow @1;
+    second: Narrow @2;
+    items: Vec<Narrow> @3;
+    tail: i64 @4;
+}
+
+fn classify(value: Narrow) -> string {
+    match value {
+        .A => "A",
+        .B(text) => text,
+        _ => "unknown",
+    }
+}
+
+fn bind(value: Narrow) -> string {
+    match value {
+        x => classify(x),
+    }
+}
+
+type Reply = Narrow;
+
+fn bind_last(value: Reply) -> string {
+    match value {
+        .A => "A",
+        other => classify(other),
+    }
+}
+
+fn bind_nested(value: Option<Narrow>) -> string {
+    match value {
+        .None => "none",
+        .Some(x) => classify(x),
+    }
+}
+
+fn bind_tuple(value: Narrow) -> string {
+    match (value, 0) {
+        (x, _) => classify(x),
+    }
+}
+
+fn known_only(value: Narrow) -> string {
+    match value {
+        .A => "A",
+        .B(text) => text,
+    }
+}
+
+fn nested(value: Option<Narrow>) -> string {
+    match value {
+        .None => "none",
+        .Some(.A) => "A",
+        .Some(.B(text)) => text,
+    }
+}
+
+fn main() {
+    var items: Vec<Wide> = Vec.new();
+    items.push(Wide.C("payload"));
+    items.push(Wide.D);
+    items.push(Wide.B("known"));
+    let sent = Sent { first: Wide.C("payload"), second: Wide.D, items: items, tail: 42 };
+    let back = cbor.decode<Received>(cbor.encode(sent)).expect("decode");
+    println(classify(back.first));
+    println(classify(back.second));
+    println(classify(back.items[0]));
+    println(classify(back.items[1]));
+    println(classify(back.items[2]));
+    println(back.tail);
+    assert(bind(back.first) == "unknown");
+    assert(bind_last(back.second) == "unknown");
+    assert(bind_nested(.Some(back.first)) == "unknown");
+    assert(bind_tuple(back.second) == "unknown");
+    let missed = scope {
+        println(known_only(back.items[0]));
+        false
+    } handle failure {
+        match failure {
+            .Fault { message } => message == "unhandled unknown wire variant",
+            _ => false,
+        }
+    };
+    assert(missed);
+    let rejected = scope {
+        println(nested(.Some(back.items[0])));
+        false
+    } handle failure {
+        match failure {
+            .Fault { message } => message == "unhandled unknown wire variant",
+            _ => false,
+        }
+    };
+    assert(rejected);
+    let refused = scope {
+        let bytes = cbor.encode(back);
+        println(bytes.len());
+        false
+    } handle failure {
+        match failure {
+            .Fault { message } => message == "cannot encode an unknown wire variant",
+            _ => false,
+        }
+    };
+    assert(refused);
+}

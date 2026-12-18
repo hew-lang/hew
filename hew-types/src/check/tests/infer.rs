@@ -742,10 +742,7 @@ mod non_root_module_inference_scope {
                     name_span: 0..0,
                     ty: (
                         TypeExpr::Named {
-                            path: hew_parser::ast::Path::single(
-                                hew_parser::ast::Ident::new("i64"),
-                                0..0,
-                            ),
+                            path: hew_parser::ast::Path::single(Ident::new("i64"), 0..0),
                             type_args: None,
                         },
                         12..15,
@@ -778,6 +775,7 @@ mod non_root_module_inference_scope {
             doc_comment: None,
             wire: None,
             is_indirect: false,
+            is_open: false,
             resource_marker: hew_parser::ast::ResourceMarker::None,
             serial_case: None,
             is_opaque: false,
@@ -787,16 +785,13 @@ mod non_root_module_inference_scope {
         let impl_decl = ImplDecl {
             type_params: None,
             trait_bound: Some(TraitBound {
-                path: hew_parser::ast::Path::single(hew_parser::ast::Ident::new("Answerer"), 0..0),
+                path: hew_parser::ast::Path::single(Ident::new("Answerer"), 0..0),
                 type_args: None,
                 assoc_type_bindings: vec![],
             }),
             target_type: (
                 TypeExpr::Named {
-                    path: hew_parser::ast::Path::single(
-                        hew_parser::ast::Ident::new("Greeter"),
-                        0..0,
-                    ),
+                    path: hew_parser::ast::Path::single(Ident::new("Greeter"), 0..0),
                     type_args: None,
                 },
                 30..37,

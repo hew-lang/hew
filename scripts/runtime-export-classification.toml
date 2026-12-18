@@ -1335,6 +1335,7 @@ non-declarable = [
   "hew_ser_seq_end",
   "hew_ser_set_begin",
   "hew_ser_str",
+  "hew_ser_take_fault",
   "hew_ser_u64",
   "hew_ser_variant",
   "hew_ser_variant_end",

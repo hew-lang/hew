@@ -194,6 +194,7 @@ export type CodecNode =
   | { Map: { key: number; value: number } }
   | { Record: Array<[CodecKey, number]> }
   | { Variant: Array<[CodecKey, number | null]> }
+  | { OpenVariant: Array<[CodecKey, number | null]> }
   | { Option: number };
 export type CodecShape = {
   root: number;

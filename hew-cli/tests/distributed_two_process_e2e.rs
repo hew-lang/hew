@@ -1298,6 +1298,37 @@ fn independent_peers(scenario: &str) {
 }
 
 #[test]
+fn wire_check_accepts_fresh_tags_in_a_published_open_reply() {
+    let baseline =
+        "#[open] #[wire] enum Event { A @0; } interface Worker { receive fn next() -> Event; }";
+    let current = baseline.replace("A @0;", "A @0; B(string) @1;");
+    let added = support::run_wire_check(&current, baseline);
+    assert!(
+        added.status.success(),
+        "{}",
+        support::describe_output(&added)
+    );
+    for incompatible in [
+        baseline.to_owned(),
+        current.replace("B(string)", "B(i64)"),
+        current.replace("@1", "@2"),
+        current.replace("#[open] ", ""),
+    ] {
+        let output = support::run_wire_check(&incompatible, &current);
+        assert!(
+            !output.status.success(),
+            "{incompatible}\n{}",
+            support::describe_output(&output)
+        );
+    }
+}
+
+#[test]
+fn live_acquire_accepts_fresh_tags_in_a_published_open_reply() {
+    independent_peers("open_reply");
+}
+
+#[test]
 fn independent_service_preserves_calls_across_handler_reordering() {
     independent_peers("compatible");
 }

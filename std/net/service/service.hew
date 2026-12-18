@@ -8,6 +8,7 @@ import std.net;
 import std.net.cluster;
 
 /// The stage that failed before the service became available.
+#[open]
 pub enum ServiceError {
     Discovery(cluster.ObserveError);
     Peer(NodeError);

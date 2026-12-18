@@ -994,6 +994,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_ser_seq_end", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_ser_set_begin", Some(Abi::Scalar("plv", "")), Some(Abi::Scalar("plv", ""))),
     ("hew_ser_str", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
+    ("hew_ser_take_fault", Some(Abi::Scalar("pcp", "")), Some(Abi::Scalar("pcp", ""))),
     ("hew_ser_u64", Some(Abi::Scalar("plv", "")), Some(Abi::Scalar("plv", ""))),
     ("hew_ser_variant", Some(Abi::Scalar("ppiv", "")), Some(Abi::Scalar("ppiv", ""))),
     ("hew_ser_variant_end", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),

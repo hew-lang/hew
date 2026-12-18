@@ -4011,6 +4011,8 @@ pub struct Checker {
     /// record types the user attempts to clone — these are ALWAYS non-cloneable
     /// because a shallow copy aliases the runtime handle.
     pub(super) c_abi: crate::c_abi::SourceCAbi,
+    /// Openness follows the declaration through imports and aliases.
+    pub(super) open_enums: HashSet<crate::NominalId>,
     pub(super) opaque_type_ids: HashSet<crate::NominalId>,
     /// Set on every type registration; cleared once `ensure_handle_bearing_fresh`
     /// runs the fixpoint refresh. Converts O(N²) per-registration rescans to a
@@ -4988,6 +4990,7 @@ impl Checker {
             root_value_bindings: HashSet::new(),
             handle_bearing_structs: HashSet::new(),
             c_abi: crate::c_abi::SourceCAbi::default(),
+            open_enums: HashSet::new(),
             opaque_type_ids: HashSet::new(),
             handle_bearing_dirty: false,
             refresh_call_count: 0,

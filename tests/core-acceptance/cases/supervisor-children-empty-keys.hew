@@ -1,0 +1,21 @@
+actor Job {
+    receive fn value() -> i64 {
+        42
+    }
+}
+
+supervisor Farm {
+    children jobs: Job;
+}
+
+fn main() {
+    let direct = spawn Job;
+    let farm = spawn Farm;
+    let member = spawn farm.jobs {}.expect("keyless member");
+    assert(direct.value().expect("direct") == member.value().expect("member"));
+    println(farm.jobs.len());
+    stop(farm);
+    stopped(farm);
+    stop(direct);
+    stopped(direct);
+}

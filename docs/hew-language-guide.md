@@ -2542,10 +2542,19 @@ Keep the actor handle returned by a successful start. The set is a local
 sizes range from 1 to 2,147,483,647. If you specify both `count:` and
 `max:`, the initial count must fit the maximum.
 
-A start returns `Result<Job, StartError>`. Both `Full(keys)` and
-`Stopping(keys)` return the supplied keys in a sealed value. Calling
-`keys.retry()` consumes it. Dropping it releases the keys. If initialization
-faults, `Faulted(info)` carries the crash information and the slot is free again.
+When there are no keys to supply, you can write `spawn farm.jobs {}`.
+For a direct actor spawn, omit empty braces and write `spawn Job`.
+
+A start returns `Result<Job, StartError>`. If the set is full, `Full(keys)`
+returns the supplied keys in a sealed value. If the supervisor starts
+stopping before the member joins, even during `init`, the result is
+`Stopping(.Some(keys))` while the keys can still be replayed. This includes
+starts refused before construction and starts of restartable members.
+Once a temporary member takes its keys, shutdown gives `Stopping(.None)`.
+Calling `keys.retry()` consumes the sealed value. Dropping it releases
+the keys. A fault in the member's own `init` gives `Faulted(info)` and
+frees the slot. A sink held by that member faults its pipe after any
+queued values drain.
 
 Set members default to `temporary`. A temporary handle names one incarnation.
 A `permanent` or `transient` handle follows replacements, so all its keys must

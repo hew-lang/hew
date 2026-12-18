@@ -61,12 +61,17 @@ test("sealed start keys retain their typed fields until retry or disposal", () =
     [
       ...rows,
       { id: 4, kind: "handle", category: "actor", slot_bytes: "8" },
-      { id: 5, kind: "variant", shape: 0, cases: [[4], [4]], slot_bytes: "12" },
+      { id: 5, kind: "variant", shape: 0, cases: [[4], [6]], slot_bytes: "16" },
+      { id: 6, kind: "variant", shape: 1, cases: [[4], []], slot_bytes: "12" },
     ],
     undefined,
-    [{ runtime_tags: { StartErrorFull: 0, StartErrorStopping: 1 } }],
+    [
+      { runtime_tags: { StartErrorFull: 0, StartErrorStopping: 1 } },
+      { runtime_tags: { OptionSome: 0, OptionNone: 1 } },
+    ],
   );
   assert.equal(layouts.needsAdoption(5), true);
+  assert.equal(layouts.needsAdoption(6), true);
   const keys = {
     kind: "start_keys",
     owner: "supervisor:1",

@@ -1216,6 +1216,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let started = block("started");
         let full = block("full");
         let stopping = block("stopping");
+        let consumed = block("stopping.consumed");
         let faulted = block("faulted");
         let cancelled = block("cancelled");
         let complete = block("start.complete");
@@ -1229,6 +1230,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     (int.const_int(1, false), full),
                     (int.const_int(2, false), stopping),
                     (int.const_int(3, false), faulted),
+                    (int.const_int(5, false), consumed),
                 ],
             )
             .llvm_ctx("classify member start")?;
@@ -1245,6 +1247,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         for (branch, role) in [
             (full, Role::StartErrorFull),
             (stopping, Role::StartErrorStopping),
+            (consumed, Role::StartErrorStopping),
             (faulted, Role::StartErrorFaulted),
         ] {
             self.builder.position_at_end(branch);
@@ -1268,6 +1271,23 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 values.emit_failure_info(info_ty, info, snapshot, kind)?;
                 self.free_handle("hew_supervisor_member_free", op)?;
                 values.load_value(info, layout, "init.fault")?
+            } else if role == Role::StartErrorStopping {
+                let keys = variant(&error.variants[case as usize].fields[0].ty)?;
+                let layout = self.layout(&keys.ty)?;
+                let slot =
+                    values.entry_scratch(llvm_type(self.ctx, &layout.repr)?, "start.keys")?;
+                if branch == consumed {
+                    self.write_variant_value(slot, tag(keys, Role::OptionNone)?, &[], keys.id)?;
+                    self.free_handle("hew_supervisor_member_free", op)?;
+                } else {
+                    self.write_variant_value(
+                        slot,
+                        tag(keys, Role::OptionSome)?,
+                        &[op.into()],
+                        keys.id,
+                    )?;
+                }
+                values.load_value(slot, layout, "start.retry")?
             } else {
                 // The refused operation owns its supervisor and unconsumed key pack.
                 op.into()

@@ -81,16 +81,14 @@ export class ManagedLayouts {
     ) => ManagedProjection,
     variants: readonly VariantShape[] = [],
   ) {
-    // StartKeys is opaque at its public handle boundary. The StartError
-    // roles identify the handles whose actual keys may need adoption.
+    // Full identifies the opaque StartKeys type. Stopping wraps the same
+    // type in an ordinary Option, which adoption traverses recursively.
     for (const row of rows) {
       if (row.kind !== "variant") continue;
-      const tags = variants[row.shape]?.runtime_tags;
-      for (const tag of [tags?.StartErrorFull, tags?.StartErrorStopping]) {
-        if (tag == null) continue;
-        const type = row.cases[tag]?.[0];
-        if (type != null) this.sealedTypes.add(type);
-      }
+      const tag = variants[row.shape]?.runtime_tags?.StartErrorFull;
+      if (tag == null) continue;
+      const type = row.cases[tag]?.[0];
+      if (type != null) this.sealedTypes.add(type);
     }
   }
 

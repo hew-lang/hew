@@ -50,7 +50,7 @@ fn main() {
 fn check_stopping(farm: Farm) {
     let late = spawn farm.workers { value: 21 };
     match late {
-        .Err(.Stopping(keys)) => {
+        .Err(.Stopping(.Some(keys))) => {
             match keys.retry() {
                 .Err(.Stopping(_)) => println("stopping"),
                 _ => panic("a closing tree accepted a retry"),

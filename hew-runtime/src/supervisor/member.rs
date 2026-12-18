@@ -65,6 +65,7 @@ enum Outcome {
     Stopping = 2,
     Faulted = 3,
     Cancelled = 4,
+    StoppingConsumed = 5,
 }
 
 /// The affine operation is also the sealed key payload on refusal. It never
@@ -204,17 +205,31 @@ pub unsafe extern "C" fn hew_supervisor_member_retry(
     op
 }
 
+impl SupervisorRoster {
+    pub(super) fn refuses_starts(&self, sup: &HewSupervisor) -> bool {
+        sup.cancelled.load(Ordering::Acquire)
+            || sup.book.end.outermost().is_some()
+            || self.stop_held.is_some()
+    }
+}
+
 impl HewMemberStart {
+    // The temporary adapter moves the pack on entry. Restartable adapters
+    // only borrow it, so rollback can still hand it back for a retry.
+    fn stopped_during_init(&self, roster: &SupervisorRoster) -> Outcome {
+        if roster.declarations[self.declaration].spec.restart_policy == RESTART_TEMPORARY {
+            Outcome::StoppingConsumed
+        } else {
+            Outcome::Stopping
+        }
+    }
+
     fn reserve(&mut self) -> Result<(), Outcome> {
         let pin = pin_owner(self.owner).ok_or(Outcome::Stopping)?;
         // SAFETY: the pin retains the roster, book and cancellation bit.
         let sup = unsafe { &*pin.supervisor() };
         let mut roster = sup.roster.lock_or_recover();
-        if sup.cancelled.load(Ordering::Acquire)
-            || sup.book.end.outermost().is_some()
-            || roster.stop_held.is_some()
-            || sup.running.load(Ordering::Acquire) == 0
-        {
+        if roster.refuses_starts(sup) || sup.running.load(Ordering::Acquire) == 0 {
             return Err(Outcome::Stopping);
         }
         let entry = roster
@@ -239,10 +254,7 @@ impl HewMemberStart {
     fn begin(&mut self, sup: &HewSupervisor) -> Result<bool, Outcome> {
         let waker = self.waker.as_ref().expect("polling a start");
         let roster = sup.roster.lock_or_recover();
-        if sup.cancelled.load(Ordering::Acquire)
-            || sup.book.end.outermost().is_some()
-            || roster.stop_held.is_some()
-        {
+        if roster.refuses_starts(sup) {
             return Err(Outcome::Stopping);
         }
         if roster.dispatching
@@ -296,7 +308,10 @@ impl HewMemberStart {
             roster.child_specs[index].spent = true;
             let replay = roster.retire_member(index);
             drop(roster);
-            drop(replay);
+            // No role has been published, so this is the sole replay owner.
+            if let Some(keys) = replay {
+                self.config = Some(Arc::try_unwrap(keys).expect("unpublished replay keys"));
+            }
             return None;
         }
         // A temporary handle is the incarnation. A restartable member
@@ -337,11 +352,7 @@ impl HewMemberStart {
         if cancelled {
             Outcome::Cancelled
         } else {
-            self.failure = Some(Arc::new(FailureSnapshot::without_detail(
-                crate::fault::HEW_FAULT_CANCELLED,
-                "member stopped before publication",
-            )));
-            Outcome::Faulted
+            self.stopped_during_init(&sup.roster.lock_or_recover())
         }
     }
 
@@ -394,14 +405,20 @@ impl HewMemberStart {
                 if cancelled {
                     Outcome::Cancelled
                 } else {
-                    // SAFETY: the defining image is retained until cleanup.
-                    self.failure = unsafe { fault.snapshot() }.or_else(|| {
-                        Some(Arc::new(FailureSnapshot::without_detail(
-                            fault.code(),
-                            fault.message(),
-                        )))
-                    });
-                    Outcome::Faulted
+                    let roster = sup.roster.lock_or_recover();
+                    if roster.refuses_starts(sup) {
+                        self.stopped_during_init(&roster)
+                    } else {
+                        drop(roster);
+                        // SAFETY: the defining image is retained until cleanup.
+                        self.failure = unsafe { fault.snapshot() }.or_else(|| {
+                            Some(Arc::new(FailureSnapshot::without_detail(
+                                fault.code(),
+                                fault.message(),
+                            )))
+                        });
+                        Outcome::Faulted
+                    }
                 }
             }
         };
@@ -454,6 +471,7 @@ pub unsafe extern "C" fn hew_supervisor_member_poll(
 
 /// Transfer the successful handle or borrow the init failure until free.
 /// Full and Stopping transfer this same operation as the sealed keys.
+/// StoppingConsumed leaves no keys and the caller frees the operation.
 ///
 /// # Safety
 /// `op` is final and the caller provides writable result slots.

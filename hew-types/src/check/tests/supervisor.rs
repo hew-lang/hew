@@ -430,7 +430,7 @@ fn supervisor_children_refused_keys_are_consumed_by_retry() {
         fn inspect(s: App) {
             let result = spawn s.jobs {};
             match result {
-                .Err(.Stopping(keys)) => {
+                .Err(.Stopping(.Some(keys))) => {
                     let _ = keys.retry();
                     let _ = keys.retry();
                 }

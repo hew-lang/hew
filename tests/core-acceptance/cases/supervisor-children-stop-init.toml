@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-children-stop-init"
+intent = "Stopping during init returns only replayable keys and leaves no published member."
+source = "cases/supervisor-children-stop-init.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "consumed\nreplayable\n"
+exit = 0

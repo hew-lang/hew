@@ -8253,12 +8253,21 @@ fn main() {
   sibling through `wired_to`. It is local to its node and is not a `#[wire]`
   value.
 - `spawn sup.set_name { <keys> }` — starts one member, moving its keys in, and
-  returns `Result<A, StartError>`. `StartError` is `Full` when the set is at
-  its `max:`, `Stopping` once the supervisor has begun to stop, and
-  `Faulted(CrashInfo)` when the member faults in `init`; a member's `init`
-  fault fails only that start, not the caller's turn. A refused start hands
-  the moved-in keys back in the error, as a rejected call hands back its
-  request (§2.1.1), so no resource is lost to a refusal.
+  returns `Result<A, StartError>`. A set start accepts empty braces when
+  there are no keys to supply, as in `spawn sup.jobs {}`. This is an
+  exception to §2. Direct actor construction still uses `spawn E` and
+  rejects `spawn E {}` with `E_EMPTY_KEY_BRACES`.
+  - `Full(keys)` means the set is at its `max:`.
+  - `Stopping` means the supervisor began stopping before the start
+    committed, including while the member was in `init`. It carries
+    `.Some(keys)` before the constructor takes the keys or when the set
+    retains them for replay (`permanent` or `transient`). It carries
+    `.None` once a `temporary` member has taken its keys.
+  - `Faulted(CrashInfo)` reports a fault in the member's own `init`. It
+    fails only that start. Supervisor shutdown is not an `init` fault.
+
+  Returned keys are sealed in a `StartKeys<A>` value. Calling `keys.retry()`
+  consumes it to try the same start again. Dropping it releases the keys.
 - `restarted(sup.child_name)` / `restarted(member)` — resume
   once that one role is live again after a crash, or is permanently gone,
   returning `()`: the role's ruling is `Live` or `Gone` (§5.10.1). The retained `Actor` keeps its role identity. A whole set names many roles and has no single

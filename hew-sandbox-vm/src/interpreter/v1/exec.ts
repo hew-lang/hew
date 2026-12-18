@@ -6284,23 +6284,26 @@ class ExecutorV1 {
     }
   }
 
+  private errorPayloadType(shape: number, role: RuntimeVariantRole): number {
+    const row = (this.pkg.managed_types ?? []).find(
+      (row) => row.kind === "variant" && row.shape === shape,
+    );
+    if (!row || row.kind !== "variant")
+      throw new Error("actor error lacks its managed variant descriptor");
+    const tag = runtimeTag(this.pkg.variants[shape]!, role);
+    const type = row.cases[tag]?.[0];
+    if (type == null)
+      throw new Error("actor error lacks its payload descriptor");
+    return type;
+  }
+
   private trappedError(
     errorShape: number,
     fault: Fault,
     budget?: ManagedBudget,
     role: "ActorErrorTrapped" | "StartErrorFaulted" = "ActorErrorTrapped",
   ): VmValue {
-    const row = (this.pkg.managed_types ?? []).find(
-      (row) => row.kind === "variant" && row.shape === errorShape,
-    );
-    if (!row || row.kind !== "variant")
-      throw new Error("actor error lacks its managed variant descriptor");
-    const tag = runtimeTag(this.pkg.variants[errorShape]!, role);
-    const type = row.cases[tag]?.[0];
-    if (type == null)
-      throw new Error(
-        "trapped actor completion lacks its crash payload descriptor",
-      );
+    const type = this.errorPayloadType(errorShape, role);
     return this.variant(errorShape, role, [
       this.crashInfo(type, fault, budget),
     ]);
@@ -8870,14 +8873,29 @@ class ExecutorV1 {
     const declaration = owner.declarations[keys.declaration];
     if (!declaration?.spec.set_limit)
       throw new Error("supervised start has no set declaration");
-    const refusal = (reason: "StartErrorStopping" | "StartErrorFull") =>
+    const refusal = (
+      reason: "StartErrorStopping" | "StartErrorFull",
+      returnKeys = true,
+    ) => {
+      let payload: VmValue = keys;
+      if (reason === "StartErrorStopping") {
+        const option = this.managed.row(
+          this.errorPayloadType(term.error_shape!, reason),
+        );
+        if (option.kind !== "variant")
+          throw new Error("Stopping lacks its optional key descriptor");
+        payload = returnKeys
+          ? this.variant(option.shape, "OptionSome", [keys])
+          : this.variant(option.shape, "OptionNone");
+      }
       this.completeShim(
         act,
         term,
         this.variant(term.result_shape, "ResultErr", [
-          this.variant(term.error_shape, reason, [keys]),
+          this.variant(term.error_shape, reason, [payload]),
         ]),
       );
+    };
     // A later sibling may run its stop hook while this nested supervisor
     // still serves calls. Its tree has already closed to new starts.
     const stopping = () => {
@@ -8919,6 +8937,13 @@ class ExecutorV1 {
         else this.finishSupervisorStop(owner);
       };
       const fail = (fault: Fault) => {
+        // Before the first instruction the frame has not taken its inputs.
+        const retained = replay || !owner.constructor?.activeFrame;
+        if (!cancel && stopping()) {
+          finish();
+          wake(() => refusal("StartErrorStopping", retained));
+          return;
+        }
         const done = (closeFault: Fault | null) => {
           finish();
           if (cancel) cancel(closeFault);
@@ -8938,8 +8963,7 @@ class ExecutorV1 {
               ),
             );
         };
-        // Before the first instruction the frame has not taken its inputs.
-        if (replay || !owner.constructor?.activeFrame)
+        if (retained)
           this.closeValueAsync(
             keys,
             this.faultText(fault),
@@ -8956,7 +8980,7 @@ class ExecutorV1 {
         (value) => {
           if (value.kind !== "actor")
             throw new Error("member constructor did not return an actor");
-          if (cancel || !owner.alive) {
+          if (cancel || stopping()) {
             this.stopChild(
               value,
               () =>

@@ -431,11 +431,11 @@ impl Display for Never {
 
 impl Error for Never {}
 
-/// A supervised member start failed. A refusal returns the sealed keys for
-/// one retry. A fault in `init` has already transferred them to the actor.
+/// A refusal returns sealed keys for one retry. Stopping during a temporary
+/// member's `init` cannot return keys already taken by that member.
 pub enum StartError<A> {
     Full(StartKeys<A>);
-    Stopping(StartKeys<A>);
+    Stopping(Option<StartKeys<A>>);
     Faulted(CrashInfo);
 }
 

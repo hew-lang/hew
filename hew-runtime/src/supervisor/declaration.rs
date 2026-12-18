@@ -337,9 +337,11 @@ pub(super) unsafe fn adopt_native_child(
     };
     let actor = pin.as_ptr();
     // SAFETY: construction retains the parent throughout this publication.
-    let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: Construction retains the parent; its roster lock serializes this child publication with cancellation.
-    if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
+    let parent = unsafe { &*sup };
+    let mut roster = parent.roster.lock_or_recover();
+    if parent.cancelled.load(Ordering::Acquire)
+        || (role_kind == ROLE_KIND_SET && roster.refuses_starts(parent))
+    {
         return false;
     }
     // SAFETY: the pinned actor is live and this thread is the only writer of

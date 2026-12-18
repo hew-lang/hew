@@ -150,6 +150,16 @@ Old spellings and layouts quoted below are history, not current guidance.
   `encode` and `decode` cannot suspend (`E_RUNTIME_HOOK_SUSPENDS`). Fetch
   the data the hook needs before hashing, comparing, formatting, cloning or
   framing.
+- Named regex groups no longer introduce locals. Bind one match object
+  with `as` and read groups as its fields: change
+  `re"^(?P<x>a*)$" => x` to `re"^(?P<x>a*)$" as m => m.x`, in guards as
+  well. A group that always participates is a `string`; one that can be
+  skipped is an `Option<string>`.
+- Machine states, events and outputs hold only data
+  (`E_MACHINE_DECLARATION`). A resource, linear or opaque value or handle,
+  including one inside a record, collection, `Rc` or generic payload, is
+  refused at the field declaration. Keep it in the code that steps the
+  machine and pass an identifier instead.
 
 ### Behaviour changes
 

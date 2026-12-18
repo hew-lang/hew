@@ -1,0 +1,57 @@
+import std.stream;
+
+actor Queue {
+    mailbox 1 waiters 1;
+    receive fn hold(entered: Sink<i64>, gate: Stream<i64>) {
+        entered.send(1).expect("entered");
+        gate.recv();
+    }
+    receive fn record(value: i64) {
+        println(value);
+    }
+}
+
+fn cancel_after_registration(ready: Stream<i64>) {
+    ready.recv().expect("registered");
+    panic("cancel");
+}
+
+fn registered(ready: Sink<i64>, gate: Stream<i64>) {
+    ready.send(1).expect("registered");
+    gate.recv();
+}
+
+fn main() {
+    let worker = spawn Queue;
+    let inbox = mailbox(worker);
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    inbox.hold(ready, gate).expect("hold");
+    started.recv();
+    inbox.record(1).expect("queued");
+    let (signal, ack): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ack");
+    let (keep, wait): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("wait");
+    scope {
+        fork cancel_after_registration(ack);
+        select {
+            result from worker.record(2) => panic("caller did not park"),
+            _ from registered(signal, wait) => panic("unexpected release"),
+        };
+    } handle failure {
+        match failure {
+            .Fault { message } => assert(message == "cancel"),
+            .Deadline { message } => panic(message),
+        }
+    };
+    keep.close();
+    select {
+        first from worker.record(3) => panic("cancellation leaked the waiter credit"),
+        second from worker.record(4) => match second {
+            .Err(ActorError.Rejected(failure)) => assert(failure.reason == SendError.Full),
+            _ => panic("expected Full"),
+        }
+    };
+    release.send(1).expect("release");
+    stop(worker);
+    stopped(worker);
+}

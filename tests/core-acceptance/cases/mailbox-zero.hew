@@ -1,0 +1,39 @@
+import std.stream;
+
+actor Queue {
+    mailbox 1 waiters 0;
+    receive fn hold(entered: Sink<i64>, gate: Stream<i64>) {
+        entered.send(1).expect("entered");
+        gate.recv();
+    }
+    receive fn marker(ready: Sink<i64>) {
+        println(1);
+        ready.send(1).expect("marker");
+    }
+    receive fn record(value: i64) {
+        println(value);
+    }
+}
+
+fn main() {
+    let worker = spawn Queue;
+    let inbox = mailbox(worker);
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    inbox.hold(ready, gate).expect("hold");
+    started.recv();
+    let (marker, drained): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("marker");
+    inbox.marker(marker).expect("queued");
+    assert(shed(inbox.record(9)).expect("shed") == Delivery.Discarded);
+    match worker.record(2) {
+        .Err(ActorError.Rejected(failure)) => {
+            assert(failure.reason == SendError.Full);
+            release.send(1).expect("release");
+            drained.recv().expect("marker dequeued");
+            failure.message.retry().expect("retry");
+        }
+        _ => panic("zero waiters must refuse"),
+    }
+    stop(worker);
+    stopped(worker);
+}

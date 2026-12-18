@@ -5437,6 +5437,14 @@ pub(crate) fn defer_drain_suffix(
         | SemTerminator::FinishDefer { .. }
         | SemTerminator::CleanupDispatch { .. }
         | SemTerminator::RecoverFault { .. } => true,
+        // A failed mutable call returns its receiver through exactly the
+        // slots it opened. Only their infallible continuation can drain.
+        SemTerminator::RtCall {
+            family,
+            normal,
+            unwind: crate::CallUnwind::NotApplicable,
+            ..
+        } if family.is_slot_refill() => defer_drain_suffix(normal.target, blocks, visiting),
         SemTerminator::Goto(edge) => defer_drain_suffix(edge.target, blocks, visiting),
         SemTerminator::Branch {
             then_target,

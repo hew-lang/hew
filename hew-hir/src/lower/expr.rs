@@ -1750,6 +1750,21 @@ impl LowerCtx<'_> {
         span: Span,
     ) -> HirExpr {
         let dyn_ty = coercion.target.clone();
+        if self
+            .trait_object_layouts
+            .get(&dyn_ty)
+            .is_some_and(|layout| layout.shared != dyn_ty.is_shared_trait_object())
+        {
+            self.diagnostics.push(HirDiagnostic::new(
+                HirDiagnosticKind::CheckerBoundaryViolation {
+                    name: "dyn-trait coercion".into(),
+                    reason: "trait-object layout disagrees with its Clone predicate".into(),
+                },
+                span.clone(),
+                "inconsistent trait-object representation",
+            ));
+            return self.unsupported_expr(span, "inconsistent trait-object representation");
+        }
         // The checker may record a coercion for a value that is already the
         // same `dyn Trait`; re-wrapping would box the fat pointer as if it
         // were the payload. A real trait-object upcast stays unsupported.

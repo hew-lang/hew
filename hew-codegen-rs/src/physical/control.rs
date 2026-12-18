@@ -160,6 +160,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 self.emit_edge(cleanup)
             }
             PhysicalTerminator::DynCall {
+                access,
                 is_resumable,
                 receiver,
                 word,
@@ -170,6 +171,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 normal,
                 unwind,
             } => self.emit_dyn_call(
+                *access,
                 *is_resumable,
                 *receiver,
                 *word,

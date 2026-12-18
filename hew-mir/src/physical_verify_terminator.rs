@@ -1500,6 +1500,7 @@ pub(crate) fn verify_terminator(
             edge(fault)
         }
         PhysicalTerminator::DynCall {
+            access,
             is_resumable: _,
             receiver,
             word,
@@ -1513,7 +1514,7 @@ pub(crate) fn verify_terminator(
             callable::verify_dyn_call(
                 module,
                 function,
-                *receiver,
+                (*receiver, *access),
                 (
                     word.checked_sub(crate::physical::VTABLE_PREFIX_WORDS)
                         .ok_or_else(|| {

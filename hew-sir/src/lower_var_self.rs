@@ -83,7 +83,10 @@ impl Builder<'_, '_> {
             return Err("prepared mutable method lacks its receiver handback contract".into());
         }
         let output = signature
-            .erased_return_ty(SemParamPassing::BorrowMut)?
+            .erased_return_ty(
+                SemParamPassing::BorrowMut,
+                self.service.checked_facts.rows(),
+            )?
             .clone();
         signature.params.remove(0);
         signature.return_ty = output;

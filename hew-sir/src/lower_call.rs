@@ -995,7 +995,12 @@ impl Builder<'_, '_> {
         let value = if decision == crate::BoundaryDecision::Move {
             self.lower_consuming_value(receiver)?
         } else {
-            self.lower_borrowed_read(receiver, &mut loans)?.value
+            self.lower_place_read(
+                receiver,
+                &mut loans,
+                decision == crate::BoundaryDecision::BorrowMut,
+            )?
+            .value
         };
         let lowered_args =
             self.lower_user_arguments(args, evaluation_order, &dispatch.params, &mut loans)?;

@@ -138,6 +138,12 @@ pub struct TraitObjectBound {
 }
 
 impl TraitObjectBound {
+    /// A source trait named `Clone` adds methods, never a copy operation.
+    pub(crate) fn shares_box(ids: impl Iterator<Item = Option<crate::DefId>>) -> bool {
+        ids.flatten()
+            .any(|id| id == crate::DefTable::predicate(crate::Predicate::Clone))
+    }
+
     fn render(&self, f: &mut fmt::Formatter<'_>, spelling: Spelling) -> fmt::Result {
         write!(f, "{}", self.trait_name)?;
         if !self.args.is_empty() || !self.assoc_bindings.is_empty() {
@@ -977,6 +983,30 @@ const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Ty {
+    /// Suggested bound for a second owner of a plain trait object.
+    pub(crate) fn shared_object_alternative(&self) -> Option<String> {
+        let Self::TraitObject { traits } = self else {
+            return None;
+        };
+        if self.is_shared_trait_object() {
+            return None;
+        }
+        let mut traits = traits.clone();
+        traits.push(TraitObjectBound {
+            trait_name: crate::Predicate::Clone.spelling().to_string(),
+            trait_id: Some(crate::DefTable::predicate(crate::Predicate::Clone)),
+            args: Vec::new(),
+            assoc_bindings: Vec::new(),
+        });
+        Some(Self::TraitObject { traits }.user_facing().to_string())
+    }
+
+    /// Whether a trait object shares a counted box on copy.
+    #[must_use]
+    pub fn is_shared_trait_object(&self) -> bool {
+        matches!(self, Self::TraitObject { traits } if TraitObjectBound::shares_box(traits.iter().map(|bound| bound.trait_id)))
+    }
+
     fn primitive_from_name(name: &str) -> Option<Ty> {
         for (canonical, aliases) in PRIMITIVE_ALIASES {
             if aliases.contains(&name) {

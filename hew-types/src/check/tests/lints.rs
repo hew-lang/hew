@@ -1408,10 +1408,8 @@ fn needless_range_loop_flagged_for_unbounded_generic_inside_container() {
     );
 }
 
-/// Negative control for the three cases above: `Vec<dyn Trait>` is the one
-/// element the direct loop refuses, so it keeps its indexed walk.
 #[test]
-fn needless_range_loop_not_flagged_for_trait_object_element() {
+fn needless_range_loop_flags_borrowed_trait_object_element() {
     let (errors, warnings) = parse_and_check(
         r"
         trait Shape {
@@ -1433,9 +1431,8 @@ fn needless_range_loop_not_flagged_for_trait_object_element() {
     );
     assert_eq!(
         count_needless_range_loop(&warnings),
-        0,
-        "direct `for` over `Vec<dyn Trait>` is refused in favour of `into_iter()`, \
-         so no rewrite is suggested: {warnings:?}"
+        1,
+        "direct iteration and indexing both borrow the box: {warnings:?}"
     );
 }
 

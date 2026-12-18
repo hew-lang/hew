@@ -699,6 +699,10 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     .basic()
                     .ok_or_else(|| CodegenError::FailClosed("encoding clone returned void".into()))
             }
+            CloneAction::TraitObjectRetain => {
+                self.shared_dyn_op(value, "hew_dyn_shared_retain")?;
+                Ok(value)
+            }
             CloneAction::Callable => self.clone_callable_value(value, layout),
             CloneAction::Bitwise => Ok(value),
             CloneAction::ActorRetain => {
@@ -922,6 +926,9 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     .llvm_ctx("release resource owner")?;
                 Ok(())
             }
+            DestroyAction::SharedTraitObject => {
+                self.emit_release_in_sink(|| self.shared_dyn_op(value, "hew_dyn_shared_drop"))
+            }
             DestroyAction::TraitObject => self.destroy_trait_object(value),
             DestroyAction::ActorRelease => {
                 let function = get_or_declare_external(
@@ -1015,6 +1022,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                         .into_pointer_value(),
                     DestroyAction::Resource(_)
                     | DestroyAction::Callable
+                    | DestroyAction::SharedTraitObject
                     | DestroyAction::TraitObject
                     | DestroyAction::RcRelease(_)
                     | DestroyAction::WeakRelease
@@ -1042,6 +1050,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     DestroyAction::BytesRelease => "hew_bytes_drop_managed",
                     DestroyAction::Resource(_)
                     | DestroyAction::Callable
+                    | DestroyAction::SharedTraitObject
                     | DestroyAction::TraitObject
                     | DestroyAction::RcRelease(_)
                     | DestroyAction::WeakRelease

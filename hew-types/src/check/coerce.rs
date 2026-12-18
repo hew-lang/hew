@@ -816,14 +816,23 @@ impl Checker {
         // have rejected it).
         let trait_id = bound.trait_id?;
         if let Some(predicate) = crate::DefTable::as_predicate(trait_id) {
-            return (matches!(predicate, crate::Predicate::Send | crate::Predicate::Sync)
-                && bound.args.is_empty()
-                && bound.assoc_bindings.is_empty()
-                && self.type_has_marker(
+            if !predicate.is_object_bound()
+                || !bound.args.is_empty()
+                || !bound.assoc_bindings.is_empty()
+            {
+                return None;
+            }
+            // Clone requires a concrete copy recipe. A resource may have
+            // entirely copyable fields and still have only one owner.
+            let satisfied = if predicate == crate::Predicate::Clone {
+                self.type_satisfies_bound(concrete_type, &TraitRef::from_object_bound(bound)?)
+            } else {
+                self.type_has_marker(
                     concrete_type,
                     crate::traits::MarkerTrait::of_predicate(predicate),
-                ))
-            .then_some(false);
+                )
+            };
+            return satisfied.then_some(false);
         }
         let trait_info = self.trait_info(trait_id).cloned()?;
         if !Self::dyn_assoc_bindings_complete(&trait_info, bound) {

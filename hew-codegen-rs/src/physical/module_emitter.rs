@@ -783,6 +783,7 @@ fn value_clone_symbol(
             "hew.val.clone.toml".to_string()
         }
         CloneAction::Callable => "hew.val.clone.callable".to_string(),
+        CloneAction::TraitObjectRetain => "hew.val.clone.dyn.shared".to_string(),
         CloneAction::Bitwise => {
             return Err(CodegenError::FailClosed(
                 "bitwise clone has no value clone callback".into(),
@@ -865,6 +866,7 @@ fn value_drop_symbol(
             return Ok(format!("hew.val.drop.res.{}", id.0));
         }
         DestroyAction::TraitObject => "hew.val.drop.dyn".to_string(),
+        DestroyAction::SharedTraitObject => "hew.val.drop.dyn.shared".to_string(),
         DestroyAction::Encoding(hew_mir::physical::EncodingFormat::Json) => {
             "hew.val.drop.json".to_string()
         }

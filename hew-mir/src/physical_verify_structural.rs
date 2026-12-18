@@ -219,6 +219,15 @@ pub(crate) fn verify_physical_module(module: &PhysicalModule) -> Result<(), Phys
     }
     for vtable in &module.vtables {
         module.target.row(&vtable.concrete_ty)?;
+        verify_value_recipe(module, &vtable.concrete)?;
+        if vtable.concrete.ty != vtable.concrete_ty
+            || vtable.shared != vtable.dyn_ty.is_shared_trait_object()
+            || (vtable.shared && vtable.concrete.clone.is_none())
+        {
+            return Err(PhysicalError::new(
+                "physical vtable differs from its erased representation or concrete copy recipe",
+            ));
+        }
         for slot in &vtable.slots {
             for param in &slot.signature.params {
                 let layout = module.target.row(&param.ty)?;
@@ -965,6 +974,7 @@ pub(crate) fn verify_clone_action(
                     | CloneAction::BytesRetain
                     | CloneAction::ActorRetain
                     | CloneAction::ChildrenRetain
+                    | CloneAction::TraitObjectRetain
                     | CloneAction::RcRetain
                     | CloneAction::WeakRetain
                     | CloneAction::Set(_)
@@ -1000,6 +1010,7 @@ pub(crate) fn verify_clone_action(
                 (ty.is_actor() || ty.is_builtin(BuiltinType::ActorFn)) && own == OwnKind::Owned
             }
             CloneAction::ChildrenRetain => owned_builtin(BuiltinType::Children),
+            CloneAction::TraitObjectRetain => own == OwnKind::Owned && ty.is_shared_trait_object(),
             CloneAction::RcRetain => owned_builtin(BuiltinType::Rc),
             CloneAction::WeakRetain => owned_builtin(BuiltinType::Weak),
             CloneAction::Aggregate(id) => {
@@ -1076,8 +1087,10 @@ pub(crate) fn verify_destroy_action(
                         ResolvedTy::Function { .. } | ResolvedTy::Closure { .. }
                     )
             }
-            DestroyAction::TraitObject => {
-                own == OwnKind::Owned && matches!(ty, ResolvedTy::TraitObject { .. })
+            DestroyAction::TraitObject | DestroyAction::SharedTraitObject => {
+                own == OwnKind::Owned
+                    && matches!(ty, ResolvedTy::TraitObject { .. })
+                    && ty.is_shared_trait_object() == (action == DestroyAction::SharedTraitObject)
             }
             DestroyAction::StringRelease => ty == &ResolvedTy::String && own == OwnKind::Owned,
             DestroyAction::BytesRelease => ty == &ResolvedTy::Bytes && own == OwnKind::Owned,

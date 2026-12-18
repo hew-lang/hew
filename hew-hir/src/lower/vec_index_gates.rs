@@ -507,6 +507,7 @@ pub(super) fn check_vec_index_element_type(
                 | ResolvedTy::Named { .. }
                 | ResolvedTy::Tuple(_)
                 | ResolvedTy::Array(_, _)
+                | ResolvedTy::TraitObject { .. }
                 | ResolvedTy::TypeParam { .. }
         )
     } else {
@@ -534,6 +535,7 @@ pub(super) fn check_vec_index_element_type(
                 | ResolvedTy::Named { .. }
                 | ResolvedTy::Tuple(_)
                 | ResolvedTy::Array(_, _)
+                | ResolvedTy::TraitObject { .. }
                 | ResolvedTy::TypeParam { .. }
                 // Closure-pair elements: `xs[i]` loads the pair out of the
                 // slot's heap box. The
@@ -549,8 +551,7 @@ pub(super) fn check_vec_index_element_type(
     }
 
     let rendered = render_elem_ty(&elem_ty);
-    let is_trait_object = matches!(elem_ty, ResolvedTy::TraitObject { .. });
-    let note = vec_index_unsupported_note(&rendered, is_range_slice, is_trait_object);
+    let note = vec_index_unsupported_note(&rendered, is_range_slice);
     let kind = if is_range_slice {
         HirDiagnosticKind::VecSliceElementTypeUnsupported {
             element_ty: rendered,
@@ -564,43 +565,24 @@ pub(super) fn check_vec_index_element_type(
 }
 
 /// Diagnostic note for an unsupported `Vec<T>` scalar-index or range-slice
-/// element type. Trait-object elements get a dedicated message naming the
-/// supported alternative (`into_iter()` / pop / remove), matching the
-/// quality of the reachable checker-level trait-object refusals
-/// (`hew-types/src/check/methods/`); every other unsupported element type
-/// gets the generic supported-set listing.
-pub(super) fn vec_index_unsupported_note(
-    rendered: &str,
-    is_range_slice: bool,
-    is_trait_object: bool,
-) -> String {
-    match (is_range_slice, is_trait_object) {
-        (true, true) => format!(
-            "Vec<{rendered}> range-slice (xs[a..b]) is not supported: a sliced Vec would \
-             share each `HeapBoxed` trait-object owner with the source, and `{rendered}` \
-             has no semantic clone operation to give the slice an independent copy; \
-             consume the Vec with `into_iter()` instead."
-        ),
-        (true, false) => format!(
+/// element type. Copying a slice also requires the checker's element evidence.
+fn vec_index_unsupported_note(rendered: &str, is_range_slice: bool) -> String {
+    if is_range_slice {
+        format!(
             "Vec<{rendered}> range-slice (xs[a..b]) is unsupported. \
              Supported element types for Vec range-slicing are: \
              bool, char, i8, u8, i16, u16, i32, u32, i64, u64, isize, \
-             usize, f32, f64, string, bytes, tuples, user-defined types, and \
+             usize, f32, f64, string, bytes, tuples, shared trait objects, user-defined types, and \
              type-parameter elements."
-        ),
-        (false, true) => format!(
-            "Vec<{rendered}> scalar index (xs[i]) is not supported: returning or \
-             overwriting an owned element would require a semantic trait-object clone, \
-             and `{rendered}` has none; use pop/remove or consuming iteration \
-             (`into_iter()`) to move an owner out instead."
-        ),
-        (false, false) => format!(
+        )
+    } else {
+        format!(
             "Vec<{rendered}> scalar index (xs[i]) is unsupported. \
              Supported element types for Vec scalar indexing are: \
              bool, char, i8, u8, i16, u16, i32, u32, i64, u64, isize, \
-             usize, f32, f64, string, bytes, tuples, type-parameter elements, \
+             usize, f32, f64, string, bytes, tuples, shared trait objects, type-parameter elements, \
              and user-defined types (records, enums, \
              Duplex, etc.)."
-        ),
+        )
     }
 }

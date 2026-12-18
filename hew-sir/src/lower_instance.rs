@@ -864,7 +864,10 @@ impl<'a> InstanceService<'a> {
                 )
                 .into());
             }
-            let return_ty = target.signature.erased_return_ty(receiver_passing)?.clone();
+            let return_ty = target
+                .signature
+                .erased_return_ty(receiver_passing, self.checked_facts.rows())?
+                .clone();
             let mut params = Vec::with_capacity(arguments.len());
             for argument in arguments {
                 let passing =
@@ -902,6 +905,7 @@ impl<'a> InstanceService<'a> {
         );
         self.vtables.push(crate::SemVtable {
             id,
+            shared: layout.shared,
             dyn_ty: dyn_ty.clone(),
             concrete_ty: concrete_ty.clone(),
             slots,

@@ -500,6 +500,7 @@ impl SemSignature {
     pub(crate) fn erased_return_ty(
         &self,
         boundary: SemParamPassing,
+        facts: &crate::ownership::TypeFactTable,
     ) -> Result<&ResolvedTy, String> {
         let receiver = self
             .params
@@ -519,7 +520,12 @@ impl SemSignature {
             }
             return Err("dual result does not return the erased receiver".into());
         }
-        if dyn_passing_admits(boundary, receiver.passing) {
+        // The consuming slot takes the box. A bit-copy payload has no
+        // obligation of its own, so the concrete method receives its bits.
+        let takes_bits = boundary == SemParamPassing::Consume
+            && receiver.passing == SemParamPassing::ReadOnly
+            && OwnKind::of_ty(&receiver.ty, facts)? == OwnKind::None;
+        if takes_bits || dyn_passing_admits(boundary, receiver.passing) {
             Ok(&self.return_ty)
         } else {
             Err("implementation changes the erased receiver transfer".into())
@@ -735,6 +741,8 @@ pub struct SemVtableSlot {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SemVtable {
     pub id: SemVtableId,
+    /// A retained carrier whose concrete value separates on first write.
+    pub shared: bool,
     pub dyn_ty: ResolvedTy,
     pub concrete_ty: ResolvedTy,
     /// Slots in layout order; `slots[i].slot == i`.

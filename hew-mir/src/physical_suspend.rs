@@ -464,7 +464,36 @@ pub(super) fn semantic_callables(
                         calls.entry(function.callable).or_default().extend(callees);
                     }
                 }
-                hew_sir::SemTerminator::DynCall { method, .. } => {
+                hew_sir::SemTerminator::DynCall {
+                    method,
+                    receiver,
+                    args,
+                    ..
+                } => {
+                    // A refused detach releases the inputs that would have
+                    // crossed the owning call boundary, including the box.
+                    if types[&receiver.operand.value].is_shared_trait_object()
+                        && receiver.decision != hew_sir::BoundaryDecision::Borrow
+                    {
+                        for input in std::iter::once(receiver).chain(args) {
+                            if input.decision == hew_sir::BoundaryDecision::Move {
+                                let (intrinsic, dependencies) =
+                                    hew_sir::semantic_release_dependencies(
+                                        module,
+                                        types[&input.operand.value],
+                                        ReleaseDisposition::Whole,
+                                    );
+                                if intrinsic {
+                                    resumable.insert(function.callable);
+                                }
+                                calls
+                                    .entry(function.callable)
+                                    .or_default()
+                                    .extend(dependencies.iter().copied());
+                                driven.extend(dependencies);
+                            }
+                        }
+                    }
                     calls.entry(function.callable).or_default().extend(
                         module
                             .vtables
@@ -733,7 +762,24 @@ pub(super) fn terminator_dependencies(
                 callees.extend(dependency?);
             }
         }
-        PhysicalTerminator::DynCall { method, .. } => {
+        PhysicalTerminator::DynCall {
+            method,
+            access,
+            receiver,
+            args,
+            ..
+        } => {
+            if *access == super::DynAccess::Detach {
+                for transfer in std::iter::once(receiver).chain(args) {
+                    if let super::ArgumentTransfer::Move(source) = transfer {
+                        let ty = &super::storage(function, *source)?.ty;
+                        direct |= module.managed_types[ty]
+                            .recipe
+                            .destroy
+                            .is_some_and(|action| releases.suspends(action));
+                    }
+                }
+            }
             callees.extend(
                 module
                     .vtables

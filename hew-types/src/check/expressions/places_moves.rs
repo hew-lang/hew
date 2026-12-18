@@ -559,6 +559,10 @@ impl Checker {
                  use a single consuming call per binding",
                 self.subst.resolve(ty).user_facing()
             ));
+        } else if let Some(shared) = self.subst.resolve(ty).shared_object_alternative() {
+            err = err.with_suggestion(format!(
+                "use `{shared}` to keep a copy of `{name}` when the concrete type implements `Clone`"
+            ));
         } else if self.deferred_body.is_some() {
             err = err.with_suggestion(format!(
                 "keep `{name}` live until this defer runs, or save the value you need before the consuming use"

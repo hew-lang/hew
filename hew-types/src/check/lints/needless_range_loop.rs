@@ -6,8 +6,7 @@
 //! (`for x in xs { ... }`).
 //!
 //! A clone-free element iterates by borrow, which is what `xs[i]` reads
-//! anyway, so the suggestion holds for it too. A `Vec<dyn Trait>` is the one
-//! exclusion: direct `for` over it is refused in favour of `into_iter()`.
+//! anyway, so the suggestion holds for plain trait objects as well.
 //!
 //! This is the compiler-side analogue of Clippy's `needless_range_loop`: a
 //! *use* check, not a global dataflow analysis. It runs on the typed AST in
@@ -297,14 +296,12 @@ fn try_flag(
     };
     // `coll` must be a collection where direct iteration is executable and
     // yields exactly the elements that `coll[i]` / `coll.get(i)` produce.
-    // That is every Vec element except a trait object: a clone-free
-    // element iterates by borrow, exactly as `coll[i]` reads it.
+    // A clone-free element iterates by borrow, exactly as `coll[i]` reads it.
     let Some(coll_ty) = ctx.resolved_type_at(&receiver.1) else {
         return;
     };
     if !is_lintable_collection(&coll_ty)
-        || vec_element_type(&coll_ty)
-            .is_none_or(|elem| matches!(elem, Ty::Error | Ty::TraitObject { .. }))
+        || vec_element_type(&coll_ty).is_none_or(|elem| matches!(elem, Ty::Error))
     {
         return;
     }

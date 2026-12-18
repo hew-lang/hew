@@ -29,7 +29,7 @@ pub enum ValueClass {
     View,
     /// Heap value with a retain path; one obligation per value.
     CowValue,
-    /// Refcounted share (closures, function values, trait objects).
+    /// Refcounted share (for example, an actor handle).
     PersistentShare,
     /// Single-owner value with an implicit destructor.
     AffineResource,
@@ -765,12 +765,6 @@ fn classify_uncached(
     let cow_retain = (ValueClass::CowValue, CloneKind::Retain);
     let affine_none = (ValueClass::AffineResource, CloneKind::None);
     let affine_retain = (ValueClass::AffineResource, CloneKind::Retain);
-    // A trait object erases its concrete type, and its vtable carries a drop
-    // slot but no clone slot, so there is nothing a copy could call. The
-    // checker already refuses `dyn T.clone()`; recording `CloneKind::None`
-    // keeps the physical stages from selecting a clone action that has no
-    // implementation behind it.
-    let share_none = (ValueClass::PersistentShare, CloneKind::None);
     let linear_none = (ValueClass::Linear, CloneKind::None);
 
     Ok(match ty {
@@ -829,7 +823,6 @@ fn classify_uncached(
                 affine_none
             }
         }
-        ResolvedTy::CancellationToken => affine_none,
         // Dropping a task releases its result, so a task with a linear result
         // is awaited or abandoned explicitly.
         ResolvedTy::Task(result) => {
@@ -840,7 +833,8 @@ fn classify_uncached(
             }
         }
         ResolvedTy::Slice(_) | ResolvedTy::Pointer { .. } | ResolvedTy::Borrow { .. } => view,
-        ResolvedTy::TraitObject { .. } => share_none,
+        ResolvedTy::TraitObject { .. } if ty.is_shared_trait_object() => cow_retain,
+        ResolvedTy::TraitObject { .. } | ResolvedTy::CancellationToken => affine_none,
         ResolvedTy::Function { capabilities, .. } => {
             if capabilities.clone {
                 (ValueClass::CowValue, CloneKind::FieldWise)

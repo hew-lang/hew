@@ -835,9 +835,8 @@ fn main() {
     #[test]
     fn builtin_dyn_iterator_item_binding_smoke() {
         // `Iterator::next` is declared `var self` in `std/builtins.hew`, so the
-        // receiver must be mutable. A trait object has no independent clone -
-        // its vtable carries drop, size and align, never a copy - so the
-        // mutation cannot happen behind a borrow and the parameter consumes.
+        // receiver must be mutable. This plain trait object has no copy
+        // operation, so mutation requires ownership of the box.
         let output = check_source(&DYN_ITERATOR_SOURCE.replace("PARAM", "consume var"));
         assert!(
             output.errors.is_empty(),

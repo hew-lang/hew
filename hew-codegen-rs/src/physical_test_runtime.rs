@@ -135,6 +135,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         visit::hew_managed_visit_callable,
         visit::hew_managed_visit_shared,
         visit::hew_managed_visit_dynamic,
+        visit::hew_managed_visit_shared_dynamic,
     );
     bind!(
         stack_limit::hew_stack_check,
@@ -302,6 +303,14 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         hashset::hew_hashset_release_begin,
         callable::hew_callable_release_begin,
         trait_object::hew_trait_object_release_begin,
+        trait_object::hew_dyn_box_alloc,
+        trait_object::hew_dyn_box_release,
+        trait_object::hew_dyn_shared_alloc,
+        trait_object::hew_dyn_shared_retain,
+        trait_object::hew_dyn_shared_detach,
+        trait_object::hew_dyn_shared_drop,
+        trait_object::hew_dyn_shared_release,
+        trait_object::hew_dyn_shared_release_begin,
         rc::hew_rc_release_begin,
         hashmap::hew_hashmap_clear_release,
         hashset::hew_hashset_clear_release,

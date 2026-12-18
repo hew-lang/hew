@@ -125,6 +125,22 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .frame
             .as_ref()
             .map_or(pointer.const_null(), |frame| frame.state);
+        // Prepared receivers are loans or pending moves. Establish uniqueness
+        // before the task snapshots its inputs so a refused clone leaves every
+        // owner on the managed operation's ordinary failure edge.
+        if let [PhysicalOp::TaskInvoke {
+            callee:
+                hew_mir::physical::PhysicalInvocationCallee::Dyn {
+                    receiver,
+                    access: hew_mir::physical::DynAccess::Detach,
+                    ..
+                },
+            ..
+        }] = operations
+        {
+            let status = self.detach_dyn_receiver(*receiver)?;
+            self.enter_acquired(status, failure)?;
+        }
         if let [operation @ PhysicalOp::Clone {
             dest,
             source,
@@ -135,6 +151,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             if matches!(
                 action,
                 CloneAction::StringRetain
+                    | CloneAction::TraitObjectRetain
                     | CloneAction::BytesRetain
                     | CloneAction::Vector(_)
                     | CloneAction::Array(_)

@@ -536,6 +536,11 @@ impl Builder<'_, '_> {
                 ),
                 self.failing_step.clone(),
             )
+        } else if let Some(shared) = ty.shared_object_alternative() {
+            (
+                format!("{spelled} was moved. To keep two owners, use `{shared}`"),
+                None,
+            )
         } else if ty
             .head()
             .and_then(hew_types::TypeHead::builtin)

@@ -2600,8 +2600,20 @@ fn main() {}"#,
                         assoc_bindings: vec![],
                     }],
                 },
-                ValueClass::PersistentShare,
+                ValueClass::AffineResource,
                 CloneKind::None,
+            ),
+            (
+                ResolvedTy::TraitObject {
+                    traits: vec![ResolvedTraitBound {
+                        trait_name: "Clone".to_string(),
+                        trait_id: Some(crate::DefTable::predicate(crate::Predicate::Clone)),
+                        args: vec![],
+                        assoc_bindings: vec![],
+                    }],
+                },
+                ValueClass::CowValue,
+                CloneKind::Retain,
             ),
             (
                 closure_over(vec![ResolvedTy::I64]),

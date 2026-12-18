@@ -51,6 +51,8 @@ pub struct DynSlot {
 /// supertraits, supertraits first, and one slot per distinct trait method.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraitObjectLayout {
+    /// Copies retain the box and writes detach it when shared.
+    pub shared: bool,
     /// Every trait in the closure, in layout order.
     pub closure: Vec<DefId>,
     /// Slot `s` is `slots[s]`.
@@ -127,8 +129,15 @@ impl Checker {
                 effect: slot.effect,
             });
         }
-        self.trait_object_layouts
-            .insert(traits.to_vec(), TraitObjectLayout { closure, slots });
+        let shared = crate::TraitObjectBound::shares_box(traits.iter().map(|bound| bound.trait_id));
+        self.trait_object_layouts.insert(
+            traits.to_vec(),
+            TraitObjectLayout {
+                shared,
+                closure,
+                slots,
+            },
+        );
         Ok(())
     }
 

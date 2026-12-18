@@ -347,6 +347,7 @@ fn lower_physical_with_inventory(
             target.row(&vtable.concrete_ty)?;
             Ok(PhysicalVtable {
                 id: PhysicalVtableId(vtable.id.0),
+                shared: vtable.shared,
                 dyn_ty: vtable.dyn_ty.clone(),
                 concrete_ty: vtable.concrete_ty.clone(),
                 concrete: physical_value_recipe(module, &ids, &vtable.concrete_ty)?,
@@ -832,6 +833,7 @@ pub(crate) fn clone_action_for_type(
             CloneAction::ActorRetain
         }
         CloneKind::Retain if ty.is_builtin(BuiltinType::Children) => CloneAction::ChildrenRetain,
+        CloneKind::Retain if ty.is_shared_trait_object() => CloneAction::TraitObjectRetain,
         CloneKind::Retain if ty.is_builtin(BuiltinType::Rc) => CloneAction::RcRetain,
         CloneKind::Retain if ty.is_builtin(BuiltinType::Weak) => CloneAction::WeakRetain,
         CloneKind::DeepCopy if encoding_format(ty).is_some() => {
@@ -885,6 +887,7 @@ pub(crate) fn destroy_action_for_type(
         ResolvedTy::GenericCallable { .. }
         | ResolvedTy::Function { .. }
         | ResolvedTy::Closure { .. } => Some(DestroyAction::Callable),
+        _ if ty.is_shared_trait_object() => Some(DestroyAction::SharedTraitObject),
         ResolvedTy::TraitObject { .. } => Some(DestroyAction::TraitObject),
         ResolvedTy::String => Some(DestroyAction::StringRelease),
         ResolvedTy::Bytes => Some(DestroyAction::BytesRelease),

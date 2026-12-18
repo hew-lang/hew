@@ -693,6 +693,9 @@ impl Checker {
             return Some(call);
         }
         debug_assert_eq!(vec_method, VecMethod::Clone);
+        if self.reject_vec_snapshot(method, &elem_ty, span) {
+            return None;
+        }
         let profile = crate::vec_authority::VecElementProfile {
             abi: crate::vec_authority::classify_element(&elem_ty, self.type_def_view()),
             is_owned: self.element_owns_heap(&elem_ty),
@@ -774,30 +777,30 @@ impl Checker {
         }
     }
 
-    /// Fail-closed gate for Vec pipeline methods whose elements cannot be
-    /// copied into a second owner. Function slots own their closure-pair box;
-    /// trait-object slots own their concrete `HeapBoxed` value. The pipeline
-    /// desugar reads elements without consuming the source Vec, so neither can
-    /// safely manufacture a result owner.
-    /// Returns `true` when the call was rejected.
-    pub(super) fn reject_vec_pipeline_fn_element(
-        &mut self,
-        method: &str,
-        elem_ty: &Ty,
-        span: &Span,
-    ) -> bool {
-        if matches!(elem_ty, Ty::TraitObject { .. }) {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                span,
-                format!(
-                    "`Vec.{method}` is not supported for trait-object elements: \
-                     the source Vec retains each HeapBoxed owner and `dyn Trait` has no \
-                     semantic clone operation; consume the Vec with `into_iter()` instead"
-                ),
-            );
-            return true;
+    /// Both the borrowed iterator and the higher-order loops keep a
+    /// snapshot of the vector. Check the element's copy operation before
+    /// selecting a runtime clone or a source-level iterator constructor.
+    pub(super) fn reject_vec_snapshot(&mut self, method: &str, elem_ty: &Ty, span: &Span) -> bool {
+        if self.parameter_clone_kind(elem_ty) != Some(crate::type_facts::CloneKind::None) {
+            return false;
         }
+        let resolved = self.subst.resolve(elem_ty);
+        let help = resolved.shared_object_alternative().map_or_else(
+            || "use `into_iter()` to transfer the elements".to_string(),
+            |shared| format!("use `{shared}` for copies or `into_iter()` to transfer the elements"),
+        );
+        self.report_error(
+            TypeErrorKind::InvalidOperation,
+            span,
+            format!(
+                "E_ELEMENT_NO_COPY: `Vec.{method}` needs a copy of each element, but `{}` has no copy operation; {help}",
+                resolved.user_facing()
+            ),
+        );
+        true
+    }
+
+    fn reject_vec_pipeline_element(&mut self, method: &str, elem_ty: &Ty, span: &Span) -> bool {
         if elem_ty.callable_signature().is_some() {
             self.report_error(
                 TypeErrorKind::InvalidOperation,
@@ -811,7 +814,7 @@ impl Checker {
             );
             return true;
         }
-        false
+        self.reject_vec_snapshot(method, elem_ty, span)
     }
 
     /// Record the [`MethodCallRewrite::BuiltinVecHigherOrder`] entry that
@@ -1433,17 +1436,6 @@ impl Checker {
         let runtime_method_declared = self
             .lookup_builtin_vec_method_sig(type_args, method)
             .is_some();
-        if method == "clone" && matches!(self.subst.resolve(&elem_ty), Ty::TraitObject { .. }) {
-            self.check_arity(args, 0, "`Vec.clone`", span);
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                span,
-                "`Vec<dyn Trait>.clone()` is not supported because trait objects have no \
-                 semantic clone operation; use `into_iter()` to transfer the existing owners"
-                    .to_string(),
-            );
-            return Ty::Error;
-        }
         // A pipe half is cloned one handle at a time: `sink.clone()` retains
         // the pipe's handle count, and no Vec clone recipe duplicates one.
         if method == "clone"
@@ -1474,19 +1466,6 @@ impl Checker {
                     self.check_numeric_index(expr, sp);
                 }
                 let resolved_elem = self.subst.resolve(&elem_ty);
-                // Trait objects use owning removal or consuming iteration;
-                // get requires a semantic clone.
-                if matches!(resolved_elem, Ty::TraitObject { .. }) {
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        span,
-                        "`Vec<dyn Trait>.get()` is not supported because returning an owned \
-                         element would require a semantic trait-object clone; use pop/remove or \
-                         consuming iteration to move an owner out"
-                            .to_string(),
-                    );
-                    return Ty::Error;
-                }
                 self.record_method_call_receiver_kind(
                     span,
                     MethodCallReceiverKind::PrimitiveTraitImpl {
@@ -1610,7 +1589,7 @@ impl Checker {
                 }
                 let resolved_ret = self.subst.resolve(&ret_ty);
                 let resolved_elem = self.subst.resolve(&elem_ty);
-                if !self.reject_vec_pipeline_fn_element("map", &resolved_elem, span) {
+                if !self.reject_vec_pipeline_element("map", &resolved_elem, span) {
                     self.record_vec_higher_order_rewrite(
                         VecHigherOrderOp::Map,
                         &resolved_elem,
@@ -1635,7 +1614,7 @@ impl Checker {
                     self.check_against(expr, sp, &expected_fn);
                 }
                 let resolved_elem = self.subst.resolve(&elem_ty);
-                if !self.reject_vec_pipeline_fn_element("filter", &resolved_elem, span) {
+                if !self.reject_vec_pipeline_element("filter", &resolved_elem, span) {
                     self.record_vec_higher_order_rewrite(
                         VecHigherOrderOp::Filter,
                         &resolved_elem,
@@ -1676,7 +1655,7 @@ impl Checker {
                 }
                 let resolved_acc = self.subst.resolve(&acc_ty);
                 let resolved_elem = self.subst.resolve(&elem_ty);
-                if !self.reject_vec_pipeline_fn_element("reduce", &resolved_elem, span) {
+                if !self.reject_vec_pipeline_element("reduce", &resolved_elem, span) {
                     self.record_vec_higher_order_rewrite(
                         VecHigherOrderOp::Reduce,
                         &resolved_elem,
@@ -1710,7 +1689,7 @@ impl Checker {
                     self.check_against(expr, sp, &expected_fn);
                 }
                 let resolved_elem = self.subst.resolve(&elem_ty);
-                if self.reject_vec_pipeline_fn_element("fold", &resolved_elem, span) {
+                if self.reject_vec_pipeline_element("fold", &resolved_elem, span) {
                     Ty::Error
                 } else {
                     let resolved_acc = self.subst.resolve(&acc_ty);

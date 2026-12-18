@@ -1041,9 +1041,7 @@ impl Checker {
         // coercion site as an unexplained type mismatch.
         let predicate = trait_id
             .and_then(crate::DefTable::as_predicate)
-            .filter(|predicate| {
-                matches!(predicate, crate::Predicate::Send | crate::Predicate::Sync)
-            });
+            .filter(|predicate| predicate.is_object_bound());
         if predicate.is_some() && (!args.is_empty() || !assoc_bindings.is_empty()) {
             self.report_error(
                 TypeErrorKind::InvalidOperation,

@@ -153,7 +153,7 @@ fn class_description(class: ValueClass) -> &'static str {
         ValueClass::BitCopy => "a bit-copyable value",
         ValueClass::View => "a non-owning view",
         ValueClass::CowValue => "a heap value",
-        ValueClass::PersistentShare => "a shared value whose descriptor carries no copy slot",
+        ValueClass::PersistentShare => "a shared value",
         ValueClass::AffineResource => "an affine resource",
         ValueClass::Linear => "a linear value that must be consumed",
     }
@@ -1240,14 +1240,17 @@ impl Checker {
     /// blocker names the parameter and the bound it is missing.
     pub(super) fn element_clone_blocker(&self, ty: &Ty) -> Option<ElementCopyBlocker> {
         match self.element_value_facts(ty) {
-            Ok((class, CloneKind::None)) => Some(ElementCopyBlocker::Concrete(format!(
-                "`{}` ({})",
-                self.subst
-                    .resolve(ty)
-                    .materialize_literal_defaults()
-                    .user_facing(),
-                class_description(class)
-            ))),
+            Ok((class, CloneKind::None)) => {
+                let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+                let reason = resolved.shared_object_alternative().map_or_else(
+                    || class_description(class).to_string(),
+                    |shared| format!("a single-owner box, use `{shared}` for copies"),
+                );
+                Some(ElementCopyBlocker::Concrete(format!(
+                    "`{}` ({reason})",
+                    resolved.user_facing()
+                )))
+            }
             Ok(_) => None,
             Err(ClassError::TypeParam { param }) => {
                 if self.param_carries_marker(param.id, MarkerTrait::Clone) {
@@ -1294,8 +1297,7 @@ impl Checker {
     /// `#[resource]` or `#[linear]` type, an opaque handle, a channel half, a
     /// generator — is bound as a loan of the slot the vector still owns: the
     /// body may read it and call its borrowing methods, and the owning removal
-    /// is the way to move it out. A trait object stays refused here; its
-    /// consuming iterator is the trait-objects surface.
+    /// is the way to move it out. This includes plain trait objects.
     ///
     /// Inside a generic template the element is not a concrete layout yet, so
     /// the copy mode must be *proven from the bound*: an unbounded parameter is
@@ -1404,12 +1406,8 @@ impl Checker {
 
     /// Validate `xs.get(i)` over `Vec<T>` and select its element read mode.
     ///
-    /// `get` reads a copy of the element out of the vector; the vector keeps
-    /// its own. A concrete element with no copy operation therefore has no
-    /// `get`, exactly as it has no `xs[i]` and no range slice: reading one out
-    /// would hand the caller a second owner of a single-owner value. An
-    /// abstract parameter must establish this promise with a `Clone` bound
-    /// (spec §3.8.1).
+    /// A plain trait object lends its slot through the optional result.
+    /// Copying reads need a concrete copy operation or a `Clone` bound.
     pub(super) fn vec_get_element_mode(
         &mut self,
         ty: &Ty,
@@ -1418,6 +1416,9 @@ impl Checker {
         let resolved = self.subst.resolve(ty).materialize_literal_defaults();
         if matches!(resolved, Ty::Error) {
             return None;
+        }
+        if matches!(resolved, Ty::TraitObject { .. }) {
+            return self.vec_iteration_element_mode(&resolved, span);
         }
         let Some(blocker) = self.element_clone_blocker(&resolved) else {
             return Some(if self.clone_proven_element(&resolved) {

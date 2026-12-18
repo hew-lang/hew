@@ -589,20 +589,6 @@ impl Checker {
                 Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::Vec),
                     args,
-                } if matches!(args.as_slice(), [Ty::TraitObject { .. }]) => {
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        &iterable.1,
-                        "direct `for` over `Vec<dyn Trait>` would require a cloneable \
-                         borrowed snapshot; use `for value in values.into_iter()` to \
-                         consume and move each trait object instead"
-                            .to_string(),
-                    );
-                    return Some(Ty::Error);
-                }
-                Ty::Named {
-                    head: crate::TypeHead::Builtin(BuiltinType::Vec),
-                    args,
                 } if args.len() == 1
                     && self.vec_iteration_element_mode(&args[0], &iterable.1)
                         == Some(super::types::VecIterationMode::Borrow) =>

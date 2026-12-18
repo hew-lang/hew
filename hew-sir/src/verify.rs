@@ -755,6 +755,17 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
         if let Err(reason) = crate::model::require_dyn_trait_ids(&vtable.dyn_ty) {
             refuse(reason);
         }
+        if vtable.shared != vtable.dyn_ty.is_shared_trait_object() {
+            refuse("the table disagrees with the checked trait object's ownership".into());
+        }
+        if vtable.shared
+            && module
+                .type_facts
+                .get(&hew_types::TypeInstanceKey(vtable.concrete_ty.clone()))
+                .is_none_or(|facts| facts.clone == hew_types::CloneKind::None)
+        {
+            refuse("a shared table requires a concrete clone recipe".into());
+        }
         if !erasures.insert((vtable.dyn_ty.clone(), vtable.concrete_ty.clone())) {
             refuse("the same erasure is published twice".into());
         }
@@ -798,7 +809,10 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
                     .params
                     .iter()
                     .map(|param| &param.ty))
-                || callee.signature.erased_return_ty(slot.receiver) != Ok(&slot.signature.return_ty)
+                || callee
+                    .signature
+                    .erased_return_ty(slot.receiver, &module.type_facts)
+                    != Ok(&slot.signature.return_ty)
                 || arguments
                     .iter()
                     .zip(&slot.signature.params)
@@ -3395,7 +3409,7 @@ fn verify_callable_operation(
                         .ok_or("prepared mutable target is absent")?;
                     let mut expected = target.signature.clone();
                     let output = expected
-                        .erased_return_ty(crate::SemParamPassing::BorrowMut)?
+                        .erased_return_ty(crate::SemParamPassing::BorrowMut, facts)?
                         .clone();
                     let parameter = expected.params.remove(0);
                     expected.return_ty = output;

@@ -124,13 +124,21 @@ pub(super) fn verify_prepared_call(
             )
         }
         super::PhysicalInvocationCallee::Dyn {
+            access,
             receiver,
             slot,
             method,
             signature,
             is_resumable,
         } => {
-            verify_dyn_boundary(module, function, *receiver, (*slot, *method), signature)?;
+            verify_dyn_boundary(
+                module,
+                function,
+                *receiver,
+                *access,
+                (*slot, *method),
+                signature,
+            )?;
             let source = match *receiver {
                 ArgumentTransfer::Borrow(source)
                 | ArgumentTransfer::BorrowMut(source)
@@ -596,6 +604,16 @@ impl FunctionLowerer<'_> {
         call_params_for_target(self.target, signature)
     }
 
+    pub(super) fn dyn_receiver(
+        &self,
+        receiver: &hew_sir::BoundaryOperand,
+    ) -> Result<(ArgumentTransfer, super::DynAccess), PhysicalError> {
+        let transfer = self.argument_transfer(receiver.operand.value, receiver.decision)?;
+        let source = self.value(receiver.operand.value)?;
+        let access = super::DynAccess::for_receiver(&self.storage[source.0 as usize].ty, transfer);
+        Ok((transfer, access))
+    }
+
     /// Realize a vtable dispatch: the receiver rides a pointer into the
     /// erased box, and the rest of the ABI is the slot's own signature.
     pub(super) fn lower_dyn_call(
@@ -616,9 +634,11 @@ impl FunctionLowerer<'_> {
         else {
             unreachable!()
         };
+        let (receiver, access) = self.dyn_receiver(receiver)?;
         Ok(PhysicalTerminator::DynCall {
             is_resumable: self.resumable_methods.contains(method),
-            receiver: self.argument_transfer(receiver.operand.value, receiver.decision)?,
+            receiver,
+            access,
             word: crate::physical::VTABLE_PREFIX_WORDS + *slot,
             method: *method,
             signature: {
@@ -756,7 +776,7 @@ fn verify_dyn_make(
 pub(super) fn verify_dyn_call(
     module: &PhysicalModule,
     function: &PhysicalFunction,
-    receiver: ArgumentTransfer,
+    receiver: (ArgumentTransfer, super::DynAccess),
     selected_method: (u32, hew_types::DefId),
     signature: &PhysicalCallSignature,
     args: &[ArgumentTransfer],
@@ -768,7 +788,14 @@ pub(super) fn verify_dyn_call(
         ));
     }
 
-    verify_dyn_boundary(module, function, receiver, selected_method, signature)?;
+    verify_dyn_boundary(
+        module,
+        function,
+        receiver.0,
+        receiver.1,
+        selected_method,
+        signature,
+    )?;
     if args.len() != signature.params.len() {
         return Err(PhysicalError::new(
             "physical dynamic dispatch argument count differs from its signature",
@@ -803,6 +830,7 @@ fn verify_dyn_boundary(
     module: &PhysicalModule,
     function: &PhysicalFunction,
     receiver: ArgumentTransfer,
+    access: super::DynAccess,
     selected_method: (u32, hew_types::DefId),
     signature: &PhysicalCallSignature,
 ) -> Result<(), PhysicalError> {
@@ -821,6 +849,11 @@ fn verify_dyn_boundary(
         | ArgumentTransfer::Clone { source: id, .. } => id,
     };
     let receiver_storage = storage(function, source)?;
+    if super::DynAccess::for_receiver(&receiver_storage.ty, receiver) != access {
+        return Err(PhysicalError::new(
+            "dynamic dispatch access differs from its receiver ownership",
+        ));
+    }
     if !matches!(receiver_storage.ty, ResolvedTy::TraitObject { .. }) {
         return Err(PhysicalError::new(
             "physical dynamic dispatch requires a trait-object receiver",

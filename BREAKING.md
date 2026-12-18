@@ -168,6 +168,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   annotations, or call `to_vec().into_iter()` for a `VecIter`. Build cursors
   through `iter()` or `into_iter()`, not their fields.
 
+- The prelude declares the experimental arithmetic traits `Add`, `Sub`,
+  `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>` and `DivBy<N>`. A local trait of the
+  same name keeps its own identity. To give a type an operator, or to satisfy
+  an arithmetic bound, write an explicit impl of the prelude trait; an
+  inherent `add` alone no longer qualifies. Arithmetic impls cannot suspend
+  (`E_RUNTIME_HOOK_SUSPENDS`).
+
 ### Behaviour changes
 
 - `Request.header(name)` and `Response.header(name)` reject empty or

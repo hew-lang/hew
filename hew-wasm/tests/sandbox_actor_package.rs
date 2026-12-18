@@ -844,8 +844,9 @@ fn a_crash_hook_observes_the_last_valid_state_before_restart() {
         r#"{"stepBudget":2000000}"#,
         "ok",
     );
-    // One helper millisecond, two authored 100ms deadlines and eight 1ms releases.
-    assert_eq!(trace["final_state"]["virtual_clock"]["current_ms"], 209);
+    // settle() waits 1 ms. The sleeping and computing hooks each exhaust
+    // 100 ms. The manifest checks all eight releases, and close never waits.
+    assert_eq!(virtual_ms(&trace), 1 + 2 * 100);
 }
 
 #[test]

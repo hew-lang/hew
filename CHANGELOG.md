@@ -163,6 +163,9 @@
   `+`, `-`, unary `-` and scaling by numbers. Unsigned integers have no `Neg`;
   division scales only on the right; an indexed `+=` evaluates its index
   once.
+- `#[open]` enums need `_` outside their package; standard library errors
+  are open and lose `Other`. An open wire enum decodes an unknown tag to a
+  value only `_` matches.
 
 ## [0.14.0] - 2026-12-14
 

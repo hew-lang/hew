@@ -174,6 +174,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   an arithmetic bound, write an explicit impl of the prelude trait; an
   inherent `add` alone no longer qualifies. Arithmetic impls cannot suspend
   (`E_RUNTIME_HOOK_SUSPENDS`).
+- A match on an `#[open]` enum from another package needs a final
+  unguarded `_` arm, even when it lists every current variant
+  (`E_NON_EXHAUSTIVE_MATCH`); a nested open enum needs a fallback such as
+  `.Err(_)`. The standard library's error enums, `TrapKind` and `CrashKind`
+  are open; `DownReason`, `CrashAction`, `LinkPartition`, `CallOutcome` and
+  `ScopeFailure` stay closed.
+- `IoError.Other` and `NetError.Other` are removed. An unclassified OS
+  error is a `Message` carrying the error number and the OS description.
 
 ### Behaviour changes
 
@@ -244,6 +252,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   an actor's heap budget counts a retained backing once. A write to a shared
   collection, including removing a `Vec` end, needs room for the
   replacement.
+
+- A reader of an open `#[wire]` enum accepts an unknown tag, skips its
+  payload and yields a value only `_` matches. Encoding that value, or
+  letting it reach a known-only match inside the declaring package, raises a
+  recoverable fault. Closed wire enums still refuse unknown tags.
 
 ### Native, ABI and wire changes
 
@@ -354,6 +367,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   the owned handle and may replace it: use the updated handle after a
   successful call. Rebuild native packages and embedders, and regenerate
   sandbox bytecode with the matching compiler.
+
+- Standard library error enum layouts, the codec tables and wire enum
+  representation changed for open enums. Rebuild native packages and
+  embedders with the matching compiler and runtime. `hew wire check`
+  accepts added variants on open baselines only.
 
 ## Hew 0.14.0
 

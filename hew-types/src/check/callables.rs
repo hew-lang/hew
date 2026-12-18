@@ -207,6 +207,12 @@ impl Checker {
             span,
         );
         self.record_concrete_call_type_args(span, &arguments);
+        if !arguments.is_empty() {
+            self.effect_graph.value_uses.insert(
+                super::SpanKey::in_module(span, self.current_module_idx),
+                declaration,
+            );
+        }
         if let Some(operation) = &lifecycle {
             self.actor_delivery_calls.insert(
                 super::SpanKey::in_module(span, self.current_module_idx),

@@ -807,18 +807,30 @@ impl<'a> EffectSolver<'a> {
         &mut self,
         obligation: &super::SuspensionObligation,
     ) -> Vec<(SpanKey, Option<String>, String)> {
-        let mut contexts = obligation.owner.as_ref().map_or_else(
+        // Check the open declaration independently of construction. The
+        // abstract solve follows all concrete calls, deferring only effects
+        // that need a substitution. Report an unconditional wait once.
+        if matches!(
+            obligation.slot,
+            super::ObligationSlot::Method(super::MethodContract::Nowait)
+        ) && matches!(obligation.owner, Some(EffectBody::Declaration(id))
+                if self.checker.fn_sigs.get(&id).is_some_and(|sig| !sig.type_params.is_empty()))
+        {
+            if let Some(witness) = self.body(&obligation.body, false) {
+                return vec![(
+                    obligation.key.clone(),
+                    obligation.source_module.clone(),
+                    witness,
+                )];
+            }
+        }
+        let contexts = obligation.owner.as_ref().map_or_else(
             || vec![(Actuals::new(), None)],
             |owner| {
                 self.checker
                     .effect_construction_contexts(owner, self.graph, &mut HashSet::new())
             },
         );
-        // An intrinsic wait violates the declaration even before any generic
-        // caller supplies types. Dispatch-dependent waits need a substitution.
-        if contexts.is_empty() && self.graph.intrinsic_sites.contains_key(&obligation.body) {
-            contexts.push((Actuals::new(), None));
-        }
         let mut instances = Vec::new();
         for (mut actuals, boundary) in contexts {
             // A generic function used as a value has its own application at
@@ -1322,6 +1334,27 @@ impl<'a> EffectSolver<'a> {
             self.checker
                 .instantiated_effect_target(site, invocation, application.types)
         else {
+            // A trait bound whose receiver is still a parameter has no
+            // selected implementation in the abstract declaration.
+            if !application.unknown
+                && matches!(
+                    self.checker.effect_call_target(site),
+                    Some(CallTarget::StaticTraitMethod { .. })
+                )
+                && invocation
+                    .receiver
+                    .iter()
+                    .chain(self.checker.effect_trait_args(site).into_iter().flatten())
+                    .any(|ty| {
+                        self.checker
+                            .subst
+                            .resolve(ty)
+                            .substitute_type_params_parallel(application.types)
+                            .has_type_parameters()
+                    })
+            {
+                return;
+            }
             result.suspends(&invocation.name);
             return;
         };

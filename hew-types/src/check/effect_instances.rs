@@ -39,6 +39,11 @@ impl Checker {
                             .then(|| call.owner.clone())
                             .flatten()
                     }));
+                    pending.extend(graph.value_uses.iter().filter_map(|(site, owner)| {
+                        (owner == declaration)
+                            .then(|| graph.expression_owners.get(site).cloned())
+                            .flatten()
+                    }));
                 }
                 EffectBody::Closure(span) => {
                     pending.extend(graph.expression_owners.get(span).cloned());
@@ -86,6 +91,32 @@ impl Checker {
                             applied,
                             Some(boundary.unwrap_or_else(|| {
                                 (site.diagnostic_span().clone(), call.source_module.clone())
+                            })),
+                        ));
+                    }
+                }
+                for (site, owner) in &graph.value_uses {
+                    if owner != declaration {
+                        continue;
+                    }
+                    let enclosing = graph.expression_owners.get(site).map_or_else(
+                        || vec![(Actuals::new(), None)],
+                        |owner| self.effect_construction_contexts(owner, graph, visiting),
+                    );
+                    for (actuals, boundary) in enclosing {
+                        let applied = self.call_cleanup_substitutions(
+                            *declaration,
+                            &EffectCallSite::Authored(site.clone()),
+                            None,
+                            &actuals,
+                        );
+                        contexts.push((
+                            applied,
+                            Some(boundary.unwrap_or_else(|| {
+                                (
+                                    site.clone(),
+                                    self.expr_type_source_modules.get(site).cloned().flatten(),
+                                )
                             })),
                         ));
                     }

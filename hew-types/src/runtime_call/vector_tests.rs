@@ -112,6 +112,10 @@ fn vector_results_are_exact_for_every_operation() {
 
 #[test]
 fn vector_read_contracts_never_publish_an_interior_owner() {
+    assert!(RuntimeCallFamily::Vector(VecValueOp::IndexBorrow)
+        .semantic_contract()
+        .unwrap()
+        .propagates_fault());
     assert_eq!(
         RuntimeCallFamily::Vector(VecValueOp::Index)
             .semantic_contract()

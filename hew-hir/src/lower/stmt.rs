@@ -860,6 +860,8 @@ impl LowerCtx<'_> {
         {
             base = object;
         }
+        // BorrowedIndex describes the read policy of an affine element.
+        // A compound write still opens that slot and evaluates its index once.
         let indexed = matches!(
             base.kind,
             HirExprKind::Index { .. } | HirExprKind::BorrowedIndex { .. }

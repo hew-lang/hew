@@ -1,0 +1,11 @@
+[[case]]
+id = "writable-affine-bounds"
+intent = "Borrowed reads and compound writes preserve the original vector bounds fault and close the affine row once."
+source = "cases/writable-affine-bounds.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "vector index 5 out of bounds for length 1\nvector index 5 out of bounds for length 1\nkey\nvector index 5 out of bounds for length 1\nclosed\n"
+exit = 0

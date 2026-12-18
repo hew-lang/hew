@@ -173,6 +173,7 @@ fn fixed_array_update_preserves_length_and_element_ownership() {
     // rather than raise a second one over it.
     for op in [
         ArrayValueOp::Index,
+        ArrayValueOp::IndexBorrow,
         ArrayValueOp::Set,
         ArrayValueOp::OpenSlot,
     ] {

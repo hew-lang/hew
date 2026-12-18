@@ -5985,18 +5985,20 @@ example: [`examples/pipe/`](../examples/pipe).
 ### Reading from an actor
 
 Calling a `receive gen fn` creates a stream. Its first read starts one
-exclusive turn on the actor. Read to the end or close the stream before
-calling the actor again. If another actor calls the producer from inside
-the loop, its turn crashes with `CrashKind.WaitCycle`. An early close cancels
-the producer and keeps the changes it has already made.
+exclusive turn on the actor. Before calling the producer again, close the
+stream, read to the end or read its terminal failure. Otherwise a call from
+another actor can crash the waiting turn with `CrashKind.WaitCycle`. A call
+from `main`, even through a task it awaits, returns `Err(.Trapped(info))`
+with that kind. Closing early cancels the producer and keeps its changes.
 
 A handler declared `receive gen fn rows() -> Row fails DbError` gives you
 `Stream<Result<Row, ActorError<DbError>>>`. Each row arrives in `Ok`.
 After the last successful row, a declared failure arrives as
-`Err(.Failed(error))` and a crash as `Err(.Trapped(info))`. The next read
-returns `None`. Use `error.split()` on an `ActorError` to get `Ok(e)` for
-a declared failure. All other errors, including delivery failures and the
-reader's deadline, stay in `Err` with their original payloads.
+`Err(.Failed(error))` and a crash as `Err(.Trapped(info))`. Reading either
+error releases the producer immediately. The next read returns `None`.
+Use `error.split()` on an `ActorError` to get `Ok(e)` for a declared
+failure. All other errors, including delivery failures and the reader's
+deadline, stay in `Err` with their original payloads.
 
 ### Regex patterns in match arms
 

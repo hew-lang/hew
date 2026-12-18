@@ -531,6 +531,19 @@ impl PlaceLifetimes {
             .map_or(ReleaseDisposition::Whole, |receiver| receiver.release)
     }
 
+    /// Only the receiver of its own record close may release fields separately.
+    pub(crate) fn record_close_seat(
+        function: &SemFunction,
+        resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
+    ) -> Option<crate::PlaceId> {
+        let receiver = function.params.first()?;
+        if !matches!(resources.get(&receiver.ty), Some(crate::ResourceRelease::RecordClose { close, .. }) if *close == function.callable)
+        {
+            return None;
+        }
+        Self::own_close_for(function, resources)?.seat
+    }
+
     fn own_close_for(
         function: &SemFunction,
         resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,

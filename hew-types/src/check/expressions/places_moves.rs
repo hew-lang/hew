@@ -762,7 +762,11 @@ impl Checker {
                 Ty::TraitObject { .. } => !ty.is_shared_trait_object(),
                 Ty::Named { head, args, .. } => {
                     let builtin = head.builtin();
-                    if builtin.is_some_and(BuiltinType::transfers_ownership_across_actor_boundary)
+                    if head
+                        .nominal()
+                        .is_some_and(|id| self.registry.user_handles.contains(&id))
+                        || builtin
+                            .is_some_and(BuiltinType::transfers_ownership_across_actor_boundary)
                         || head
                             .nominal()
                             .is_some_and(|id| self.registry.is_resource(id))
@@ -809,35 +813,6 @@ impl Checker {
         found
     }
 
-    /// Keep the source identities of opaque leaves through local aliases
-    /// and aggregate construction. A spawn retires every name of each owner.
-    fn opaque_sources(
-        &self,
-        candidates: &IndirectCallCandidates,
-        sources: &mut Vec<CallableCandidate>,
-    ) {
-        for candidate in &candidates.known {
-            match candidate {
-                CallableCandidate::Aggregate(site) => {
-                    for field in self
-                        .aggregate_field_candidates
-                        .get(site)
-                        .into_iter()
-                        .flatten()
-                    {
-                        self.opaque_sources(&field.candidates, sources);
-                    }
-                }
-                CallableCandidate::Sequence(values) => {
-                    for value in values {
-                        self.opaque_sources(value, sources);
-                    }
-                }
-                _ => sources.push(candidate.clone()),
-            }
-        }
-    }
-
     pub(super) fn enforce_spawn_transfer(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
         let ty = self.normalize_for_use(ty);
         if self.type_is_send(&ty)
@@ -850,33 +825,7 @@ impl Checker {
             return;
         }
         self.record_task_actor_transfer(expr, span);
-        let mut sources = Vec::new();
-        self.opaque_sources(&self.callable_candidates_for_expr(expr, span), &mut sources);
-        let mut distinct = HashSet::new();
-        if sources.iter().any(|source| !distinct.insert(source)) {
-            self.report_error(
-                TypeErrorKind::InvalidSend,
-                span,
-                "spawn cannot transfer the same opaque handle twice".into(),
-            );
-        }
-        let aliases: Vec<_> = self
-            .env
-            .visible_bindings()
-            .filter_map(|binding| {
-                self.ty_message_payload_contains_opaque(&binding.ty)?;
-                let mut leaves = Vec::new();
-                self.opaque_sources(&binding.value_candidates, &mut leaves);
-                leaves
-                    .iter()
-                    .any(|leaf| distinct.contains(leaf))
-                    .then_some(binding.id)
-            })
-            .collect();
-        self.mark_expr_moved(expr, span);
-        for alias in aliases {
-            self.env.mark_moved_by_id(alias, span.clone());
-        }
+        self.mark_actor_transfer_moved(expr, span);
         self.effect_graph
             .spawn_moves
             .insert(SpanKey::in_module(span, self.current_module_idx));

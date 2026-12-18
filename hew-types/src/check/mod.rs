@@ -261,6 +261,7 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
         // program's own declarations by the checker's set and for an imported
         // handle by the module registry.
         let is_opaque = self.is_opaque_type(id);
+        let is_std_handle = is_opaque && !self.checker.registry.user_handles.contains(&id);
         let marker = if self.checker.registry.is_resource(id) {
             DeclarationMarker::Resource
         } else if self.checker.registry.is_linear(id) {
@@ -276,6 +277,7 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
                     builtin: None,
                     marker,
                     is_opaque,
+                    is_std_handle,
                     is_indirect: false,
                     type_params: Vec::new(),
                     members: Vec::new(),
@@ -350,6 +352,7 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
                     builtin: None,
                     marker,
                     is_opaque,
+                    is_std_handle,
                     is_indirect: definition.is_indirect,
                     type_params: definition.type_params.clone(),
                     members: Vec::new(),
@@ -360,20 +363,13 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
             });
             members.push(resolved);
         }
-        // A declaration with no fields and no variants is still a declaration:
-        // the fieldless `#[opaque]` handle is the shape `std/path.hew` and
-        // `std/semaphore.hew` ship, and §1.1 decides it by its marker - an
-        // FFI pass-through id with no marker classes `BitCopy`, one with
-        // `#[resource]`/`#[linear]` classes over that marker instead.
-        // Answering `None` here sent the class rule to the builtin-name
-        // fallback instead, so an `#[opaque] type Location {}` published
-        // `BitCopy` while an identical `Handle` published nothing. The
-        // builtin row is for a name the checker has no declaration of at
-        // all.
+        // Even a fieldless handle has a declaration. Its identity and marker
+        // determine ownership independently of any same-spelled builtin.
         Some(std::borrow::Cow::Owned(DeclaredType {
             builtin: None,
             marker,
             is_opaque,
+            is_std_handle,
             is_indirect: definition.is_indirect,
             type_params: definition.type_params.clone(),
             members,

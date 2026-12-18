@@ -350,6 +350,7 @@ pub fn transfer_module_dead_local_reads(
         defs,
         type_facts,
         aggregate_shapes,
+        resources,
         functions,
         ..
     } = module;
@@ -357,7 +358,7 @@ pub fn transfer_module_dead_local_reads(
         .iter_mut()
         .map(|function| {
             let transferred_reads =
-                transfer_dead_local_reads(defs, function, aggregate_shapes, type_facts);
+                transfer_dead_local_reads(defs, function, aggregate_shapes, type_facts, resources);
             (
                 function.callable,
                 DeadLocalTransferReport { transferred_reads },
@@ -372,8 +373,11 @@ fn transfer_dead_local_reads(
     function: &mut SemFunction,
     aggregate_shapes: &[crate::SemAggregateShape],
     facts: &TypeFactTable,
+    resources: &std::collections::BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
 ) -> Vec<crate::OpId> {
-    let Ok(plan) = crate::place_plan(defs, function, aggregate_shapes, facts) else {
+    let Ok(plan) =
+        crate::projection::place_plan_for_body(defs, function, aggregate_shapes, facts, resources)
+    else {
         return Vec::new();
     };
     let roots = transferable_roots(function, &plan, facts);

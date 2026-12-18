@@ -1119,7 +1119,7 @@ type Value {
             }}
         }}
         fn count(v: Value) -> i64 {{ unsafe {{ hew_deque_len(v.handle) }} }}
-        fn plain(p: Pair) -> Dq {{ p.a }}"
+        fn plain(consume p: Pair) -> Dq {{ p.a }}"
     ));
     assert!(accepted.errors.is_empty(), "{:#?}", accepted.errors);
 }
@@ -1156,4 +1156,72 @@ fn import_spellings(path: &hew_parser::ast::Path) -> Vec<String> {
         .iter()
         .map(|(segment, _)| segment.to_string())
         .collect()
+}
+
+#[test]
+fn opaque_owners_move_once_through_places_calls_and_captures() {
+    let prelude = r#"
+        #[opaque] type Handle {}
+        type Pair { a: Handle; b: Handle; }
+        type Boxed<T> { value: T; }
+        extern "C" { fn open() -> Handle; fn read(h: Handle) -> i64; }
+        fn pass(consume h: Handle) -> Handle { h }
+        fn inspect(h: Handle) -> i64 { unsafe { read(h) } }
+    "#;
+    for body in [
+        "let second = h; inspect(h);",
+        "let a = Boxed { value: h }; let b = Boxed { value: h };",
+        "let p = Pair { a: h, b: h };",
+        "let a = pass(h); let b = pass(h);",
+        "let a = Boxed { value: h }; let b = a; inspect(a.value);",
+        "let a = move || inspect(h); inspect(h);",
+    ] {
+        let output = check_source(&format!(
+            "{prelude} fn main() {{ let h = unsafe {{ open() }}; {body} }}"
+        ));
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.kind == TypeErrorKind::UseAfterMove),
+            "{body}: {:?}",
+            output.errors
+        );
+    }
+    let output = check_source(&format!(
+        "{prelude} fn main() {{ let h = unsafe {{ open() }}; let f = || inspect(h); }}"
+    ));
+    assert!(
+        output.errors.iter().any(|error| matches!(
+            error.kind,
+            TypeErrorKind::ClosureExplicitMoveRequired { .. }
+        )),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn opaque_handles_do_not_satisfy_copy_or_clone_bounds() {
+    for marker in ["Copy", "Clone"] {
+        for value in ["h", "Boxed { value: h }"] {
+            let source = format!(
+                r#"
+                #[opaque] type Handle {{}}
+                type Boxed<T> {{ value: T; }}
+                fn duplicate<T: {marker}>(value: T) {{}}
+                fn test(consume h: Handle) {{ duplicate({value}); }}
+            "#
+            );
+            let output = check_source(&source);
+            assert!(
+                output
+                    .errors
+                    .iter()
+                    .any(|error| error.message.contains(marker)),
+                "{source}: {:?}",
+                output.errors
+            );
+        }
+    }
 }

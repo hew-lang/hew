@@ -39,7 +39,7 @@ impl Dq {
 
 extern "C" {
     fn hew_deque_new() -> DqH;
-    fn hew_deque_free(dq: DqH);
+    fn hew_deque_free(consume dq: DqH);
     fn hew_deque_len(dq: DqH) -> i64;
 }
 

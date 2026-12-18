@@ -122,7 +122,7 @@ pub struct TraitRegistry {
     /// Opaque handle types from loaded modules (e.g. "json.Value", "net.Connection").
     handle_types: HashSet<crate::TypeHead>,
     /// Foreign handles admitted only as owned actor construction inputs.
-    pub(crate) user_handles: HashSet<crate::TypeHead>,
+    pub(crate) user_handles: HashSet<crate::NominalId>,
     /// Drop types from loaded modules (e.g. "http.Request").
     drop_types: HashSet<crate::TypeHead>,
     /// Record types declared with the `record` keyword.
@@ -709,9 +709,7 @@ impl TraitRegistry {
                 {
                     return false;
                 }
-                if self.user_handles.contains(head)
-                    && matches!(marker, MarkerTrait::Send | MarkerTrait::Sync)
-                {
+                if self.user_handle_denies(*head, marker) {
                     return visiting.spawn && marker == MarkerTrait::Send;
                 }
                 if let Some(negatives) = self.negative_impls.get(&name) {
@@ -896,12 +894,20 @@ impl TraitRegistry {
         self.implements_marker(ty, MarkerTrait::Send)
     }
 
+    fn user_handle_denies(&self, head: crate::TypeHead, marker: MarkerTrait) -> bool {
+        head.nominal()
+            .is_some_and(|id| self.user_handles.contains(&id))
+            && matches!(
+                marker,
+                MarkerTrait::Copy | MarkerTrait::Clone | MarkerTrait::Send | MarkerTrait::Sync
+            )
+    }
+
     /// Explicit marker exclusions remain authoritative when a value carries
     /// more precise provenance than its erased type.
     #[must_use]
     pub fn denies_marker(&self, head: crate::TypeHead, marker: MarkerTrait) -> bool {
-        (self.user_handles.contains(&head)
-            && matches!(marker, MarkerTrait::Send | MarkerTrait::Sync))
+        self.user_handle_denies(head, marker)
             || self
                 .negative_impls
                 .get(&head)

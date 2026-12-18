@@ -1,10 +1,4 @@
-// §1.1: a fieldless `#[opaque]` declaration with no ownership marker is an
-// FFI pass-through id whose lifecycle is owned elsewhere - std's convention
-// is a `#[resource]` wrapper around it that owns the close. The id itself
-// carries no obligation, so it classes `BitCopy`. Whether its name collides
-// with a compiler-known builtin decides nothing: `Location` is in the
-// builtin table and `Handle` is not, and the two declarations are otherwise
-// identical, so they must get one verdict.
+// Both user handles move even though `Location` shadows a builtin.
 //
 // `NodeId` is the counterfactual for the marker rule: a user declaration
 // that shadows a builtin name and does carry members keeps its own class,
@@ -13,7 +7,7 @@
 //
 // `ClosableResource` is the negative control for the opaque-without-marker
 // row: the same fieldless `#[opaque]` shape, but with `#[resource]`, classes
-// `AffineResource` over that marker instead of `BitCopy`.
+// `AffineResource` over that marker instead of `AffineHandle`.
 #[opaque]
 type Location {
 }

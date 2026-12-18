@@ -1438,11 +1438,14 @@ pub fn collection_value_dependencies(
                     ty.user_facing()
                 )
             })?;
-        // A bit-copyable component carries no ownership obligation, so there
+        // A bit-copyable component or raw handle owns no fields, so there
         // is nothing to describe. This covers the fixed-width compiler
         // carriers (`NodeId`, `Location`) whose source fields are not
         // constructible and so have no aggregate shape.
-        if fact.class == hew_types::ValueClass::BitCopy {
+        if matches!(
+            fact.class,
+            hew_types::ValueClass::BitCopy | hew_types::ValueClass::AffineHandle
+        ) {
             continue;
         }
         // Collections can own affine components. The selected operation's

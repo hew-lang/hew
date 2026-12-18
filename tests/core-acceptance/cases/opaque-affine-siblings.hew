@@ -1,0 +1,72 @@
+#[opaque]
+type Handle {
+}
+
+extern "C" {
+    fn hew_deque_new() -> Handle;
+    fn hew_deque_free(consume h: Handle);
+    fn hew_deque_push_back(h: Handle, value: i64);
+    fn hew_deque_pop_front(h: Handle) -> i64;
+}
+
+type Pair {
+    left: Handle;
+    right: Handle;
+}
+
+#[resource]
+type Owner {
+    handle: Handle;
+}
+
+impl Owner {
+    fn close(consume self) {
+        unsafe {
+            hew_deque_free(self.handle)
+        };
+    }
+}
+
+actor Keeper {
+    let owner: Owner;
+    receive fn read() -> i64 {
+        unsafe {
+            hew_deque_pop_front(owner.handle)
+        }
+    }
+}
+
+fn open(value: i64) -> Handle {
+    let h = unsafe {
+        hew_deque_new()
+    };
+    unsafe {
+        hew_deque_push_back(h, value)
+    };
+    h
+}
+
+fn pass(consume h: Handle) -> Handle {
+    h
+}
+
+fn main() {
+    let left = open(20);
+    let right = open(22);
+    let pair = Pair { left: left, right: right };
+    let first = pair.left;
+    let keeper = spawn Keeper { owner: Owner { handle: first } };
+    let second = pass(pair.right);
+    let get = move || {
+        let value = unsafe {
+            hew_deque_pop_front(second)
+        };
+        unsafe {
+            hew_deque_free(second)
+        };
+        value
+    };
+    println(keeper.read().expect("read") + get());
+    stop(keeper);
+    stopped(keeper);
+}

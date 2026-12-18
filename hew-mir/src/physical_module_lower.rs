@@ -888,6 +888,11 @@ pub(crate) fn destroy_action_for_type(
 ) -> Option<DestroyAction> {
     match ty {
         _ if ids.resources.contains_key(ty) => Some(DestroyAction::Resource(ids.resources[ty])),
+        ResolvedTy::Named {
+            head: hew_types::TypeHead::Nominal(_),
+            is_opaque: true,
+            ..
+        } => Some(DestroyAction::EndHandle),
         _ if encoding_format(ty).is_some() => encoding_format(ty).map(DestroyAction::Encoding),
         ResolvedTy::GenericCallable { .. }
         | ResolvedTy::Function { .. }

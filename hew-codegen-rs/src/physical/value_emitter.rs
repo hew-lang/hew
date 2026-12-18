@@ -1087,6 +1087,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 self.emit_release_in_sink(|| self.shared_dyn_op(value, "hew_dyn_shared_drop"))
             }
             DestroyAction::TraitObject => self.destroy_trait_object(value),
+            DestroyAction::EndHandle => Ok(()),
             DestroyAction::ActorRelease => {
                 let function = get_or_declare_external(
                     self.llvm,
@@ -1183,6 +1184,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     | DestroyAction::TraitObject
                     | DestroyAction::RcRelease(_)
                     | DestroyAction::WeakRelease
+                    | DestroyAction::EndHandle
                     | DestroyAction::ActorRelease
                     | DestroyAction::StartKeysRelease
                     | DestroyAction::ChildrenRelease
@@ -1211,6 +1213,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     | DestroyAction::TraitObject
                     | DestroyAction::RcRelease(_)
                     | DestroyAction::WeakRelease
+                    | DestroyAction::EndHandle
                     | DestroyAction::ActorRelease
                     | DestroyAction::StartKeysRelease
                     | DestroyAction::ChildrenRelease

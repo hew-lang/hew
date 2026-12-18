@@ -120,8 +120,8 @@ pub enum HirDiagnosticKind {
         actual: usize,
     },
     /// The checker proved that an opaque nominal is independently owned and
-    /// closeable, but its source declaration still requests the inert
-    /// `#[opaque] -> BitCopy` class. Such a value would leak on exceptional
+    /// closeable, but its source declaration has no implicit
+    /// foreign destructor. Such a value would leak on exceptional
     /// exits, so HIR refuses to admit the declaration.
     CloseableOpaqueMustBeResource {
         resource_type: String,
@@ -137,7 +137,7 @@ pub enum HirDiagnosticKind {
     },
     /// Checker lifecycle derivation found incompatible ownership contracts.
     /// No candidate is admitted and HIR keeps the conflict fatal rather than
-    /// allowing the opaque declaration to fall back to `BitCopy`.
+    /// allowing the opaque declaration to fall back to a raw handle.
     OpaqueResourceLifecycleConflict {
         resource_type: String,
         producer: String,

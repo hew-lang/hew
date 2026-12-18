@@ -199,9 +199,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   messages and collection elements that cross those boundaries, keeping
   other guarantees in the same brackets (`fn[clone, send, suspends]`). The
   caller reports `E_NOT_SEND` when a closure capture prevents the transfer.
-- User `#[opaque]` handles and their wrappers no longer satisfy `Send` or
-  `Sync`. Move a handle into one actor at `spawn` and use it through that
-  actor; foreign calls can still borrow a live handle.
+- User `#[opaque]` handles and values containing them now move on assignment
+  and no longer satisfy `Copy`, `Clone`, `Send` or `Sync`. Borrow a live
+  handle for repeated foreign calls. Mark parameters that take ownership
+  with `consume`, including parameters returned to the caller or moved
+  into an actor at `spawn`. Use a transferred handle through its actor.
+  Compiler consumers matching ownership enums must handle
+  `ValueClass::AffineHandle` and `DestroyAction::EndHandle`.
 - `nowait` is a callable qualifier and `#[nowait]` a declaration attribute.
   A `#[nowait]` function, a `fn[nowait]` parameter and an interceptor body
   outside its delegation must finish without waiting; move waiting work out

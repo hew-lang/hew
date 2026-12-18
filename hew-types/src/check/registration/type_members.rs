@@ -20,14 +20,13 @@ use hew_parser::ast::WireMetadata;
 impl Checker {
     fn register_opaque_handle(&mut self, declaration: crate::NominalId) {
         self.opaque_type_ids.insert(declaration);
-        let head = self.head_of_declaration(declaration);
         if !self.is_stdlib_source
             && !self
                 .current_module
                 .as_ref()
                 .is_some_and(|module| self.canonical_std_module_sources.contains(module))
         {
-            self.registry.user_handles.insert(head);
+            self.registry.user_handles.insert(declaration);
         }
     }
 

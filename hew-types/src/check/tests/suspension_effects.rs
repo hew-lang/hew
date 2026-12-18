@@ -759,7 +759,7 @@ fn effect_graph_shared_descendants_remain_synchronous() {
 #[test]
 fn effect_graph_ignores_opaque_data_origins_in_shared_cleanup_calls() {
     let mut source = String::from(
-        "#[opaque] type Data {}\n#[resource] type Guard {}\nimpl Guard { fn close(consume self) {} }\nfn fresh(value: Data) -> Data { value }\nfn f0(value: Data) { let guard = Guard {}; }\n",
+        "#[opaque] type Data {}\n#[resource] type Guard {}\nimpl Guard { fn close(consume self) {} }\nextern \"C\" { fn fresh(value: Data) -> Data; }\nfn f0(value: Data) { let guard = Guard {}; }\n",
     );
     // Distinct call sites share descendants. Data provenance cannot change
     // Guard's close effect, so these calls must not multiply effect instances.
@@ -767,7 +767,7 @@ fn effect_graph_ignores_opaque_data_origins_in_shared_cleanup_calls() {
         let child = level - 1;
         writeln!(
             source,
-            "fn f{level}(value: Data) {{ f{child}(fresh(value)); f{child}(fresh(value)); }}"
+            "fn f{level}(value: Data) {{ f{child}(unsafe {{ fresh(value) }}); f{child}(unsafe {{ fresh(value) }}); }}"
         )
         .unwrap();
     }
@@ -1880,7 +1880,7 @@ fn constraints_reach_the_supplying_argument() {
 }
 
 #[test]
-fn opaque_spawn_retires_aliases() {
+fn opaque_spawn_consumes_the_current_owner() {
     let source = r#"#[opaque] type Handle {}
     extern "C" { fn acquire() -> Handle; }
     actor Owner { let h: Handle; receive fn ping() {} }
@@ -1891,7 +1891,10 @@ fn opaque_spawn_retires_aliases() {
     }"#;
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
-    for use_site in ["let b = spawn Owner { h: h };", "let same = second is h;"] {
+    for use_site in [
+        "let b = spawn Owner { h: second };",
+        "let same = second is second;",
+    ] {
         let bad = source.replace("h: second };", &format!("h: second }}; {use_site}"));
         let output = check_source(&bad);
         assert!(

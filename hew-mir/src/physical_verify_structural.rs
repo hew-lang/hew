@@ -1108,6 +1108,16 @@ pub(crate) fn verify_destroy_action(
             }
             DestroyAction::StringRelease => ty == &ResolvedTy::String && own == OwnKind::Owned,
             DestroyAction::BytesRelease => ty == &ResolvedTy::Bytes && own == OwnKind::Owned,
+            DestroyAction::EndHandle => {
+                semantic_type_facts(module, ty)?.class == hew_types::ValueClass::AffineHandle
+                    && matches!(
+                        ty,
+                        ResolvedTy::Named {
+                            is_opaque: true,
+                            ..
+                        }
+                    )
+            }
             DestroyAction::ActorRelease => {
                 (matches!(
                     ty,

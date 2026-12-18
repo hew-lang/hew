@@ -1,0 +1,12 @@
+[[case]]
+id = "arithmetic-closure-reject"
+intent = "Compound arithmetic on an unconstrained closure parameter needs an annotation."
+source = "cases/arithmetic-closure-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TYPE_ANNOTATION_NEEDED"
+line = 9
+column = 9

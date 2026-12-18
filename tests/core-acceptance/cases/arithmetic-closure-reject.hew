@@ -1,0 +1,13 @@
+type M {
+    v: i64;
+}
+
+fn main() {
+    let m = M { v: 4 };
+    let h = |a| {
+        var x = a;
+        x += a;
+        x
+    };
+    println(h(m).v);
+}

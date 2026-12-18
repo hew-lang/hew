@@ -407,7 +407,6 @@ Old spellings and layouts quoted below are history, not current guidance.
 - The fixed-extent supervisor pool ABI is replaced by children-set
   declaration descriptors and start operations. Rebuild native and sandbox
   artefacts.
-
 - Service acquisition and request codec registration take a
   length-delimited structural contract, and peers advertise structural
   service contracts in the authenticated handshake; the old offer field is
@@ -416,6 +415,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   `hew_codec::contract::Contract` in place of `Operation::identity`.
   Emitted `contract.json` packages are version 2: operation signatures and
   shared schemas replace digest strings.
+- A service acquired by a peer may have at most 256 operations and a
+  65,408-byte compact descriptor; larger published interfaces are refused
+  at the peer call with `E_WIRE_SERVICE_CONTRACT`. Local-only actors have no
+  such limit. Open wire enums hold an unknown value as its tag and payload,
+  so native layouts of open wire enums changed; rebuild services and clients
+  together.
 
 ## Hew 0.14.0
 

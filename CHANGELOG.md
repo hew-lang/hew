@@ -185,6 +185,11 @@
   reachable schemas structurally. Rolling upgrades can add optional fields
   at fresh tags, remove optional fields with reserved tags, add operations
   and extend open enums; incompatible contracts fail before dispatch.
+  Different members may evolve on opposite peers.
+- Unknown values of an open wire enum keep their tag and payload, so
+  distinct unknowns stay distinct as map keys and set members. Wire codecs
+  handle fixed arrays, reply-only collection keys and payload declarations
+  that share a leaf name across modules.
 
 ## [0.14.0] - 2026-12-14
 

@@ -75,14 +75,7 @@
           "match": "//.*$"
         },
         {
-          "name": "comment.block.hew",
-          "begin": "/\\*",
-          "end": "\\*/",
-          "patterns": [
-            {
-              "include": "#comments"
-            }
-          ]
+          "include": "#block-comment"
         }
       ]
     },
@@ -1012,6 +1005,16 @@
         {
           "name": "keyword.operator.macro.hew",
           "match": "\\$(?=\\()"
+        }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.hew",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [
+        {
+          "include": "#block-comment"
         }
       ]
     }

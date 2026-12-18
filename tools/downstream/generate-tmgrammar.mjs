@@ -221,7 +221,43 @@ const docCommentRule = grammar.repository.comments?.patterns?.find(
 if (docCommentRule) {
   const docPrefix = syntaxData.comment_styles.doc;
   const docChar = docPrefix.slice(-1);
-  docCommentRule.match = `${docPrefix}(?!${docChar}).*$`;
+  const newMatch = `${docPrefix}(?!${docChar}).*$`;
+  if (docCommentRule.match !== newMatch) {
+    changes.push({
+      action: 'updated',
+      scope: docCommentRule.name,
+      path: 'repository.comments.patterns',
+      oldMatch: docCommentRule.match,
+      newMatch,
+    });
+    docCommentRule.match = newMatch;
+  }
+}
+
+// Block comments nest only with block comments; including all `#comments`
+// lets a `//` line rule inside `/* //// */ fn x() {}` swallow `*/`.
+const blockCommentPatterns = grammar.repository.comments?.patterns;
+const blockCommentIdx = blockCommentPatterns?.findIndex(
+  pattern => pattern.name === 'comment.block.hew');
+if (blockCommentIdx !== undefined && blockCommentIdx >= 0) {
+  const blockRule = blockCommentPatterns[blockCommentIdx];
+  const includesAllComments = blockRule.patterns?.some(p => p.include === '#comments');
+  if (includesAllComments) {
+    changes.push({
+      action: 'updated',
+      scope: 'comment.block.hew',
+      path: 'repository.block-comment',
+      oldMatch: 'include #comments',
+      newMatch: 'include #block-comment',
+    });
+    grammar.repository['block-comment'] = {
+      name: 'comment.block.hew',
+      begin: blockRule.begin,
+      end: blockRule.end,
+      patterns: [{ include: '#block-comment' }],
+    };
+    blockCommentPatterns[blockCommentIdx] = { include: '#block-comment' };
+  }
 }
 
 // A raw pointer is `*const T` or `*<pointer mutability> T`.

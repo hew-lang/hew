@@ -176,23 +176,19 @@ impl Builder<'_, '_> {
         &mut self,
         place: &BindingPlace,
     ) -> Result<Option<PlaceId>, SirLoweringError> {
-        // The consuming close owns its receiver's members individually.
-        // Other bodies and nested resources retain one whole owner.
-        if place
-            .projections
-            .iter()
-            .enumerate()
-            .any(|(depth, (ty, shape, _))| {
-                self.is_marked_record(*shape)
-                    && !(depth == 0
-                        && self.binding_declarations.get(&place.binding) == Some(&0)
-                        && crate::resource::record_resource_lifecycle(self.service.module, ty)
-                            .is_some_and(|lifecycle| {
-                                lifecycle.close_declaration == self.callable.declaration
-                            }))
-            })
-        {
-            return Ok(None);
+        for (depth, (ty, shape, _)) in place.projections.iter().enumerate() {
+            let AggregateShapeRef::Record(id) = shape else {
+                continue;
+            };
+            let marker = self.service.aggregate_shapes[id.0 as usize].marker;
+            let close_receiver = depth == 0
+                && self.binding_declarations.get(&place.binding) == Some(&0)
+                && crate::resource::record_resource_lifecycle(self.service.module, ty).is_some_and(
+                    |lifecycle| lifecycle.close_declaration == self.callable.declaration,
+                );
+            if crate::projection::keeps_whole_owner(marker, close_receiver) {
+                return Ok(None);
+            }
         }
         let target = self.binding_target(place.binding)?;
         if self.target_ty(target)? != place.root_ty {
@@ -246,12 +242,6 @@ impl Builder<'_, '_> {
             self.service.checked_facts.rows(),
         )
         .map(Some)
-    }
-
-    fn is_marked_record(&self, shape: AggregateShapeRef) -> bool {
-        matches!(shape, AggregateShapeRef::Record(id)
-            if self.service.aggregate_shapes[id.0 as usize].marker
-                != hew_types::DeclarationMarker::None)
     }
 
     /// The seat a mutation beneath `place` takes whole: `place` lies beneath

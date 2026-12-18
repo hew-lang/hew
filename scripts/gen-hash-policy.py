@@ -11,8 +11,10 @@ PROBE_STEP = 1
 FNV_OFFSET = 0xCBF29CE484222325
 FNV_PRIME = 0x100000001B3
 
-# Capacities are powers of two, so division by four is exact on both hosts.
-GROW_LIMIT = "len >= cap - cap / 4 - 1"
+# Capacities are powers of two, so division by four and two are exact on both hosts.
+REHASH_LIMIT_RUST = "len.saturating_add(tombstones) >= cap - cap / 4 - 1"
+REHASH_LIMIT_TS = "len + tombstones >= cap - cap / 4 - 1"
+COMPACT_LIMIT = "len < cap / 2"
 
 
 def rust_hex(value: int) -> str:
@@ -27,13 +29,46 @@ pub const INITIAL_CAPACITY: usize = {INITIAL_CAPACITY};
 pub const FNV_OFFSET: u64 = {rust_hex(FNV_OFFSET)};
 pub const FNV_PRIME: u64 = {rust_hex(FNV_PRIME)};
 
-/// Grow when an insertion would reach the 75% load threshold.
+/// Rehash decision for an open-addressing table insertion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertionPlan {{
+    /// Probe the existing table in place.
+    Keep,
+    /// Rehash occupied entries into a fresh table of the given capacity
+    /// (same capacity to clear tombstones, or doubled capacity to grow).
+    Rehash(usize),
+}}
+
+/// Decide whether an insertion should probe in place or rehash when
+/// `len + tombstones` reaches the 75% load threshold.
+///
+/// Rehashes at the same capacity when live occupancy is below 50%
+/// (`len < cap / 2`) to clear tombstones without growing, or doubles capacity
+/// otherwise. Returns `None` if doubling would overflow `usize`.
+#[must_use]
+pub const fn insertion_plan(cap: usize, len: usize, tombstones: usize) -> Option<InsertionPlan> {{
+    if {REHASH_LIMIT_RUST} {{
+        if {COMPACT_LIMIT} {{
+            Some(InsertionPlan::Rehash(cap))
+        }} else {{
+            match cap.checked_mul({GROWTH}) {{
+                Some(new_cap) => Some(InsertionPlan::Rehash(new_cap)),
+                None => None,
+            }}
+        }}
+    }} else {{
+        Some(InsertionPlan::Keep)
+    }}
+}}
+
+/// Grow when an insertion would reach the 75% load threshold (tombstone-free
+/// compatibility wrapper around [`insertion_plan`]).
 #[must_use]
 pub const fn insertion_capacity(cap: usize, len: usize) -> Option<usize> {{
-    if {GROW_LIMIT} {{
-        cap.checked_mul({GROWTH})
-    }} else {{
-        Some(cap)
+    match insertion_plan(cap, len, 0) {{
+        Some(InsertionPlan::Keep) => Some(cap),
+        Some(InsertionPlan::Rehash(new_cap)) => Some(new_cap),
+        None => None,
     }}
 }}
 
@@ -58,9 +93,21 @@ export const INITIAL_CAPACITY = {INITIAL_CAPACITY};
 export const FNV_OFFSET = {FNV_OFFSET:#x}n;
 export const FNV_PRIME = {FNV_PRIME:#x}n;
 
-/** Grow when an insertion would reach the 75% load threshold. */
-export function insertionCapacity(cap: number, len: number): number {{
-  return {GROW_LIMIT} ? cap * {GROWTH} : cap;
+/**
+ * Return the target capacity when an insertion must rehash, or null to probe in
+ * place. Rehashing happens when `len + tombstones` reaches the 75% load
+ * threshold: same capacity when live occupancy is below 50% (clearing
+ * tombstones), or doubled capacity otherwise.
+ */
+export function insertionRehashCapacity(
+  cap: number,
+  len: number,
+  tombstones: number,
+): number | null {{
+  if ({REHASH_LIMIT_TS}) {{
+    return {COMPACT_LIMIT} ? cap : cap * {GROWTH};
+  }}
+  return null;
 }}
 
 /** Return the initial slot for a hash in a power-of-two table. */

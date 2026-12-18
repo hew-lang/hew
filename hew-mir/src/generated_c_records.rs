@@ -520,6 +520,7 @@ pub mod map_header {
         ("key_layout", FieldKind::Record(&super::map_key_layout::RECORD)),
         ("val_layout", FieldKind::Record(&super::value_layout::RECORD)),
         ("owners", FieldKind::Word),
+        ("tombstones", FieldKind::Word),
     ]);
 
     /// Index of `entries`.
@@ -540,6 +541,8 @@ pub mod map_header {
     pub const VAL_LAYOUT: u32 = 7;
     /// Index of `owners`.
     pub const OWNERS: u32 = 8;
+    /// Index of `tombstones`.
+    pub const TOMBSTONES: u32 = 9;
 }
 
 /// Runtime `HewMapKeyLayout` record.

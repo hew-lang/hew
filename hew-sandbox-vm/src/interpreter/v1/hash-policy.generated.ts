@@ -3,9 +3,21 @@ export const INITIAL_CAPACITY = 16;
 export const FNV_OFFSET = 0xcbf29ce484222325n;
 export const FNV_PRIME = 0x100000001b3n;
 
-/** Grow when an insertion would reach the 75% load threshold. */
-export function insertionCapacity(cap: number, len: number): number {
-  return len >= cap - cap / 4 - 1 ? cap * 2 : cap;
+/**
+ * Return the target capacity when an insertion must rehash, or null to probe in
+ * place. Rehashing happens when `len + tombstones` reaches the 75% load
+ * threshold: same capacity when live occupancy is below 50% (clearing
+ * tombstones), or doubled capacity otherwise.
+ */
+export function insertionRehashCapacity(
+  cap: number,
+  len: number,
+  tombstones: number,
+): number | null {
+  if (len + tombstones >= cap - cap / 4 - 1) {
+    return len < cap / 2 ? cap : cap * 2;
+  }
+  return null;
 }
 
 /** Return the initial slot for a hash in a power-of-two table. */

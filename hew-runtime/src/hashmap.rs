@@ -126,6 +126,8 @@ pub struct HewLayoutHashMap {
     pub val_layout: HewValueLayout,
     /// Owners of this complete backing, including iteration snapshots.
     pub owners: AtomicUsize,
+    /// Number of `TOMBSTONE` slots.
+    pub tombstones: usize,
 }
 
 impl HewLayoutHashMap {
@@ -700,6 +702,7 @@ unsafe fn allocate_map(
                 stride,
                 key_layout,
                 val_layout,
+                tombstones: 0,
             },
         );
     }
@@ -827,6 +830,8 @@ unsafe fn copy_map(src: &HewLayoutHashMap, entries: *mut u8, cap: usize) -> *mut
                     abort_layout_clone(format!("map value: clone callback returned {status}"));
                 }
                 (*cloned).len += 1;
+            } else if state == TOMBSTONE {
+                (*cloned).tombstones += 1;
             }
             *slot_state(output, idx, src.stride) = state;
         }
@@ -1589,6 +1594,7 @@ pub unsafe extern "C" fn hew_hashmap_clear_checked(
             *state = EMPTY;
         }
         map.len = 0;
+        map.tombstones = 0;
         HewReleaseCursor::join(cursors)
     }
 }
@@ -1828,6 +1834,270 @@ mod review_tests {
             assert!(fault_raw.is_null());
 
             hew_hashmap_free_layout(map);
+        }
+    }
+
+    unsafe fn assert_slot_counts_exact(map: *const HewLayoutHashMap) {
+        // SAFETY: caller provides a live map.
+        unsafe {
+            let m = &*map;
+            let mut occupied = 0;
+            let mut tombstones = 0;
+            for idx in 0..m.cap {
+                match *slot_state(m.entries, idx, m.stride) {
+                    EMPTY => {}
+                    OCCUPIED => occupied += 1,
+                    TOMBSTONE => tombstones += 1,
+                    other => panic!("unexpected slot state {other}"),
+                }
+            }
+            assert_eq!(m.len, occupied, "tracked len must match OCCUPIED slots");
+            assert_eq!(
+                m.tombstones, tombstones,
+                "tracked tombstones must match TOMBSTONE slots"
+            );
+            assert!(
+                m.len + m.tombstones < m.cap,
+                "table must always retain at least one EMPTY slot"
+            );
+        }
+    }
+
+    unsafe extern "C" fn const_hash(
+        _key: *const c_void,
+        out: *mut u64,
+        fault: *mut *mut c_void,
+    ) -> i32 {
+        // SAFETY: test supplies valid output pointers.
+        unsafe {
+            *out = 7;
+            *fault = ptr::null_mut();
+        }
+        0
+    }
+
+    unsafe fn insert_i64(map: &mut *mut HewLayoutHashMap, k: i64, v: i64) -> bool {
+        let mut present = false;
+        let mut fault = ptr::null_mut();
+        // SAFETY: caller owns a valid i64->i64 map.
+        let status = unsafe {
+            hew_hashmap_insert_layout(
+                map,
+                (&raw const k).cast(),
+                (&raw const v).cast(),
+                &raw mut present,
+                &raw mut fault,
+            )
+        };
+        assert_eq!(status, 0);
+        present
+    }
+
+    unsafe fn remove_i64(map: &mut *mut HewLayoutHashMap, k: i64) -> bool {
+        let mut present = false;
+        let mut fault = ptr::null_mut();
+        // SAFETY: caller owns a valid i64->i64 map.
+        let status = unsafe {
+            hew_hashmap_remove_layout(map, (&raw const k).cast(), &raw mut present, &raw mut fault)
+        };
+        assert_eq!(status, 0);
+        present
+    }
+
+    #[test]
+    fn tombstone_churn_rehashes_at_same_capacity_and_bounds_load() {
+        // SAFETY: all map handles, keys, values, and output pointers are valid stack locals.
+        unsafe {
+            let mut map = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_i64,
+                &raw const hew_layout_val_i64,
+            );
+            // Seed 6 live keys (< cap / 2 = 8 for cap = 16).
+            for k in 0_i64..6 {
+                assert!(insert_i64(&mut map, k, k * 10));
+            }
+            assert_eq!((*map).cap, LAYOUT_INIT_CAP);
+            assert_eq!((*map).len, 6);
+            assert_eq!((*map).tombstones, 0);
+
+            let mut same_cap_rehashes = 0_usize;
+            for step in 0_i64..500 {
+                assert!(remove_i64(&mut map, step));
+                assert_slot_counts_exact(map);
+
+                let prev_tombstones = (*map).tombstones;
+                assert!(insert_i64(&mut map, step + 6, (step + 6) * 10));
+                if prev_tombstones > 1 && (*map).tombstones == 0 {
+                    same_cap_rehashes += 1;
+                }
+                assert_eq!(
+                    (*map).cap,
+                    LAYOUT_INIT_CAP,
+                    "constant low-occupancy churn must rehash in place instead of growing"
+                );
+                assert_eq!((*map).len, 6);
+                assert_slot_counts_exact(map);
+            }
+            assert!(
+                same_cap_rehashes > 20,
+                "expected repeated same-capacity rehashes during churn, saw {same_cap_rehashes}"
+            );
+
+            // Verify every surviving key resolves and evicted keys are absent.
+            let mut fault = ptr::null_mut();
+            for k in 500_i64..506 {
+                let mut val_ptr = ptr::null();
+                assert_eq!(
+                    hew_hashmap_get_layout(
+                        map,
+                        (&raw const k).cast(),
+                        &raw mut val_ptr,
+                        &raw mut fault,
+                    ),
+                    0
+                );
+                assert!(!val_ptr.is_null());
+                assert_eq!(val_ptr.cast::<i64>().read(), k * 10);
+            }
+            let evicted = 0_i64;
+            let mut exists = true;
+            assert_eq!(
+                hew_hashmap_contains_key_layout(
+                    map,
+                    (&raw const evicted).cast(),
+                    &raw mut exists,
+                    &raw mut fault,
+                ),
+                0
+            );
+            assert!(!exists);
+
+            // High occupancy (>= cap / 2) with tombstones must double capacity at threshold.
+            hew_hashmap_clear_layout(&raw mut map);
+            assert_eq!(((*map).len, (*map).tombstones), (0, 0));
+            for k in 0_i64..10 {
+                assert!(insert_i64(&mut map, k, k));
+            }
+            for k in 0_i64..2 {
+                assert!(remove_i64(&mut map, k));
+            }
+            // len=8, tombstones=2 -> insert 10 reaches threshold 11; insert 11 doubles to 32.
+            assert!(insert_i64(&mut map, 10, 10));
+            assert!(insert_i64(&mut map, 11, 11));
+            assert_eq!((*map).cap, LAYOUT_INIT_CAP * 2);
+            assert_eq!(((*map).len, (*map).tombstones), (10, 0));
+            assert_slot_counts_exact(map);
+
+            hew_hashmap_free_layout(map);
+        }
+    }
+
+    #[test]
+    fn tombstones_invariant_across_cow_open_refill_reuse_and_clear() {
+        let colliding_key_layout = HewMapKeyLayout {
+            hash_fn: Some(const_hash),
+            ..hew_layout_key_i64
+        };
+        // SAFETY: all descriptors, keys, values, and outputs are valid locals owned by test.
+        unsafe {
+            let mut map = hew_hashmap_new_with_layout(
+                &raw const colliding_key_layout,
+                &raw const hew_layout_val_i64,
+            );
+            for k in 0_i64..6 {
+                assert!(insert_i64(&mut map, k, k));
+            }
+            for k in [1_i64, 2] {
+                assert!(remove_i64(&mut map, k));
+            }
+            assert_eq!(((*map).len, (*map).tombstones), (4, 2));
+            assert_slot_counts_exact(map);
+
+            // Inserting a colliding key reuses a TOMBSTONE slot -> tombstones decrements.
+            assert!(insert_i64(&mut map, 100, 100));
+            assert_eq!(((*map).len, (*map).tombstones), (5, 1));
+            assert_slot_counts_exact(map);
+
+            // Clone (COW), then open_slot on key 3 detaches and converts its slot to TOMBSTONE.
+            let snapshot = hew_hashmap_clone_layout(map);
+            let k_open = 3_i64;
+            let mut fault = ptr::null_mut();
+            let probe = probe::drive(map, (&raw const k_open).cast(), false, &raw mut fault)
+                .expect("probe drive");
+            let (mut pos, mut out_k, mut out_v, mut status) = (-1_i64, 0_i64, 0_i64, -1_i32);
+            assert!(hew_hashmap_probe_open_slot_checked_layout(
+                probe,
+                &raw mut map,
+                &raw mut pos,
+                (&raw mut out_k).cast(),
+                (&raw mut out_v).cast(),
+                &raw mut status,
+            ));
+            assert_eq!(status, 0);
+            assert_ne!(map, snapshot);
+            assert_eq!(((*snapshot).len, (*snapshot).tombstones), (5, 1));
+            assert_slot_counts_exact(snapshot);
+            assert_eq!(((*map).len, (*map).tombstones), (4, 2));
+            assert_slot_counts_exact(map);
+
+            // Refill restores OCCUPIED and decrements tombstones.
+            hew_hashmap_refill_slot_layout(
+                map,
+                pos,
+                (&raw const out_k).cast(),
+                (&raw const out_v).cast(),
+            );
+            assert_eq!(((*map).len, (*map).tombstones), (5, 1));
+            assert_slot_counts_exact(map);
+
+            // Reach threshold (len=5, tombstones=6) on a shared map, then trigger COW + same-cap rehash.
+            for k in 200_i64..206 {
+                assert!(insert_i64(&mut map, k, k));
+            }
+            for k in 200_i64..206 {
+                assert!(remove_i64(&mut map, k));
+            }
+            assert_eq!(((*map).cap, (*map).len, (*map).tombstones), (16, 5, 6));
+            assert_slot_counts_exact(map);
+
+            let shared_before_rehash = hew_hashmap_clone_layout(map);
+            assert!(insert_i64(&mut map, 300, 300));
+            assert_ne!(map, shared_before_rehash);
+            assert_eq!(
+                (
+                    (*shared_before_rehash).cap,
+                    (*shared_before_rehash).len,
+                    (*shared_before_rehash).tombstones
+                ),
+                (16, 5, 6)
+            );
+            assert_slot_counts_exact(shared_before_rehash);
+            assert_eq!(((*map).cap, (*map).len, (*map).tombstones), (16, 6, 0));
+            assert_slot_counts_exact(map);
+
+            // Clear resets both len and tombstones on shared and unique maps.
+            let shared_for_clear = hew_hashmap_clone_layout(shared_before_rehash);
+            let mut shared_mut = shared_before_rehash;
+            hew_hashmap_clear_layout(&raw mut shared_mut);
+            assert_eq!(((*shared_mut).len, (*shared_mut).tombstones), (0, 0));
+            assert_slot_counts_exact(shared_mut);
+            assert_eq!((*shared_for_clear).tombstones, 6);
+
+            let mut unique_with_tombstones = shared_for_clear;
+            hew_hashmap_clear_layout(&raw mut unique_with_tombstones);
+            assert_eq!(
+                (
+                    (*unique_with_tombstones).len,
+                    (*unique_with_tombstones).tombstones
+                ),
+                (0, 0)
+            );
+            assert_slot_counts_exact(unique_with_tombstones);
+
+            hew_hashmap_free_layout(map);
+            hew_hashmap_free_layout(snapshot);
+            hew_hashmap_free_layout(shared_mut);
+            hew_hashmap_free_layout(unique_with_tombstones);
         }
     }
 }

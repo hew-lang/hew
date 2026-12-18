@@ -433,6 +433,7 @@ impl RuntimeArgumentEffect {
                 crate::ValueClass::BitCopy | crate::ValueClass::View => Self::Borrow,
                 crate::ValueClass::CowValue
                 | crate::ValueClass::PersistentShare
+                | crate::ValueClass::AffineHandle
                 | crate::ValueClass::AffineResource
                 | crate::ValueClass::Linear => Self::Move,
             },

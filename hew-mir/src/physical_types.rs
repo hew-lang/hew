@@ -442,6 +442,8 @@ pub enum CloneAction {
 /// A release selected once from an explicit SIR destroy plus concrete type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DestroyAction {
+    /// Retire an affine raw handle. Only an explicit owner can call foreign cleanup.
+    EndHandle,
     Resource(PhysicalResourceId),
     /// Release an erased value through its own vtable: the drop slot runs the
     /// concrete destructor, then the heap box is freed with the size and

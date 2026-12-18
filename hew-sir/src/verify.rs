@@ -1746,7 +1746,8 @@ fn check_function_with_context(
             ));
         }
     }
-    let projections = crate::place_plan(defs, function, aggregate_shapes, facts);
+    let projections =
+        crate::projection::place_plan_for_body(defs, function, aggregate_shapes, facts, resources);
     if let Err(reason) = &projections {
         diagnostics.push(diag(
             function,
@@ -3611,7 +3612,12 @@ fn is_supported_call_value(module: &SemModule, ty: &ResolvedTy) -> bool {
         ) && module
             .type_facts
             .get(&hew_types::TypeInstanceKey(ty.clone()))
-            .is_some_and(|row| row.class == hew_types::ValueClass::BitCopy))
+            .is_some_and(|row| {
+                matches!(
+                    row.class,
+                    hew_types::ValueClass::BitCopy | hew_types::ValueClass::AffineHandle
+                )
+            }))
         || crate::stream_element(ty).is_some()
         || crate::sink_element(ty).is_some()
         || ty.is_builtin(hew_types::BuiltinType::ActorCall)

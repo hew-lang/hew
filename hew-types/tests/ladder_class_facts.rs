@@ -421,15 +421,9 @@ fn rows_named(output: &TypeCheckOutput, name: &str) -> Vec<TypeFacts> {
         .collect()
 }
 
-/// The class table: a fieldless `#[opaque]` declaration with no ownership marker is an
-/// FFI pass-through id whose lifecycle is owned elsewhere - std's convention
-/// is a `#[resource]` wrapper around it that owns the close (`Deque` around
-/// `DequeHandle`, `Response` around `ResponseHandle`, ...). The id itself
-/// carries no obligation, so it classes `BitCopy`/`Bits`, whatever its name:
-/// `Location` collides with a compiler builtin and `Handle` does not, and the
-/// two declarations are otherwise identical, so they get one verdict.
+/// A user handle remains affine even when its name collides with a builtin.
 #[test]
-fn a_fieldless_opaque_declaration_without_a_marker_is_bitcopy_whatever_its_name() {
+fn a_fieldless_opaque_declaration_is_affine_whatever_its_name() {
     let output = facts_of("class_opaque_handle_shadowing_a_builtin.hew");
     for name in ["Location", "Handle"] {
         let rows = rows_named(&output, name);
@@ -437,7 +431,7 @@ fn a_fieldless_opaque_declaration_without_a_marker_is_bitcopy_whatever_its_name(
             .first()
             .unwrap_or_else(|| panic!("`{name}` has a published row"));
         assert_eq!(
-            (ValueClass::BitCopy, CloneKind::Bits),
+            (ValueClass::AffineHandle, CloneKind::None),
             (facts.class, facts.clone),
             "class table row for `{name}`"
         );

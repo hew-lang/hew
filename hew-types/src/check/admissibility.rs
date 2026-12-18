@@ -154,6 +154,7 @@ fn class_description(class: ValueClass) -> &'static str {
         ValueClass::View => "a non-owning view",
         ValueClass::CowValue => "a heap value",
         ValueClass::PersistentShare => "a shared value whose descriptor carries no copy slot",
+        ValueClass::AffineHandle => "an affine foreign handle",
         ValueClass::AffineResource => "an affine resource",
         ValueClass::Linear => "a linear value that must be consumed",
     }

@@ -199,6 +199,7 @@ impl Tables {
             DestroyAction::Encoding(_)
             | DestroyAction::StringRelease
             | DestroyAction::BytesRelease
+            | DestroyAction::EndHandle
             | DestroyAction::ActorRelease
             | DestroyAction::StartKeysRelease | DestroyAction::ChildrenRelease
             // A weak handle owns no payload; dropping one only decrements.

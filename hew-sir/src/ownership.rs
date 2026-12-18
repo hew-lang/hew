@@ -226,6 +226,7 @@ impl OwnKind {
             ValueClass::BitCopy | ValueClass::View => Self::None,
             ValueClass::CowValue
             | ValueClass::PersistentShare
+            | ValueClass::AffineHandle
             | ValueClass::AffineResource
             | ValueClass::Linear => Self::Owned,
         }
@@ -739,6 +740,7 @@ mod tests {
             ValueClass::View,
             ValueClass::CowValue,
             ValueClass::PersistentShare,
+            ValueClass::AffineHandle,
             ValueClass::AffineResource,
             ValueClass::Linear,
         ] {

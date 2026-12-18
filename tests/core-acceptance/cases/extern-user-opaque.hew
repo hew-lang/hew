@@ -81,5 +81,5 @@ extern "C" {
     fn hew_deque_push_back(slot: Slot, value: i64);
     fn hew_deque_pop_front(slot: Slot) -> i64;
     fn hew_deque_len(slot: Slot) -> i64;
-    fn hew_deque_free(slot: Slot);
+    fn hew_deque_free(consume slot: Slot);
 }

@@ -5771,11 +5771,13 @@ opacity does not make a handle freely copyable or remove cleanup obligations.
 A resource's close method consumes its receiver and returns unit. Fallible
 completion is a separate operation whose result the caller handles.
 
-A user-defined opaque handle has one owner. You can move it or its owning
-wrapper into an actor at `spawn`. After that transfer, use the actor to
-operate on the handle. Every local alias refers to the same transferred
-resource. A handle cannot satisfy `T: Send`, cross into a forked task or
-travel in a local or remote message.
+A user-defined opaque handle has one owner. Binding it to a new name,
+storing it in a field or passing it to a `consume` parameter moves it.
+This also applies to values containing the handle. You can borrow a live
+handle for repeated foreign calls. Use a `consume` parameter to return
+the handle or transfer it into an actor at `spawn`. After that transfer,
+operate on the handle through the actor. A handle cannot satisfy `T: Send`,
+cross into a forked task or travel in a local or remote message.
 
 ### Pipes — `sink.send(x)` / `stream.recv()`
 

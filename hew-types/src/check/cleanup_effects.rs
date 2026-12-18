@@ -505,7 +505,10 @@ fn cleanup_class_is_trivial(
         matches!(
             classify(&ty),
             Ok((
-                crate::ValueClass::BitCopy | crate::ValueClass::View | crate::ValueClass::Linear,
+                crate::ValueClass::BitCopy
+                    | crate::ValueClass::AffineHandle
+                    | crate::ValueClass::View
+                    | crate::ValueClass::Linear,
                 _
             )) | Err(crate::ClassError::RecursiveInstantiation { .. })
         )

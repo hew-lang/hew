@@ -923,6 +923,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 Ok(())
             }
             DestroyAction::TraitObject => self.destroy_trait_object(value),
+            DestroyAction::EndHandle => Ok(()),
             DestroyAction::ActorRelease => {
                 let function = get_or_declare_external(
                     self.llvm,
@@ -1018,6 +1019,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     | DestroyAction::TraitObject
                     | DestroyAction::RcRelease(_)
                     | DestroyAction::WeakRelease
+                    | DestroyAction::EndHandle
                     | DestroyAction::ActorRelease
                     | DestroyAction::StartKeysRelease
                     | DestroyAction::ChildrenRelease
@@ -1045,6 +1047,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     | DestroyAction::TraitObject
                     | DestroyAction::RcRelease(_)
                     | DestroyAction::WeakRelease
+                    | DestroyAction::EndHandle
                     | DestroyAction::ActorRelease
                     | DestroyAction::StartKeysRelease
                     | DestroyAction::ChildrenRelease

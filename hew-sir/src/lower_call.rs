@@ -3197,9 +3197,8 @@ impl Builder<'_, '_> {
         for (position, &index) in order.iter().enumerate() {
             let (arg, decision) = (&args[index], &decisions[index]);
             if signature.params[index].ownership == hew_types::ParameterOwnership::Consume {
-                // A marker-free opaque handle is ABI-copyable even across a
-                // consuming extern boundary. Its enclosing resource may still
-                // be the sole owner of the handle.
+                // Even a standard library pass-through ID can belong to a
+                // resource that is responsible for releasing it.
                 self.require_projection_transfer(arg)?;
             }
             let loan_floor = loans.len();

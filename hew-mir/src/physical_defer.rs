@@ -352,7 +352,7 @@ fn deferred_callees(
         | PhysicalTerminator::SleepUntil { .. }
         | PhysicalTerminator::TaskSelect { .. }
         | PhysicalTerminator::GeneratorYield { .. }
-        | PhysicalTerminator::GeneratorNext { .. }
+        | PhysicalTerminator::GeneratorNext { may_wait: true, .. }
         | PhysicalTerminator::StreamNext { park: true, .. }
         | PhysicalTerminator::StreamSend { park: true, .. }
         | PhysicalTerminator::TaskAwait { .. }

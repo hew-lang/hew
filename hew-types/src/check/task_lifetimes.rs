@@ -129,6 +129,10 @@ pub(super) struct OriginEnvironments {
 }
 
 impl OriginEnvironments {
+    pub(super) fn types(&self, actuals: usize) -> &HashMap<crate::ParamHead, crate::Ty> {
+        &self.values[actuals].types
+    }
+
     pub(super) fn read_formals(&self) -> &HashSet<TypeBindingId> {
         &self.read_formals
     }

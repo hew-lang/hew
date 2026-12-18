@@ -383,6 +383,7 @@ pub(crate) fn suspensions(
                 SemOpKind::StoreAssign { .. }
                     | SemOpKind::DestroyValue { .. }
                     | SemOpKind::Abandon { .. }
+                    | SemOpKind::EndLifetime { .. }
             ) || lifetimes.cleanup(op.id) == Some(crate::CleanupMode::Trap)
             {
                 continue;
@@ -534,13 +535,14 @@ pub(super) struct LocalReleaseInputs(BTreeMap<PlaceId, BTreeSet<ValueId>>);
 impl LocalReleaseInputs {
     pub(super) fn tracks(ty: &hew_types::ResolvedTy) -> bool {
         use hew_types::ResolvedTy;
-        matches!(
-            ty,
-            ResolvedTy::Function { .. }
-                | ResolvedTy::Closure { .. }
-                | ResolvedTy::GenericCallable { .. }
-                | ResolvedTy::TraitObject { .. }
-        )
+        ty.generator_parts().is_some()
+            || matches!(
+                ty,
+                ResolvedTy::Function { .. }
+                    | ResolvedTy::Closure { .. }
+                    | ResolvedTy::GenericCallable { .. }
+                    | ResolvedTy::TraitObject { .. }
+            )
     }
 
     pub(super) fn join(&mut self, other: &Self) -> bool {
@@ -616,7 +618,8 @@ impl<'a> ReleaseInputs<'a> {
                     SemOpKind::ClosureMake { fields, .. } => {
                         fields.iter().map(|field| field.value).collect()
                     }
-                    SemOpKind::CallableCoerce { source, .. }
+                    SemOpKind::GeneratorCoerce { source }
+                    | SemOpKind::CallableCoerce { source, .. }
                     | SemOpKind::CopyValue { source }
                     | SemOpKind::Move { source }
                     | SemOpKind::BeginBorrow { owner: source }
@@ -665,6 +668,14 @@ impl<'a> ReleaseInputs<'a> {
         };
         self.lifetimes
             .visit_released_types(self.function, types, operation, |ty, release| {
+                // Ordinary local drains belong to the action's cleanup. A
+                // generator drain also enters the producer's continuation.
+                if action
+                    && matches!(operation.kind, SemOpKind::EndLifetime { .. })
+                    && ty.generator_parts().is_none()
+                {
+                    return false;
+                }
                 // These runtime owners close admission and run their terminal
                 // drain as part of the action's cleanup, just like its scope
                 // drain. A callee that drops one still has a release effect.
@@ -696,6 +707,15 @@ impl<'a> ReleaseInputs<'a> {
                 let mut intrinsic = false;
                 while let Some(value) = pending.pop() {
                     if seen.insert(value) {
+                        if types
+                            .get(&value)
+                            .is_some_and(|ty| ty.generator_parts().is_some())
+                            && module
+                                .nonwaiting_generators
+                                .contains(&(self.function.callable, value))
+                        {
+                            continue;
+                        }
                         if let Some(inputs) = self.values.get(&value) {
                             pending.extend(inputs);
                         } else {
@@ -758,7 +778,9 @@ fn deferred_callees(
             callees.extend(targets.deferred_callees(ty)?);
         }
         SemTerminator::Suspend {
-            kind: crate::SuspendKind::StreamNext { park: false },
+            kind:
+                crate::SuspendKind::StreamNext { park: false }
+                | crate::SuspendKind::GeneratorNext { may_wait: false },
             ..
         } => {}
         SemTerminator::Suspend {

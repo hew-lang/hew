@@ -1,0 +1,10 @@
+gen fn delayed() -> i64 {
+    sleep(1ms);
+    yield 1;
+}
+
+fn main() {
+    defer {
+        let _cursor = delayed();
+    }
+}

@@ -182,6 +182,8 @@ pub struct SuspensionEffects {
     pub rendering_operations: HashMap<SpanKey, Ty>,
     /// Checked iterables whose `for` protocol invokes source methods.
     pub iteration_operations: HashMap<SpanKey, Ty>,
+    /// Generator values whose exact producer cannot wait, including on release.
+    pub nonwaiting_generators: HashSet<SpanKey>,
     pub unresolved_calls: HashMap<SpanKey, EffectBody>,
     /// Boundaries whose transitive external effects must be confined, in
     /// declaration order: admission walks them first to last.
@@ -335,6 +337,14 @@ pub(super) struct EffectGraph {
     pub(super) once_releases: HashMap<EffectBody, Vec<super::cleanup_effects::CleanupValue>>,
 }
 
+impl EffectGraph {
+    fn generator_pull(&self, site: &EffectCallSite) -> Option<&Ty> {
+        self.iteration_operations
+            .get(site.diagnostic_span())
+            .filter(|ty| ty.as_generator().is_some())
+    }
+}
+
 impl Checker {
     pub(super) fn record_send_obligation(
         &mut self,
@@ -409,6 +419,25 @@ impl Checker {
         self.effect_graph
             .iteration_operations
             .insert(key, ty.clone());
+    }
+
+    pub(super) fn record_generator_loop(
+        &mut self,
+        span: &Span,
+        receiver: &Ty,
+        candidates: super::IndirectCallCandidates,
+    ) {
+        self.record_iteration_effect(span, receiver, candidates);
+        self.effect_graph.calls.insert(
+            EffectCallSite::ForNext(SpanKey::in_module(span, self.current_module_idx)),
+            Invocation {
+                owner: self.effect_graph.current_body.clone(),
+                receiver: Some(receiver.clone()),
+                callee: None,
+                name: "generator iteration".to_string(),
+                source_module: self.current_diagnostic_source_module(),
+            },
+        );
     }
 
     pub(super) fn record_iterator_protocol_effects(
@@ -1632,6 +1661,17 @@ impl Checker {
                 (key.clone(), suspends)
             })
             .collect();
+        let nonwaiting_generators = self
+            .expression_value_candidates
+            .iter()
+            .filter(|(key, candidates)| {
+                self.expr_types
+                    .get(*key)
+                    .is_some_and(|ty| ty.as_generator().is_some())
+                    && !solver.generator_may_wait(candidates)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
         // A memo holds only for a root with no obligation of its own, and a
         // recorded dependency set discharged all of its obligations.
         let failures: Vec<_> = graph
@@ -1669,6 +1709,7 @@ impl Checker {
             drop(solver);
         }
         let mut output = SuspensionEffects {
+            nonwaiting_generators,
             send_obligations: graph.send_obligations.clone(),
             construct_calls: graph.construct_calls.clone(),
             call_owners: graph.expression_owners.clone(),
@@ -1741,7 +1782,9 @@ impl Checker {
         for site in graph.calls.keys() {
             let key = site.diagnostic_span();
             let suspends = calls[site];
-            if let Some(key) = site.authored_span() {
+            // Generator loops synthesize one pull, keyed by the loop rather
+            // than the expression that constructs the lazy generator.
+            if site.authored_span().is_some() || graph.generator_pull(site).is_some() {
                 output
                     .calls
                     .insert(key.clone(), SuspensionEffect::from_bool(suspends));

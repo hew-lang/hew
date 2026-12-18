@@ -591,6 +591,7 @@ mod tests {
         }
         SemModule {
             nonwaiting_applications: std::collections::BTreeSet::new(),
+            nonwaiting_generators: std::collections::BTreeSet::new(),
             c_abi: hew_types::c_abi::SourceCAbi::default(),
             coverage: crate::CoveragePlan::default(),
             offloads: Vec::new(),

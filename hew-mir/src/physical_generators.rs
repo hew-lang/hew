@@ -50,13 +50,14 @@ impl FunctionLowerer<'_> {
                 cancel: self.lower_edge(cancel)?,
                 unwind: self.lower_edge(unwind)?,
             },
-            hew_sir::SuspendKind::GeneratorNext => {
+            hew_sir::SuspendKind::GeneratorNext { may_wait } => {
                 let CallResult::Value(result) = result else {
                     return Err(PhysicalError::new(
                         "generator next requires its Option result",
                     ));
                 };
                 PhysicalTerminator::GeneratorNext {
+                    may_wait: *may_wait,
                     generator: self.argument_transfers(inputs)?[0],
                     result: self.value(result.id)?,
                     normal,
@@ -213,6 +214,7 @@ pub(super) fn successors(
             normal,
             cancel,
             unwind,
+            ..
         } => (*generator, Some(*result), normal, cancel, unwind),
         _ => unreachable!(),
     };

@@ -50,6 +50,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 normal,
                 cancel,
                 unwind,
+                ..
             } => self.emit_generator_next(generator, *result, normal, cancel, unwind),
             PhysicalTerminator::StreamNext { .. } => self.emit_stream_next(block),
             PhysicalTerminator::StreamSend { .. } => self.emit_stream_send(block),

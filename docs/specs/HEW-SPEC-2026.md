@@ -10164,6 +10164,10 @@ match outside the declaring package (§3.1). Inside the declaring package,
 a match covering only known variants faults on this value. Encoding the
 value also raises a recoverable fault.
 
+Only the binary wire format carries unknown tags. Text formats such as JSON
+and YAML name variants, so decoding an unknown name fails with
+`UnknownVariant` for open and closed enums alike.
+
 ##### 7.3.1.4 Optional Field Handling
 
 Field presence is independent of `Option<T>`'s null/value representation:

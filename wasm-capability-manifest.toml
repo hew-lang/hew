@@ -818,7 +818,7 @@ prose_label = "`Node.*` (`start`, `shutdown`, `connect`, `identity_key`, `id`, `
 reason = "the Node cluster API and remote actor calls route through the native mesh transport (hew_node_api_* / hew_remote_call_*), which is not compiled for wasm32"
 checker = "reject"
 runtime = "native-only"
-runtime_status = "Node signing identities, hybrid TLS connections, cluster admission, registry/SWIM and cross-node lifecycle are native-only"
+runtime_status = "Node signing identities, hybrid TLS connections, cluster admission, registry/SWIM, structural service acquisition and cross-node lifecycle are native-only. WASI and the sandbox VM retain ordinary data codecs, including open enums."
 categories = ["stdlib", "distributed", "actor"]
 native_only_receivers = [
   "std.net.PeerSession",

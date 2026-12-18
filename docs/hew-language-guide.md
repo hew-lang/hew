@@ -6158,8 +6158,9 @@ the handle with `peer.receive_service<store.KeyValue>()`. Its normal calls
 such as `kv.get("hello")` need no stub implementation.
 
 To give another team a package, use a new directory with an importable
-name. The package includes the public source, a README and a sorted
-`contract.json` map of operation identities.
+name. The package includes the public source, a README and a versioned
+`contract.json` file containing the service owner, operation signatures
+and shared payload schemas.
 
 ```sh
 hew wire emit examples/distributed/kv_server.hew --actor KeyValue --package store
@@ -6170,7 +6171,7 @@ Review `store/hew.toml` before publishing. Set the version, `authors` and
 `license` there. If you have configured `author` and `license` under
 `[defaults]` in your Hew home’s `config.toml`, emission uses those values
 just as `hew init` does. The generated `include` list limits the archive to
-the manifest, public module, README and operation identities.
+the manifest, public module, README and contract metadata.
 
 To try the handoff locally, run `hew pkg publish --local` from `store/` with
 a local signing key. In a separate project using the same local registry,
@@ -6181,8 +6182,8 @@ the provider’s source. For development, you can also use
 `store = { path = "../store" }` and run `hew pkg install`.
 
 The module is the source of truth for compatibility checks. A generic
-operation receives its wire identity when the compiler knows the concrete
-type arguments.
+operation keeps its dotted declaration. The compiler records its concrete
+type arguments even if no message field uses them.
 
 Use `service.acquire<store.KeyValue>("kv")` from `std.net.service` for a
 registered service. The provider offers a grant to the chosen peer and
@@ -6196,9 +6197,20 @@ boundary. Combine declarations with `interface Store: Reader + Writer {}`
 to expose both sets of operations through one actor. The compiler checks
 each signature against the implementation. The receiving peer checks the
 required operations, including nested request and reply schemas, before
-returning a handle. For an open wire enum, peers check its name and openness
-so a new variant can reach an older reader. Run `hew wire check` against the
-published interface to verify existing tags and payloads before deployment.
+returning a handle. An identical contract takes priority, followed by the
+earliest compatible one. A mismatch returns `ActorError.Refused` or
+`ServiceError.Incompatible` before an interceptor or handler runs.
+
+During a rolling upgrade either peer can run the newer schema. You can add
+`memo: Option<string> @2 optional;` at a fresh tag, or remove that field and
+write `reserved @2;` in its place. You can add variants to an `#[open]` enum.
+Peers still check the payload of every shared variant.
+
+Run `hew wire check current.hew --against published.hew` before deployment.
+This check treats the published version as older, so it catches an unreserved
+deletion even when a peer could interpret the difference as an addition.
+Adding a required field fails even with `since`. Keep existing tags, presence
+rules, concrete type arguments and declared failure signatures stable.
 
 Deploy providers first when adding an operation. Existing
 clients keep working, but clients that require the new operation cannot

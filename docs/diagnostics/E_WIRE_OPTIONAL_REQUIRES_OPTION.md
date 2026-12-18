@@ -19,7 +19,14 @@ fn main() {}
 
 ## How to fix
 
-Make the field's type `Option<T>`, or remove `optional`.
+When adding a field to a published schema, use `Option<T>` and mark it
+`optional` at a fresh tag. Older writers can then omit the field. Removing
+`optional` makes a field required, even if its type is `Option<T>`.
+
+Check the change with `hew wire check current.hew --against published.hew`.
+Changing the presence rule of an existing field fails this check. If you
+remove an optional field, reserve its tag with a declaration such as
+`reserved @2;`.
 
 ```hew
 #[wire]

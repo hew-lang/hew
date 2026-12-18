@@ -38,6 +38,7 @@
 //! base64 text, while CBOR uses byte strings.
 //!
 //! Run `hew wire check --against path/to/published/schema` in CI. It rejects
-//! reused or changed tags, incompatible field presence, and other breaking
-//! changes. Generic wire declarations are schema families: each concrete
-//! argument must itself be admissible when encoded or sent remotely.
+//! required field additions, unreserved deletions, reused or changed tags,
+//! incompatible field presence and closed-enum extensions. Each concrete
+//! argument of a generic wire declaration must itself be admissible when
+//! encoded or sent remotely.

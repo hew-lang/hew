@@ -55,7 +55,8 @@ impl Checker {
                 let previous = self
                     .deferred_body
                     .replace((self.loop_depth, self.loop_labels.len()));
-                let mut error = self.use_after_move_error(name.name.as_str(), &ty, &span);
+                let mut error =
+                    self.use_after_move_error(name.name.as_str(), &ty, &span, moved_at.as_ref());
                 self.deferred_body = previous;
                 if let Some(moved_at) = moved_at {
                     error = error.with_note(moved_at, "value was consumed here");

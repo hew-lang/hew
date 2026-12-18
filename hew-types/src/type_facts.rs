@@ -2310,30 +2310,23 @@ fn main() {}"#,
     /// Declarations the aggregate rule needs for the cases below.
     fn declarations() -> BTreeMap<crate::NominalId, DeclaredType> {
         let mut decls = BTreeMap::new();
-        decls.insert(
-            crate::NominalId::for_test("Conn"),
-            DeclaredType {
-                builtin: None,
-                is_indirect: false,
-                is_opaque: false,
-                is_std_handle: false,
-                marker: DeclarationMarker::Resource,
-                type_params: vec![],
-                members: vec![ResolvedTy::I64],
-            },
-        );
-        decls.insert(
-            crate::NominalId::for_test("Ticket"),
-            DeclaredType {
-                builtin: None,
-                is_indirect: false,
-                is_opaque: false,
-                is_std_handle: false,
-                marker: DeclarationMarker::Linear,
-                type_params: vec![],
-                members: vec![ResolvedTy::I64],
-            },
-        );
+        for (name, marker) in [
+            ("Conn", DeclarationMarker::Resource),
+            ("Ticket", DeclarationMarker::Linear),
+        ] {
+            decls.insert(
+                crate::NominalId::for_test(name),
+                DeclaredType {
+                    builtin: None,
+                    is_indirect: false,
+                    is_opaque: false,
+                    is_std_handle: false,
+                    marker,
+                    type_params: vec![],
+                    members: vec![ResolvedTy::I64],
+                },
+            );
+        }
         decls.insert(
             crate::NominalId::for_test("Point"),
             DeclaredType {

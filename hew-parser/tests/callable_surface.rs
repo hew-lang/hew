@@ -361,3 +361,12 @@ fn nowait_is_argument_free_and_qualifiers_are_contextual() {
         assert!(!parse(invalid).errors.is_empty(), "{invalid}");
     }
 }
+
+#[test]
+fn contradictory_effects_recover_at_the_rest_of_the_signature() {
+    for pair in ["nowait, suspends", "suspends, nowait", "nowait, nowait"] {
+        let parsed = parse(&format!("fn f(g: fn[{pair}]()) {{ g() }} fn main() {{}}"));
+        assert_eq!(parsed.errors.len(), 1, "{:?}", parsed.errors);
+        assert_eq!(parsed.program.items.len(), 2);
+    }
+}

@@ -58,7 +58,6 @@ impl Parser<'_> {
                             "callable type permits only one of `var` and `once`".into(),
                             span,
                         );
-                        return None;
                     }
                     call_seen = true;
                     capabilities.call = if self.eat(&Token::Var) {
@@ -71,7 +70,6 @@ impl Parser<'_> {
                 Some(Token::Identifier("clone")) => {
                     if capabilities.clone {
                         self.error_at("duplicate callable `clone` qualifier".into(), span);
-                        return None;
                     }
                     self.advance_contextual_keyword();
                     capabilities.clone = true;
@@ -79,7 +77,6 @@ impl Parser<'_> {
                 Some(Token::Identifier("send")) => {
                     if capabilities.send {
                         self.error_at("duplicate callable `send` qualifier".into(), span);
-                        return None;
                     }
                     self.advance_contextual_keyword();
                     capabilities.send = true;
@@ -92,14 +89,11 @@ impl Parser<'_> {
                     };
                     if capabilities.wait == wait {
                         self.error_at(format!("duplicate callable `{word}` qualifier"), span);
-                        return None;
-                    }
-                    if capabilities.wait != CallableWait::Omitted {
+                    } else if capabilities.wait != CallableWait::Omitted {
                         self.error_at(
                             "callable type permits only one of `suspends` and `nowait`".into(),
                             span,
                         );
-                        return None;
                     }
                     self.advance_contextual_keyword();
                     capabilities.wait = wait;

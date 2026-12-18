@@ -3142,3 +3142,105 @@ fn main() -> i64 {
     crate::llvm::run_module_pipeline(&llvm, &machine, OptLevel::O2).unwrap();
     llvm.verify().unwrap();
 }
+
+#[test]
+fn wasm32_internal_params_omit_captures_to_keep_coro_temporaries_off_stack() {
+    use inkwell::attributes::{Attribute, AttributeLoc};
+    use inkwell::values::{AnyValue, InstructionOpcode};
+
+    let program = r#"
+actor Leaf {
+    receive fn add(n: i64) -> i64 {
+        n + 1
+    }
+}
+
+fn descend(leaf: Leaf, depth: i64) -> i64 {
+    if depth == 0 {
+        return leaf.add(41).expect("leaf answers");
+    }
+    descend(leaf, depth - 1)
+}
+
+fn main() -> i64 {
+    let leaf = spawn Leaf;
+    descend(leaf, 10)
+}
+"#;
+    let triple = "wasm32-wasip1";
+    let semantic = lower_source(program);
+    let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+    let target = physical_target_for_inventory(triple, &inventory).expect("wasm target layout");
+    let verified = hew_mir::lower_physical_module(&semantic, target).expect("physical lowering");
+
+    let readonly = Attribute::get_named_enum_kind_id("readonly");
+    let writeonly = Attribute::get_named_enum_kind_id("writeonly");
+    let captures = Attribute::get_named_enum_kind_id("captures");
+
+    for opt in [OptLevel::O0, OptLevel::O2] {
+        let ctx = Context::create();
+        let machine = crate::llvm::target_machine_for_triple_with_opt_level(triple, opt).unwrap();
+        let llvm = build_module_with_host(
+            &ctx,
+            verified.module(),
+            "wasm_coro_stack",
+            &machine,
+            None,
+            None,
+        )
+        .unwrap();
+        llvm.verify().unwrap();
+
+        let expect_fn = llvm
+            .get_functions()
+            .find(|f| f.get_name().to_string_lossy().contains("Result::expect"))
+            .expect("internal Result::expect");
+        assert_eq!(expect_fn.get_linkage(), Linkage::Internal);
+        assert!(
+            expect_fn
+                .get_enum_attribute(AttributeLoc::Param(0), readonly)
+                .is_some(),
+            "wasm32 indirect input param should keep readonly"
+        );
+        assert!(
+            expect_fn
+                .get_enum_attribute(AttributeLoc::Param(2), writeonly)
+                .is_some(),
+            "wasm32 result_out should keep writeonly"
+        );
+        for index in 0..expect_fn.count_params() {
+            assert!(
+                expect_fn
+                    .get_enum_attribute(AttributeLoc::Param(index), captures)
+                    .is_none(),
+                "wasm32 pre-split internal callee param {index} must omit captures(none)"
+            );
+        }
+
+        crate::llvm::run_module_pipeline(&llvm, &machine, opt).unwrap();
+        llvm.verify().unwrap();
+
+        let resume_fn = llvm
+            .get_function("__hew_fn_descend$resume.resume")
+            .expect("split wasm32 coroutine resume function");
+        let target_data = machine.get_target_data();
+        let allocas: Vec<(u64, String)> = resume_fn
+            .get_basic_blocks()
+            .into_iter()
+            .flat_map(inkwell::basic_block::BasicBlock::get_instructions)
+            .filter(|inst| inst.get_opcode() == InstructionOpcode::Alloca)
+            .map(|inst| {
+                let ty = inst.get_allocated_type().expect("alloca allocated type");
+                (
+                    target_data.get_store_size(&ty),
+                    inst.print_to_string().to_string(),
+                )
+            })
+            .collect();
+        let total_alloca_bytes: u64 = allocas.iter().map(|(bytes, _)| *bytes).sum();
+        assert!(
+            total_alloca_bytes <= 80 && allocas.iter().all(|(bytes, _)| *bytes < 64),
+            "wasm32 {opt:?} descend$resume.resume must keep ask Result aggregate in the heap coroutine frame, not on the linear stack ({total_alloca_bytes} B): {allocas:?}"
+        );
+    }
+}

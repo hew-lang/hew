@@ -872,6 +872,12 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     ///   receiver (e.g. an actor method borrowing its own state field), and
     ///   `captures(none)` is omitted on `BorrowMut` because its slot pointer
     ///   is passed directly to runtime helpers.
+    /// - `captures(none)` is omitted on `wasm*` targets (matching `llvm.rs`'s
+    ///   pre-split policy) so `coro-split` keeps non-escaping aggregate
+    ///   temporaries (such as a base-case ask's `Result<_, ActorError>`) in the
+    ///   heap coroutine frame rather than sinking them onto `.resume`'s linear-
+    ///   memory shadow stack (1 MiB on WASI, HEW-SPEC-2026 §2.2). At O2,
+    ///   `default<O2>` can still infer `captures(none)` after `coro-split`.
     ///
     /// Only internal non-resumable bodies of a whole-program image get these
     /// facts, because there every caller is generated in this module.
@@ -881,6 +887,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         function: FunctionValue<'ctx>,
         param_count: usize,
     ) -> CodegenResult<()> {
+        let emit_captures = !self.module.target.triple.starts_with("wasm");
         let add_attr = |index: u32, name: &str, value: u64| {
             function.add_attribute(
                 AttributeLoc::Param(index),
@@ -907,7 +914,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             }
             if param.passing != hew_mir::physical::SemParamPassing::BorrowMut {
                 add_attr(index, "readonly", 0);
-                add_attr(index, "captures", 0);
+                if emit_captures {
+                    add_attr(index, "captures", 0);
+                }
             }
         }
         let pointer_bytes = u64::from(self.target_data.get_pointer_byte_size(None));
@@ -927,11 +936,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 ("nonnull", 0),
                 ("noundef", 0),
                 ("writeonly", 0),
-                ("captures", 0),
                 ("align", align),
                 ("dereferenceable", size),
             ] {
                 add_attr(index, name, value);
+            }
+            if emit_captures {
+                add_attr(index, "captures", 0);
             }
         }
         Ok(())

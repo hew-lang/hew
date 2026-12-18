@@ -284,8 +284,8 @@ pub(super) enum MethodContract {
 
 /// A wait witness can be in a different file from the supplied argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct WaitSite {
-    span: Span,
+pub(super) struct WaitSite {
+    key: SpanKey,
     source_module: Option<String>,
 }
 
@@ -317,7 +317,6 @@ pub(super) struct EffectGraph {
     constrained: HashMap<TypeBindingId, WaitSite>,
     /// Closures whose invoked captures must satisfy a non-waiting boundary.
     pub(super) constrained_closures: HashSet<EffectBody>,
-    intrinsic_sites: HashMap<EffectBody, WaitSite>,
     pub(super) spawn_moves: HashSet<SpanKey>,
     pub(super) send_obligations: HashMap<SpanKey, Vec<SendObligation>>,
     pub builtin_suspensions: HashSet<CallTarget>,
@@ -329,10 +328,8 @@ pub(super) struct EffectGraph {
     iteration_operations: HashMap<SpanKey, Ty>,
     pub constructed_bodies: HashMap<EffectBody, Vec<EffectBody>>,
     pub confined: BTreeSet<crate::DefId>,
-    /// Bodies and whether a construct inside them suspends on its own.
-    pub bodies: HashMap<EffectBody, bool>,
-    /// The construct or call that first made each body suspend.
-    witnesses: HashMap<EffectBody, String>,
+    /// Checked bodies and the sites that wait independently of callees.
+    pub bodies: HashMap<EffectBody, Vec<(WaitSite, &'static str)>>,
     pub(super) calls: HashMap<EffectCallSite, Invocation>,
     /// Every authored call the body checker visited, including unresolved
     /// calls. Imported-body eligibility refuses a body missing a selected
@@ -754,13 +751,14 @@ impl Checker {
     }
 
     /// The current body suspends on its own through `witness`.
-    pub(super) fn mark_body_suspends(&mut self, witness: &str) {
+    pub(super) fn mark_body_suspends(&mut self, witness: &'static str, span: &Span) {
         if let Some(owner) = self.effect_graph.current_body.clone() {
-            self.effect_graph.bodies.insert(owner.clone(), true);
+            let site = self.wait_site(&SpanKey::in_module(span, self.current_module_idx));
             self.effect_graph
-                .witnesses
+                .bodies
                 .entry(owner)
-                .or_insert_with(|| witness.to_string());
+                .or_default()
+                .push((site, witness));
         }
     }
 
@@ -1178,7 +1176,7 @@ impl Checker {
             };
             self.record_invocation_effect(span, receiver, callee, format!("{name}(...)"));
         }
-        self.record_intrinsic_suspension(expr, &key);
+        self.record_intrinsic_suspension(expr, span);
     }
 
     /// Publish the body ownership and effect edge of a checked invocation.
@@ -1224,7 +1222,7 @@ impl Checker {
         });
         if releases_receiver {
             if let Some(receiver) = self.effect_graph.receivers.get(key).cloned() {
-                self.record_owned_cleanup_effect(&receiver);
+                self.record_owned_cleanup_effect(&receiver, &(key.start..key.end));
             }
         }
     }
@@ -1250,7 +1248,7 @@ impl Checker {
     /// Task joins and structured child teardown suspend independently of the
     /// child callable's own effect. Awaiting an ordinary call instead takes
     /// its effect from the invocation edge.
-    fn record_intrinsic_suspension(&mut self, expr: &Expr, key: &SpanKey) {
+    fn record_intrinsic_suspension(&mut self, expr: &Expr, span: &Span) {
         let witness = match expr {
             Expr::Await(inner)
                 if !matches!(inner.0, Expr::Call { .. } | Expr::MethodCall { .. }) =>
@@ -1262,14 +1260,7 @@ impl Checker {
             Expr::ScopeDeadline { .. } => "scope within",
             _ => return,
         };
-        if let Some(body) = &self.effect_graph.current_body {
-            let site = self.wait_site(key);
-            self.effect_graph
-                .intrinsic_sites
-                .entry(body.clone())
-                .or_insert(site);
-        }
-        self.mark_body_suspends(witness);
+        self.mark_body_suspends(witness, span);
     }
 
     pub(super) fn call_target(&self, key: &SpanKey) -> Option<&CallTarget> {
@@ -1420,7 +1411,7 @@ impl Checker {
 
     fn wait_site(&self, key: &SpanKey) -> WaitSite {
         WaitSite {
-            span: key.start..key.end,
+            key: key.clone(),
             source_module: self.current_diagnostic_source_module(),
         }
     }
@@ -1489,7 +1480,7 @@ impl Checker {
                         .constrained
                         .entry(*id)
                         .or_insert_with(|| WaitSite {
-                            span: key.start..key.end,
+                            key: key.clone(),
                             source_module: call.source_module.clone(),
                         });
                 }
@@ -1543,7 +1534,7 @@ impl Checker {
                         "a waiting callback cannot fill a non-waiting slot",
                     )
                     .with_note_source(
-                        origin.span.clone(),
+                        origin.key.start..origin.key.end,
                         "this use requires a non-waiting callback",
                         origin.source_module.clone(),
                     );
@@ -1924,7 +1915,7 @@ impl Checker {
                     format!("{subject} suspends via `{witness}`. A #[nowait] function cannot wait")
                 }
                 ObligationSlot::Method(MethodContract::Interceptor) => {
-                    format!("{subject} suspends via `{witness}`. An interceptor cannot wait")
+                    "an interceptor may wait only through `call.proceed()`. Move this wait into a receive handler".to_string()
                 }
                 ObligationSlot::Callback(_) => format!(
                     "{subject} suspends via `{witness}`. This use requires a non-waiting callback"
@@ -1963,6 +1954,9 @@ impl Checker {
                 }
                 let mut error = crate::error::TypeError::new(
                     match obligation.slot {
+                        ObligationSlot::Method(MethodContract::Interceptor) => {
+                            crate::error::TypeErrorKind::InterceptWait
+                        }
                         ObligationSlot::Method(MethodContract::RuntimeHook) => {
                             crate::error::TypeErrorKind::RuntimeHookSuspends
                         }
@@ -1975,6 +1969,15 @@ impl Checker {
                     message.clone(),
                 );
                 error.source_module = source_module;
+                // The interceptor diagnostic already points at the waiting
+                // expression. A different wait in the body is unrelated.
+                if matches!(
+                    obligation.slot,
+                    ObligationSlot::Method(MethodContract::Interceptor)
+                ) {
+                    self.errors.push(error);
+                    continue;
+                }
                 if key != obligation.key
                     && matches!(
                         obligation.slot,
@@ -1992,14 +1995,18 @@ impl Checker {
                 }
                 if let ObligationSlot::Callback(origin) = &obligation.slot {
                     error = error.with_note_source(
-                        origin.span.clone(),
+                        origin.key.start..origin.key.end,
                         "this use requires a non-waiting callback",
                         origin.source_module.clone(),
                     );
                 }
-                if let Some(site) = graph.intrinsic_sites.get(&obligation.body) {
+                if let Some((site, _)) = graph
+                    .bodies
+                    .get(&obligation.body)
+                    .and_then(|sites| sites.first())
+                {
                     error = error.with_note_source(
-                        site.span.clone(),
+                        site.key.start..site.key.end,
                         "this operation can wait",
                         site.source_module.clone(),
                     );

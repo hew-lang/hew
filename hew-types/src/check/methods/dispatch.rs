@@ -763,7 +763,7 @@ impl Checker {
                 (BuiltinType::Children, "len", [_]) => Some((crate::ChildrenOp::Len, Ty::I64)),
                 (BuiltinType::StartKeys, "retry", [member]) => {
                     self.mark_expr_moved(&receiver.0, &receiver.1);
-                    self.mark_body_suspends("supervised member retry");
+                    self.mark_body_suspends("supervised member retry", span);
                     Some((crate::ChildrenOp::Retry, Ty::start_result(member.clone())))
                 }
                 _ => None,

@@ -7270,24 +7270,9 @@ class ExecutorV1 {
           };
           const status = this.admitActorMessage(actor, message);
           if (status === "trapped") {
-            this.closeValueAsync(
-              payload,
-              "actor heap limit exceeded",
-              (fault) => {
-                act.fault ??= fault;
-                finish(
-                  this.variant(term.result_shape, "ResultErr", [
-                    this.trappedError(
-                      term.error_shape!,
-                      actor.crashing ?? { kind: "trap", trap: "heap_exceeded" },
-                      act.accountActor?.budget,
-                    ),
-                  ]),
-                );
-              },
-              act.context.actor,
-              act.rcOwner,
-            );
+            // The receiver faulted before its queue acquired the payload.
+            // Return the whole request without running sender cleanup here.
+            finish(rejected("Backpressure"));
             return;
           }
           if (

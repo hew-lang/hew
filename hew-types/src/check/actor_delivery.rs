@@ -481,6 +481,7 @@ impl Checker {
                         policy: completion_policy,
                     },
                 );
+                self.record_submission_suspension(span, true);
                 return completion;
             }
         }

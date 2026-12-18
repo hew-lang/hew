@@ -1,0 +1,37 @@
+actor Recorder {
+    mailbox 1 overflow block;
+    var recorded: i64 = 0;
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        if call.handler_name() == "begin" {
+            let audit = mailbox(self, on_full: .Reject);
+            match audit.record(1) {
+                .Ok(.Accepted) => {}
+                _ => panic("first submission was not accepted"),
+            }
+            match audit.record(2) {
+                .Err(.Rejected(failure)) => assert(failure.reason == SendError.Full),
+                _ => panic("second submission must be refused"),
+            }
+        }
+        call.proceed()
+    }
+
+    receive fn begin() {}
+    receive fn record(n: i64) {
+        recorded += n;
+    }
+    receive fn total() -> i64 {
+        recorded
+    }
+}
+
+fn main() {
+    let recorder = spawn Recorder;
+    recorder.begin().expect("begin");
+    assert(recorder.total().expect("total") == 1);
+    stop(recorder);
+    stopped(recorder);
+    println("only the accepted record ran");
+}

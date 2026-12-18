@@ -823,6 +823,11 @@ pub unsafe extern "C" fn hew_coro_state_cancel_code(state: *const HewCoroState) 
     if external != 0 {
         return external;
     }
+    cancellation_code(reason)
+}
+
+/// Stackful calls can observe the same lexical token without a coroutine frame.
+pub(crate) fn cancellation_code(reason: i32) -> i32 {
     match reason {
         crate::fault::HEW_FAULT_DEADLINE | crate::fault::HEW_FAULT_RACE_LOST => reason,
         _ => crate::fault::HEW_FAULT_CANCELLED,

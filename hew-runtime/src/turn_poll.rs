@@ -538,7 +538,7 @@ unsafe fn cancellation(state: *mut HewCoroState) -> i32 {
     unsafe {
         let token = (*context).cancel_token;
         if !token.is_null() && crate::cancel_token::hew_cancel_token_is_requested(token) != 0 {
-            crate::fault::HEW_FAULT_CANCELLED
+            crate::coro_state::cancellation_code(crate::cancel_token::cancel_token_reason(token))
         } else {
             0
         }

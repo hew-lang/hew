@@ -6818,7 +6818,8 @@ class ExecutorV1 {
           };
           const status = this.admitActorMessage(actor, message);
           if (
-            status === "full" ||
+            status === "would_wait" ||
+            status === "refused" ||
             status === "closed" ||
             status === "trapped"
           ) {
@@ -7160,37 +7161,14 @@ class ExecutorV1 {
             );
             return;
           }
-          if (status === "full") {
-            if (operation.policy === "drop_newest") {
-              let settled = false;
-              let waiting = false;
-              this.closeValueAsync(
-                payload,
-                this.pipeFault(act),
-                (fault) => {
-                  act.fault ??= fault;
-                  settled = true;
-                  this.completeShim(act, term, accepted(true));
-                  if (waiting)
-                    this.scheduler.enqueue(act.context.id, () =>
-                      this.runFrame(act),
-                    );
-                },
-                act.context.actor,
-                act.rcOwner,
-              );
-              if (!settled) {
-                waiting = true;
-                this.running = false;
-              }
-              return;
-            }
-            if (operation.policy === "reject") {
-              finish(rejected("Full"));
-              return;
-            }
-            if (operation.policy !== "wait")
-              throw new Error("submission has no admitted policy");
+          if (
+            status === "refused" ||
+            (status === "would_wait" && operation.policy === "reject")
+          ) {
+            finish(rejected("Full"));
+            return;
+          }
+          if (status === "would_wait") {
             removeWait = this.onCallReady(actor.admission, submit);
             wake ??= this.parkCall(act, term, (done) => {
               withdrawn = true;
@@ -7858,7 +7836,13 @@ class ExecutorV1 {
   private admitActorMessage(
     actor: ActorInstance,
     message: ActorMessage,
-  ): "accepted" | "discarded" | "full" | "closed" | "trapped" {
+  ):
+    | "accepted"
+    | "discarded"
+    | "would_wait"
+    | "refused"
+    | "closed"
+    | "trapped" {
     if (!actor.alive || actor.closing) return "closed";
     const full =
       actor.layout.mailbox_capacity != null &&
@@ -7932,7 +7916,9 @@ class ExecutorV1 {
       discard(evicted!);
       return "accepted";
     }
-    if (full) return "full";
+    // Only block can wait for capacity. A failed eviction leaves every
+    // obligated request in place and returns the incoming request at once.
+    if (full) return declared === "block" ? "would_wait" : "refused";
     if (!acquire()) return "trapped";
     actor.mailbox.push(message);
     this.trace.snapshot("actor.send", {

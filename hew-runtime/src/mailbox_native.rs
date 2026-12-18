@@ -20,7 +20,10 @@ impl CapacityWake {
             Self::Registered(registration) => admit(Some(registration)),
             Self::Direct(waker) => {
                 let outcome = admit(None);
-                if !matches!(outcome, super::SendOutcome::Failed) {
+                if !matches!(
+                    outcome,
+                    super::SendOutcome::WouldWait | super::SendOutcome::TransferPending
+                ) {
                     return outcome;
                 }
                 // Each retry registers under the current actor pin before admission.
@@ -167,10 +170,9 @@ pub unsafe extern "C" fn hew_actor_send_wait_new_inline(
     }))
 }
 
-/// A completion call waits for admission the same way a `.Wait` submission
-/// does, but it carries the reply channel the handler answers on. Unlike a
-/// one-way submission, the request wrapper owns the transferred fields, so an
-/// abandoned admission releases them.
+/// Completion calls and one-way submissions share this unpublished request.
+/// Only a completion call carries a reply channel. Abandoning admission
+/// releases the fields still owned by the request.
 #[derive(Debug)]
 pub struct HewNativeAsk {
     caller: crate::actor_caller::HewCallerStamp,
@@ -202,20 +204,6 @@ pub(crate) unsafe fn visit_managed_request(
     }
 }
 
-pub(crate) unsafe fn request_transfer_pending(wait: Option<&HewNativeAsk>) -> bool {
-    // SAFETY: this synchronous query borrows the same exclusively polled operation.
-    unsafe {
-        wait.and_then(|wait| wait.envelope.as_ref())
-            .is_some_and(|envelope| {
-                envelope.admission_pending
-                    || envelope
-                        .transfer
-                        .as_ref()
-                        .is_some_and(|transfer| transfer.pending)
-            })
-    }
-}
-
 impl Drop for HewNativeAsk {
     fn drop(&mut self) {
         if !self.envelope.is_null() {
@@ -229,12 +217,13 @@ impl Drop for HewNativeAsk {
     }
 }
 
-/// Try the shared owned-envelope ingress once; caller policy decides whether a
-/// full mailbox is final or needs another readiness notification.
+/// Tighten only an actual capacity wait, before subscribing for readiness.
+/// A transfer in progress needs its own wake even for a rejecting sender.
 /// # Safety
 /// This wait exclusively owns its unpublished envelope and optional reply.
 pub(crate) unsafe fn poll_request_admission(
     wait: &mut HewNativeAsk,
+    reject: bool,
 ) -> Result<super::SendOutcome, crate::internal::types::AskError> {
     use crate::internal::types::AskError;
     // SAFETY: the admission owner retains the envelope through this poll.
@@ -254,7 +243,7 @@ pub(crate) unsafe fn poll_request_admission(
     let mut resolved_target = wait.resolved_target;
     let outcome = wait.wake.poll(|capacity| {
         // SAFETY: this poll retains its unpublished request through each pinned attempt.
-        unsafe {
+        let outcome = unsafe {
             crate::actor::try_submit_native_request_capturing_target(
                 wait.token,
                 wait.message,
@@ -265,6 +254,11 @@ pub(crate) unsafe fn poll_request_admission(
                 capacity,
                 &mut resolved_target,
             )
+        };
+        if reject && matches!(outcome, super::SendOutcome::WouldWait) {
+            super::SendOutcome::Failed
+        } else {
+            outcome
         }
     });
     wait.resolved_target = resolved_target;
@@ -311,7 +305,6 @@ impl HewNativeAsk {
             unsafe {
                 (*envelope).transfer.take();
                 (*envelope).transfer_waker = None;
-                (*envelope).admission_pending = false;
                 (*envelope).request = None;
                 crate::reply_channel::hew_reply_channel_free(self.channel.cast());
             }
@@ -368,8 +361,8 @@ pub(crate) unsafe fn request_wait_resume(
     })
 }
 
-/// Answer a [`HewSubmitStatus`]: `Pending` while the mailbox stays full,
-/// otherwise the terminal admission. Terminal failures preserve the caller's
+/// Report `Pending` only for a capacity wait or an unfinished transfer.
+/// A definite refusal reports `Full` immediately. Terminal failures preserve the caller's
 /// typed fields; `Accepted` and `Discarded` both mean the destination owns them.
 ///
 /// # Safety
@@ -395,9 +388,11 @@ pub unsafe extern "C" fn hew_actor_send_wait_poll(wait: *mut HewNativeSend) -> i
             )
         }
     });
-    let status = match crate::actor_native::submission_status(outcome) {
-        HewSubmitStatus::Full => HewSubmitStatus::Pending,
-        status => status,
+    let status = match outcome {
+        super::SendOutcome::WouldWait | super::SendOutcome::TransferPending => {
+            HewSubmitStatus::Pending
+        }
+        _ => crate::actor_native::submission_status(outcome),
     };
     if matches!(
         status,
@@ -505,7 +500,7 @@ mod tests {
                         crate::actor_caller::local_sender(),
                     );
                     if attempts == 1 {
-                        assert!(matches!(outcome, mailbox::SendOutcome::Failed));
+                        assert!(matches!(outcome, mailbox::SendOutcome::WouldWait));
                         let filler = mailbox::hew_mailbox_try_recv(mailbox);
                         assert!(!filler.is_null());
                         mailbox::hew_msg_node_free(filler);

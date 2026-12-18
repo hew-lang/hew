@@ -83,7 +83,7 @@ fn report_author(origins: Origins, reject: bool) -> ActorId {
     if reject {
         notice_author(origins);
     } else {
-        mailbox(origins, on_full: .Wait).notice().expect("waiting notice");
+        mailbox(origins).notice().expect("waiting notice");
     }
     origins.identity().expect("observed author")
 }

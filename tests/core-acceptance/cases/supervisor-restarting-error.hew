@@ -55,13 +55,6 @@ fn main() {
         _ => panic("expected ActorError.Restarting on bare call"),
     }
 
-    // policy(worker, on_full: .Wait) also reports ActorError.Restarting.
-    let wait_view = policy(worker, on_full: .Wait);
-    match wait_view.ping() {
-        .Err(ActorError.Restarting) => println("wait:restarting"),
-        _ => panic("expected ActorError.Restarting on Wait view"),
-    }
-
     // (c) policy(worker, on_full: .Reject) surfaces SendError.Restarting with a retryable sealed request.
     let reject_view = policy(worker, on_full: .Reject);
     let sealed_call = match reject_view.echo(42) {

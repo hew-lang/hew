@@ -789,9 +789,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         use hew_runtime::envelope::RequestKind;
         use hew_types::actor_delivery::SendPolicy;
         let kind = match policy {
-            SendPolicy::Wait => RequestKind::SendWait,
+            SendPolicy::Declared => RequestKind::SendDeclared,
             SendPolicy::Reject => RequestKind::SendReject,
-            SendPolicy::DropNewest => RequestKind::SendDropNewest,
         };
         let stamp = self.sender_stamp()?;
         let mut args = CallArgs::new();

@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-timer-discard-overdue"
-intent = "Reject, DropNewest and drop_old timer loss fault the owner immediately rather than waiting for the requested overdue duration."
+intent = "A timer lost to a full mailbox with or without .Reject, or evicted by drop_old, faults its owner immediately."
 source = "cases/actor-timer-discard-overdue.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]
-stdout = "Reject overdue\nDropNewest overdue\ndrop_old overdue\n"
+stdout = "Reject overdue\ndefault overdue\ndrop_old overdue\n"
 exit = 0

@@ -251,9 +251,12 @@ fn main() {
 }
 ```
 
-Use `mailbox(target, on_full: ...)` for submission-only delivery and
-`policy(target, on_full: .Wait)` or `policy(target, on_full: .Reject)` to choose
-completion-call admission. Rejected calls and mailbox submissions return
+Use `mailbox(target)` to submit under the destination's overflow policy.
+Call the handle directly to wait for admission and completion. To refuse a
+capacity wait, use `mailbox(target, on_full: .Reject)` for a submission or
+`policy(target, on_full: .Reject)` for a completion call. Apply `shed` to a
+submission result to count a full mailbox as a successful discard.
+Rejected calls and mailbox submissions return
 `ActorError.Rejected(SendFailure { reason, message })`, carrying a sealed
 request that can be resubmitted with `.retry()` or redirected with
 `.to(target)`.

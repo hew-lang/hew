@@ -71,7 +71,7 @@ actor Acceptor {
                 let session = spawn Session { input, output, events: events };
                 // Submitting `run` starts the session's pump in its own actor
                 // without waiting for it, so this loop returns to `accept`.
-                mailbox(session, on_full: .Wait).run().expect("start session");
+                mailbox(session).run().expect("start session");
                 events.mark(f"session {index}").expect("record session");
             } else {
                 conn.close();
@@ -122,7 +122,7 @@ fn main() {
     let events = spawn Events { output: event_output };
     let service = spawn Service { events: events };
     let probe = spawn Probe;
-    mailbox(service.acceptor, on_full: .Wait).start().expect("start acceptor");
+    mailbox(service.acceptor).start().expect("start acceptor");
     let port_event = next(event_input);
     let address = "127.0.0.1:" + port_event[5..port_event.len()];
     let first = net.connect(address).expect("first client");

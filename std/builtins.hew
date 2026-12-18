@@ -151,11 +151,9 @@ impl NodeConfig {
     }
 }
 
-/// An immutable one-way view for void receive handlers. Construct one with `mailbox(target, on_full: ...)`.
-/// A receive call through the view submits under that policy and returns as
-/// soon as admission or a policy-selected discard is resolved. The policy
-/// type records whether submission can suspend. A call on the actor handle itself waits for the
-/// handler to finish instead.
+/// An immutable one-way view. The destination decides admission.
+/// `mailbox(target, on_full: .Reject)` refuses when admission would wait.
+/// A wire submission can still wait for the peer's acknowledgement.
 pub type ActorMailbox<Target, Policy> {
     target: Target;
 }
@@ -201,7 +199,7 @@ extern "C" {
 /// Construct one with `policy(target, on_full: ...)`. A call through the view
 /// waits for the handler exactly as a call on the actor handle does; the
 /// policy decides only what happens when the destination mailbox is full.
-/// `.Wait` is the bare-handle behaviour; `.Reject` yields
+/// The bare handle waits for admission. `.Reject` yields
 /// `ActorError.Rejected(failure)` instead of parking the caller.
 pub type ActorPolicy<Target, Policy> {
     target: Target;
@@ -258,9 +256,8 @@ impl<M> Display for SendFailure<M> {
 
 impl<M> Error for SendFailure<M> {}
 
-/// Successful submission describes acceptance or a discard. A discard is a
-/// loss either the destination's declared mailbox policy or the sender's own
-/// `on_full` chose; the message is gone either way and nothing is retryable.
+/// A successful submission was accepted or discarded. Neither outcome
+/// retains a request for retry.
 pub enum Delivery {
     Accepted;
     Discarded;
@@ -275,21 +272,16 @@ impl Display for Delivery {
     }
 }
 
-/// A sender chooses how its own submission responds to a full mailbox.
+/// The only sender policy tightens admission when the destination would wait.
 pub enum OnFull {
     Reject;
-    Wait;
-    DropNewest;
 }
 
-// Compiler-selected immutable policy witnesses. They contain no runtime state.
+// Immutable policy witnesses carry no runtime state.
 pub type RejectSend {
 }
 
-pub type WaitSend {
-}
-
-pub type DropNewestSend {
+pub type DeclaredSend {
 }
 
 /// Error returned when a send cannot be completed.
@@ -504,6 +496,20 @@ pub enum ActorError<E, Req> {
     /// `Rejected` with `SendError.Restarting` instead and returns its sealed
     /// request.
     Restarting;
+}
+
+/// Release a request refused for lack of capacity. Other outcomes, including
+/// a dead destination and its returned request, pass through unchanged.
+pub fn shed<Req>(consume outcome: Result<Delivery, ActorError<Never, Req>>) -> Result<Delivery, ActorError<Never, Req>> {
+    match outcome {
+        .Err(ActorError.Rejected(failure)) => {
+            if failure.reason == SendError.Full {
+                return .Ok(Delivery.Discarded);
+            }
+            .Err(ActorError.Rejected(failure))
+        }
+        other => other,
+    }
 }
 
 impl<E: Display, Req> Display for ActorError<E, Req> {

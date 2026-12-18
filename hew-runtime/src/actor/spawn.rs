@@ -1190,7 +1190,11 @@ unsafe fn submit_native_request(
 
         if matches!(
             outcome,
-            mailbox::SendOutcome::Failed | mailbox::SendOutcome::Closed | mailbox::SendOutcome::Oom
+            mailbox::SendOutcome::Failed
+                | mailbox::SendOutcome::WouldWait
+                | mailbox::SendOutcome::TransferPending
+                | mailbox::SendOutcome::Closed
+                | mailbox::SendOutcome::Oom
         ) {
             // SAFETY: refusal preserved the unpublished envelope with its caller.
             unsafe { crate::cow_envelope::unbind_receiver(envelope, a) };
@@ -1304,22 +1308,17 @@ unsafe fn admit_bound_native_request(
                 (*envelope).transfer = Some(crate::cow_envelope::EnvelopeTransfer {
                     target: identity,
                     value,
-                    pending: false,
                 });
             }
             // An inert transfer has no graph to freeze or commit.
             match (*envelope).transfer.as_mut() {
-                Some(transfer) => {
-                    let frozen = transfer.value.poll_freeze();
-                    transfer.pending = matches!(frozen, Ok(false));
-                    frozen
-                }
+                Some(transfer) => transfer.value.poll_freeze(),
                 None => Ok(true),
             }
         }
     };
     if matches!(frozen, Ok(false)) {
-        return mailbox::SendOutcome::Failed;
+        return mailbox::SendOutcome::TransferPending;
     }
     // The policy decides whether this admission accepts before recipient quota
     // is consulted. Reservation pins a coalesced/evicted victim without loss.
@@ -1391,7 +1390,6 @@ unsafe fn admit_bound_native_request(
                 .and_then(|native| native.cleanup.value_owner.clone());
         }
         (*envelope).transfer_waker = None;
-        (*envelope).admission_pending = false;
     }
     // No receiver can access the borrowed root before graph-wide commit/resume.
     // SAFETY: ownership has committed and the caller still pins this mailbox.

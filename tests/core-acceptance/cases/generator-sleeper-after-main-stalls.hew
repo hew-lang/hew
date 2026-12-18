@@ -14,6 +14,6 @@ fn main() {
     assert(os.args()[0] == "hew generate");
     assert(timestamp.now() == timestamp.from_unix_secs(0));
     let s = spawn Sleeper;
-    let _ = mailbox(s, on_full: .Wait).go();
+    let _ = mailbox(s).go();
     println("main done");
 }

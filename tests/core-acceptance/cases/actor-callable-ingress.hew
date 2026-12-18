@@ -55,17 +55,17 @@ fn main() {
     let callback = |text: string| -> string {
         prefix + text
     };
-    mailbox(worker, on_full: .Wait).apply(callback, "mail").expect("submit");
+    mailbox(worker).apply(callback, "mail").expect("submit");
     assert(worker.value().expect("read message") == "CAPTURED mail");
     assert(callback("caller") == "CAPTURED caller");
     for text in worker.labels(|index| f"{prefix}{index}", 2) {
         println(text);
     }
     let numbers = spawn Transform<i64> { current: 0 };
-    mailbox(numbers, on_full: .Wait).apply(|value| value + 1, 41).expect("generic number");
+    mailbox(numbers).apply(|value| value + 1, 41).expect("generic number");
     assert(numbers.get().expect("number") == 42);
     let words = spawn Transform<string> { current: "initial" };
-    mailbox(words, on_full: .Wait).apply(|value| prefix + value, "generic").expect("generic text");
+    mailbox(words).apply(|value| prefix + value, "generic").expect("generic text");
     assert(words.get().expect("word") == "CAPTURED generic");
     stop(numbers);
     stopped(numbers);

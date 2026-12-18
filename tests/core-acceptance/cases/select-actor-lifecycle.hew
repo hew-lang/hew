@@ -40,7 +40,7 @@ fn started(consume entered: stream.Stream<i64>) -> duration {
 
 fn main() {
     let worker = spawn Worker;
-    let inbox = mailbox(worker, on_full: .Wait);
+    let inbox = mailbox(worker);
     // A handshake holds the actor inside a turn. A second accepted submission
     // fills its one mailbox seat; the call arm must wait for admission without
     // preventing the timer from winning.

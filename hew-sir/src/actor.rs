@@ -894,6 +894,7 @@ pub enum ActorOperation {
     },
     Submit {
         actor: ActorId,
+        may_suspend: bool,
         policy: hew_types::actor_delivery::SendPolicy,
         message_ty: ResolvedTy,
         result_ty: ResolvedTy,
@@ -953,7 +954,7 @@ impl ActorOperation {
                     | LocalObservationKind::Monitor,
                 ..
             } => true,
-            Self::Submit { policy, .. } => policy.may_suspend(),
+            Self::Submit { may_suspend, .. } => *may_suspend,
             _ => false,
         }
     }
@@ -1329,12 +1330,7 @@ impl ActorOperation {
                     .collect::<Vec<_>>(),
                 actor.handle_ty.clone(),
             ),
-            Self::TimerSchedule {
-                message, policy, ..
-            } => {
-                if policy.may_suspend() {
-                    return Err("a timer cannot wait for mailbox capacity".into());
-                }
+            Self::TimerSchedule { message, .. } => {
                 let handler = actor
                     .handlers
                     .iter()

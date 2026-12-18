@@ -16,7 +16,7 @@
 // Every actor call is an ask: it waits for the handler's turn. A connection is
 // therefore consumed into independently owned Stream<bytes> and Sink<bytes>
 // halves, so an idle reader never occupies the handler that has to deliver a
-// broadcast to it. The room fans out through `mailbox(..., on_full: .Wait)`
+// broadcast to it. The room fans out through `mailbox(...)`
 // because the target handler may itself be inside `on_data`, waiting on the
 // broadcast it triggered.
 import std.encoding.utf8;
@@ -53,7 +53,7 @@ actor ChatRoom {
             if names[i] != sender_name {
                 // Submit without waiting: the target is usually inside
                 // `on_data`, waiting on the broadcast it just triggered.
-                let outbox = mailbox(handlers[i], on_full: .Wait);
+                let outbox = mailbox(handlers[i]);
                 let _ = outbox.deliver(msg);
             }
         }

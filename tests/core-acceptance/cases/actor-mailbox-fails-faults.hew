@@ -87,7 +87,7 @@ supervisor Bank {
 
 fn main() {
     let bank = spawn Bank;
-    let inbox = mailbox(bank.ledger, on_full: .Wait);
+    let inbox = mailbox(bank.ledger);
     // A submission the handler can serve: the view reports acceptance only.
     match inbox.withdraw(40) {
         .Ok(_) => {}
@@ -119,7 +119,7 @@ fn main() {
     }
     // The same path with a declared error type: the fault text comes from the
     // error's own `Display` body.
-    let drawer = mailbox(bank.vault, on_full: .Wait);
+    let drawer = mailbox(bank.vault);
     match drawer.take(80) {
         .Ok(_) => {}
         .Err(_) => println("refused"),

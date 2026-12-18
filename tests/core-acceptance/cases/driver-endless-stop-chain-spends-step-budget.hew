@@ -15,7 +15,7 @@ actor Link {
             println(f"stop {n} at {instant.now().duration_since(instant.now()).millis()}");
         }
         let c = spawn Link;
-        let _ = mailbox(c, on_full: .Wait).set(n + 1);
+        let _ = mailbox(c).set(n + 1);
     }
 }
 

@@ -465,9 +465,8 @@ fn service_offer_and_request_reject_noncanonical_authority() {
     for kind in [
         RequestKind::CallWait,
         RequestKind::CallReject,
-        RequestKind::SendWait,
+        RequestKind::SendDeclared,
         RequestKind::SendReject,
-        RequestKind::SendDropNewest,
     ] {
         request.message = EnvelopeMessage::Service {
             handler: "tests.Service.read".into(),
@@ -489,6 +488,25 @@ fn service_offer_and_request_reject_noncanonical_authority() {
         kind: RequestKind::CallReject,
     };
     assert!(encode_envelope_frame(&request).is_err());
+}
+
+#[test]
+fn retired_sender_drop_is_not_a_wire_request() {
+    let mut frame = decode_value(&encode_envelope_frame(&minimal_envelope()).unwrap());
+    let Value::Map(entries) = &mut frame else {
+        panic!("envelope")
+    };
+    let Value::Map(service) = &mut entries[4].1 else {
+        panic!("service")
+    };
+    assert_eq!(service[2].0, int(3_u8));
+    service[2].1 = int(4_u8);
+    assert!(matches!(
+        decode_envelope_frame(&value_to_cbor(&frame)),
+        Err(DecodeError::MalformedFrame {
+            reason: "invalid request mode"
+        })
+    ));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -533,9 +551,8 @@ mod properties {
         let request_kind = prop::sample::select(vec![
             RequestKind::CallWait,
             RequestKind::CallReject,
-            RequestKind::SendWait,
+            RequestKind::SendDeclared,
             RequestKind::SendReject,
-            RequestKind::SendDropNewest,
         ]);
         let request = (
             actor_location(),
@@ -1175,7 +1192,7 @@ fn minimal_frames_preserve_wire_bytes() {
     // 3=>ctrl_kind, 4=>empty bstr.
     assert_eq!(
         to_cbor(&minimal_control()),
-        vec![0xa4, 0x01, 0x0e, 0x02, 0x00, 0x03, 0x00, 0x04, 0x40]
+        vec![0xa4, 0x01, 0x0f, 0x02, 0x00, 0x03, 0x00, 0x04, 0x40]
     );
 
     // a8 map(8), then k/v pairs: 1=>version, 2=>frame_type,
@@ -1184,7 +1201,7 @@ fn minimal_frames_preserve_wire_bytes() {
     assert_eq!(
         encode_envelope_frame(&minimal_envelope()).unwrap(),
         vec![
-            0xa8, 0x01, 0x0e, 0x02, 0x01, 0x03, 0xa4, 0x01, 0x50, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0xa8, 0x01, 0x0f, 0x02, 0x01, 0x03, 0xa4, 0x01, 0x50, 0x01, 0x01, 0x01, 0x01, 0x01,
             0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x01, 0x03,
             0x01, 0x04, 0x00, 0x04, 0xf6, 0x05, 0xa3, 0x01, 0x72, 0x74, 0x65, 0x73, 0x74, 0x73,
             0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x2e, 0x68, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x02,

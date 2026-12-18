@@ -2,9 +2,8 @@
 
 A timer was told to wait when the mailbox is full.
 
-A timer fires on its own schedule, with no caller that could wait. When the
-mailbox is full, it must give up: `on_full: .Reject` drops this message, and
-`on_full: .DropNewest` keeps the queue and drops the newest message.
+A timer fires without a caller that could wait for capacity. If the
+destination cannot admit the message immediately, the timer gives up.
 
 ## Example
 
@@ -21,7 +20,7 @@ fn main() {}
 
 ## How to fix
 
-Use `.Reject` or `.DropNewest`, or leave `on_full:` out.
+Leave out `on_full` or use `.Reject`.
 
 ```hew
 actor Worker {

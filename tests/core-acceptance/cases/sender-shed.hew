@@ -1,0 +1,69 @@
+import std.stream;
+
+actor Audit {
+    var count: i64 = 0;
+    receive fn closed() {
+        count = count + 1;
+    }
+    receive fn total() -> i64 {
+        count
+    }
+}
+
+#[resource]
+type Ticket {
+    audit: Audit;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        mailbox(self.audit, on_full: .Reject).closed().expect("closed");
+    }
+}
+
+actor Worker {
+    mailbox 1;
+    receive fn hold(started: Sink<i64>, gate: Stream<i64>) {
+        started.send(1).expect("started");
+        gate.recv();
+    }
+    receive fn work(ticket: Ticket) {
+        println("delivered");
+    }
+}
+
+fn main() {
+    // A terminal error without a request also passes through unchanged.
+    let dead: Result<Delivery, ActorError<Never, string>> = .Err(ActorError.Dead);
+    match shed(dead) {
+        .Err(ActorError.Dead) => {}
+        _ => panic("changed terminal error"),
+    }
+    let discarded: Result<Delivery, ActorError<Never, string>> = .Ok(Delivery.Discarded);
+    assert(shed(discarded).expect("discarded") == Delivery.Discarded);
+    let audit = spawn Audit;
+    let worker = spawn Worker;
+    let inbox = mailbox(worker, on_full: .Reject);
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    inbox.hold(ready, gate).expect("hold");
+    started.recv();
+    assert(shed(inbox.work(Ticket { audit: audit })).expect("queued") == Delivery.Accepted);
+    assert(shed(inbox.work(Ticket { audit: audit })).expect("full") == Delivery.Discarded);
+    println(audit.total().expect("discarded"));
+    release.send(1).expect("release");
+    stop(worker);
+    stopped(worker);
+    println(audit.total().expect("accepted"));
+    match shed(inbox.work(Ticket { audit: audit })) {
+        .Err(ActorError.Rejected(failure)) => {
+            assert(failure.reason == SendError.Dead);
+            assert(audit.total().expect("retained") == 2);
+            let _ = failure.message;
+        }
+        _ => panic("expected Dead"),
+    }
+    println(audit.total().expect("dead"));
+    stop(audit);
+    stopped(audit);
+}

@@ -2793,7 +2793,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(outcome.as_basic_value().into_int_value())
     }
 
-    /// The request waits for mailbox capacity like a `.Wait` submission. A
+    /// The request waits for mailbox capacity like a completion call. A
     /// refused request destroys the payload, closing the consumer's sink, and
     /// faults the caller.
     fn emit_actor_stream_start(

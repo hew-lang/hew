@@ -475,7 +475,7 @@
               "type": "string"
             },
             "policy": {
-              "$ref": "#/$defs/TimerSendPolicy"
+              "$ref": "#/$defs/SendPolicy"
             },
             "resource": {
               "format": "uint32",
@@ -647,7 +647,7 @@
           "type": "integer"
         },
         "policy": {
-          "$ref": "#/$defs/SendPolicy"
+          "$ref": "#/$defs/CompletionPolicy"
         },
         "sealed": {
           "type": "boolean"
@@ -710,7 +710,7 @@
           "type": "integer"
         },
         "policy": {
-          "$ref": "#/$defs/SendPolicy"
+          "$ref": "#/$defs/CompletionPolicy"
         },
         "sealed": {
           "type": "boolean"
@@ -999,6 +999,10 @@
       ],
       "title": "Shape",
       "type": "object"
+    },
+    "CompletionPolicy": {
+      "enum": ["reject", "wait"],
+      "type": "string"
     },
     "DecodedCodec": {
       "properties": {
@@ -6521,7 +6525,7 @@
       "type": "string"
     },
     "SendPolicy": {
-      "enum": ["reject", "wait", "drop_newest"],
+      "enum": ["reject", "declared"],
       "type": "string"
     },
     "ServiceAcquireDetail": {
@@ -8394,10 +8398,6 @@
         }
       },
       "type": "object"
-    },
-    "TimerSendPolicy": {
-      "enum": ["reject", "drop_newest"],
-      "type": "string"
     },
     "TimestampBinaryOp": {
       "enum": ["Add", "Subtract"],

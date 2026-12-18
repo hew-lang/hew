@@ -41,7 +41,7 @@ fn main() -> i64 {
     };
     let (_shut, gate) = stream.pipe(1).expect("gate");
     // Mailbox sends do not wait for the parked handler.
-    mailbox(sink, on_full: .Wait).hold(ready_tx, gate).expect("send");
+    mailbox(sink).hold(ready_tx, gate).expect("send");
     let started = match ready_rx.recv() {
         .Some(n) => n,
         .None => 0,
@@ -52,8 +52,8 @@ fn main() -> i64 {
     }
     var i: i64 = 0;
     while i < 50 {
-        mailbox(sink, on_full: .Wait).take(.Node(.Node(.Leaf(1), .Leaf(2)), .Node(.Leaf(3), .Leaf(4)))).expect("send");
-        mailbox(sink, on_full: .Wait).tagged(i, .Node(.Node(.Leaf(5), .Leaf(6)), .Node(.Leaf(7), .Leaf(8)))).expect("send");
+        mailbox(sink).take(.Node(.Node(.Leaf(1), .Leaf(2)), .Node(.Leaf(3), .Leaf(4)))).expect("send");
+        mailbox(sink).tagged(i, .Node(.Node(.Leaf(5), .Leaf(6)), .Node(.Leaf(7), .Leaf(8)))).expect("send");
         i = i + 1;
     }
     terminate(sup);

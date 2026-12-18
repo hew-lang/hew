@@ -8777,7 +8777,7 @@ The deadline is measured on the runtime clock. Under the deterministic driver
 that is virtual time, so a cut happens at exactly its virtual instant.
 
 Once Close refuses root work, the destination actor is still alive, so a
-refused call never reports `Dead`. A bare or `.Wait` completion call reports
+refused call never reports `Dead`. A completion call without `.Reject` reports
 `ActorError.NodeNotRunning`: it holds no request to return. A
 `policy(target, on_full: .Reject)` call reports `ActorError.Rejected` and a
 `mailbox(target)` submission reports its `SendFailure`, both with

@@ -443,6 +443,7 @@ impl LowerCtx<'_> {
         args: &[CallArg],
         handler: hew_types::DefId,
         policy: hew_types::actor_delivery::SendPolicy,
+        may_suspend: bool,
         span: &Span,
     ) -> (HirExprKind, ResolvedTy) {
         let receiver = self.lower_expr(function, IntentKind::Read);
@@ -484,7 +485,10 @@ impl LowerCtx<'_> {
             HirExprKind::ActorDelivery {
                 receiver: Box::new(message),
                 args: Vec::new(),
-                operation: hew_types::actor_delivery::ActorDeliveryCall::Submit { policy },
+                operation: hew_types::actor_delivery::ActorDeliveryCall::Submit {
+                    policy,
+                    may_suspend,
+                },
             },
             ty,
         )

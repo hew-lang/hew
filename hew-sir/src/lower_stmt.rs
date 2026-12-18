@@ -790,7 +790,16 @@ impl Builder<'_, '_> {
             }
             return Ok(());
         }
-        let value = self.lower_expr(expr)?;
+        // A discarded projection acquires its value like a binding. An affine
+        // field (for example a rejected message) must move out of its owner.
+        let value = if matches!(
+            expr.kind,
+            HirExprKind::FieldAccess { .. } | HirExprKind::TupleIndex { .. }
+        ) {
+            lower_initial_value_transfer(self, expr, "discarded projection", OwnedBindingUse::Copy)?
+        } else {
+            self.lower_expr(expr)?
+        };
         if self.owned_live.contains_key(&value) && !live_before_expression.contains(&value) {
             self.emit_destroy(value)?;
         }

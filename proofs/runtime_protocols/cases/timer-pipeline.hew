@@ -104,7 +104,7 @@ actor Worker {
             if mode == 6 {
                 let _ = mailbox(self, after: 0ms, overdue: 1h, on_full: .Reject).tick(ticket);
             } else {
-                let _ = mailbox(self, after: 0ms, overdue: 1h, on_full: .DropNewest).tick(ticket);
+                let _ = mailbox(self, after: 0ms, overdue: 1h).tick(ticket);
             }
             loop {}
         }

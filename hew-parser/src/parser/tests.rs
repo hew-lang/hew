@@ -2269,7 +2269,7 @@ fn first_let_value(result: &ParseResult) -> &Expr {
 #[test]
 fn submission_is_an_ordinary_call_and_send_is_an_ordinary_name() {
     let submitted =
-        parse("fn main() { let outcome = policy(worker, on_full: .Wait).process(job); }");
+        parse("fn main() { let outcome = policy(worker, on_full: .Reject).process(job); }");
     assert!(submitted.errors.is_empty(), "{:?}", submitted.errors);
     assert!(
         matches!(first_let_value(&submitted), Expr::MethodCall { method, .. } if method.0.name.as_str() == "process")

@@ -2088,14 +2088,19 @@ view; use `fork target.m(..)` for a concurrent completion call. If a submitted
 `fails` handler returns an error, the actor faults with that error's Display
 text and its supervisor decides.
 
-A view with no `on_full:` takes the destination's declared admission: an actor
-declaring `mailbox N overflow fail` refuses a submission when it is full, and
-`block` makes the sender wait for room. Every mailbox has a limit unless its
-actor writes `mailbox unbounded`. A sender can only tighten admission:
-`mailbox(target, on_full: .Reject)` fails at once where the declaration would
-wait, and no sender can turn a refusal into waiting. To treat a full mailbox
-as a quiet discard, pass the result through the standard `shed` helper, which
-maps a `Full` refusal to `Delivery.Discarded` and keeps every other failure.
+The receiver chooses how to handle a full mailbox. An actor declaring
+`mailbox N overflow fail` refuses a submission when it is full, and `block`
+makes the sender wait for room. Every mailbox has a limit unless its actor
+writes `mailbox unbounded`. The only sender policy is `.Reject`.
+`mailbox(target, on_full: .Reject)` refuses at once where the declaration
+would wait. No sender can turn a refusal into waiting.
+
+If a log message can be lost when the queue is full, use
+`shed(mailbox(lg, on_full: .Reject).log(7))`. The standard `shed` function
+consumes the submission result. For `ActorError.Rejected` with reason
+`SendError.Full`, it releases the returned message and yields
+`.Ok(.Discarded)`. It returns every other result unchanged, including
+`SendError.Dead` with the message still available for redirection.
 
 The declaration decides first. An actor declaring `drop_new` discards the
 arriving submission itself; one declaring `drop_old` admits it over the queued
@@ -2105,10 +2110,11 @@ incoming submission. `Delivery.Discarded` means the incoming submission was
 dropped; it carries no message back and is not retryable. Coalescing compares
 integer, boolean and string keys exactly within the same handler, only when
 the bounded queue is full. A miss applies the declared `drop_new` (default),
-`drop_old` or `fail` fallback. A declaration only ever loses a one-way
-submission: completion calls and stream starts wait for a slot, and queued
-requests of either kind are never evicted. The destination owns cleanup of
-every payload its declaration displaces.
+`drop_old` or `fail` fallback. Completion calls and stream starts wait for a
+slot even under `overflow fail`. The receiver never evicts them. If they
+occupy every slot, `drop_old` refuses the incoming submission with
+`SendError.Full`. The destination owns cleanup of every payload its
+declaration displaces.
 
 `policy(target)` is the other view: its calls still complete — the handler result wrapped in `Result<R, ActorError<E, Req>>`, with `Req` inferred for rejected requests — and the policy chooses only what happens when the destination mailbox is full. A bare handle waits for room; `policy(target, on_full: .Reject)` refuses instead of parking and reports `ActorError.Rejected(failure)`. Read `failure.reason` for the refusal reason. The owned request remains in `failure.message`: `.retry()` consumes it and resubmits to the original actor; `.to(other)` consumes it and resubmits to a compatible handler. Both wait for completion. Dropping the request releases its payload. Only a rejection returns the request to retry. For any other error, `error.outcome()` says whether the delivery ran, counting the actor's interceptors as well as the handler: `CallOutcome.NotRun` means nothing ran and a repeated call cannot run it twice, while `Ran` and `Unknown` mean it may already have taken effect. For example, `ActorError.Refused` gives `Ran` because the refusing interceptor ran even though the handler did not. `policy` completes, `mailbox` submits.
 

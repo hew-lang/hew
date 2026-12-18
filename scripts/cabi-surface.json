@@ -746,8 +746,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_submit_native( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, i32, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32",
-        "wasm32-wasip1": "fn hew_actor_submit_native( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, i32, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32"
+        "native": "fn hew_actor_submit_native( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_submit_native( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32"
       },
       "symbol": "hew_actor_submit_native"
     },
@@ -761,8 +761,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_submit_native_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, i32, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32",
-        "wasm32-wasip1": "fn hew_actor_submit_native_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, i32, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32"
+        "native": "fn hew_actor_submit_native_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_submit_native_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32"
       },
       "symbol": "hew_actor_submit_native_inline"
     },
@@ -776,8 +776,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_submit_native_terminal( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32",
-        "wasm32-wasip1": "fn hew_actor_submit_native_terminal( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32"
+        "native": "fn hew_actor_submit_native_terminal( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_submit_native_terminal( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32"
       },
       "symbol": "hew_actor_submit_native_terminal"
     },
@@ -791,8 +791,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_submit_native_terminal_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32",
-        "wasm32-wasip1": "fn hew_actor_submit_native_terminal_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut HewReleaseCursor, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32"
+        "native": "fn hew_actor_submit_native_terminal_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_submit_native_terminal_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, *const HewCallerStamp, *const hew_cabi::value::HewValueLayout, ) -> i32"
       },
       "symbol": "hew_actor_submit_native_terminal_inline"
     },

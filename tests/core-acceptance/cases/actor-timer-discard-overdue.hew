@@ -1,11 +1,11 @@
 actor Rejecting {
     mailbox 1 overflow fail;
-    let newest: bool;
+    let use_default: bool;
 
     receive fn run() {
         mailbox(self, on_full: .Reject).filler().expect("fill queue");
-        if newest {
-            let _ = mailbox(self, after: 1ms, overdue: 1h, on_full: .DropNewest).tick();
+        if use_default {
+            let _ = mailbox(self, after: 1ms, overdue: 1h).tick();
         } else {
             let _ = mailbox(self, after: 1ms, overdue: 1h, on_full: .Reject).tick();
         }
@@ -24,11 +24,7 @@ actor Rejecting {
             .TimerOverdue => true,
             _ => false,
         });
-        println(if newest {
-            "DropNewest overdue"
-        } else {
-            "Reject overdue"
-        });
+        println(if use_default { "default overdue" } else { "Reject overdue" });
         CrashAction.Restart
     }
 }
@@ -61,8 +57,8 @@ actor Latest {
 supervisor App {
     strategy: one_for_one;
     intensity: 5 within 60s;
-    child reject: Rejecting { newest: false };
-    child newest: Rejecting { newest: true };
+    child reject: Rejecting { use_default: false };
+    child plain: Rejecting { use_default: true };
     child latest: Latest;
 }
 
@@ -71,9 +67,9 @@ fn main() {
     assert(app.reject.run().is_err());
     restarted(app.reject);
     app.reject.ping().expect("reject restarted");
-    assert(app.newest.run().is_err());
-    restarted(app.newest);
-    app.newest.ping().expect("newest restarted");
+    assert(app.plain.run().is_err());
+    restarted(app.plain);
+    app.plain.ping().expect("default restarted");
     assert(app.latest.run().is_err());
     restarted(app.latest);
     app.latest.ping().expect("latest restarted");

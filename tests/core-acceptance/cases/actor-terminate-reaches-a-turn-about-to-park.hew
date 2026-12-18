@@ -16,7 +16,7 @@ fn main() {
     for round in 0..40 {
         let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(4).expect("pipe");
         let target = spawn Target { ready: tx };
-        mailbox(target, on_full: .Wait).work(round).expect("submit");
+        mailbox(target).work(round).expect("submit");
         match rx.recv() {
             .Some(_) => {}
             .None => panic("no round"),

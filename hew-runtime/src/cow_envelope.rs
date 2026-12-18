@@ -67,7 +67,6 @@ pub struct HewMsgEnvelope {
     pub(crate) value_owner: Option<crate::owned_value_budget::ValueOwner>,
     pub(crate) transfer: Option<EnvelopeTransfer>,
     pub(crate) transfer_waker: Option<crate::wake::OwnedWaker>,
-    pub(crate) admission_pending: bool,
     code: Option<crate::code_owner::CodeRoot>,
     /// True when `payload` points into `inline_payload` rather than a heap block.
     pub(crate) payload_is_inline: bool,
@@ -81,7 +80,6 @@ pub struct HewMsgEnvelope {
 pub(crate) struct EnvelopeTransfer {
     pub(crate) target: crate::lifetime::live_actors::ActorIncarnation,
     pub(crate) value: crate::owned_value_budget::transfer::ValueTransfer,
-    pub(crate) pending: bool,
 }
 
 /// The actual typed payload allocation, excluding envelope and RC metadata.
@@ -201,7 +199,6 @@ pub unsafe fn new(
         ptr::write(&raw mut (*env).value_owner, None);
         ptr::write(&raw mut (*env).transfer, None);
         ptr::write(&raw mut (*env).transfer_waker, None);
-        (*env).admission_pending = false;
         ptr::write(&raw mut (*env).code, None);
         (*env).payload_is_inline = false;
     }
@@ -274,6 +271,9 @@ pub(crate) unsafe fn discard_unpublished_shallow(env: *mut HewMsgEnvelope) {
     }
     // SAFETY: caller guarantees exclusive unpublished ownership and retains fields.
     unsafe {
+        // Cancelling a pending transfer walks its payload to release provider
+        // gates. Keep both inline and allocated wrappers live through that walk.
+        (*env).transfer.take();
         if !(*env).payload_is_inline && !(*env).payload.is_null() {
             crate::mem::buf_free((*env).payload); // ALLOCATOR-PAIRING: GlobalAlloc
         }

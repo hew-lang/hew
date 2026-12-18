@@ -1,0 +1,41 @@
+# E_SENDER_ADMISSION
+
+A sender can only choose `on_full: .Reject`.
+
+The destination decides what happens to a one-way submission when its mailbox
+is full. A sender can refuse to wait for capacity. It cannot force a refusal
+to wait or choose to discard a message during admission.
+
+## Example
+
+```hew,compile_fail
+actor Gauge {
+    mailbox 1 overflow fail;
+    receive fn set(reading: i64) {}
+}
+
+fn main() {
+    let gauge = spawn Gauge;
+    let _ = mailbox(gauge, on_full: .Wait).set(7);
+}
+```
+
+## How to fix
+
+Omit `on_full` to use the mailbox declaration. For a completion call that
+waits for admission, call the actor handle directly. To treat a full mailbox
+as a successful discard, apply `shed` to the submission result. A dead
+destination still returns an error.
+
+```hew
+actor Gauge {
+    mailbox 1;
+    receive fn set(reading: i64) {}
+}
+
+fn main() {
+    let gauge = spawn Gauge;
+    let delivery = shed(mailbox(gauge, on_full: .Reject).set(7)).expect("submit");
+    println(delivery);
+}
+```

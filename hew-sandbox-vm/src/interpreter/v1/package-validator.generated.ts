@@ -387,7 +387,7 @@ const schema19 = {
               type: "integer",
             },
             op: { const: "timer_schedule", type: "string" },
-            policy: { $ref: "#/$defs/TimerSendPolicy" },
+            policy: { $ref: "#/$defs/SendPolicy" },
             resource: {
               format: "uint32",
               maximum: 4294967295,
@@ -532,7 +532,7 @@ const schema19 = {
           minimum: 0,
           type: "integer",
         },
-        policy: { $ref: "#/$defs/SendPolicy" },
+        policy: { $ref: "#/$defs/CompletionPolicy" },
         sealed: { type: "boolean" },
       },
       required: ["actor", "message", "policy", "sealed"],
@@ -574,7 +574,7 @@ const schema19 = {
           minimum: 0,
           type: "integer",
         },
-        policy: { $ref: "#/$defs/SendPolicy" },
+        policy: { $ref: "#/$defs/CompletionPolicy" },
         sealed: { type: "boolean" },
       },
       required: ["actor", "message", "policy", "sealed"],
@@ -799,6 +799,7 @@ const schema19 = {
       title: "Shape",
       type: "object",
     },
+    CompletionPolicy: { enum: ["reject", "wait"], type: "string" },
     DecodedCodec: {
       properties: {
         error: {
@@ -4848,7 +4849,7 @@ const schema19 = {
       type: "object",
     },
     SemaphoreOp: { enum: ["Acquire", "AcquireTimeout"], type: "string" },
-    SendPolicy: { enum: ["reject", "wait", "drop_newest"], type: "string" },
+    SendPolicy: { enum: ["reject", "declared"], type: "string" },
     ServiceAcquireDetail: {
       properties: {
         actor: {
@@ -6017,7 +6018,6 @@ const schema19 = {
       type: "object",
       discriminator: { propertyName: "op" },
     },
-    TimerSendPolicy: { enum: ["reject", "drop_newest"], type: "string" },
     TimestampBinaryOp: { enum: ["Add", "Subtract"], type: "string" },
     TrapName: {
       oneOf: [
@@ -30876,7 +30876,7 @@ const schema61 = {
           type: "integer",
         },
         op: { const: "timer_schedule", type: "string" },
-        policy: { $ref: "#/$defs/TimerSendPolicy" },
+        policy: { $ref: "#/$defs/SendPolicy" },
         resource: {
           format: "uint32",
           maximum: 4294967295,
@@ -31017,13 +31017,13 @@ const schema62 = {
       minimum: 0,
       type: "integer",
     },
-    policy: { $ref: "#/$defs/SendPolicy" },
+    policy: { $ref: "#/$defs/CompletionPolicy" },
     sealed: { type: "boolean" },
   },
   required: ["actor", "message", "policy", "sealed"],
   type: "object",
 };
-const schema63 = { enum: ["reject", "wait", "drop_newest"], type: "string" };
+const schema63 = { enum: ["reject", "wait"], type: "string" };
 function validate194(
   data,
   {
@@ -31055,7 +31055,7 @@ function validate194(
     ];
     return false;
   }
-  if (!(data === "reject" || data === "wait" || data === "drop_newest")) {
+  if (!(data === "reject" || data === "wait")) {
     validate194.errors = [
       {
         instancePath,
@@ -31287,8 +31287,8 @@ validate193.evaluated = {
   dynamicProps: false,
   dynamicItems: false,
 };
-const schema64 = { enum: ["reject", "drop_newest"], type: "string" };
-function validate199(
+const schema64 = { enum: ["reject", "declared"], type: "string" };
+function validate198(
   data,
   {
     instancePath = "",
@@ -31300,7 +31300,7 @@ function validate199(
 ) {
   let vErrors = null;
   let errors = 0;
-  const evaluated0 = validate199.evaluated;
+  const evaluated0 = validate198.evaluated;
   if (evaluated0.dynamicProps) {
     evaluated0.props = undefined;
   }
@@ -31308,7 +31308,7 @@ function validate199(
     evaluated0.items = undefined;
   }
   if (typeof data !== "string") {
-    validate199.errors = [
+    validate198.errors = [
       {
         instancePath,
         schemaPath: "#/type",
@@ -31319,8 +31319,8 @@ function validate199(
     ];
     return false;
   }
-  if (!(data === "reject" || data === "drop_newest")) {
-    validate199.errors = [
+  if (!(data === "reject" || data === "declared")) {
+    validate198.errors = [
       {
         instancePath,
         schemaPath: "#/enum",
@@ -31331,10 +31331,10 @@ function validate199(
     ];
     return false;
   }
-  validate199.errors = vErrors;
+  validate198.errors = vErrors;
   return errors === 0;
 }
-validate199.evaluated = { dynamicProps: false, dynamicItems: false };
+validate198.evaluated = { dynamicProps: false, dynamicItems: false };
 function validate192(
   data,
   {
@@ -33428,7 +33428,7 @@ function validate192(
                             if (data.policy !== undefined) {
                               const _errs85 = errors;
                               if (
-                                !validate194(data.policy, {
+                                !validate198(data.policy, {
                                   instancePath: instancePath + "/policy",
                                   parentData: data,
                                   parentDataProperty: "policy",
@@ -33438,8 +33438,8 @@ function validate192(
                               ) {
                                 vErrors =
                                   vErrors === null
-                                    ? validate194.errors
-                                    : vErrors.concat(validate194.errors);
+                                    ? validate198.errors
+                                    : vErrors.concat(validate198.errors);
                                 errors = vErrors.length;
                               }
                               var valid22 = _errs85 === errors;
@@ -33961,7 +33961,7 @@ function validate192(
                                   if (data.policy !== undefined) {
                                     const _errs102 = errors;
                                     if (
-                                      !validate199(data.policy, {
+                                      !validate198(data.policy, {
                                         instancePath: instancePath + "/policy",
                                         parentData: data,
                                         parentDataProperty: "policy",
@@ -33971,8 +33971,8 @@ function validate192(
                                     ) {
                                       vErrors =
                                         vErrors === null
-                                          ? validate199.errors
-                                          : vErrors.concat(validate199.errors);
+                                          ? validate198.errors
+                                          : vErrors.concat(validate198.errors);
                                       errors = vErrors.length;
                                     }
                                     var valid24 = _errs102 === errors;
@@ -36962,7 +36962,7 @@ const schema73 = {
       minimum: 0,
       type: "integer",
     },
-    policy: { $ref: "#/$defs/SendPolicy" },
+    policy: { $ref: "#/$defs/CompletionPolicy" },
     sealed: { type: "boolean" },
   },
   required: ["actor", "message", "policy", "sealed"],

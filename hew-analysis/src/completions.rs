@@ -2706,7 +2706,7 @@ fn main() {
         let message = r#"actor Worker { receive fn process(value: string) {} }
 fn main() {
     let worker = mailbox(spawn Worker, on_full: .Reject);
-    let backup = mailbox(spawn Worker, on_full: .Wait);
+    let backup = mailbox(spawn Worker);
     match worker.process("work") {
         .Err(ActorError.Rejected(rejected)) => {
             let _ = rejected.message./*cursor*/to(backup);
@@ -2720,7 +2720,7 @@ fn main() {
         let items = items_at_cursor(message, Some(&tc));
         let to = detail_of(&items, "to");
         assert!(
-            to.contains("WaitSend") && !to.contains("RejectSend"),
+            to.contains("DeclaredSend") && !to.contains("RejectSend"),
             "{to}"
         );
         // The returned message is sealed: no addressing or payload fields.

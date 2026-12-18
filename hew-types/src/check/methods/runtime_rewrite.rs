@@ -54,6 +54,7 @@ impl Checker {
         } else if matches!(resolved_reply, Ty::Unit) {
             ActorMethodKind::Message {
                 method,
+                may_suspend: false,
                 policy: crate::actor_delivery::SendPolicy::Reject,
             }
         } else {
@@ -93,7 +94,7 @@ impl Checker {
             ActorMethodKind::Ask {
                 method,
                 reply_ty: reply_ty.clone(),
-                policy: crate::actor_delivery::SendPolicy::Wait,
+                policy: crate::actor_delivery::SendPolicy::Declared,
             }
         };
         let call_ty = match &dispatch {

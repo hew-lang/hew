@@ -1294,12 +1294,23 @@ impl Checker {
 
     /// Bind `std.builtins` in the prelude scope.
     pub(super) fn bind_builtins_prelude_in_scope(&mut self) {
-        // `std.builtins` publishes every type and trait bare; its functions
-        // are reached through the builtin call catalog. A declared trait
-        // takes its spelling over a compiler-internal builtin type of the
-        // same name (`Iterator`), which is never the type of a value.
+        // Publish types, traits and the source functions selected by the
+        // prelude manifest. Compiler-owned callables use the builtin catalog.
+        // A declared trait takes precedence over an internal builtin type
+        // with the same name (`Iterator`).
         if let Some(builtins) = self.defs.module_for_path("std.builtins") {
-            for (name, binding) in self.scopes.items(self.scopes.namespace_of(builtins)) {
+            let namespace = self.scopes.namespace_of(builtins);
+            for export in crate::stdlib_authority::authority().prelude_exports() {
+                if export.module == "std.builtins" {
+                    if let Some(binding @ scope::Binding::Fn(_)) =
+                        self.scopes.item(namespace, Ident::new(&export.name))
+                    {
+                        let name = export.alias.as_ref().unwrap_or(&export.name);
+                        self.scopes.bind_prelude(Symbol::intern(name), binding);
+                    }
+                }
+            }
+            for (name, binding) in self.scopes.items(namespace) {
                 let existing = self.scopes.prelude_binding(name);
                 let publish = match binding {
                     scope::Binding::Type(_) | scope::Binding::Actor(_) => existing.is_none(),
@@ -3926,9 +3937,7 @@ impl Checker {
             .into_iter()
             .map(|(k, kind)| {
                 let resolved_kind = match kind {
-                    ActorMethodKind::Message { method, policy } => {
-                        ActorMethodKind::Message { method, policy }
-                    }
+                    message @ ActorMethodKind::Message { .. } => message,
                     ActorMethodKind::Ask {
                         method,
                         reply_ty,

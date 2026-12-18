@@ -27,10 +27,10 @@
 //! }
 //! ```
 //!
-//! `fork counter.total()` creates a task; `await task` joins its result.
-//! `mailbox(target, on_full: ...)` submits without waiting for completion and
-//! refuses value-returning handlers. `policy(target, on_full: .Wait)` or the `.Reject` policy
-//! controls admission for completion calls; a bare handle waits for room.
+//! `fork counter.total()` creates a task and `await task` joins its result.
+//! A bare handle waits for room even if the actor declares `overflow fail`.
+//! Use `policy(target, on_full: .Reject)` to refuse a full queue immediately.
+//! An admitted call still waits for the handler to finish.
 //!
 //! Completion errors are `ActorError<E, Req>`. A rejecting completion view or
 //! mailbox submission returns `Rejected(SendFailure<Req>)` only when the request
@@ -46,12 +46,20 @@
 //! move. Actor state is accessed only by that actor's handlers, and each actor
 //! runs one handler at a time.
 //!
-//! An actor without a `mailbox` declaration has unbounded capacity.
-//! `mailbox 1024;` sets a bound and defaults to waiting for space. Declaration
-//! policies include `drop_new`, `drop_old`, `fail`, and
-//! `coalesce(key) fallback ...`. Coalescing applies only to submissions for a
-//! unit-returning handler and replaces older queued work with the same handler
-//! and key. Completion calls are never discarded or superseded.
+//! Use `mailbox(target)` to submit work without waiting for the handler to
+//! finish. This view accepts only unit-returning handlers. The receiver
+//! chooses how a full mailbox handles a submission. The default is to wait
+//! for space. With `mailbox 1024 overflow fail;`, a full queue refuses it.
+//! `drop_new` discards the new submission and `drop_old` evicts the oldest
+//! queued submission. `coalesce(key)` replaces queued work with the same
+//! handler and key. Completion calls and stream starts are never evicted.
+//!
+//! `.Reject` is the only sender policy. It turns a wait for room into a
+//! refusal and leaves the receiver's other decisions in place. To discard
+//! a counter update only when the mailbox is full, use
+//! `shed(mailbox(counter, on_full: .Reject).increment(1))`. This releases
+//! the refused request and returns `.Ok(.Discarded)` for `SendError.Full`.
+//! Every other result passes through unchanged, including a dead actor.
 //!
 //! A `fails` handler returns `Failed(E)` to a completion caller. When submitted
 //! through a mailbox view, its error faults the actor with its Display text.

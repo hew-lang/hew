@@ -1063,6 +1063,78 @@ fn service_revocation_refuses_an_already_queued_dispatch_claim() {
 }
 
 #[test]
+fn full_queue_admission_distinguishes_refusal_from_waiting() {
+    use crate::actor_call_native::{actor_call_new, hew_actor_call_free, hew_actor_call_poll};
+    use crate::internal::types::HewOverflowPolicy;
+    use crate::request_state::RequestKind;
+
+    unsafe extern "C" fn drop_unit(_payload: *mut c_void) {}
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let full = AskError::MailboxFull as i32;
+    for policy in [
+        HewOverflowPolicy::Fail,
+        HewOverflowPolicy::DropOld,
+        HewOverflowPolicy::Block,
+    ] {
+        let actor = spawn_bounded_test_actor(noop_dispatch, 1, policy);
+        assert!(!actor.is_null());
+        let (_ready, waker) = crate::wake::blocking::Readiness::new();
+        // SAFETY: the fixture owns the actor. Every operation owns one empty request and
+        // is driven by this thread while no worker can dequeue the first call.
+        unsafe {
+            let start = |kind| {
+                actor_call_new(
+                    (*actor).local_pid_id,
+                    1,
+                    crate::mem::buf_alloc(1),
+                    1,
+                    drop_unit,
+                    0,
+                    None,
+                    waker.descriptor(),
+                    -1,
+                    kind,
+                    None,
+                    None,
+                    crate::actor_caller::local_sender(),
+                    ptr::null(),
+                    crate::platform::host_io::RemoteAdmissionSlot::NONE,
+                    ptr::null(),
+                    ptr::null(),
+                )
+            };
+            let held = start(RequestKind::CallWait);
+            let declared = if policy == HewOverflowPolicy::Block {
+                -1
+            } else {
+                full
+            };
+            for (kind, expected) in [
+                (RequestKind::CallWait, -1),
+                (RequestKind::CallReject, full),
+                (RequestKind::SendReject, full),
+                (RequestKind::SendDeclared, declared),
+            ] {
+                let operation = start(kind);
+                assert_eq!(
+                    hew_actor_call_poll(operation),
+                    expected,
+                    "{policy:?} {kind:?}"
+                );
+                hew_actor_call_free(operation);
+            }
+            let queued = crate::mailbox::hew_mailbox_try_recv((*actor).mailbox.cast());
+            assert!(!queued.is_null());
+            assert!(!(*queued).reply_channel.is_null());
+            hew_actor_call_free(held);
+            crate::mailbox::hew_msg_node_free(queued);
+            free_manually_serviced_actor(actor);
+        }
+    }
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one admission scenario follows authority through queued dispatch"
@@ -1071,9 +1143,8 @@ fn mailbox_admission_precedes_dispatch_and_preserves_queued_authority() {
     unsafe extern "C" fn drop_unit(_payload: *mut c_void) {}
     let _guard = crate::runtime_test_guard();
     for kind in [
-        crate::request_state::RequestKind::SendWait,
+        crate::request_state::RequestKind::SendDeclared,
         crate::request_state::RequestKind::SendReject,
-        crate::request_state::RequestKind::SendDropNewest,
     ] {
         for withdraw in [false, true] {
             let (node, port, peer, _) = start_authorized_tcp_pair(367, 368);

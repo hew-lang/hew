@@ -18,7 +18,7 @@ actor Relay {
     var delivered: i64 = 0;
     receive fn forward() {
         for _ in 0..3 {
-            if mailbox(slow, on_full: .Wait).work().is_ok() {
+            if mailbox(slow).work().is_ok() {
                 delivered += 1;
             }
         }
@@ -45,14 +45,14 @@ fn main() {
     // Wait until the first call is running, so its slot is free again and
     // only the next call fits: the split below does not depend on when
     // `direct` takes its first message.
-    if mailbox(direct, on_full: .Wait).work().is_ok() { sent += 1; }
+    if mailbox(direct).work().is_ok() { sent += 1; }
     while probe.count().expect("probe") < 1 { sleep(1ms); }
     let relay = spawn Relay { slow: relayed };
     let stopper = spawn Stopper;
     let _ = mailbox(relay).forward();
     let _ = mailbox(stopper).stop_soon();
     for _ in 0..4 {
-        match mailbox(direct, on_full: .Wait).work() {
+        match mailbox(direct).work() {
             .Ok(_) => { sent += 1; }
             .Err(_) => { refused += 1; }
         }

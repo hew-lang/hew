@@ -300,7 +300,7 @@ pub(super) fn handle_inbound_ask(
         return;
     };
     let reply_codec = crate::xnode_serial::lookup_reply(dispatch, msg_type);
-    if kind.completion_policy().is_some() && reply_codec.is_none() {
+    if kind.is_completion() && reply_codec.is_none() {
         reject(AskError::DecodeFailure);
         return;
     }

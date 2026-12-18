@@ -18,7 +18,7 @@ supervisor App {
 
 fn main() {
     let app = spawn App;
-    mailbox(app.receiver, on_full: .Wait).run(0).expect("submit");
+    mailbox(app.receiver).run(0).expect("submit");
     stop(app);
     stopped(app);
     println("released");

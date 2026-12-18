@@ -42,7 +42,8 @@ fn main() {
             .filter(|call| matches!(
                 call,
                 ActorDeliveryCall::Submit {
-                    policy: SendPolicy::Reject
+                    policy: SendPolicy::Reject,
+                    ..
                 } | ActorDeliveryCall::Readdress {
                     policy: SendPolicy::Reject,
                     ..
@@ -81,7 +82,7 @@ fn mailbox_policies_record_destination_admission_suspension() {
         fn main() {
             let worker = spawn Worker;
             let quick = mailbox(worker, on_full: .Reject);
-            let sender = mailbox(worker, on_full: .Wait);
+            let sender = mailbox(worker);
             let _ = quick.process(1);
             let _ = sender.process(42);
         }";
@@ -115,7 +116,9 @@ fn cleanup_can_submit_only_without_an_admission_wait() {
     let output = check_source(local);
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
     for program in [
-        local.replace(".Reject", ".Wait"),
+        local
+            .replace("actor Audit {", "actor Audit { mailbox 1;")
+            .replace(", on_full: .Reject", ""),
         local.replace("receive fn", "#[wire] receive fn"),
     ] {
         let output = check_source(&program);
@@ -232,8 +235,8 @@ fn used_delivery_outcomes_outside_statement_position_are_accepted() {
          receive fn process(n: i64) -> i64 { n * 2 } }";
 
     for signature_and_body in [
-        "fn inspect() -> Result<i64, ActorError<Never>> { let d = policy(spawn Doubler, on_full: .Wait); d.process(5) }",
-        "fn inspect() fails ActorError<Never> { let d = policy(spawn Doubler, on_full: .Wait); \
+        "fn inspect() -> Result<i64, ActorError<Never>> { let d = policy(spawn Doubler); d.process(5) }",
+        "fn inspect() fails ActorError<Never> { let d = policy(spawn Doubler); \
          let _ = d.process(5)?; }",
     ] {
         let source = format!("{ACTOR} {signature_and_body} fn main() {{ let _ = inspect(); }}");
@@ -476,7 +479,7 @@ fn self_completion_is_refused_inside_receive_and_private_method_bodies() {
         "receive fn run() { let _ = self.done(); }",
         "receive fn run() { let alias = self; let next = alias; let _ = next.done(); }",
         "receive fn run() { let alias = self; let _ = policy(alias, on_full: .Reject).done(); }",
-        "receive fn run() { let view = policy(self, on_full: .Wait); let _ = view.done(); }",
+        "receive fn run() { let view = policy(self); let _ = view.done(); }",
         "receive fn run(flag: bool) { let alias = if flag { self } else { self }; let _ = alias.done(); }",
         "receive fn run(other: Worker) { var alias = other; alias = self; let _ = alias.done(); }",
         "receive fn run() { helper(); } fn helper() { let _ = self.done(); }",
@@ -688,7 +691,7 @@ fn sealed_request_keeps_the_declared_callable_protocol_after_coercion() {
     }
 }
 
-/// A bare handle completes under `.Wait`: a full mailbox parks the caller
+/// A bare handle completes by waiting for admission: a full mailbox parks the caller
 /// rather than refusing the call.
 #[test]
 fn a_bare_handle_completion_waits_for_admission() {
@@ -701,27 +704,77 @@ fn a_bare_handle_completion_waits_for_admission() {
         .values()
         .any(|dispatch| matches!(
             dispatch,
-            crate::ActorMethodKind::Ask { policy, .. } if *policy == SendPolicy::Wait
+            crate::ActorMethodKind::Ask { policy, .. } if *policy == SendPolicy::Declared
         )));
 }
 
-/// A completion view admits only the two policies a waiting call can honour:
-/// it cannot discard or displace the request it is waiting for.
 #[test]
-fn a_policy_view_refuses_discarding_requests() {
-    let output = check_source(
-        "actor Worker { mailbox 1; receive fn total() -> i64 { 1 } } \
-         fn main() { let w = policy(spawn Worker, on_full: .DropNewest); \
-           match w.total() { .Ok(_) => {} .Err(_) => {} } }",
-    );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| error.message.contains("completion view admits")),
-        "{:?}",
-        output.errors
-    );
+fn only_reject_can_tighten_sender_admission() {
+    for view in ["mailbox", "policy"] {
+        for variant in ["Wait", "DropNewest"] {
+            let output = check_source(&format!(
+                "actor Worker {{ mailbox 1 overflow fail; receive fn note() {{}} }}
+                 fn main() {{ let _ = {view}(spawn Worker, on_full: .{variant}); }}"
+            ));
+            assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+            assert_eq!(output.errors[0].kind, TypeErrorKind::SenderAdmission);
+        }
+    }
+}
+
+#[test]
+fn submission_effects_follow_the_destination_and_recovery_view() {
+    use SuspensionEffect::{MaySuspend, Never};
+    let source = r"
+        actor Gate { mailbox 1; receive fn take() {} }
+        actor Quick { mailbox 1 overflow fail; receive fn take() {} }
+        fn main() {
+            let gate = spawn Gate;
+            let quick = spawn Quick;
+            let alias = mailbox(quick);
+            let tight = mailbox(gate, on_full: .Reject);
+            let ordinary = mailbox(gate);
+            let lambda = actor |n: i64| { let _ = n; };
+            let send = mailbox(lambda);
+            let _ = send(1);
+            let _ = lambda(2);
+            let _ = alias.take();
+            let _ = policy(quick).take();
+            let _ = ordinary.take();
+            match tight.take() {
+                .Err(ActorError.Rejected(f)) => { let _ = f.message.retry(); }
+                _ => {}
+            }
+            match tight.take() {
+                .Err(ActorError.Rejected(g)) => { let _ = g.message.to(ordinary); }
+                _ => {}
+            }
+            match ordinary.take() {
+                .Err(ActorError.Rejected(h)) => { let _ = h.message.to(tight); }
+                _ => {}
+            }
+        }";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    for (call, expected) in [
+        ("send(1)", Never),
+        ("lambda(2)", MaySuspend),
+        ("alias.take()", Never),
+        ("policy(quick).take()", MaySuspend),
+        ("ordinary.take()", MaySuspend),
+        ("tight.take()", Never),
+        ("f.message.retry()", Never),
+        ("g.message.to(ordinary)", MaySuspend),
+        ("h.message.to(tight)", Never),
+    ] {
+        let start = source.find(call).unwrap();
+        let key = crate::check::SpanKey::in_module(&(start..start + call.len()), 0);
+        assert_eq!(
+            output.suspension_effects.calls.get(&key),
+            Some(&expected),
+            "{call}"
+        );
+    }
 }
 
 #[test]

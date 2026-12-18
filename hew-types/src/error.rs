@@ -1184,6 +1184,8 @@ pub enum TypeErrorKind {
     InvalidSend,
     /// Operation not supported for this type
     InvalidOperation,
+    /// A sender may tighten admission only with .Reject.
+    SenderAdmission,
     /// A one-shot timer can target only the current actor.
     TimerTarget,
     /// Timer admission cannot wait for mailbox capacity.
@@ -1876,6 +1878,7 @@ impl TypeErrorKind {
             Self::InvalidSend => "E_NOT_SEND",
             Self::InvalidOperation => "InvalidOperation",
             Self::TimerTarget => "E_TIMER_TARGET",
+            Self::SenderAdmission => "E_SENDER_ADMISSION",
             Self::TimerWait => "E_TIMER_WAIT",
             Self::StringIndexAssign => "E_STRING_INDEX_ASSIGN",
             Self::ClosureShapeMismatch => "E_CLOSURE_SHAPE_MISMATCH",
@@ -2087,6 +2090,7 @@ impl TypeErrorKind {
             }
             Self::InvalidOperation => "Operation or construct is not supported for this type.",
             Self::TimerTarget => "One-shot timer can target only the current actor.",
+            Self::SenderAdmission => "A sender may tighten admission only with .Reject.",
             Self::TimerWait => "Timer admission cannot wait for mailbox capacity.",
             Self::StringIndexAssign => "`string` values do not support scalar or range index assignment.",
             Self::ClosureShapeMismatch => {
@@ -2396,6 +2400,7 @@ impl TypeErrorKind {
             Self::InvalidSend,
             Self::InvalidOperation,
             Self::TimerTarget,
+            Self::SenderAdmission,
             Self::TimerWait,
             Self::StringIndexAssign,
             Self::ClosureShapeMismatch,

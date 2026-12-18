@@ -892,11 +892,15 @@ test("actor-owned generator adoption rebinds suspended authored cleanup", async 
 test("a crash hook that gives up wakes a capacity-blocked caller with Dead", async () => {
   const result = await runProgram(
     `
+import std.stream;
+
 actor Worker {
     mailbox 1 overflow fail;
 
-    receive fn fail() {
-        sleep(1ms);
+    receive fn fail(ready: Sink<i64>, gate: Stream<i64>) {
+        mailbox(self).queued().expect("fill the mailbox");
+        ready.send(1).expect("ready");
+        gate.recv();
         panic("worker failed");
     }
     receive fn queued() { panic("queued turn must not run"); }
@@ -906,18 +910,26 @@ actor Worker {
     fn crashed(info: CrashInfo) -> CrashAction { .GiveUp }
 }
 supervisor Tree { intensity: 3 within 60s; child worker: Worker; }
+fn crash(release: Sink<i64>, tree: Tree) {
+    release.send(1).expect("release");
+    stopped(tree);
+}
 fn main() {
     let tree = spawn Tree;
     let worker = tree.worker;
-    let inbox = mailbox(worker, on_full: .Wait);
-    inbox.fail().expect("start the failing turn");
-    inbox.queued().expect("fill the mailbox");
-    // Virtual time advances to the crash only after this call parks for capacity.
-    match policy(worker, on_full: .Wait).read() {
-        .Err(.Dead) => println("dead"),
-        .Err(.Restarting) => println("restarting"),
-        _ => panic("expected a terminal admission failure"),
-    }
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    mailbox(worker).fail(ready, gate).expect("start the failing turn");
+    started.recv();
+    // Prepare the completion call before releasing the failing turn.
+    select {
+        result from worker.read() => match result {
+            .Err(.Dead) => println("dead"),
+            .Err(.Restarting) => println("restarting"),
+            _ => panic("expected a terminal admission failure"),
+        }
+        _ from crash(release, tree) => panic("unexpected stop"),
+    };
     stop(tree);
     stopped(tree);
 }

@@ -1302,7 +1302,11 @@ impl Builder<'_, '_> {
             HirExprKind::ActorDelivery {
                 receiver,
                 args,
-                operation: hew_types::actor_delivery::ActorDeliveryCall::Submit { policy },
+                operation:
+                    hew_types::actor_delivery::ActorDeliveryCall::Submit {
+                        policy,
+                        may_suspend,
+                    },
             } => {
                 if !args.is_empty() {
                     return Err("submission has unexpected operands".into());
@@ -1323,6 +1327,7 @@ impl Builder<'_, '_> {
                 Ok((
                     crate::ActorOperation::Submit {
                         actor,
+                        may_suspend: *may_suspend,
                         policy: *policy,
                         message_ty,
                         result_ty,
@@ -2160,7 +2165,7 @@ impl Builder<'_, '_> {
         let (target_ty, selected) = hew_types::actor_delivery::timer_view_parts(&source_ty).ok_or(
             SirLoweringError::from("timer schedule has no checked timer view"),
         )?;
-        if policy != selected || policy.may_suspend() {
+        if policy != selected {
             return Err("timer schedule changes its admission policy".into());
         }
         let target_ty = ResolvedTy::from_ty(target_ty)

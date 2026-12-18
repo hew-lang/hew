@@ -60,7 +60,7 @@ actor Handler {{
 
 fn main() {{
     let handler = spawn Handler {{ addr: "127.0.0.1:{port}" }};
-    let _ = mailbox(handler, on_full: .Wait).run(0);
+    let _ = mailbox(handler).run(0);
     sleep(750ms);
 }}
 "#
@@ -965,7 +965,7 @@ actor Worker {
 fn main() {
     let w = spawn Worker;
     for i in 0..100 {
-        let _ = mailbox(w, on_full: .Wait).work(i);
+        let _ = mailbox(w).work(i);
     }
     println("submitted");
 }

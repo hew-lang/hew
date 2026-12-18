@@ -1,0 +1,46 @@
+import std.stream;
+
+actor Worker {
+    mailbox 1 overflow drop_old;
+    receive fn hold(started: Sink<i64>, gate: Stream<i64>) {
+        started.send(1).expect("started");
+        gate.recv();
+    }
+    receive fn answer() -> i64 {
+        42
+    }
+    receive fn work(value: i64) {
+        panic("obligated call was displaced");
+    }
+}
+
+fn probe(worker: Worker, release: Sink<i64>) {
+    // The first select operand already owns the only queued slot.
+    match mailbox(worker, on_full: .Reject).work(1) {
+        .Err(ActorError.Rejected(failure)) => {
+            assert(failure.reason == SendError.Full);
+            match failure.message.to(mailbox(worker)) {
+                .Err(ActorError.Rejected(again)) => assert(again.reason == SendError.Full),
+                _ => panic("declared drop_old must refuse"),
+            }
+        }
+        _ => panic("expected Full"),
+    }
+    println("full");
+    release.send(1).expect("release");
+    stopped(worker);
+}
+
+fn main() {
+    let worker = spawn Worker;
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    mailbox(worker).hold(ready, gate).expect("hold");
+    started.recv();
+    select {
+        reply from worker.answer() => println(reply.expect("answer")),
+        _ from probe(worker, release) => panic("unexpected stop"),
+    };
+    stop(worker);
+    stopped(worker);
+}

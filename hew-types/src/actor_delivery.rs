@@ -16,8 +16,7 @@ pub const DECLARATIONS: &[KnownDecl] = &[
     KnownDecl::Delivery,
     KnownDecl::OnFull,
     KnownDecl::RejectSend,
-    KnownDecl::WaitSend,
-    KnownDecl::DropNewestSend,
+    KnownDecl::DeclaredSend,
     KnownDecl::ActorRequest,
     KnownDecl::ActorRequestOwner,
     KnownDecl::ActorRequestAdmission,
@@ -27,12 +26,11 @@ pub const DECLARATIONS: &[KnownDecl] = &[
     KnownDecl::Outcome,
 ];
 
-/// A view's policy is immutable and determines its submission effect.
+/// Declared admission leaves the destination in control. Reject tightens only a wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SendPolicy {
     Reject,
-    Wait,
-    DropNewest,
+    Declared,
 }
 
 impl SendPolicy {
@@ -41,8 +39,7 @@ impl SendPolicy {
     pub const fn witness(self) -> KnownDecl {
         match self {
             Self::Reject => KnownDecl::RejectSend,
-            Self::Wait => KnownDecl::WaitSend,
-            Self::DropNewest => KnownDecl::DropNewestSend,
+            Self::Declared => KnownDecl::DeclaredSend,
         }
     }
 
@@ -54,14 +51,9 @@ impl SendPolicy {
         if !args.is_empty() {
             return None;
         }
-        [Self::Reject, Self::Wait, Self::DropNewest]
+        [Self::Reject, Self::Declared]
             .into_iter()
             .find(|policy| policy.witness().head() == *head)
-    }
-
-    #[must_use]
-    pub const fn may_suspend(self) -> bool {
-        matches!(self, Self::Wait)
     }
 }
 
@@ -93,10 +85,12 @@ pub enum ActorDeliveryCall {
     },
     Readdress {
         policy: SendPolicy,
+        may_suspend: bool,
         target_is_view: bool,
     },
     Submit {
         policy: SendPolicy,
+        may_suspend: bool,
     },
     Resume {
         policy: SendPolicy,

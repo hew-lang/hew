@@ -3757,9 +3757,10 @@ impl Checker {
                 ActorMethodKind::Ask {
                     method,
                     reply_ty: reply_ty.clone(),
-                    policy: crate::actor_delivery::SendPolicy::Wait,
+                    policy: crate::actor_delivery::SendPolicy::Declared,
                 },
             );
+            self.record_submission_suspension(span, true);
             return Ty::result(reply_ty, Ty::actor_error(Ty::never_type()));
         };
         if !one_way {
@@ -3789,12 +3790,20 @@ impl Checker {
             );
             return Ty::Error;
         }
-        self.actor_method_dispatch
-            .insert(key, ActorMethodKind::Message { method, policy });
-        self.record_submission_suspension(span, policy.may_suspend());
+        let payload = Ty::Tuple(payload);
+        let may_suspend = self.submission_suspends(target, policy, Some(method), &payload);
+        self.actor_method_dispatch.insert(
+            key,
+            ActorMethodKind::Message {
+                method,
+                policy,
+                may_suspend,
+            },
+        );
+        self.record_submission_suspension(span, may_suspend);
         crate::actor_delivery::result_type(crate::actor_delivery::message_type(
             target.clone(),
-            Ty::Tuple(payload),
+            payload,
             policy,
         ))
     }

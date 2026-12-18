@@ -2539,7 +2539,7 @@ fn actor_operation(
         wire::ActorProtocol {
             actor: p.actor.0,
             message: p.message,
-            policy: send_policy(p.policy),
+            policy: completion_policy(p.policy),
             sealed: p.sealed,
         }
     }
@@ -2576,15 +2576,7 @@ fn actor_operation(
             actor: actor.0,
             message: *message,
             resource: resource.ok_or_else(|| EmitError::new("timer has no checked resource"))?,
-            policy: match policy {
-                hew_types::actor_delivery::SendPolicy::Reject => wire::TimerSendPolicy::Reject,
-                hew_types::actor_delivery::SendPolicy::DropNewest => {
-                    wire::TimerSendPolicy::DropNewest
-                }
-                hew_types::actor_delivery::SendPolicy::Wait => {
-                    return Err(EmitError::new("timer cannot wait for delivery"))
-                }
-            },
+            policy: send_policy(*policy),
         },
         Op::StreamStart { actor, message, .. } => Wire::StreamStart {
             actor: actor.0,
@@ -2628,11 +2620,21 @@ fn actor_operation(
         },
     })
 }
-fn send_policy(policy: hew_types::actor_delivery::SendPolicy) -> wire::SendPolicy {
+
+const fn send_policy(policy: hew_types::actor_delivery::SendPolicy) -> wire::SendPolicy {
     match policy {
         hew_types::actor_delivery::SendPolicy::Reject => wire::SendPolicy::Reject,
-        hew_types::actor_delivery::SendPolicy::Wait => wire::SendPolicy::Wait,
-        hew_types::actor_delivery::SendPolicy::DropNewest => wire::SendPolicy::DropNewest,
+        hew_types::actor_delivery::SendPolicy::Declared => wire::SendPolicy::Declared,
+    }
+}
+
+// A completion is obligated work even when the destination declares loss.
+const fn completion_policy(
+    policy: hew_types::actor_delivery::SendPolicy,
+) -> wire::CompletionPolicy {
+    match policy {
+        hew_types::actor_delivery::SendPolicy::Reject => wire::CompletionPolicy::Reject,
+        hew_types::actor_delivery::SendPolicy::Declared => wire::CompletionPolicy::Wait,
     }
 }
 
@@ -2783,7 +2785,7 @@ fn suspend_shape(
                 detail: wire::AskDetail {
                     actor: actor.0,
                     message: *message,
-                    policy: send_policy(*policy),
+                    policy: completion_policy(*policy),
                     sealed: *sealed,
                 },
             },

@@ -1523,6 +1523,8 @@ pub unsafe extern "C-unwind" fn hew_hashmap_clear_layout(m: *mut *mut HewLayoutH
 }
 
 /// Empty the map before returning its detached key/value owners for release.
+/// A refused capacity reservation leaves the map unchanged and sets the
+/// thread's last error. Generated callers use the explicit status below.
 /// # Safety
 /// `slot` is a live exclusively borrowed map. The returned cursor is owned.
 #[no_mangle]
@@ -1534,9 +1536,7 @@ pub unsafe extern "C" fn hew_hashmap_clear_release(
         let mut status = 0;
         let cursor = hew_hashmap_clear_checked(slot, &raw mut status);
         if status == hew_cabi::managed::HEAP_EXCEEDED {
-            if let Some(owner) = crate::owned_value_budget::current_owner() {
-                owner.heap_exceeded();
-            }
+            crate::set_last_error("clearing a shared table exceeds the managed heap budget");
         }
         cursor
     }

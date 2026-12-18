@@ -379,16 +379,20 @@ mod tests {
                 }
                 super::super::with_value_owner(&Some(owner.clone()), || {
                     assert_eq!(owner.live_bytes(), 42);
+                    crate::hew_clear_error();
                     crate::release_walker::hew_release_sync(hew_vec_truncate_release(
                         &raw mut copy,
                         2,
                     ));
                     assert_eq!((*v).len, 4);
                     if limit == 58 {
+                        assert!(crate::hew_last_error().is_null());
                         assert_ne!(v, copy);
                         assert_eq!((*copy).len, 2);
                         assert_eq!(owner.live_bytes(), 58);
                     } else {
+                        assert!(!crate::hew_last_error().is_null());
+                        crate::hew_clear_error();
                         assert_eq!(v, copy);
                         assert_eq!(owner.live_bytes(), 42);
                     }

@@ -399,6 +399,52 @@ mod tests {
     }
 
     #[test]
+    fn shared_clear_accounts_only_for_an_empty_table_and_preserves_a_refused_owner() {
+        for limit in [767, 768] {
+            let owner = ValueOwner::new(Some(limit));
+            with_value_owner(&Some(owner.clone()), || {
+                // SAFETY: both map interests are charged to this account and
+                // the key and value descriptors match all initialized slots.
+                unsafe {
+                    let mut status = -1;
+                    let mut map = hew_hashmap_new_with_layout_checked(
+                        &raw const hew_layout_key_i64,
+                        &raw const hew_layout_val_i64,
+                        &handle(&MAP),
+                        &raw mut status,
+                    );
+                    assert_eq!(status, 0);
+                    for key in 0..12 {
+                        insert(&mut map, key);
+                    }
+                    let snapshot =
+                        hew_hashmap_clone_layout_checked(map, &handle(&MAP), &raw mut status);
+                    assert_eq!(status, 0);
+                    assert_eq!(owner.live_bytes(), 512);
+                    crate::hew_clear_error();
+                    hew_hashmap_clear_layout(&raw mut map);
+                    assert_eq!((*snapshot).len, 12);
+                    if limit == 768 {
+                        assert!(crate::hew_last_error().is_null());
+                        assert_ne!(map, snapshot);
+                        assert_eq!((*map).len, 0);
+                        assert_eq!(owner.live_bytes(), 768);
+                    } else {
+                        assert!(!crate::hew_last_error().is_null());
+                        crate::hew_clear_error();
+                        assert_eq!(map, snapshot);
+                        assert_eq!(owner.live_bytes(), 512);
+                    }
+                    hew_hashmap_free_layout(map);
+                    assert_eq!(owner.live_bytes(), 512);
+                    hew_hashmap_free_layout(snapshot);
+                    assert_eq!(owner.live_bytes(), 0);
+                }
+            });
+        }
+    }
+
+    #[test]
     fn retained_alias_costs_one_table_and_resize_detaches_only_after_admission() {
         // Eleven occupied slots make the next insert require a 32-slot table.
         for limit in [256, 767, 768] {

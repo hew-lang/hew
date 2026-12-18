@@ -62,9 +62,6 @@ pub mod owned_value_budget {
         None
     }
     impl ValueOwner {
-        pub fn heap_exceeded(&self) {
-            panic!("vector: quota path outside proof")
-        }
         pub fn prepare_backing_change(
             &self,
             _: Option<ManagedStorage>,

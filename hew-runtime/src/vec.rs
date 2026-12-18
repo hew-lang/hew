@@ -1476,6 +1476,8 @@ pub unsafe extern "C-unwind" fn hew_vec_swap(slot: *mut *mut HewVec, i: i64, j: 
 // ---------------------------------------------------------------------------
 
 /// Truncate before exposing displaced owners for cooperative release.
+/// If a shared prefix exceeds the managed heap budget, the vector remains
+/// unchanged and the thread's last error records the refusal.
 /// # Safety
 /// `v` is null or an exclusively borrowed vector. The returned cursor is owned.
 pub unsafe extern "C" fn hew_vec_truncate_release(
@@ -1499,7 +1501,9 @@ pub unsafe extern "C" fn hew_vec_truncate_release(
             if let Some(owner) = crate::owned_value_budget::current_owner().filter(|_| new_len != 0)
             {
                 if managed::detach_prefix(&owner, slot, new_len, new_len).is_err() {
-                    owner.heap_exceeded();
+                    crate::set_last_error(
+                        "retaining a vector prefix exceeds the managed heap budget",
+                    );
                 }
                 return ptr::null_mut();
             }

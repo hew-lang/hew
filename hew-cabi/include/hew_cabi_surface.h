@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1345u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1352u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1345] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1352] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -2351,6 +2351,43 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1345] = {
      "HewVtable)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_dyn_shared_alloc",
+     "{\"native\": \"fn hew_dyn_shared_alloc( usize, usize) -> *mut u8\", "
+     "\"wasm32-wasip1\": \"fn hew_dyn_shared_alloc( usize, usize) -> *mut "
+     "u8\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_dyn_shared_detach",
+     "{\"native\": \"fn hew_dyn_shared_detach( *mut HewTraitObject) -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_dyn_shared_detach( *mut HewTraitObject) -> "
+     "i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_dyn_shared_drop",
+     "{\"native\": \"fn hew_dyn_shared_drop( *mut u8, *const HewVtable)\", "
+     "\"wasm32-wasip1\": \"fn hew_dyn_shared_drop( *mut u8, *const "
+     "HewVtable)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_dyn_shared_release",
+     "{\"native\": \"fn hew_dyn_shared_release( *mut u8, *const HewVtable)\", "
+     "\"wasm32-wasip1\": \"fn hew_dyn_shared_release( *mut u8, *const "
+     "HewVtable)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_dyn_shared_release_begin",
+     "{\"native\": \"fn hew_dyn_shared_release_begin( *mut HewTraitObject, ) "
+     "-> *mut HewReleaseCursor\", \"wasm32-wasip1\": \"fn "
+     "hew_dyn_shared_release_begin( *mut HewTraitObject, ) -> *mut "
+     "HewReleaseCursor\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_dyn_shared_retain",
+     "{\"native\": \"fn hew_dyn_shared_retain( *mut u8, *const HewVtable)\", "
+     "\"wasm32-wasip1\": \"fn hew_dyn_shared_retain( *mut u8, *const "
+     "HewVtable)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_ed25519_expanded_check",
      "{\"native\": \"fn hew_ed25519_expanded_check( *const BytesTriple) -> "
      "i32\", \"wasm32-wasip1\": \"fn hew_ed25519_expanded_check( *const "
@@ -4420,6 +4457,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1345] = {
      "{\"native\": \"fn hew_managed_visit_shared( *const c_void, *const "
      "HewManagedStorageVisitor, ) -> i32\", \"wasm32-wasip1\": \"fn "
      "hew_managed_visit_shared( *const c_void, *const "
+     "HewManagedStorageVisitor, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_managed_visit_shared_dynamic",
+     "{\"native\": \"fn hew_managed_visit_shared_dynamic( *const c_void, "
+     "*const HewManagedStorageVisitor, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_managed_visit_shared_dynamic( *const c_void, *const "
      "HewManagedStorageVisitor, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},

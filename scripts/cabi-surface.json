@@ -6246,6 +6246,96 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "length-or-count",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_dyn_shared_alloc( usize, usize) -> *mut u8",
+        "wasm32-wasip1": "fn hew_dyn_shared_alloc( usize, usize) -> *mut u8"
+      },
+      "symbol": "hew_dyn_shared_alloc"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_dyn_shared_detach( *mut HewTraitObject) -> i32",
+        "wasm32-wasip1": "fn hew_dyn_shared_detach( *mut HewTraitObject) -> i32"
+      },
+      "symbol": "hew_dyn_shared_detach"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_dyn_shared_drop( *mut u8, *const HewVtable)",
+        "wasm32-wasip1": "fn hew_dyn_shared_drop( *mut u8, *const HewVtable)"
+      },
+      "symbol": "hew_dyn_shared_drop"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_dyn_shared_release( *mut u8, *const HewVtable)",
+        "wasm32-wasip1": "fn hew_dyn_shared_release( *mut u8, *const HewVtable)"
+      },
+      "symbol": "hew_dyn_shared_release"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_dyn_shared_release_begin( *mut HewTraitObject, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_dyn_shared_release_begin( *mut HewTraitObject, ) -> *mut HewReleaseCursor"
+      },
+      "symbol": "hew_dyn_shared_release_begin"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_dyn_shared_retain( *mut u8, *const HewVtable)",
+        "wasm32-wasip1": "fn hew_dyn_shared_retain( *mut u8, *const HewVtable)"
+      },
+      "symbol": "hew_dyn_shared_retain"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -12662,6 +12752,21 @@
         "wasm32-wasip1": "fn hew_managed_visit_shared( *const c_void, *const HewManagedStorageVisitor, ) -> i32"
       },
       "symbol": "hew_managed_visit_shared"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_managed_visit_shared_dynamic( *const c_void, *const HewManagedStorageVisitor, ) -> i32",
+        "wasm32-wasip1": "fn hew_managed_visit_shared_dynamic( *const c_void, *const HewManagedStorageVisitor, ) -> i32"
+      },
+      "symbol": "hew_managed_visit_shared_dynamic"
     },
     {
       "availability": [

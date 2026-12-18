@@ -13,6 +13,7 @@ use hew_cabi::{
 
 #[derive(Clone, Copy)]
 enum Collection {
+    Dynamic(*const crate::trait_object::HewTraitObject),
     Vector(*const HewVec, usize),
     Map(*const HewLayoutHashMap),
 }
@@ -23,6 +24,9 @@ impl Collection {
         // SAFETY: the caller pins the complete, initialized collection for this visit.
         unsafe {
             match self {
+                Self::Dynamic(slot) => {
+                    visit::hew_managed_visit_shared_dynamic(slot.cast(), &raw const visitor)
+                }
                 Self::Vector(v, len) => {
                     visit::visit_vector_range(v, 0, len, backing, &raw const visitor)
                 }
@@ -59,6 +63,14 @@ unsafe fn prepare_release(owner: &ValueOwner, old: Collection) -> SharedRelease<
     assert_eq!(unsafe { old.visit(&mut walk, true) }, 0);
     let undo = walk.undo;
     SharedRelease { ledger, undo }
+}
+
+pub(crate) unsafe fn prepare_shared_dyn_release<'a>(
+    owner: &'a ValueOwner,
+    value: &crate::trait_object::HewTraitObject,
+) -> SharedRelease<'a> {
+    // SAFETY: caller pins this counted box until the decrement.
+    unsafe { prepare_release(owner, Collection::Dynamic(value)) }
 }
 
 pub(crate) unsafe fn prepare_shared_vector_release(

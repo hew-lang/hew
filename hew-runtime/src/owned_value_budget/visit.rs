@@ -380,6 +380,27 @@ pub unsafe extern "C" fn hew_managed_visit_dynamic(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
+    // SAFETY: forwarded live slot and visitor.
+    unsafe { visit_dynamic(slot, visitor, false) }
+}
+
+/// Report a counted box as retained storage even during clone planning.
+/// # Safety
+/// The slot holds a live shared trait object with a checked descriptor.
+#[no_mangle]
+pub unsafe extern "C" fn hew_managed_visit_shared_dynamic(
+    slot: *const c_void,
+    visitor: *const HewManagedStorageVisitor,
+) -> i32 {
+    // SAFETY: forwarded live slot and visitor.
+    unsafe { visit_dynamic(slot, visitor, true) }
+}
+
+unsafe fn visit_dynamic(
+    slot: *const c_void,
+    visitor: *const HewManagedStorageVisitor,
+    shared: bool,
+) -> i32 {
     // SAFETY: the erased carrier retains the concrete value and vtable roots.
     unsafe {
         let value = &*slot.cast::<crate::trait_object::HewTraitObject>();
@@ -396,7 +417,11 @@ pub unsafe extern "C" fn hew_managed_visit_dynamic(
             Ok(width) => width,
             Err(status) => return status,
         };
-        let identity = if (*visitor).kind == HewManagedWalkKind::ClonePlan {
+        let identity = if shared {
+            crate::trait_object::shared_base(value.data, vtable)
+                .cast_const()
+                .cast()
+        } else if (*visitor).kind == HewManagedWalkKind::ClonePlan {
             core::ptr::null()
         } else {
             value.data.cast_const().cast()

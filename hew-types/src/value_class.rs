@@ -685,26 +685,28 @@ fn instantiation_growth(
     answers
 }
 
-/// Class and clone of a heap collection over its element facts (the class table
-/// `Vec`/`HashMap`/`HashSet` and fixed-array rows).
-///
-/// The collection is never `BitCopy`: its buffer is heap, so the class floor
-/// is `CowValue`.
+/// A collection can retain its backing only if a later detach can copy
+/// every occupied slot. Its class still reflects any affine members.
 fn collection_facts(elements: &[(ValueClass, CloneKind)]) -> (ValueClass, CloneKind) {
     let class = elements
         .iter()
         .fold(ValueClass::CowValue, |acc, (class, _)| acc.join(*class));
     let clone = if elements.iter().any(|(_, clone)| *clone == CloneKind::None) {
         CloneKind::None
-    } else if elements
-        .iter()
-        .all(|(class, _)| *class == ValueClass::BitCopy)
-    {
-        CloneKind::DeepCopy
     } else {
-        CloneKind::FieldWise
+        CloneKind::Retain
     };
     (class, clone)
+}
+
+/// Fixed arrays preserve their own element-based copy contract.
+fn array_facts((class, clone): (ValueClass, CloneKind)) -> (ValueClass, CloneKind) {
+    let copy = match (class, clone) {
+        (_, CloneKind::None) => CloneKind::None,
+        (ValueClass::BitCopy, _) => CloneKind::DeepCopy,
+        _ => CloneKind::FieldWise,
+    };
+    (ValueClass::CowValue.join(class), copy)
 }
 
 /// Class and clone of an ordinary aggregate over its member facts (the class table
@@ -880,7 +882,7 @@ fn classify_uncached(
         }
         ResolvedTy::Tuple(elements) => aggregate_facts(&classify_all(elements, decls, walk)?),
         // Arrays own their element storage; copying uses the element recipe.
-        ResolvedTy::Array(element, _) => collection_facts(&[classify(element, decls, walk)?]),
+        ResolvedTy::Array(element, _) => array_facts(classify(element, decls, walk)?),
         ResolvedTy::TypeParam { name } => return Err(ClassError::TypeParam { param: *name }),
         ResolvedTy::Named {
             head: head @ crate::TypeHead::Builtin(builtin),
@@ -890,9 +892,7 @@ fn classify_uncached(
             // Cursor records (`VecIter`, `HashMapIter`) and owned lifecycle
             // records (`CrashInfo`, `CrashNotification`) take their class and
             // clone strategy from their std declarations' own fields.
-            // `HashMapIter<K, V>`, for example, holds two snapshot `Vec`s and a
-            // `BitCopy` index rather than being a collection of `K` and `V`, so
-            // its heap fields must clone field-wise however cheap the elements are.
+            // A map cursor retains the table and copies its slot index.
             classify_declaration(head, args, decls, walk)?
         }
         ResolvedTy::Named {

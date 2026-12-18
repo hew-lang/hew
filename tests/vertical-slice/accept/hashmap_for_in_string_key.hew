@@ -1,9 +1,7 @@
 // `for (k, v) in m` over a HashMap<string, i64> — owned-key yield.
 //
-// The yielded key is a fresh, independently-droppable owned string cloned by
-// the `keys()` projection (the same clone-on-read discipline as the `Index<K>`
-// accessor); the cursor borrows the snapshot Vec and never co-owns the yielded
-// key with the source map. Keys "a","bb","ccc" (lens 1+2+3 = 6) with values
+// The cursor retains the backing and yields independently owned string keys.
+// Keys "a","bb","ccc" (lens 1+2+3 = 6) with values
 // 1,2,3 (sum 6): exit 12.
 pub fn main() -> i64 {
     var m: HashMap<string, i64> = HashMap.new();

@@ -1,22 +1,5 @@
-//! `HashMap.clone()` / `HashSet.clone()` — regression guard.
-//!
-//! The method surface resolves to the runtime deep-clone (`hew_hashmap_clone_layout`
-//! / `hew_hashset_clone_layout`), which duplicates every owned key/value blob via
-//! the descriptor clone discipline and yields an INDEPENDENT collection. The
-//! result is owned by the binding and freed exactly once at scope exit through
-//! the type-driven free pair (`HASHMAP_FREE_LAYOUT_SYMBOL` /
-//! `HASHSET_FREE_LAYOUT_SYMBOL`) — the same clone+free pair already used for a
-//! collection field nested inside a record/enum clone, so the deep copy and its
-//! drop are proven in all three drop contexts (sync return, actor shutdown,
-//! coroutine suspend).
-//!
-//! Key/value admission is shared with `insert`/`get`: a layout-managed key or a
-//! value with no map-value clone thunk fails closed at the checker (covered by
-//! the vertical-slice reject suite), so the runtime's fail-closed abort paths
-//! are unreachable from admitted programs.
-//!
-//! Independence is proven by mutating the SOURCE after the clone and asserting
-//! the clone is unaffected — a shallow alias would observe the mutation.
+//! Map and set clones retain their backing. Mutating the source detaches it
+//! and leaves the copied entries usable.
 
 type Point {
     x: i64;

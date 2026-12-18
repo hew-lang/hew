@@ -25,12 +25,11 @@ fn owned_pairs() {
     println(f"pairs={pairs} chars={chars} len={m.len()}");
 }
 
-// Scalar keys and values reach the same cursor. A `HashMapIter<i64, i64>` is a
-// record of two snapshot vectors, not a bit-copyable collection of its type
-// arguments.
+// Scalar keys and values reach the same cursor. Each cursor retains the
+// table and keeps an independent slot position.
 fn scalar_pairs() {
     var m: HashMap<i64, i64> = HashMap.new();
-    for i in 0 .. 64 {
+    for i in 0..64 {
         m.insert(i, i * 2);
     }
     var keys = 0;

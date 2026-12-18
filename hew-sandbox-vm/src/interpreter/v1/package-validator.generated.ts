@@ -1094,9 +1094,8 @@ const schema19 = {
               type: "integer",
             },
             kind: { const: "vector", type: "string" },
-            share_on_copy: { type: "boolean" },
           },
-          required: ["kind", "element", "share_on_copy"],
+          required: ["kind", "element"],
           type: "object",
         },
         {
@@ -1109,9 +1108,8 @@ const schema19 = {
             },
             kind: { const: "array", type: "string" },
             length: { type: "string" },
-            share_on_copy: { type: "boolean" },
           },
-          required: ["kind", "element", "length", "share_on_copy"],
+          required: ["kind", "element", "length"],
           type: "object",
         },
         {
@@ -1123,9 +1121,8 @@ const schema19 = {
               type: "integer",
             },
             kind: { const: "slice", type: "string" },
-            share_on_copy: { type: "boolean" },
           },
-          required: ["kind", "element", "share_on_copy"],
+          required: ["kind", "element"],
           type: "object",
         },
         {
@@ -1351,6 +1348,7 @@ const schema19 = {
         {
           enum: [
             "New",
+            "CursorNext",
             "Len",
             "Index",
             "Get",
@@ -4795,7 +4793,16 @@ const schema19 = {
     SetValueOp: {
       description:
         "Ordinary set operations using the same element and receiver type templates.",
-      enum: ["New", "Len", "Contains", "Insert", "Remove", "Clear", "Elements"],
+      enum: [
+        "New",
+        "CursorNext",
+        "Len",
+        "Contains",
+        "Insert",
+        "Remove",
+        "Clear",
+        "Elements",
+      ],
       type: "string",
     },
     SourceSite: {
@@ -6470,6 +6477,7 @@ const schema19 = {
           enum: [
             "Swap",
             "New",
+            "IsUnique",
             "Len",
             "Contains",
             "Index",
@@ -51788,9 +51796,8 @@ const schema82 = {
           type: "integer",
         },
         kind: { const: "vector", type: "string" },
-        share_on_copy: { type: "boolean" },
       },
-      required: ["kind", "element", "share_on_copy"],
+      required: ["kind", "element"],
       type: "object",
     },
     {
@@ -51803,9 +51810,8 @@ const schema82 = {
         },
         kind: { const: "array", type: "string" },
         length: { type: "string" },
-        share_on_copy: { type: "boolean" },
       },
-      required: ["kind", "element", "length", "share_on_copy"],
+      required: ["kind", "element", "length"],
       type: "object",
     },
     {
@@ -51817,9 +51823,8 @@ const schema82 = {
           type: "integer",
         },
         kind: { const: "slice", type: "string" },
-        share_on_copy: { type: "boolean" },
       },
-      required: ["kind", "element", "share_on_copy"],
+      required: ["kind", "element"],
       type: "object",
     },
     {
@@ -52533,8 +52538,7 @@ function validate264(
             let missing4;
             if (
               (data.kind === undefined && (missing4 = "kind")) ||
-              (data.element === undefined && (missing4 = "element")) ||
-              (data.share_on_copy === undefined && (missing4 = "share_on_copy"))
+              (data.element === undefined && (missing4 = "element"))
             ) {
               const err16 = {
                 instancePath,
@@ -52652,33 +52656,10 @@ function validate264(
                 } else {
                   var valid5 = true;
                 }
-                if (valid5) {
-                  if (data.share_on_copy !== undefined) {
-                    const _errs25 = errors;
-                    if (typeof data.share_on_copy !== "boolean") {
-                      const err22 = {
-                        instancePath: instancePath + "/share_on_copy",
-                        schemaPath: "#/oneOf/4/properties/share_on_copy/type",
-                        keyword: "type",
-                        params: { type: "boolean" },
-                        message: "must be boolean",
-                      };
-                      if (vErrors === null) {
-                        vErrors = [err22];
-                      } else {
-                        vErrors.push(err22);
-                      }
-                      errors++;
-                    }
-                    var valid5 = _errs25 === errors;
-                  } else {
-                    var valid5 = true;
-                  }
-                }
               }
             }
           } else {
-            const err23 = {
+            const err22 = {
               instancePath,
               schemaPath: "#/oneOf/4/type",
               keyword: "type",
@@ -52686,9 +52667,9 @@ function validate264(
               message: "must be object",
             };
             if (vErrors === null) {
-              vErrors = [err23];
+              vErrors = [err22];
             } else {
-              vErrors.push(err23);
+              vErrors.push(err22);
             }
             errors++;
           }
@@ -52705,21 +52686,18 @@ function validate264(
               props0 = props0 || {};
               props0.element = true;
               props0.kind = true;
-              props0.share_on_copy = true;
             }
           }
-          const _errs27 = errors;
-          if (errors === _errs27) {
+          const _errs25 = errors;
+          if (errors === _errs25) {
             if (data && typeof data == "object" && !Array.isArray(data)) {
               let missing5;
               if (
                 (data.kind === undefined && (missing5 = "kind")) ||
                 (data.element === undefined && (missing5 = "element")) ||
-                (data.length === undefined && (missing5 = "length")) ||
-                (data.share_on_copy === undefined &&
-                  (missing5 = "share_on_copy"))
+                (data.length === undefined && (missing5 = "length"))
               ) {
-                const err24 = {
+                const err23 = {
                   instancePath,
                   schemaPath: "#/oneOf/5/required",
                   keyword: "required",
@@ -52727,24 +52705,24 @@ function validate264(
                   message: "must have required property '" + missing5 + "'",
                 };
                 if (vErrors === null) {
-                  vErrors = [err24];
+                  vErrors = [err23];
                 } else {
-                  vErrors.push(err24);
+                  vErrors.push(err23);
                 }
                 errors++;
               } else {
                 if (data.element !== undefined) {
-                  let data8 = data.element;
-                  const _errs29 = errors;
+                  let data7 = data.element;
+                  const _errs27 = errors;
                   if (
                     !(
-                      typeof data8 == "number" &&
-                      !(data8 % 1) &&
-                      !isNaN(data8) &&
-                      isFinite(data8)
+                      typeof data7 == "number" &&
+                      !(data7 % 1) &&
+                      !isNaN(data7) &&
+                      isFinite(data7)
                     )
                   ) {
-                    const err25 = {
+                    const err24 = {
                       instancePath: instancePath + "/element",
                       schemaPath: "#/oneOf/5/properties/element/type",
                       keyword: "type",
@@ -52752,16 +52730,16 @@ function validate264(
                       message: "must be integer",
                     };
                     if (vErrors === null) {
-                      vErrors = [err25];
+                      vErrors = [err24];
                     } else {
-                      vErrors.push(err25);
+                      vErrors.push(err24);
                     }
                     errors++;
                   }
-                  if (errors === _errs29) {
-                    if (typeof data8 == "number" && isFinite(data8)) {
-                      if (data8 > 4294967295 || isNaN(data8)) {
-                        const err26 = {
+                  if (errors === _errs27) {
+                    if (typeof data7 == "number" && isFinite(data7)) {
+                      if (data7 > 4294967295 || isNaN(data7)) {
+                        const err25 = {
                           instancePath: instancePath + "/element",
                           schemaPath: "#/oneOf/5/properties/element/maximum",
                           keyword: "maximum",
@@ -52769,14 +52747,14 @@ function validate264(
                           message: "must be <= 4294967295",
                         };
                         if (vErrors === null) {
-                          vErrors = [err26];
+                          vErrors = [err25];
                         } else {
-                          vErrors.push(err26);
+                          vErrors.push(err25);
                         }
                         errors++;
                       } else {
-                        if (data8 < 0 || isNaN(data8)) {
-                          const err27 = {
+                        if (data7 < 0 || isNaN(data7)) {
+                          const err26 = {
                             instancePath: instancePath + "/element",
                             schemaPath: "#/oneOf/5/properties/element/minimum",
                             keyword: "minimum",
@@ -52784,30 +52762,45 @@ function validate264(
                             message: "must be >= 0",
                           };
                           if (vErrors === null) {
-                            vErrors = [err27];
+                            vErrors = [err26];
                           } else {
-                            vErrors.push(err27);
+                            vErrors.push(err26);
                           }
                           errors++;
                         }
                       }
                     }
                   }
-                  var valid6 = _errs29 === errors;
+                  var valid6 = _errs27 === errors;
                 } else {
                   var valid6 = true;
                 }
                 if (valid6) {
                   if (data.kind !== undefined) {
-                    let data9 = data.kind;
-                    const _errs31 = errors;
-                    if (typeof data9 !== "string") {
-                      const err28 = {
+                    let data8 = data.kind;
+                    const _errs29 = errors;
+                    if (typeof data8 !== "string") {
+                      const err27 = {
                         instancePath: instancePath + "/kind",
                         schemaPath: "#/oneOf/5/properties/kind/type",
                         keyword: "type",
                         params: { type: "string" },
                         message: "must be string",
+                      };
+                      if (vErrors === null) {
+                        vErrors = [err27];
+                      } else {
+                        vErrors.push(err27);
+                      }
+                      errors++;
+                    }
+                    if ("array" !== data8) {
+                      const err28 = {
+                        instancePath: instancePath + "/kind",
+                        schemaPath: "#/oneOf/5/properties/kind/const",
+                        keyword: "const",
+                        params: { allowedValue: "array" },
+                        message: "must be equal to constant",
                       };
                       if (vErrors === null) {
                         vErrors = [err28];
@@ -52816,30 +52809,15 @@ function validate264(
                       }
                       errors++;
                     }
-                    if ("array" !== data9) {
-                      const err29 = {
-                        instancePath: instancePath + "/kind",
-                        schemaPath: "#/oneOf/5/properties/kind/const",
-                        keyword: "const",
-                        params: { allowedValue: "array" },
-                        message: "must be equal to constant",
-                      };
-                      if (vErrors === null) {
-                        vErrors = [err29];
-                      } else {
-                        vErrors.push(err29);
-                      }
-                      errors++;
-                    }
-                    var valid6 = _errs31 === errors;
+                    var valid6 = _errs29 === errors;
                   } else {
                     var valid6 = true;
                   }
                   if (valid6) {
                     if (data.length !== undefined) {
-                      const _errs33 = errors;
+                      const _errs31 = errors;
                       if (typeof data.length !== "string") {
-                        const err30 = {
+                        const err29 = {
                           instancePath: instancePath + "/length",
                           schemaPath: "#/oneOf/5/properties/length/type",
                           keyword: "type",
@@ -52847,45 +52825,21 @@ function validate264(
                           message: "must be string",
                         };
                         if (vErrors === null) {
-                          vErrors = [err30];
+                          vErrors = [err29];
                         } else {
-                          vErrors.push(err30);
+                          vErrors.push(err29);
                         }
                         errors++;
                       }
-                      var valid6 = _errs33 === errors;
+                      var valid6 = _errs31 === errors;
                     } else {
                       var valid6 = true;
-                    }
-                    if (valid6) {
-                      if (data.share_on_copy !== undefined) {
-                        const _errs35 = errors;
-                        if (typeof data.share_on_copy !== "boolean") {
-                          const err31 = {
-                            instancePath: instancePath + "/share_on_copy",
-                            schemaPath:
-                              "#/oneOf/5/properties/share_on_copy/type",
-                            keyword: "type",
-                            params: { type: "boolean" },
-                            message: "must be boolean",
-                          };
-                          if (vErrors === null) {
-                            vErrors = [err31];
-                          } else {
-                            vErrors.push(err31);
-                          }
-                          errors++;
-                        }
-                        var valid6 = _errs35 === errors;
-                      } else {
-                        var valid6 = true;
-                      }
                     }
                   }
                 }
               }
             } else {
-              const err32 = {
+              const err30 = {
                 instancePath,
                 schemaPath: "#/oneOf/5/type",
                 keyword: "type",
@@ -52893,14 +52847,14 @@ function validate264(
                 message: "must be object",
               };
               if (vErrors === null) {
-                vErrors = [err32];
+                vErrors = [err30];
               } else {
-                vErrors.push(err32);
+                vErrors.push(err30);
               }
               errors++;
             }
           }
-          var _valid0 = _errs27 === errors;
+          var _valid0 = _errs25 === errors;
           if (_valid0 && valid0) {
             valid0 = false;
             passing0 = [passing0, 5];
@@ -52913,20 +52867,17 @@ function validate264(
                 props0.element = true;
                 props0.kind = true;
                 props0.length = true;
-                props0.share_on_copy = true;
               }
             }
-            const _errs37 = errors;
-            if (errors === _errs37) {
+            const _errs33 = errors;
+            if (errors === _errs33) {
               if (data && typeof data == "object" && !Array.isArray(data)) {
                 let missing6;
                 if (
                   (data.kind === undefined && (missing6 = "kind")) ||
-                  (data.element === undefined && (missing6 = "element")) ||
-                  (data.share_on_copy === undefined &&
-                    (missing6 = "share_on_copy"))
+                  (data.element === undefined && (missing6 = "element"))
                 ) {
-                  const err33 = {
+                  const err31 = {
                     instancePath,
                     schemaPath: "#/oneOf/6/required",
                     keyword: "required",
@@ -52934,24 +52885,24 @@ function validate264(
                     message: "must have required property '" + missing6 + "'",
                   };
                   if (vErrors === null) {
-                    vErrors = [err33];
+                    vErrors = [err31];
                   } else {
-                    vErrors.push(err33);
+                    vErrors.push(err31);
                   }
                   errors++;
                 } else {
                   if (data.element !== undefined) {
-                    let data12 = data.element;
-                    const _errs39 = errors;
+                    let data10 = data.element;
+                    const _errs35 = errors;
                     if (
                       !(
-                        typeof data12 == "number" &&
-                        !(data12 % 1) &&
-                        !isNaN(data12) &&
-                        isFinite(data12)
+                        typeof data10 == "number" &&
+                        !(data10 % 1) &&
+                        !isNaN(data10) &&
+                        isFinite(data10)
                       )
                     ) {
-                      const err34 = {
+                      const err32 = {
                         instancePath: instancePath + "/element",
                         schemaPath: "#/oneOf/6/properties/element/type",
                         keyword: "type",
@@ -52959,16 +52910,16 @@ function validate264(
                         message: "must be integer",
                       };
                       if (vErrors === null) {
-                        vErrors = [err34];
+                        vErrors = [err32];
                       } else {
-                        vErrors.push(err34);
+                        vErrors.push(err32);
                       }
                       errors++;
                     }
-                    if (errors === _errs39) {
-                      if (typeof data12 == "number" && isFinite(data12)) {
-                        if (data12 > 4294967295 || isNaN(data12)) {
-                          const err35 = {
+                    if (errors === _errs35) {
+                      if (typeof data10 == "number" && isFinite(data10)) {
+                        if (data10 > 4294967295 || isNaN(data10)) {
+                          const err33 = {
                             instancePath: instancePath + "/element",
                             schemaPath: "#/oneOf/6/properties/element/maximum",
                             keyword: "maximum",
@@ -52976,14 +52927,14 @@ function validate264(
                             message: "must be <= 4294967295",
                           };
                           if (vErrors === null) {
-                            vErrors = [err35];
+                            vErrors = [err33];
                           } else {
-                            vErrors.push(err35);
+                            vErrors.push(err33);
                           }
                           errors++;
                         } else {
-                          if (data12 < 0 || isNaN(data12)) {
-                            const err36 = {
+                          if (data10 < 0 || isNaN(data10)) {
+                            const err34 = {
                               instancePath: instancePath + "/element",
                               schemaPath:
                                 "#/oneOf/6/properties/element/minimum",
@@ -52992,25 +52943,25 @@ function validate264(
                               message: "must be >= 0",
                             };
                             if (vErrors === null) {
-                              vErrors = [err36];
+                              vErrors = [err34];
                             } else {
-                              vErrors.push(err36);
+                              vErrors.push(err34);
                             }
                             errors++;
                           }
                         }
                       }
                     }
-                    var valid7 = _errs39 === errors;
+                    var valid7 = _errs35 === errors;
                   } else {
                     var valid7 = true;
                   }
                   if (valid7) {
                     if (data.kind !== undefined) {
-                      let data13 = data.kind;
-                      const _errs41 = errors;
-                      if (typeof data13 !== "string") {
-                        const err37 = {
+                      let data11 = data.kind;
+                      const _errs37 = errors;
+                      if (typeof data11 !== "string") {
+                        const err35 = {
                           instancePath: instancePath + "/kind",
                           schemaPath: "#/oneOf/6/properties/kind/type",
                           keyword: "type",
@@ -53018,14 +52969,14 @@ function validate264(
                           message: "must be string",
                         };
                         if (vErrors === null) {
-                          vErrors = [err37];
+                          vErrors = [err35];
                         } else {
-                          vErrors.push(err37);
+                          vErrors.push(err35);
                         }
                         errors++;
                       }
-                      if ("slice" !== data13) {
-                        const err38 = {
+                      if ("slice" !== data11) {
+                        const err36 = {
                           instancePath: instancePath + "/kind",
                           schemaPath: "#/oneOf/6/properties/kind/const",
                           keyword: "const",
@@ -53033,44 +52984,20 @@ function validate264(
                           message: "must be equal to constant",
                         };
                         if (vErrors === null) {
-                          vErrors = [err38];
+                          vErrors = [err36];
                         } else {
-                          vErrors.push(err38);
+                          vErrors.push(err36);
                         }
                         errors++;
                       }
-                      var valid7 = _errs41 === errors;
+                      var valid7 = _errs37 === errors;
                     } else {
                       var valid7 = true;
-                    }
-                    if (valid7) {
-                      if (data.share_on_copy !== undefined) {
-                        const _errs43 = errors;
-                        if (typeof data.share_on_copy !== "boolean") {
-                          const err39 = {
-                            instancePath: instancePath + "/share_on_copy",
-                            schemaPath:
-                              "#/oneOf/6/properties/share_on_copy/type",
-                            keyword: "type",
-                            params: { type: "boolean" },
-                            message: "must be boolean",
-                          };
-                          if (vErrors === null) {
-                            vErrors = [err39];
-                          } else {
-                            vErrors.push(err39);
-                          }
-                          errors++;
-                        }
-                        var valid7 = _errs43 === errors;
-                      } else {
-                        var valid7 = true;
-                      }
                     }
                   }
                 }
               } else {
-                const err40 = {
+                const err37 = {
                   instancePath,
                   schemaPath: "#/oneOf/6/type",
                   keyword: "type",
@@ -53078,14 +53005,14 @@ function validate264(
                   message: "must be object",
                 };
                 if (vErrors === null) {
-                  vErrors = [err40];
+                  vErrors = [err37];
                 } else {
-                  vErrors.push(err40);
+                  vErrors.push(err37);
                 }
                 errors++;
               }
             }
-            var _valid0 = _errs37 === errors;
+            var _valid0 = _errs33 === errors;
             if (_valid0 && valid0) {
               valid0 = false;
               passing0 = [passing0, 6];
@@ -53097,11 +53024,10 @@ function validate264(
                   props0 = props0 || {};
                   props0.element = true;
                   props0.kind = true;
-                  props0.share_on_copy = true;
                 }
               }
-              const _errs45 = errors;
-              if (errors === _errs45) {
+              const _errs39 = errors;
+              if (errors === _errs39) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing7;
                   if (
@@ -53109,7 +53035,7 @@ function validate264(
                     (data.key === undefined && (missing7 = "key")) ||
                     (data.value === undefined && (missing7 = "value"))
                   ) {
-                    const err41 = {
+                    const err38 = {
                       instancePath,
                       schemaPath: "#/oneOf/7/required",
                       keyword: "required",
@@ -53117,24 +53043,24 @@ function validate264(
                       message: "must have required property '" + missing7 + "'",
                     };
                     if (vErrors === null) {
-                      vErrors = [err41];
+                      vErrors = [err38];
                     } else {
-                      vErrors.push(err41);
+                      vErrors.push(err38);
                     }
                     errors++;
                   } else {
                     if (data.key !== undefined) {
-                      let data15 = data.key;
-                      const _errs47 = errors;
+                      let data12 = data.key;
+                      const _errs41 = errors;
                       if (
                         !(
-                          typeof data15 == "number" &&
-                          !(data15 % 1) &&
-                          !isNaN(data15) &&
-                          isFinite(data15)
+                          typeof data12 == "number" &&
+                          !(data12 % 1) &&
+                          !isNaN(data12) &&
+                          isFinite(data12)
                         )
                       ) {
-                        const err42 = {
+                        const err39 = {
                           instancePath: instancePath + "/key",
                           schemaPath: "#/oneOf/7/properties/key/type",
                           keyword: "type",
@@ -53142,16 +53068,16 @@ function validate264(
                           message: "must be integer",
                         };
                         if (vErrors === null) {
-                          vErrors = [err42];
+                          vErrors = [err39];
                         } else {
-                          vErrors.push(err42);
+                          vErrors.push(err39);
                         }
                         errors++;
                       }
-                      if (errors === _errs47) {
-                        if (typeof data15 == "number" && isFinite(data15)) {
-                          if (data15 > 4294967295 || isNaN(data15)) {
-                            const err43 = {
+                      if (errors === _errs41) {
+                        if (typeof data12 == "number" && isFinite(data12)) {
+                          if (data12 > 4294967295 || isNaN(data12)) {
+                            const err40 = {
                               instancePath: instancePath + "/key",
                               schemaPath: "#/oneOf/7/properties/key/maximum",
                               keyword: "maximum",
@@ -53159,14 +53085,14 @@ function validate264(
                               message: "must be <= 4294967295",
                             };
                             if (vErrors === null) {
-                              vErrors = [err43];
+                              vErrors = [err40];
                             } else {
-                              vErrors.push(err43);
+                              vErrors.push(err40);
                             }
                             errors++;
                           } else {
-                            if (data15 < 0 || isNaN(data15)) {
-                              const err44 = {
+                            if (data12 < 0 || isNaN(data12)) {
+                              const err41 = {
                                 instancePath: instancePath + "/key",
                                 schemaPath: "#/oneOf/7/properties/key/minimum",
                                 keyword: "minimum",
@@ -53174,25 +53100,25 @@ function validate264(
                                 message: "must be >= 0",
                               };
                               if (vErrors === null) {
-                                vErrors = [err44];
+                                vErrors = [err41];
                               } else {
-                                vErrors.push(err44);
+                                vErrors.push(err41);
                               }
                               errors++;
                             }
                           }
                         }
                       }
-                      var valid8 = _errs47 === errors;
+                      var valid8 = _errs41 === errors;
                     } else {
                       var valid8 = true;
                     }
                     if (valid8) {
                       if (data.kind !== undefined) {
-                        let data16 = data.kind;
-                        const _errs49 = errors;
-                        if (typeof data16 !== "string") {
-                          const err45 = {
+                        let data13 = data.kind;
+                        const _errs43 = errors;
+                        if (typeof data13 !== "string") {
+                          const err42 = {
                             instancePath: instancePath + "/kind",
                             schemaPath: "#/oneOf/7/properties/kind/type",
                             keyword: "type",
@@ -53200,14 +53126,14 @@ function validate264(
                             message: "must be string",
                           };
                           if (vErrors === null) {
-                            vErrors = [err45];
+                            vErrors = [err42];
                           } else {
-                            vErrors.push(err45);
+                            vErrors.push(err42);
                           }
                           errors++;
                         }
-                        if ("map" !== data16) {
-                          const err46 = {
+                        if ("map" !== data13) {
+                          const err43 = {
                             instancePath: instancePath + "/kind",
                             schemaPath: "#/oneOf/7/properties/kind/const",
                             keyword: "const",
@@ -53215,29 +53141,29 @@ function validate264(
                             message: "must be equal to constant",
                           };
                           if (vErrors === null) {
-                            vErrors = [err46];
+                            vErrors = [err43];
                           } else {
-                            vErrors.push(err46);
+                            vErrors.push(err43);
                           }
                           errors++;
                         }
-                        var valid8 = _errs49 === errors;
+                        var valid8 = _errs43 === errors;
                       } else {
                         var valid8 = true;
                       }
                       if (valid8) {
                         if (data.value !== undefined) {
-                          let data17 = data.value;
-                          const _errs51 = errors;
+                          let data14 = data.value;
+                          const _errs45 = errors;
                           if (
                             !(
-                              typeof data17 == "number" &&
-                              !(data17 % 1) &&
-                              !isNaN(data17) &&
-                              isFinite(data17)
+                              typeof data14 == "number" &&
+                              !(data14 % 1) &&
+                              !isNaN(data14) &&
+                              isFinite(data14)
                             )
                           ) {
-                            const err47 = {
+                            const err44 = {
                               instancePath: instancePath + "/value",
                               schemaPath: "#/oneOf/7/properties/value/type",
                               keyword: "type",
@@ -53245,16 +53171,16 @@ function validate264(
                               message: "must be integer",
                             };
                             if (vErrors === null) {
-                              vErrors = [err47];
+                              vErrors = [err44];
                             } else {
-                              vErrors.push(err47);
+                              vErrors.push(err44);
                             }
                             errors++;
                           }
-                          if (errors === _errs51) {
-                            if (typeof data17 == "number" && isFinite(data17)) {
-                              if (data17 > 4294967295 || isNaN(data17)) {
-                                const err48 = {
+                          if (errors === _errs45) {
+                            if (typeof data14 == "number" && isFinite(data14)) {
+                              if (data14 > 4294967295 || isNaN(data14)) {
+                                const err45 = {
                                   instancePath: instancePath + "/value",
                                   schemaPath:
                                     "#/oneOf/7/properties/value/maximum",
@@ -53266,14 +53192,14 @@ function validate264(
                                   message: "must be <= 4294967295",
                                 };
                                 if (vErrors === null) {
-                                  vErrors = [err48];
+                                  vErrors = [err45];
                                 } else {
-                                  vErrors.push(err48);
+                                  vErrors.push(err45);
                                 }
                                 errors++;
                               } else {
-                                if (data17 < 0 || isNaN(data17)) {
-                                  const err49 = {
+                                if (data14 < 0 || isNaN(data14)) {
+                                  const err46 = {
                                     instancePath: instancePath + "/value",
                                     schemaPath:
                                       "#/oneOf/7/properties/value/minimum",
@@ -53282,16 +53208,16 @@ function validate264(
                                     message: "must be >= 0",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err49];
+                                    vErrors = [err46];
                                   } else {
-                                    vErrors.push(err49);
+                                    vErrors.push(err46);
                                   }
                                   errors++;
                                 }
                               }
                             }
                           }
-                          var valid8 = _errs51 === errors;
+                          var valid8 = _errs45 === errors;
                         } else {
                           var valid8 = true;
                         }
@@ -53299,7 +53225,7 @@ function validate264(
                     }
                   }
                 } else {
-                  const err50 = {
+                  const err47 = {
                     instancePath,
                     schemaPath: "#/oneOf/7/type",
                     keyword: "type",
@@ -53307,14 +53233,14 @@ function validate264(
                     message: "must be object",
                   };
                   if (vErrors === null) {
-                    vErrors = [err50];
+                    vErrors = [err47];
                   } else {
-                    vErrors.push(err50);
+                    vErrors.push(err47);
                   }
                   errors++;
                 }
               }
-              var _valid0 = _errs45 === errors;
+              var _valid0 = _errs39 === errors;
               if (_valid0 && valid0) {
                 valid0 = false;
                 passing0 = [passing0, 7];
@@ -53329,15 +53255,15 @@ function validate264(
                     props0.value = true;
                   }
                 }
-                const _errs53 = errors;
-                if (errors === _errs53) {
+                const _errs47 = errors;
+                if (errors === _errs47) {
                   if (data && typeof data == "object" && !Array.isArray(data)) {
                     let missing8;
                     if (
                       (data.kind === undefined && (missing8 = "kind")) ||
                       (data.element === undefined && (missing8 = "element"))
                     ) {
-                      const err51 = {
+                      const err48 = {
                         instancePath,
                         schemaPath: "#/oneOf/8/required",
                         keyword: "required",
@@ -53346,24 +53272,24 @@ function validate264(
                           "must have required property '" + missing8 + "'",
                       };
                       if (vErrors === null) {
-                        vErrors = [err51];
+                        vErrors = [err48];
                       } else {
-                        vErrors.push(err51);
+                        vErrors.push(err48);
                       }
                       errors++;
                     } else {
                       if (data.element !== undefined) {
-                        let data18 = data.element;
-                        const _errs55 = errors;
+                        let data15 = data.element;
+                        const _errs49 = errors;
                         if (
                           !(
-                            typeof data18 == "number" &&
-                            !(data18 % 1) &&
-                            !isNaN(data18) &&
-                            isFinite(data18)
+                            typeof data15 == "number" &&
+                            !(data15 % 1) &&
+                            !isNaN(data15) &&
+                            isFinite(data15)
                           )
                         ) {
-                          const err52 = {
+                          const err49 = {
                             instancePath: instancePath + "/element",
                             schemaPath: "#/oneOf/8/properties/element/type",
                             keyword: "type",
@@ -53371,16 +53297,16 @@ function validate264(
                             message: "must be integer",
                           };
                           if (vErrors === null) {
-                            vErrors = [err52];
+                            vErrors = [err49];
                           } else {
-                            vErrors.push(err52);
+                            vErrors.push(err49);
                           }
                           errors++;
                         }
-                        if (errors === _errs55) {
-                          if (typeof data18 == "number" && isFinite(data18)) {
-                            if (data18 > 4294967295 || isNaN(data18)) {
-                              const err53 = {
+                        if (errors === _errs49) {
+                          if (typeof data15 == "number" && isFinite(data15)) {
+                            if (data15 > 4294967295 || isNaN(data15)) {
+                              const err50 = {
                                 instancePath: instancePath + "/element",
                                 schemaPath:
                                   "#/oneOf/8/properties/element/maximum",
@@ -53389,14 +53315,14 @@ function validate264(
                                 message: "must be <= 4294967295",
                               };
                               if (vErrors === null) {
-                                vErrors = [err53];
+                                vErrors = [err50];
                               } else {
-                                vErrors.push(err53);
+                                vErrors.push(err50);
                               }
                               errors++;
                             } else {
-                              if (data18 < 0 || isNaN(data18)) {
-                                const err54 = {
+                              if (data15 < 0 || isNaN(data15)) {
+                                const err51 = {
                                   instancePath: instancePath + "/element",
                                   schemaPath:
                                     "#/oneOf/8/properties/element/minimum",
@@ -53405,25 +53331,25 @@ function validate264(
                                   message: "must be >= 0",
                                 };
                                 if (vErrors === null) {
-                                  vErrors = [err54];
+                                  vErrors = [err51];
                                 } else {
-                                  vErrors.push(err54);
+                                  vErrors.push(err51);
                                 }
                                 errors++;
                               }
                             }
                           }
                         }
-                        var valid9 = _errs55 === errors;
+                        var valid9 = _errs49 === errors;
                       } else {
                         var valid9 = true;
                       }
                       if (valid9) {
                         if (data.kind !== undefined) {
-                          let data19 = data.kind;
-                          const _errs57 = errors;
-                          if (typeof data19 !== "string") {
-                            const err55 = {
+                          let data16 = data.kind;
+                          const _errs51 = errors;
+                          if (typeof data16 !== "string") {
+                            const err52 = {
                               instancePath: instancePath + "/kind",
                               schemaPath: "#/oneOf/8/properties/kind/type",
                               keyword: "type",
@@ -53431,14 +53357,14 @@ function validate264(
                               message: "must be string",
                             };
                             if (vErrors === null) {
-                              vErrors = [err55];
+                              vErrors = [err52];
                             } else {
-                              vErrors.push(err55);
+                              vErrors.push(err52);
                             }
                             errors++;
                           }
-                          if ("set" !== data19) {
-                            const err56 = {
+                          if ("set" !== data16) {
+                            const err53 = {
                               instancePath: instancePath + "/kind",
                               schemaPath: "#/oneOf/8/properties/kind/const",
                               keyword: "const",
@@ -53446,20 +53372,20 @@ function validate264(
                               message: "must be equal to constant",
                             };
                             if (vErrors === null) {
-                              vErrors = [err56];
+                              vErrors = [err53];
                             } else {
-                              vErrors.push(err56);
+                              vErrors.push(err53);
                             }
                             errors++;
                           }
-                          var valid9 = _errs57 === errors;
+                          var valid9 = _errs51 === errors;
                         } else {
                           var valid9 = true;
                         }
                       }
                     }
                   } else {
-                    const err57 = {
+                    const err54 = {
                       instancePath,
                       schemaPath: "#/oneOf/8/type",
                       keyword: "type",
@@ -53467,14 +53393,14 @@ function validate264(
                       message: "must be object",
                     };
                     if (vErrors === null) {
-                      vErrors = [err57];
+                      vErrors = [err54];
                     } else {
-                      vErrors.push(err57);
+                      vErrors.push(err54);
                     }
                     errors++;
                   }
                 }
-                var _valid0 = _errs53 === errors;
+                var _valid0 = _errs47 === errors;
                 if (_valid0 && valid0) {
                   valid0 = false;
                   passing0 = [passing0, 8];
@@ -53488,8 +53414,8 @@ function validate264(
                       props0.kind = true;
                     }
                   }
-                  const _errs59 = errors;
-                  if (errors === _errs59) {
+                  const _errs53 = errors;
+                  if (errors === _errs53) {
                     if (
                       data &&
                       typeof data == "object" &&
@@ -53500,7 +53426,7 @@ function validate264(
                         (data.kind === undefined && (missing9 = "kind")) ||
                         (data.fields === undefined && (missing9 = "fields"))
                       ) {
-                        const err58 = {
+                        const err55 = {
                           instancePath,
                           schemaPath: "#/oneOf/9/required",
                           keyword: "required",
@@ -53509,31 +53435,31 @@ function validate264(
                             "must have required property '" + missing9 + "'",
                         };
                         if (vErrors === null) {
-                          vErrors = [err58];
+                          vErrors = [err55];
                         } else {
-                          vErrors.push(err58);
+                          vErrors.push(err55);
                         }
                         errors++;
                       } else {
                         if (data.fields !== undefined) {
-                          let data20 = data.fields;
-                          const _errs61 = errors;
-                          if (errors === _errs61) {
-                            if (Array.isArray(data20)) {
+                          let data17 = data.fields;
+                          const _errs55 = errors;
+                          if (errors === _errs55) {
+                            if (Array.isArray(data17)) {
                               var valid11 = true;
-                              const len0 = data20.length;
+                              const len0 = data17.length;
                               for (let i0 = 0; i0 < len0; i0++) {
-                                let data21 = data20[i0];
-                                const _errs63 = errors;
+                                let data18 = data17[i0];
+                                const _errs57 = errors;
                                 if (
                                   !(
-                                    typeof data21 == "number" &&
-                                    !(data21 % 1) &&
-                                    !isNaN(data21) &&
-                                    isFinite(data21)
+                                    typeof data18 == "number" &&
+                                    !(data18 % 1) &&
+                                    !isNaN(data18) &&
+                                    isFinite(data18)
                                   )
                                 ) {
-                                  const err59 = {
+                                  const err56 = {
                                     instancePath:
                                       instancePath + "/fields/" + i0,
                                     schemaPath:
@@ -53543,19 +53469,19 @@ function validate264(
                                     message: "must be integer",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err59];
+                                    vErrors = [err56];
                                   } else {
-                                    vErrors.push(err59);
+                                    vErrors.push(err56);
                                   }
                                   errors++;
                                 }
-                                if (errors === _errs63) {
+                                if (errors === _errs57) {
                                   if (
-                                    typeof data21 == "number" &&
-                                    isFinite(data21)
+                                    typeof data18 == "number" &&
+                                    isFinite(data18)
                                   ) {
-                                    if (data21 > 4294967295 || isNaN(data21)) {
-                                      const err60 = {
+                                    if (data18 > 4294967295 || isNaN(data18)) {
+                                      const err57 = {
                                         instancePath:
                                           instancePath + "/fields/" + i0,
                                         schemaPath:
@@ -53568,14 +53494,14 @@ function validate264(
                                         message: "must be <= 4294967295",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err60];
+                                        vErrors = [err57];
                                       } else {
-                                        vErrors.push(err60);
+                                        vErrors.push(err57);
                                       }
                                       errors++;
                                     } else {
-                                      if (data21 < 0 || isNaN(data21)) {
-                                        const err61 = {
+                                      if (data18 < 0 || isNaN(data18)) {
+                                        const err58 = {
                                           instancePath:
                                             instancePath + "/fields/" + i0,
                                           schemaPath:
@@ -53588,22 +53514,22 @@ function validate264(
                                           message: "must be >= 0",
                                         };
                                         if (vErrors === null) {
-                                          vErrors = [err61];
+                                          vErrors = [err58];
                                         } else {
-                                          vErrors.push(err61);
+                                          vErrors.push(err58);
                                         }
                                         errors++;
                                       }
                                     }
                                   }
                                 }
-                                var valid11 = _errs63 === errors;
+                                var valid11 = _errs57 === errors;
                                 if (!valid11) {
                                   break;
                                 }
                               }
                             } else {
-                              const err62 = {
+                              const err59 = {
                                 instancePath: instancePath + "/fields",
                                 schemaPath: "#/oneOf/9/properties/fields/type",
                                 keyword: "type",
@@ -53611,23 +53537,23 @@ function validate264(
                                 message: "must be array",
                               };
                               if (vErrors === null) {
-                                vErrors = [err62];
+                                vErrors = [err59];
                               } else {
-                                vErrors.push(err62);
+                                vErrors.push(err59);
                               }
                               errors++;
                             }
                           }
-                          var valid10 = _errs61 === errors;
+                          var valid10 = _errs55 === errors;
                         } else {
                           var valid10 = true;
                         }
                         if (valid10) {
                           if (data.kind !== undefined) {
-                            let data22 = data.kind;
-                            const _errs65 = errors;
-                            if (typeof data22 !== "string") {
-                              const err63 = {
+                            let data19 = data.kind;
+                            const _errs59 = errors;
+                            if (typeof data19 !== "string") {
+                              const err60 = {
                                 instancePath: instancePath + "/kind",
                                 schemaPath: "#/oneOf/9/properties/kind/type",
                                 keyword: "type",
@@ -53635,14 +53561,14 @@ function validate264(
                                 message: "must be string",
                               };
                               if (vErrors === null) {
-                                vErrors = [err63];
+                                vErrors = [err60];
                               } else {
-                                vErrors.push(err63);
+                                vErrors.push(err60);
                               }
                               errors++;
                             }
-                            if ("aggregate" !== data22) {
-                              const err64 = {
+                            if ("aggregate" !== data19) {
+                              const err61 = {
                                 instancePath: instancePath + "/kind",
                                 schemaPath: "#/oneOf/9/properties/kind/const",
                                 keyword: "const",
@@ -53650,22 +53576,22 @@ function validate264(
                                 message: "must be equal to constant",
                               };
                               if (vErrors === null) {
-                                vErrors = [err64];
+                                vErrors = [err61];
                               } else {
-                                vErrors.push(err64);
+                                vErrors.push(err61);
                               }
                               errors++;
                             }
-                            var valid10 = _errs65 === errors;
+                            var valid10 = _errs59 === errors;
                           } else {
                             var valid10 = true;
                           }
                           if (valid10) {
                             if (data.release !== undefined) {
-                              let data23 = data.release;
-                              const _errs67 = errors;
-                              if (!Array.isArray(data23) && data23 !== null) {
-                                const err65 = {
+                              let data20 = data.release;
+                              const _errs61 = errors;
+                              if (!Array.isArray(data20) && data20 !== null) {
+                                const err62 = {
                                   instancePath: instancePath + "/release",
                                   schemaPath:
                                     "#/oneOf/9/properties/release/type",
@@ -53677,28 +53603,28 @@ function validate264(
                                   message: "must be array,null",
                                 };
                                 if (vErrors === null) {
-                                  vErrors = [err65];
+                                  vErrors = [err62];
                                 } else {
-                                  vErrors.push(err65);
+                                  vErrors.push(err62);
                                 }
                                 errors++;
                               }
-                              if (errors === _errs67) {
-                                if (Array.isArray(data23)) {
+                              if (errors === _errs61) {
+                                if (Array.isArray(data20)) {
                                   var valid12 = true;
-                                  const len1 = data23.length;
+                                  const len1 = data20.length;
                                   for (let i1 = 0; i1 < len1; i1++) {
-                                    let data24 = data23[i1];
-                                    const _errs69 = errors;
+                                    let data21 = data20[i1];
+                                    const _errs63 = errors;
                                     if (
                                       !(
-                                        typeof data24 == "number" &&
-                                        !(data24 % 1) &&
-                                        !isNaN(data24) &&
-                                        isFinite(data24)
+                                        typeof data21 == "number" &&
+                                        !(data21 % 1) &&
+                                        !isNaN(data21) &&
+                                        isFinite(data21)
                                       )
                                     ) {
-                                      const err66 = {
+                                      const err63 = {
                                         instancePath:
                                           instancePath + "/release/" + i1,
                                         schemaPath:
@@ -53708,22 +53634,22 @@ function validate264(
                                         message: "must be integer",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err66];
+                                        vErrors = [err63];
                                       } else {
-                                        vErrors.push(err66);
+                                        vErrors.push(err63);
                                       }
                                       errors++;
                                     }
-                                    if (errors === _errs69) {
+                                    if (errors === _errs63) {
                                       if (
-                                        typeof data24 == "number" &&
-                                        isFinite(data24)
+                                        typeof data21 == "number" &&
+                                        isFinite(data21)
                                       ) {
                                         if (
-                                          data24 > 4294967295 ||
-                                          isNaN(data24)
+                                          data21 > 4294967295 ||
+                                          isNaN(data21)
                                         ) {
-                                          const err67 = {
+                                          const err64 = {
                                             instancePath:
                                               instancePath + "/release/" + i1,
                                             schemaPath:
@@ -53736,14 +53662,14 @@ function validate264(
                                             message: "must be <= 4294967295",
                                           };
                                           if (vErrors === null) {
-                                            vErrors = [err67];
+                                            vErrors = [err64];
                                           } else {
-                                            vErrors.push(err67);
+                                            vErrors.push(err64);
                                           }
                                           errors++;
                                         } else {
-                                          if (data24 < 0 || isNaN(data24)) {
-                                            const err68 = {
+                                          if (data21 < 0 || isNaN(data21)) {
+                                            const err65 = {
                                               instancePath:
                                                 instancePath + "/release/" + i1,
                                               schemaPath:
@@ -53756,40 +53682,40 @@ function validate264(
                                               message: "must be >= 0",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err68];
+                                              vErrors = [err65];
                                             } else {
-                                              vErrors.push(err68);
+                                              vErrors.push(err65);
                                             }
                                             errors++;
                                           }
                                         }
                                       }
                                     }
-                                    var valid12 = _errs69 === errors;
+                                    var valid12 = _errs63 === errors;
                                     if (!valid12) {
                                       break;
                                     }
                                   }
                                 }
                               }
-                              var valid10 = _errs67 === errors;
+                              var valid10 = _errs61 === errors;
                             } else {
                               var valid10 = true;
                             }
                             if (valid10) {
                               if (data.shape !== undefined) {
-                                let data25 = data.shape;
-                                const _errs71 = errors;
+                                let data22 = data.shape;
+                                const _errs65 = errors;
                                 if (
                                   !(
-                                    typeof data25 == "number" &&
-                                    !(data25 % 1) &&
-                                    !isNaN(data25) &&
-                                    isFinite(data25)
+                                    typeof data22 == "number" &&
+                                    !(data22 % 1) &&
+                                    !isNaN(data22) &&
+                                    isFinite(data22)
                                   ) &&
-                                  data25 !== null
+                                  data22 !== null
                                 ) {
-                                  const err69 = {
+                                  const err66 = {
                                     instancePath: instancePath + "/shape",
                                     schemaPath:
                                       "#/oneOf/9/properties/shape/type",
@@ -53801,19 +53727,19 @@ function validate264(
                                     message: "must be integer,null",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err69];
+                                    vErrors = [err66];
                                   } else {
-                                    vErrors.push(err69);
+                                    vErrors.push(err66);
                                   }
                                   errors++;
                                 }
-                                if (errors === _errs71) {
+                                if (errors === _errs65) {
                                   if (
-                                    typeof data25 == "number" &&
-                                    isFinite(data25)
+                                    typeof data22 == "number" &&
+                                    isFinite(data22)
                                   ) {
-                                    if (data25 > 4294967295 || isNaN(data25)) {
-                                      const err70 = {
+                                    if (data22 > 4294967295 || isNaN(data22)) {
+                                      const err67 = {
                                         instancePath: instancePath + "/shape",
                                         schemaPath:
                                           "#/oneOf/9/properties/shape/maximum",
@@ -53825,14 +53751,14 @@ function validate264(
                                         message: "must be <= 4294967295",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err70];
+                                        vErrors = [err67];
                                       } else {
-                                        vErrors.push(err70);
+                                        vErrors.push(err67);
                                       }
                                       errors++;
                                     } else {
-                                      if (data25 < 0 || isNaN(data25)) {
-                                        const err71 = {
+                                      if (data22 < 0 || isNaN(data22)) {
+                                        const err68 = {
                                           instancePath: instancePath + "/shape",
                                           schemaPath:
                                             "#/oneOf/9/properties/shape/minimum",
@@ -53844,16 +53770,16 @@ function validate264(
                                           message: "must be >= 0",
                                         };
                                         if (vErrors === null) {
-                                          vErrors = [err71];
+                                          vErrors = [err68];
                                         } else {
-                                          vErrors.push(err71);
+                                          vErrors.push(err68);
                                         }
                                         errors++;
                                       }
                                     }
                                   }
                                 }
-                                var valid10 = _errs71 === errors;
+                                var valid10 = _errs65 === errors;
                               } else {
                                 var valid10 = true;
                               }
@@ -53862,7 +53788,7 @@ function validate264(
                         }
                       }
                     } else {
-                      const err72 = {
+                      const err69 = {
                         instancePath,
                         schemaPath: "#/oneOf/9/type",
                         keyword: "type",
@@ -53870,14 +53796,14 @@ function validate264(
                         message: "must be object",
                       };
                       if (vErrors === null) {
-                        vErrors = [err72];
+                        vErrors = [err69];
                       } else {
-                        vErrors.push(err72);
+                        vErrors.push(err69);
                       }
                       errors++;
                     }
                   }
-                  var _valid0 = _errs59 === errors;
+                  var _valid0 = _errs53 === errors;
                   if (_valid0 && valid0) {
                     valid0 = false;
                     passing0 = [passing0, 9];
@@ -53893,8 +53819,8 @@ function validate264(
                         props0.shape = true;
                       }
                     }
-                    const _errs73 = errors;
-                    if (errors === _errs73) {
+                    const _errs67 = errors;
+                    if (errors === _errs67) {
                       if (
                         data &&
                         typeof data == "object" &&
@@ -53910,7 +53836,7 @@ function validate264(
                             (missing10 = "payload_bytes")) ||
                           (data.cases === undefined && (missing10 = "cases"))
                         ) {
-                          const err73 = {
+                          const err70 = {
                             instancePath,
                             schemaPath: "#/oneOf/10/required",
                             keyword: "required",
@@ -53919,38 +53845,38 @@ function validate264(
                               "must have required property '" + missing10 + "'",
                           };
                           if (vErrors === null) {
-                            vErrors = [err73];
+                            vErrors = [err70];
                           } else {
-                            vErrors.push(err73);
+                            vErrors.push(err70);
                           }
                           errors++;
                         } else {
                           if (data.cases !== undefined) {
-                            let data26 = data.cases;
-                            const _errs75 = errors;
-                            if (errors === _errs75) {
-                              if (Array.isArray(data26)) {
+                            let data23 = data.cases;
+                            const _errs69 = errors;
+                            if (errors === _errs69) {
+                              if (Array.isArray(data23)) {
                                 var valid14 = true;
-                                const len2 = data26.length;
+                                const len2 = data23.length;
                                 for (let i2 = 0; i2 < len2; i2++) {
-                                  let data27 = data26[i2];
-                                  const _errs77 = errors;
-                                  if (errors === _errs77) {
-                                    if (Array.isArray(data27)) {
+                                  let data24 = data23[i2];
+                                  const _errs71 = errors;
+                                  if (errors === _errs71) {
+                                    if (Array.isArray(data24)) {
                                       var valid15 = true;
-                                      const len3 = data27.length;
+                                      const len3 = data24.length;
                                       for (let i3 = 0; i3 < len3; i3++) {
-                                        let data28 = data27[i3];
-                                        const _errs79 = errors;
+                                        let data25 = data24[i3];
+                                        const _errs73 = errors;
                                         if (
                                           !(
-                                            typeof data28 == "number" &&
-                                            !(data28 % 1) &&
-                                            !isNaN(data28) &&
-                                            isFinite(data28)
+                                            typeof data25 == "number" &&
+                                            !(data25 % 1) &&
+                                            !isNaN(data25) &&
+                                            isFinite(data25)
                                           )
                                         ) {
-                                          const err74 = {
+                                          const err71 = {
                                             instancePath:
                                               instancePath +
                                               "/cases/" +
@@ -53964,22 +53890,22 @@ function validate264(
                                             message: "must be integer",
                                           };
                                           if (vErrors === null) {
-                                            vErrors = [err74];
+                                            vErrors = [err71];
                                           } else {
-                                            vErrors.push(err74);
+                                            vErrors.push(err71);
                                           }
                                           errors++;
                                         }
-                                        if (errors === _errs79) {
+                                        if (errors === _errs73) {
                                           if (
-                                            typeof data28 == "number" &&
-                                            isFinite(data28)
+                                            typeof data25 == "number" &&
+                                            isFinite(data25)
                                           ) {
                                             if (
-                                              data28 > 4294967295 ||
-                                              isNaN(data28)
+                                              data25 > 4294967295 ||
+                                              isNaN(data25)
                                             ) {
-                                              const err75 = {
+                                              const err72 = {
                                                 instancePath:
                                                   instancePath +
                                                   "/cases/" +
@@ -53997,14 +53923,14 @@ function validate264(
                                                   "must be <= 4294967295",
                                               };
                                               if (vErrors === null) {
-                                                vErrors = [err75];
+                                                vErrors = [err72];
                                               } else {
-                                                vErrors.push(err75);
+                                                vErrors.push(err72);
                                               }
                                               errors++;
                                             } else {
-                                              if (data28 < 0 || isNaN(data28)) {
-                                                const err76 = {
+                                              if (data25 < 0 || isNaN(data25)) {
+                                                const err73 = {
                                                   instancePath:
                                                     instancePath +
                                                     "/cases/" +
@@ -54021,22 +53947,22 @@ function validate264(
                                                   message: "must be >= 0",
                                                 };
                                                 if (vErrors === null) {
-                                                  vErrors = [err76];
+                                                  vErrors = [err73];
                                                 } else {
-                                                  vErrors.push(err76);
+                                                  vErrors.push(err73);
                                                 }
                                                 errors++;
                                               }
                                             }
                                           }
                                         }
-                                        var valid15 = _errs79 === errors;
+                                        var valid15 = _errs73 === errors;
                                         if (!valid15) {
                                           break;
                                         }
                                       }
                                     } else {
-                                      const err77 = {
+                                      const err74 = {
                                         instancePath:
                                           instancePath + "/cases/" + i2,
                                         schemaPath:
@@ -54046,20 +53972,20 @@ function validate264(
                                         message: "must be array",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err77];
+                                        vErrors = [err74];
                                       } else {
-                                        vErrors.push(err77);
+                                        vErrors.push(err74);
                                       }
                                       errors++;
                                     }
                                   }
-                                  var valid14 = _errs77 === errors;
+                                  var valid14 = _errs71 === errors;
                                   if (!valid14) {
                                     break;
                                   }
                                 }
                               } else {
-                                const err78 = {
+                                const err75 = {
                                   instancePath: instancePath + "/cases",
                                   schemaPath:
                                     "#/oneOf/10/properties/cases/type",
@@ -54068,22 +53994,22 @@ function validate264(
                                   message: "must be array",
                                 };
                                 if (vErrors === null) {
-                                  vErrors = [err78];
+                                  vErrors = [err75];
                                 } else {
-                                  vErrors.push(err78);
+                                  vErrors.push(err75);
                                 }
                                 errors++;
                               }
                             }
-                            var valid13 = _errs75 === errors;
+                            var valid13 = _errs69 === errors;
                           } else {
                             var valid13 = true;
                           }
                           if (valid13) {
                             if (data.indirect !== undefined) {
-                              const _errs81 = errors;
+                              const _errs75 = errors;
                               if (typeof data.indirect !== "boolean") {
-                                const err79 = {
+                                const err76 = {
                                   instancePath: instancePath + "/indirect",
                                   schemaPath:
                                     "#/oneOf/10/properties/indirect/type",
@@ -54092,22 +54018,22 @@ function validate264(
                                   message: "must be boolean",
                                 };
                                 if (vErrors === null) {
-                                  vErrors = [err79];
+                                  vErrors = [err76];
                                 } else {
-                                  vErrors.push(err79);
+                                  vErrors.push(err76);
                                 }
                                 errors++;
                               }
-                              var valid13 = _errs81 === errors;
+                              var valid13 = _errs75 === errors;
                             } else {
                               var valid13 = true;
                             }
                             if (valid13) {
                               if (data.kind !== undefined) {
-                                let data30 = data.kind;
-                                const _errs83 = errors;
-                                if (typeof data30 !== "string") {
-                                  const err80 = {
+                                let data27 = data.kind;
+                                const _errs77 = errors;
+                                if (typeof data27 !== "string") {
+                                  const err77 = {
                                     instancePath: instancePath + "/kind",
                                     schemaPath:
                                       "#/oneOf/10/properties/kind/type",
@@ -54116,14 +54042,14 @@ function validate264(
                                     message: "must be string",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err80];
+                                    vErrors = [err77];
                                   } else {
-                                    vErrors.push(err80);
+                                    vErrors.push(err77);
                                   }
                                   errors++;
                                 }
-                                if ("variant" !== data30) {
-                                  const err81 = {
+                                if ("variant" !== data27) {
+                                  const err78 = {
                                     instancePath: instancePath + "/kind",
                                     schemaPath:
                                       "#/oneOf/10/properties/kind/const",
@@ -54132,21 +54058,21 @@ function validate264(
                                     message: "must be equal to constant",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err81];
+                                    vErrors = [err78];
                                   } else {
-                                    vErrors.push(err81);
+                                    vErrors.push(err78);
                                   }
                                   errors++;
                                 }
-                                var valid13 = _errs83 === errors;
+                                var valid13 = _errs77 === errors;
                               } else {
                                 var valid13 = true;
                               }
                               if (valid13) {
                                 if (data.payload_bytes !== undefined) {
-                                  const _errs85 = errors;
+                                  const _errs79 = errors;
                                   if (typeof data.payload_bytes !== "string") {
-                                    const err82 = {
+                                    const err79 = {
                                       instancePath:
                                         instancePath + "/payload_bytes",
                                       schemaPath:
@@ -54156,25 +54082,25 @@ function validate264(
                                       message: "must be string",
                                     };
                                     if (vErrors === null) {
-                                      vErrors = [err82];
+                                      vErrors = [err79];
                                     } else {
-                                      vErrors.push(err82);
+                                      vErrors.push(err79);
                                     }
                                     errors++;
                                   }
-                                  var valid13 = _errs85 === errors;
+                                  var valid13 = _errs79 === errors;
                                 } else {
                                   var valid13 = true;
                                 }
                                 if (valid13) {
                                   if (data.release !== undefined) {
-                                    let data32 = data.release;
-                                    const _errs87 = errors;
+                                    let data29 = data.release;
+                                    const _errs81 = errors;
                                     if (
-                                      !Array.isArray(data32) &&
-                                      data32 !== null
+                                      !Array.isArray(data29) &&
+                                      data29 !== null
                                     ) {
-                                      const err83 = {
+                                      const err80 = {
                                         instancePath: instancePath + "/release",
                                         schemaPath:
                                           "#/oneOf/10/properties/release/type",
@@ -54186,39 +54112,39 @@ function validate264(
                                         message: "must be array,null",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err83];
+                                        vErrors = [err80];
                                       } else {
-                                        vErrors.push(err83);
+                                        vErrors.push(err80);
                                       }
                                       errors++;
                                     }
-                                    if (errors === _errs87) {
-                                      if (Array.isArray(data32)) {
+                                    if (errors === _errs81) {
+                                      if (Array.isArray(data29)) {
                                         var valid16 = true;
-                                        const len4 = data32.length;
+                                        const len4 = data29.length;
                                         for (let i4 = 0; i4 < len4; i4++) {
-                                          let data33 = data32[i4];
-                                          const _errs89 = errors;
-                                          if (errors === _errs89) {
-                                            if (Array.isArray(data33)) {
+                                          let data30 = data29[i4];
+                                          const _errs83 = errors;
+                                          if (errors === _errs83) {
+                                            if (Array.isArray(data30)) {
                                               var valid17 = true;
-                                              const len5 = data33.length;
+                                              const len5 = data30.length;
                                               for (
                                                 let i5 = 0;
                                                 i5 < len5;
                                                 i5++
                                               ) {
-                                                let data34 = data33[i5];
-                                                const _errs91 = errors;
+                                                let data31 = data30[i5];
+                                                const _errs85 = errors;
                                                 if (
                                                   !(
-                                                    typeof data34 == "number" &&
-                                                    !(data34 % 1) &&
-                                                    !isNaN(data34) &&
-                                                    isFinite(data34)
+                                                    typeof data31 == "number" &&
+                                                    !(data31 % 1) &&
+                                                    !isNaN(data31) &&
+                                                    isFinite(data31)
                                                   )
                                                 ) {
-                                                  const err84 = {
+                                                  const err81 = {
                                                     instancePath:
                                                       instancePath +
                                                       "/release/" +
@@ -54232,22 +54158,22 @@ function validate264(
                                                     message: "must be integer",
                                                   };
                                                   if (vErrors === null) {
-                                                    vErrors = [err84];
+                                                    vErrors = [err81];
                                                   } else {
-                                                    vErrors.push(err84);
+                                                    vErrors.push(err81);
                                                   }
                                                   errors++;
                                                 }
-                                                if (errors === _errs91) {
+                                                if (errors === _errs85) {
                                                   if (
-                                                    typeof data34 == "number" &&
-                                                    isFinite(data34)
+                                                    typeof data31 == "number" &&
+                                                    isFinite(data31)
                                                   ) {
                                                     if (
-                                                      data34 > 4294967295 ||
-                                                      isNaN(data34)
+                                                      data31 > 4294967295 ||
+                                                      isNaN(data31)
                                                     ) {
-                                                      const err85 = {
+                                                      const err82 = {
                                                         instancePath:
                                                           instancePath +
                                                           "/release/" +
@@ -54265,17 +54191,17 @@ function validate264(
                                                           "must be <= 4294967295",
                                                       };
                                                       if (vErrors === null) {
-                                                        vErrors = [err85];
+                                                        vErrors = [err82];
                                                       } else {
-                                                        vErrors.push(err85);
+                                                        vErrors.push(err82);
                                                       }
                                                       errors++;
                                                     } else {
                                                       if (
-                                                        data34 < 0 ||
-                                                        isNaN(data34)
+                                                        data31 < 0 ||
+                                                        isNaN(data31)
                                                       ) {
-                                                        const err86 = {
+                                                        const err83 = {
                                                           instancePath:
                                                             instancePath +
                                                             "/release/" +
@@ -54293,9 +54219,9 @@ function validate264(
                                                             "must be >= 0",
                                                         };
                                                         if (vErrors === null) {
-                                                          vErrors = [err86];
+                                                          vErrors = [err83];
                                                         } else {
-                                                          vErrors.push(err86);
+                                                          vErrors.push(err83);
                                                         }
                                                         errors++;
                                                       }
@@ -54303,13 +54229,13 @@ function validate264(
                                                   }
                                                 }
                                                 var valid17 =
-                                                  _errs91 === errors;
+                                                  _errs85 === errors;
                                                 if (!valid17) {
                                                   break;
                                                 }
                                               }
                                             } else {
-                                              const err87 = {
+                                              const err84 = {
                                                 instancePath:
                                                   instancePath +
                                                   "/release/" +
@@ -54321,37 +54247,37 @@ function validate264(
                                                 message: "must be array",
                                               };
                                               if (vErrors === null) {
-                                                vErrors = [err87];
+                                                vErrors = [err84];
                                               } else {
-                                                vErrors.push(err87);
+                                                vErrors.push(err84);
                                               }
                                               errors++;
                                             }
                                           }
-                                          var valid16 = _errs89 === errors;
+                                          var valid16 = _errs83 === errors;
                                           if (!valid16) {
                                             break;
                                           }
                                         }
                                       }
                                     }
-                                    var valid13 = _errs87 === errors;
+                                    var valid13 = _errs81 === errors;
                                   } else {
                                     var valid13 = true;
                                   }
                                   if (valid13) {
                                     if (data.shape !== undefined) {
-                                      let data35 = data.shape;
-                                      const _errs93 = errors;
+                                      let data32 = data.shape;
+                                      const _errs87 = errors;
                                       if (
                                         !(
-                                          typeof data35 == "number" &&
-                                          !(data35 % 1) &&
-                                          !isNaN(data35) &&
-                                          isFinite(data35)
+                                          typeof data32 == "number" &&
+                                          !(data32 % 1) &&
+                                          !isNaN(data32) &&
+                                          isFinite(data32)
                                         )
                                       ) {
-                                        const err88 = {
+                                        const err85 = {
                                           instancePath: instancePath + "/shape",
                                           schemaPath:
                                             "#/oneOf/10/properties/shape/type",
@@ -54360,22 +54286,22 @@ function validate264(
                                           message: "must be integer",
                                         };
                                         if (vErrors === null) {
-                                          vErrors = [err88];
+                                          vErrors = [err85];
                                         } else {
-                                          vErrors.push(err88);
+                                          vErrors.push(err85);
                                         }
                                         errors++;
                                       }
-                                      if (errors === _errs93) {
+                                      if (errors === _errs87) {
                                         if (
-                                          typeof data35 == "number" &&
-                                          isFinite(data35)
+                                          typeof data32 == "number" &&
+                                          isFinite(data32)
                                         ) {
                                           if (
-                                            data35 > 4294967295 ||
-                                            isNaN(data35)
+                                            data32 > 4294967295 ||
+                                            isNaN(data32)
                                           ) {
-                                            const err89 = {
+                                            const err86 = {
                                               instancePath:
                                                 instancePath + "/shape",
                                               schemaPath:
@@ -54388,14 +54314,14 @@ function validate264(
                                               message: "must be <= 4294967295",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err89];
+                                              vErrors = [err86];
                                             } else {
-                                              vErrors.push(err89);
+                                              vErrors.push(err86);
                                             }
                                             errors++;
                                           } else {
-                                            if (data35 < 0 || isNaN(data35)) {
-                                              const err90 = {
+                                            if (data32 < 0 || isNaN(data32)) {
+                                              const err87 = {
                                                 instancePath:
                                                   instancePath + "/shape",
                                                 schemaPath:
@@ -54408,16 +54334,16 @@ function validate264(
                                                 message: "must be >= 0",
                                               };
                                               if (vErrors === null) {
-                                                vErrors = [err90];
+                                                vErrors = [err87];
                                               } else {
-                                                vErrors.push(err90);
+                                                vErrors.push(err87);
                                               }
                                               errors++;
                                             }
                                           }
                                         }
                                       }
-                                      var valid13 = _errs93 === errors;
+                                      var valid13 = _errs87 === errors;
                                     } else {
                                       var valid13 = true;
                                     }
@@ -54428,7 +54354,7 @@ function validate264(
                           }
                         }
                       } else {
-                        const err91 = {
+                        const err88 = {
                           instancePath,
                           schemaPath: "#/oneOf/10/type",
                           keyword: "type",
@@ -54436,14 +54362,14 @@ function validate264(
                           message: "must be object",
                         };
                         if (vErrors === null) {
-                          vErrors = [err91];
+                          vErrors = [err88];
                         } else {
-                          vErrors.push(err91);
+                          vErrors.push(err88);
                         }
                         errors++;
                       }
                     }
-                    var _valid0 = _errs73 === errors;
+                    var _valid0 = _errs67 === errors;
                     if (_valid0 && valid0) {
                       valid0 = false;
                       passing0 = [passing0, 10];
@@ -54461,8 +54387,8 @@ function validate264(
                           props0.shape = true;
                         }
                       }
-                      const _errs95 = errors;
-                      if (errors === _errs95) {
+                      const _errs89 = errors;
+                      if (errors === _errs89) {
                         if (
                           data &&
                           typeof data == "object" &&
@@ -54470,7 +54396,7 @@ function validate264(
                         ) {
                           let missing11;
                           if (data.kind === undefined && (missing11 = "kind")) {
-                            const err92 = {
+                            const err89 = {
                               instancePath,
                               schemaPath: "#/oneOf/11/required",
                               keyword: "required",
@@ -54481,17 +54407,17 @@ function validate264(
                                 "'",
                             };
                             if (vErrors === null) {
-                              vErrors = [err92];
+                              vErrors = [err89];
                             } else {
-                              vErrors.push(err92);
+                              vErrors.push(err89);
                             }
                             errors++;
                           } else {
                             if (data.captures !== undefined) {
-                              let data36 = data.captures;
-                              const _errs97 = errors;
-                              if (!Array.isArray(data36) && data36 !== null) {
-                                const err93 = {
+                              let data33 = data.captures;
+                              const _errs91 = errors;
+                              if (!Array.isArray(data33) && data33 !== null) {
+                                const err90 = {
                                   instancePath: instancePath + "/captures",
                                   schemaPath:
                                     "#/oneOf/11/properties/captures/type",
@@ -54503,28 +54429,28 @@ function validate264(
                                   message: "must be array,null",
                                 };
                                 if (vErrors === null) {
-                                  vErrors = [err93];
+                                  vErrors = [err90];
                                 } else {
-                                  vErrors.push(err93);
+                                  vErrors.push(err90);
                                 }
                                 errors++;
                               }
-                              if (errors === _errs97) {
-                                if (Array.isArray(data36)) {
+                              if (errors === _errs91) {
+                                if (Array.isArray(data33)) {
                                   var valid19 = true;
-                                  const len6 = data36.length;
+                                  const len6 = data33.length;
                                   for (let i6 = 0; i6 < len6; i6++) {
-                                    let data37 = data36[i6];
-                                    const _errs99 = errors;
+                                    let data34 = data33[i6];
+                                    const _errs93 = errors;
                                     if (
                                       !(
-                                        typeof data37 == "number" &&
-                                        !(data37 % 1) &&
-                                        !isNaN(data37) &&
-                                        isFinite(data37)
+                                        typeof data34 == "number" &&
+                                        !(data34 % 1) &&
+                                        !isNaN(data34) &&
+                                        isFinite(data34)
                                       )
                                     ) {
-                                      const err94 = {
+                                      const err91 = {
                                         instancePath:
                                           instancePath + "/captures/" + i6,
                                         schemaPath:
@@ -54534,22 +54460,22 @@ function validate264(
                                         message: "must be integer",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err94];
+                                        vErrors = [err91];
                                       } else {
-                                        vErrors.push(err94);
+                                        vErrors.push(err91);
                                       }
                                       errors++;
                                     }
-                                    if (errors === _errs99) {
+                                    if (errors === _errs93) {
                                       if (
-                                        typeof data37 == "number" &&
-                                        isFinite(data37)
+                                        typeof data34 == "number" &&
+                                        isFinite(data34)
                                       ) {
                                         if (
-                                          data37 > 4294967295 ||
-                                          isNaN(data37)
+                                          data34 > 4294967295 ||
+                                          isNaN(data34)
                                         ) {
-                                          const err95 = {
+                                          const err92 = {
                                             instancePath:
                                               instancePath + "/captures/" + i6,
                                             schemaPath:
@@ -54562,14 +54488,14 @@ function validate264(
                                             message: "must be <= 4294967295",
                                           };
                                           if (vErrors === null) {
-                                            vErrors = [err95];
+                                            vErrors = [err92];
                                           } else {
-                                            vErrors.push(err95);
+                                            vErrors.push(err92);
                                           }
                                           errors++;
                                         } else {
-                                          if (data37 < 0 || isNaN(data37)) {
-                                            const err96 = {
+                                          if (data34 < 0 || isNaN(data34)) {
+                                            const err93 = {
                                               instancePath:
                                                 instancePath +
                                                 "/captures/" +
@@ -54584,32 +54510,32 @@ function validate264(
                                               message: "must be >= 0",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err96];
+                                              vErrors = [err93];
                                             } else {
-                                              vErrors.push(err96);
+                                              vErrors.push(err93);
                                             }
                                             errors++;
                                           }
                                         }
                                       }
                                     }
-                                    var valid19 = _errs99 === errors;
+                                    var valid19 = _errs93 === errors;
                                     if (!valid19) {
                                       break;
                                     }
                                   }
                                 }
                               }
-                              var valid18 = _errs97 === errors;
+                              var valid18 = _errs91 === errors;
                             } else {
                               var valid18 = true;
                             }
                             if (valid18) {
                               if (data.kind !== undefined) {
-                                let data38 = data.kind;
-                                const _errs101 = errors;
-                                if (typeof data38 !== "string") {
-                                  const err97 = {
+                                let data35 = data.kind;
+                                const _errs95 = errors;
+                                if (typeof data35 !== "string") {
+                                  const err94 = {
                                     instancePath: instancePath + "/kind",
                                     schemaPath:
                                       "#/oneOf/11/properties/kind/type",
@@ -54618,14 +54544,14 @@ function validate264(
                                     message: "must be string",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err97];
+                                    vErrors = [err94];
                                   } else {
-                                    vErrors.push(err97);
+                                    vErrors.push(err94);
                                   }
                                   errors++;
                                 }
-                                if ("callable" !== data38) {
-                                  const err98 = {
+                                if ("callable" !== data35) {
+                                  const err95 = {
                                     instancePath: instancePath + "/kind",
                                     schemaPath:
                                       "#/oneOf/11/properties/kind/const",
@@ -54634,20 +54560,20 @@ function validate264(
                                     message: "must be equal to constant",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err98];
+                                    vErrors = [err95];
                                   } else {
-                                    vErrors.push(err98);
+                                    vErrors.push(err95);
                                   }
                                   errors++;
                                 }
-                                var valid18 = _errs101 === errors;
+                                var valid18 = _errs95 === errors;
                               } else {
                                 var valid18 = true;
                               }
                             }
                           }
                         } else {
-                          const err99 = {
+                          const err96 = {
                             instancePath,
                             schemaPath: "#/oneOf/11/type",
                             keyword: "type",
@@ -54655,14 +54581,14 @@ function validate264(
                             message: "must be object",
                           };
                           if (vErrors === null) {
-                            vErrors = [err99];
+                            vErrors = [err96];
                           } else {
-                            vErrors.push(err99);
+                            vErrors.push(err96);
                           }
                           errors++;
                         }
                       }
-                      var _valid0 = _errs95 === errors;
+                      var _valid0 = _errs89 === errors;
                       if (_valid0 && valid0) {
                         valid0 = false;
                         passing0 = [passing0, 11];
@@ -54676,8 +54602,8 @@ function validate264(
                             props0.kind = true;
                           }
                         }
-                        const _errs103 = errors;
-                        if (errors === _errs103) {
+                        const _errs97 = errors;
+                        if (errors === _errs97) {
                           if (
                             data &&
                             typeof data == "object" &&
@@ -54694,7 +54620,7 @@ function validate264(
                               (data.payload_bytes === undefined &&
                                 (missing12 = "payload_bytes"))
                             ) {
-                              const err100 = {
+                              const err97 = {
                                 instancePath,
                                 schemaPath: "#/oneOf/12/required",
                                 keyword: "required",
@@ -54705,17 +54631,17 @@ function validate264(
                                   "'",
                               };
                               if (vErrors === null) {
-                                vErrors = [err100];
+                                vErrors = [err97];
                               } else {
-                                vErrors.push(err100);
+                                vErrors.push(err97);
                               }
                               errors++;
                             } else {
                               if (data.kind !== undefined) {
-                                let data39 = data.kind;
-                                const _errs105 = errors;
-                                if (typeof data39 !== "string") {
-                                  const err101 = {
+                                let data36 = data.kind;
+                                const _errs99 = errors;
+                                if (typeof data36 !== "string") {
+                                  const err98 = {
                                     instancePath: instancePath + "/kind",
                                     schemaPath:
                                       "#/oneOf/12/properties/kind/type",
@@ -54724,14 +54650,14 @@ function validate264(
                                     message: "must be string",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err101];
+                                    vErrors = [err98];
                                   } else {
-                                    vErrors.push(err101);
+                                    vErrors.push(err98);
                                   }
                                   errors++;
                                 }
-                                if ("generator" !== data39) {
-                                  const err102 = {
+                                if ("generator" !== data36) {
+                                  const err99 = {
                                     instancePath: instancePath + "/kind",
                                     schemaPath:
                                       "#/oneOf/12/properties/kind/const",
@@ -54740,21 +54666,21 @@ function validate264(
                                     message: "must be equal to constant",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err102];
+                                    vErrors = [err99];
                                   } else {
-                                    vErrors.push(err102);
+                                    vErrors.push(err99);
                                   }
                                   errors++;
                                 }
-                                var valid20 = _errs105 === errors;
+                                var valid20 = _errs99 === errors;
                               } else {
                                 var valid20 = true;
                               }
                               if (valid20) {
                                 if (data.payload_bytes !== undefined) {
-                                  const _errs107 = errors;
+                                  const _errs101 = errors;
                                   if (typeof data.payload_bytes !== "string") {
-                                    const err103 = {
+                                    const err100 = {
                                       instancePath:
                                         instancePath + "/payload_bytes",
                                       schemaPath:
@@ -54764,29 +54690,29 @@ function validate264(
                                       message: "must be string",
                                     };
                                     if (vErrors === null) {
-                                      vErrors = [err103];
+                                      vErrors = [err100];
                                     } else {
-                                      vErrors.push(err103);
+                                      vErrors.push(err100);
                                     }
                                     errors++;
                                   }
-                                  var valid20 = _errs107 === errors;
+                                  var valid20 = _errs101 === errors;
                                 } else {
                                   var valid20 = true;
                                 }
                                 if (valid20) {
                                   if (data.returned !== undefined) {
-                                    let data41 = data.returned;
-                                    const _errs109 = errors;
+                                    let data38 = data.returned;
+                                    const _errs103 = errors;
                                     if (
                                       !(
-                                        typeof data41 == "number" &&
-                                        !(data41 % 1) &&
-                                        !isNaN(data41) &&
-                                        isFinite(data41)
+                                        typeof data38 == "number" &&
+                                        !(data38 % 1) &&
+                                        !isNaN(data38) &&
+                                        isFinite(data38)
                                       )
                                     ) {
-                                      const err104 = {
+                                      const err101 = {
                                         instancePath:
                                           instancePath + "/returned",
                                         schemaPath:
@@ -54796,22 +54722,22 @@ function validate264(
                                         message: "must be integer",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err104];
+                                        vErrors = [err101];
                                       } else {
-                                        vErrors.push(err104);
+                                        vErrors.push(err101);
                                       }
                                       errors++;
                                     }
-                                    if (errors === _errs109) {
+                                    if (errors === _errs103) {
                                       if (
-                                        typeof data41 == "number" &&
-                                        isFinite(data41)
+                                        typeof data38 == "number" &&
+                                        isFinite(data38)
                                       ) {
                                         if (
-                                          data41 > 4294967295 ||
-                                          isNaN(data41)
+                                          data38 > 4294967295 ||
+                                          isNaN(data38)
                                         ) {
-                                          const err105 = {
+                                          const err102 = {
                                             instancePath:
                                               instancePath + "/returned",
                                             schemaPath:
@@ -54824,14 +54750,14 @@ function validate264(
                                             message: "must be <= 4294967295",
                                           };
                                           if (vErrors === null) {
-                                            vErrors = [err105];
+                                            vErrors = [err102];
                                           } else {
-                                            vErrors.push(err105);
+                                            vErrors.push(err102);
                                           }
                                           errors++;
                                         } else {
-                                          if (data41 < 0 || isNaN(data41)) {
-                                            const err106 = {
+                                          if (data38 < 0 || isNaN(data38)) {
+                                            const err103 = {
                                               instancePath:
                                                 instancePath + "/returned",
                                               schemaPath:
@@ -54844,32 +54770,32 @@ function validate264(
                                               message: "must be >= 0",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err106];
+                                              vErrors = [err103];
                                             } else {
-                                              vErrors.push(err106);
+                                              vErrors.push(err103);
                                             }
                                             errors++;
                                           }
                                         }
                                       }
                                     }
-                                    var valid20 = _errs109 === errors;
+                                    var valid20 = _errs103 === errors;
                                   } else {
                                     var valid20 = true;
                                   }
                                   if (valid20) {
                                     if (data.yielded !== undefined) {
-                                      let data42 = data.yielded;
-                                      const _errs111 = errors;
+                                      let data39 = data.yielded;
+                                      const _errs105 = errors;
                                       if (
                                         !(
-                                          typeof data42 == "number" &&
-                                          !(data42 % 1) &&
-                                          !isNaN(data42) &&
-                                          isFinite(data42)
+                                          typeof data39 == "number" &&
+                                          !(data39 % 1) &&
+                                          !isNaN(data39) &&
+                                          isFinite(data39)
                                         )
                                       ) {
-                                        const err107 = {
+                                        const err104 = {
                                           instancePath:
                                             instancePath + "/yielded",
                                           schemaPath:
@@ -54879,22 +54805,22 @@ function validate264(
                                           message: "must be integer",
                                         };
                                         if (vErrors === null) {
-                                          vErrors = [err107];
+                                          vErrors = [err104];
                                         } else {
-                                          vErrors.push(err107);
+                                          vErrors.push(err104);
                                         }
                                         errors++;
                                       }
-                                      if (errors === _errs111) {
+                                      if (errors === _errs105) {
                                         if (
-                                          typeof data42 == "number" &&
-                                          isFinite(data42)
+                                          typeof data39 == "number" &&
+                                          isFinite(data39)
                                         ) {
                                           if (
-                                            data42 > 4294967295 ||
-                                            isNaN(data42)
+                                            data39 > 4294967295 ||
+                                            isNaN(data39)
                                           ) {
-                                            const err108 = {
+                                            const err105 = {
                                               instancePath:
                                                 instancePath + "/yielded",
                                               schemaPath:
@@ -54907,14 +54833,14 @@ function validate264(
                                               message: "must be <= 4294967295",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err108];
+                                              vErrors = [err105];
                                             } else {
-                                              vErrors.push(err108);
+                                              vErrors.push(err105);
                                             }
                                             errors++;
                                           } else {
-                                            if (data42 < 0 || isNaN(data42)) {
-                                              const err109 = {
+                                            if (data39 < 0 || isNaN(data39)) {
+                                              const err106 = {
                                                 instancePath:
                                                   instancePath + "/yielded",
                                                 schemaPath:
@@ -54927,16 +54853,16 @@ function validate264(
                                                 message: "must be >= 0",
                                               };
                                               if (vErrors === null) {
-                                                vErrors = [err109];
+                                                vErrors = [err106];
                                               } else {
-                                                vErrors.push(err109);
+                                                vErrors.push(err106);
                                               }
                                               errors++;
                                             }
                                           }
                                         }
                                       }
-                                      var valid20 = _errs111 === errors;
+                                      var valid20 = _errs105 === errors;
                                     } else {
                                       var valid20 = true;
                                     }
@@ -54945,7 +54871,7 @@ function validate264(
                               }
                             }
                           } else {
-                            const err110 = {
+                            const err107 = {
                               instancePath,
                               schemaPath: "#/oneOf/12/type",
                               keyword: "type",
@@ -54953,14 +54879,14 @@ function validate264(
                               message: "must be object",
                             };
                             if (vErrors === null) {
-                              vErrors = [err110];
+                              vErrors = [err107];
                             } else {
-                              vErrors.push(err110);
+                              vErrors.push(err107);
                             }
                             errors++;
                           }
                         }
-                        var _valid0 = _errs103 === errors;
+                        var _valid0 = _errs97 === errors;
                         if (_valid0 && valid0) {
                           valid0 = false;
                           passing0 = [passing0, 12];
@@ -54976,8 +54902,8 @@ function validate264(
                               props0.yielded = true;
                             }
                           }
-                          const _errs113 = errors;
-                          if (errors === _errs113) {
+                          const _errs107 = errors;
+                          if (errors === _errs107) {
                             if (
                               data &&
                               typeof data == "object" &&
@@ -54992,7 +54918,7 @@ function validate264(
                                 (data.weak === undefined &&
                                   (missing13 = "weak"))
                               ) {
-                                const err111 = {
+                                const err108 = {
                                   instancePath,
                                   schemaPath: "#/oneOf/13/required",
                                   keyword: "required",
@@ -55003,17 +54929,17 @@ function validate264(
                                     "'",
                                 };
                                 if (vErrors === null) {
-                                  vErrors = [err111];
+                                  vErrors = [err108];
                                 } else {
-                                  vErrors.push(err111);
+                                  vErrors.push(err108);
                                 }
                                 errors++;
                               } else {
                                 if (data.kind !== undefined) {
-                                  let data43 = data.kind;
-                                  const _errs115 = errors;
-                                  if (typeof data43 !== "string") {
-                                    const err112 = {
+                                  let data40 = data.kind;
+                                  const _errs109 = errors;
+                                  if (typeof data40 !== "string") {
+                                    const err109 = {
                                       instancePath: instancePath + "/kind",
                                       schemaPath:
                                         "#/oneOf/13/properties/kind/type",
@@ -55022,14 +54948,14 @@ function validate264(
                                       message: "must be string",
                                     };
                                     if (vErrors === null) {
-                                      vErrors = [err112];
+                                      vErrors = [err109];
                                     } else {
-                                      vErrors.push(err112);
+                                      vErrors.push(err109);
                                     }
                                     errors++;
                                   }
-                                  if ("shared" !== data43) {
-                                    const err113 = {
+                                  if ("shared" !== data40) {
+                                    const err110 = {
                                       instancePath: instancePath + "/kind",
                                       schemaPath:
                                         "#/oneOf/13/properties/kind/const",
@@ -55038,29 +54964,29 @@ function validate264(
                                       message: "must be equal to constant",
                                     };
                                     if (vErrors === null) {
-                                      vErrors = [err113];
+                                      vErrors = [err110];
                                     } else {
-                                      vErrors.push(err113);
+                                      vErrors.push(err110);
                                     }
                                     errors++;
                                   }
-                                  var valid21 = _errs115 === errors;
+                                  var valid21 = _errs109 === errors;
                                 } else {
                                   var valid21 = true;
                                 }
                                 if (valid21) {
                                   if (data.payload !== undefined) {
-                                    let data44 = data.payload;
-                                    const _errs117 = errors;
+                                    let data41 = data.payload;
+                                    const _errs111 = errors;
                                     if (
                                       !(
-                                        typeof data44 == "number" &&
-                                        !(data44 % 1) &&
-                                        !isNaN(data44) &&
-                                        isFinite(data44)
+                                        typeof data41 == "number" &&
+                                        !(data41 % 1) &&
+                                        !isNaN(data41) &&
+                                        isFinite(data41)
                                       )
                                     ) {
-                                      const err114 = {
+                                      const err111 = {
                                         instancePath: instancePath + "/payload",
                                         schemaPath:
                                           "#/oneOf/13/properties/payload/type",
@@ -55069,22 +54995,22 @@ function validate264(
                                         message: "must be integer",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err114];
+                                        vErrors = [err111];
                                       } else {
-                                        vErrors.push(err114);
+                                        vErrors.push(err111);
                                       }
                                       errors++;
                                     }
-                                    if (errors === _errs117) {
+                                    if (errors === _errs111) {
                                       if (
-                                        typeof data44 == "number" &&
-                                        isFinite(data44)
+                                        typeof data41 == "number" &&
+                                        isFinite(data41)
                                       ) {
                                         if (
-                                          data44 > 4294967295 ||
-                                          isNaN(data44)
+                                          data41 > 4294967295 ||
+                                          isNaN(data41)
                                         ) {
-                                          const err115 = {
+                                          const err112 = {
                                             instancePath:
                                               instancePath + "/payload",
                                             schemaPath:
@@ -55097,14 +55023,14 @@ function validate264(
                                             message: "must be <= 4294967295",
                                           };
                                           if (vErrors === null) {
-                                            vErrors = [err115];
+                                            vErrors = [err112];
                                           } else {
-                                            vErrors.push(err115);
+                                            vErrors.push(err112);
                                           }
                                           errors++;
                                         } else {
-                                          if (data44 < 0 || isNaN(data44)) {
-                                            const err116 = {
+                                          if (data41 < 0 || isNaN(data41)) {
+                                            const err113 = {
                                               instancePath:
                                                 instancePath + "/payload",
                                               schemaPath:
@@ -55117,24 +55043,24 @@ function validate264(
                                               message: "must be >= 0",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err116];
+                                              vErrors = [err113];
                                             } else {
-                                              vErrors.push(err116);
+                                              vErrors.push(err113);
                                             }
                                             errors++;
                                           }
                                         }
                                       }
                                     }
-                                    var valid21 = _errs117 === errors;
+                                    var valid21 = _errs111 === errors;
                                   } else {
                                     var valid21 = true;
                                   }
                                   if (valid21) {
                                     if (data.weak !== undefined) {
-                                      const _errs119 = errors;
+                                      const _errs113 = errors;
                                       if (typeof data.weak !== "boolean") {
-                                        const err117 = {
+                                        const err114 = {
                                           instancePath: instancePath + "/weak",
                                           schemaPath:
                                             "#/oneOf/13/properties/weak/type",
@@ -55143,13 +55069,13 @@ function validate264(
                                           message: "must be boolean",
                                         };
                                         if (vErrors === null) {
-                                          vErrors = [err117];
+                                          vErrors = [err114];
                                         } else {
-                                          vErrors.push(err117);
+                                          vErrors.push(err114);
                                         }
                                         errors++;
                                       }
-                                      var valid21 = _errs119 === errors;
+                                      var valid21 = _errs113 === errors;
                                     } else {
                                       var valid21 = true;
                                     }
@@ -55157,7 +55083,7 @@ function validate264(
                                 }
                               }
                             } else {
-                              const err118 = {
+                              const err115 = {
                                 instancePath,
                                 schemaPath: "#/oneOf/13/type",
                                 keyword: "type",
@@ -55165,14 +55091,14 @@ function validate264(
                                 message: "must be object",
                               };
                               if (vErrors === null) {
-                                vErrors = [err118];
+                                vErrors = [err115];
                               } else {
-                                vErrors.push(err118);
+                                vErrors.push(err115);
                               }
                               errors++;
                             }
                           }
-                          var _valid0 = _errs113 === errors;
+                          var _valid0 = _errs107 === errors;
                           if (_valid0 && valid0) {
                             valid0 = false;
                             passing0 = [passing0, 13];
@@ -55187,8 +55113,8 @@ function validate264(
                                 props0.weak = true;
                               }
                             }
-                            const _errs121 = errors;
-                            if (errors === _errs121) {
+                            const _errs115 = errors;
+                            if (errors === _errs115) {
                               if (
                                 data &&
                                 typeof data == "object" &&
@@ -55199,7 +55125,7 @@ function validate264(
                                   data.kind === undefined &&
                                   (missing14 = "kind")
                                 ) {
-                                  const err119 = {
+                                  const err116 = {
                                     instancePath,
                                     schemaPath: "#/oneOf/14/required",
                                     keyword: "required",
@@ -55210,16 +55136,16 @@ function validate264(
                                       "'",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err119];
+                                    vErrors = [err116];
                                   } else {
-                                    vErrors.push(err119);
+                                    vErrors.push(err116);
                                   }
                                   errors++;
                                 } else {
                                   if (data.kind !== undefined) {
-                                    let data46 = data.kind;
-                                    if (typeof data46 !== "string") {
-                                      const err120 = {
+                                    let data43 = data.kind;
+                                    if (typeof data43 !== "string") {
+                                      const err117 = {
                                         instancePath: instancePath + "/kind",
                                         schemaPath:
                                           "#/oneOf/14/properties/kind/type",
@@ -55228,14 +55154,14 @@ function validate264(
                                         message: "must be string",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err120];
+                                        vErrors = [err117];
                                       } else {
-                                        vErrors.push(err120);
+                                        vErrors.push(err117);
                                       }
                                       errors++;
                                     }
-                                    if ("dynamic" !== data46) {
-                                      const err121 = {
+                                    if ("dynamic" !== data43) {
+                                      const err118 = {
                                         instancePath: instancePath + "/kind",
                                         schemaPath:
                                           "#/oneOf/14/properties/kind/const",
@@ -55244,16 +55170,16 @@ function validate264(
                                         message: "must be equal to constant",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err121];
+                                        vErrors = [err118];
                                       } else {
-                                        vErrors.push(err121);
+                                        vErrors.push(err118);
                                       }
                                       errors++;
                                     }
                                   }
                                 }
                               } else {
-                                const err122 = {
+                                const err119 = {
                                   instancePath,
                                   schemaPath: "#/oneOf/14/type",
                                   keyword: "type",
@@ -55261,14 +55187,14 @@ function validate264(
                                   message: "must be object",
                                 };
                                 if (vErrors === null) {
-                                  vErrors = [err122];
+                                  vErrors = [err119];
                                 } else {
-                                  vErrors.push(err122);
+                                  vErrors.push(err119);
                                 }
                                 errors++;
                               }
                             }
-                            var _valid0 = _errs121 === errors;
+                            var _valid0 = _errs115 === errors;
                             if (_valid0 && valid0) {
                               valid0 = false;
                               passing0 = [passing0, 14];
@@ -55281,8 +55207,8 @@ function validate264(
                                   props0.kind = true;
                                 }
                               }
-                              const _errs125 = errors;
-                              if (errors === _errs125) {
+                              const _errs119 = errors;
+                              if (errors === _errs119) {
                                 if (
                                   data &&
                                   typeof data == "object" &&
@@ -55299,7 +55225,7 @@ function validate264(
                                     (data.declared_failure === undefined &&
                                       (missing15 = "declared_failure"))
                                   ) {
-                                    const err123 = {
+                                    const err120 = {
                                       instancePath,
                                       schemaPath: "#/oneOf/15/required",
                                       keyword: "required",
@@ -55310,24 +55236,24 @@ function validate264(
                                         "'",
                                     };
                                     if (vErrors === null) {
-                                      vErrors = [err123];
+                                      vErrors = [err120];
                                     } else {
-                                      vErrors.push(err123);
+                                      vErrors.push(err120);
                                     }
                                     errors++;
                                   } else {
                                     if (data.completion !== undefined) {
-                                      let data47 = data.completion;
-                                      const _errs127 = errors;
+                                      let data44 = data.completion;
+                                      const _errs121 = errors;
                                       if (
                                         !(
-                                          typeof data47 == "number" &&
-                                          !(data47 % 1) &&
-                                          !isNaN(data47) &&
-                                          isFinite(data47)
+                                          typeof data44 == "number" &&
+                                          !(data44 % 1) &&
+                                          !isNaN(data44) &&
+                                          isFinite(data44)
                                         )
                                       ) {
-                                        const err124 = {
+                                        const err121 = {
                                           instancePath:
                                             instancePath + "/completion",
                                           schemaPath:
@@ -55337,22 +55263,22 @@ function validate264(
                                           message: "must be integer",
                                         };
                                         if (vErrors === null) {
-                                          vErrors = [err124];
+                                          vErrors = [err121];
                                         } else {
-                                          vErrors.push(err124);
+                                          vErrors.push(err121);
                                         }
                                         errors++;
                                       }
-                                      if (errors === _errs127) {
+                                      if (errors === _errs121) {
                                         if (
-                                          typeof data47 == "number" &&
-                                          isFinite(data47)
+                                          typeof data44 == "number" &&
+                                          isFinite(data44)
                                         ) {
                                           if (
-                                            data47 > 4294967295 ||
-                                            isNaN(data47)
+                                            data44 > 4294967295 ||
+                                            isNaN(data44)
                                           ) {
-                                            const err125 = {
+                                            const err122 = {
                                               instancePath:
                                                 instancePath + "/completion",
                                               schemaPath:
@@ -55365,14 +55291,14 @@ function validate264(
                                               message: "must be <= 4294967295",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err125];
+                                              vErrors = [err122];
                                             } else {
-                                              vErrors.push(err125);
+                                              vErrors.push(err122);
                                             }
                                             errors++;
                                           } else {
-                                            if (data47 < 0 || isNaN(data47)) {
-                                              const err126 = {
+                                            if (data44 < 0 || isNaN(data44)) {
+                                              const err123 = {
                                                 instancePath:
                                                   instancePath + "/completion",
                                                 schemaPath:
@@ -55385,27 +55311,27 @@ function validate264(
                                                 message: "must be >= 0",
                                               };
                                               if (vErrors === null) {
-                                                vErrors = [err126];
+                                                vErrors = [err123];
                                               } else {
-                                                vErrors.push(err126);
+                                                vErrors.push(err123);
                                               }
                                               errors++;
                                             }
                                           }
                                         }
                                       }
-                                      var valid23 = _errs127 === errors;
+                                      var valid23 = _errs121 === errors;
                                     } else {
                                       var valid23 = true;
                                     }
                                     if (valid23) {
                                       if (data.declared_failure !== undefined) {
-                                        const _errs129 = errors;
+                                        const _errs123 = errors;
                                         if (
                                           typeof data.declared_failure !==
                                           "boolean"
                                         ) {
-                                          const err127 = {
+                                          const err124 = {
                                             instancePath:
                                               instancePath +
                                               "/declared_failure",
@@ -55416,22 +55342,22 @@ function validate264(
                                             message: "must be boolean",
                                           };
                                           if (vErrors === null) {
-                                            vErrors = [err127];
+                                            vErrors = [err124];
                                           } else {
-                                            vErrors.push(err127);
+                                            vErrors.push(err124);
                                           }
                                           errors++;
                                         }
-                                        var valid23 = _errs129 === errors;
+                                        var valid23 = _errs123 === errors;
                                       } else {
                                         var valid23 = true;
                                       }
                                       if (valid23) {
                                         if (data.kind !== undefined) {
-                                          let data49 = data.kind;
-                                          const _errs131 = errors;
-                                          if (typeof data49 !== "string") {
-                                            const err128 = {
+                                          let data46 = data.kind;
+                                          const _errs125 = errors;
+                                          if (typeof data46 !== "string") {
+                                            const err125 = {
                                               instancePath:
                                                 instancePath + "/kind",
                                               schemaPath:
@@ -55441,14 +55367,14 @@ function validate264(
                                               message: "must be string",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err128];
+                                              vErrors = [err125];
                                             } else {
-                                              vErrors.push(err128);
+                                              vErrors.push(err125);
                                             }
                                             errors++;
                                           }
-                                          if ("actor_call" !== data49) {
-                                            const err129 = {
+                                          if ("actor_call" !== data46) {
+                                            const err126 = {
                                               instancePath:
                                                 instancePath + "/kind",
                                               schemaPath:
@@ -55461,29 +55387,29 @@ function validate264(
                                                 "must be equal to constant",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err129];
+                                              vErrors = [err126];
                                             } else {
-                                              vErrors.push(err129);
+                                              vErrors.push(err126);
                                             }
                                             errors++;
                                           }
-                                          var valid23 = _errs131 === errors;
+                                          var valid23 = _errs125 === errors;
                                         } else {
                                           var valid23 = true;
                                         }
                                         if (valid23) {
                                           if (data.reply !== undefined) {
-                                            let data50 = data.reply;
-                                            const _errs133 = errors;
+                                            let data47 = data.reply;
+                                            const _errs127 = errors;
                                             if (
                                               !(
-                                                typeof data50 == "number" &&
-                                                !(data50 % 1) &&
-                                                !isNaN(data50) &&
-                                                isFinite(data50)
+                                                typeof data47 == "number" &&
+                                                !(data47 % 1) &&
+                                                !isNaN(data47) &&
+                                                isFinite(data47)
                                               )
                                             ) {
-                                              const err130 = {
+                                              const err127 = {
                                                 instancePath:
                                                   instancePath + "/reply",
                                                 schemaPath:
@@ -55493,22 +55419,22 @@ function validate264(
                                                 message: "must be integer",
                                               };
                                               if (vErrors === null) {
-                                                vErrors = [err130];
+                                                vErrors = [err127];
                                               } else {
-                                                vErrors.push(err130);
+                                                vErrors.push(err127);
                                               }
                                               errors++;
                                             }
-                                            if (errors === _errs133) {
+                                            if (errors === _errs127) {
                                               if (
-                                                typeof data50 == "number" &&
-                                                isFinite(data50)
+                                                typeof data47 == "number" &&
+                                                isFinite(data47)
                                               ) {
                                                 if (
-                                                  data50 > 4294967295 ||
-                                                  isNaN(data50)
+                                                  data47 > 4294967295 ||
+                                                  isNaN(data47)
                                                 ) {
-                                                  const err131 = {
+                                                  const err128 = {
                                                     instancePath:
                                                       instancePath + "/reply",
                                                     schemaPath:
@@ -55522,17 +55448,17 @@ function validate264(
                                                       "must be <= 4294967295",
                                                   };
                                                   if (vErrors === null) {
-                                                    vErrors = [err131];
+                                                    vErrors = [err128];
                                                   } else {
-                                                    vErrors.push(err131);
+                                                    vErrors.push(err128);
                                                   }
                                                   errors++;
                                                 } else {
                                                   if (
-                                                    data50 < 0 ||
-                                                    isNaN(data50)
+                                                    data47 < 0 ||
+                                                    isNaN(data47)
                                                   ) {
-                                                    const err132 = {
+                                                    const err129 = {
                                                       instancePath:
                                                         instancePath + "/reply",
                                                       schemaPath:
@@ -55545,16 +55471,16 @@ function validate264(
                                                       message: "must be >= 0",
                                                     };
                                                     if (vErrors === null) {
-                                                      vErrors = [err132];
+                                                      vErrors = [err129];
                                                     } else {
-                                                      vErrors.push(err132);
+                                                      vErrors.push(err129);
                                                     }
                                                     errors++;
                                                   }
                                                 }
                                               }
                                             }
-                                            var valid23 = _errs133 === errors;
+                                            var valid23 = _errs127 === errors;
                                           } else {
                                             var valid23 = true;
                                           }
@@ -55563,7 +55489,7 @@ function validate264(
                                     }
                                   }
                                 } else {
-                                  const err133 = {
+                                  const err130 = {
                                     instancePath,
                                     schemaPath: "#/oneOf/15/type",
                                     keyword: "type",
@@ -55571,14 +55497,14 @@ function validate264(
                                     message: "must be object",
                                   };
                                   if (vErrors === null) {
-                                    vErrors = [err133];
+                                    vErrors = [err130];
                                   } else {
-                                    vErrors.push(err133);
+                                    vErrors.push(err130);
                                   }
                                   errors++;
                                 }
                               }
-                              var _valid0 = _errs125 === errors;
+                              var _valid0 = _errs119 === errors;
                               if (_valid0 && valid0) {
                                 valid0 = false;
                                 passing0 = [passing0, 15];
@@ -55594,8 +55520,8 @@ function validate264(
                                     props0.reply = true;
                                   }
                                 }
-                                const _errs135 = errors;
-                                if (errors === _errs135) {
+                                const _errs129 = errors;
+                                if (errors === _errs129) {
                                   if (
                                     data &&
                                     typeof data == "object" &&
@@ -55610,7 +55536,7 @@ function validate264(
                                       (data.children === undefined &&
                                         (missing16 = "children"))
                                     ) {
-                                      const err134 = {
+                                      const err131 = {
                                         instancePath,
                                         schemaPath: "#/oneOf/16/required",
                                         keyword: "required",
@@ -55621,31 +55547,31 @@ function validate264(
                                           "'",
                                       };
                                       if (vErrors === null) {
-                                        vErrors = [err134];
+                                        vErrors = [err131];
                                       } else {
-                                        vErrors.push(err134);
+                                        vErrors.push(err131);
                                       }
                                       errors++;
                                     } else {
                                       if (data.children !== undefined) {
-                                        let data51 = data.children;
-                                        const _errs137 = errors;
-                                        if (errors === _errs137) {
-                                          if (Array.isArray(data51)) {
+                                        let data48 = data.children;
+                                        const _errs131 = errors;
+                                        if (errors === _errs131) {
+                                          if (Array.isArray(data48)) {
                                             var valid25 = true;
-                                            const len7 = data51.length;
+                                            const len7 = data48.length;
                                             for (let i7 = 0; i7 < len7; i7++) {
-                                              let data52 = data51[i7];
-                                              const _errs139 = errors;
+                                              let data49 = data48[i7];
+                                              const _errs133 = errors;
                                               if (
                                                 !(
-                                                  typeof data52 == "number" &&
-                                                  !(data52 % 1) &&
-                                                  !isNaN(data52) &&
-                                                  isFinite(data52)
+                                                  typeof data49 == "number" &&
+                                                  !(data49 % 1) &&
+                                                  !isNaN(data49) &&
+                                                  isFinite(data49)
                                                 )
                                               ) {
-                                                const err135 = {
+                                                const err132 = {
                                                   instancePath:
                                                     instancePath +
                                                     "/children/" +
@@ -55657,22 +55583,22 @@ function validate264(
                                                   message: "must be integer",
                                                 };
                                                 if (vErrors === null) {
-                                                  vErrors = [err135];
+                                                  vErrors = [err132];
                                                 } else {
-                                                  vErrors.push(err135);
+                                                  vErrors.push(err132);
                                                 }
                                                 errors++;
                                               }
-                                              if (errors === _errs139) {
+                                              if (errors === _errs133) {
                                                 if (
-                                                  typeof data52 == "number" &&
-                                                  isFinite(data52)
+                                                  typeof data49 == "number" &&
+                                                  isFinite(data49)
                                                 ) {
                                                   if (
-                                                    data52 > 4294967295 ||
-                                                    isNaN(data52)
+                                                    data49 > 4294967295 ||
+                                                    isNaN(data49)
                                                   ) {
-                                                    const err136 = {
+                                                    const err133 = {
                                                       instancePath:
                                                         instancePath +
                                                         "/children/" +
@@ -55688,17 +55614,17 @@ function validate264(
                                                         "must be <= 4294967295",
                                                     };
                                                     if (vErrors === null) {
-                                                      vErrors = [err136];
+                                                      vErrors = [err133];
                                                     } else {
-                                                      vErrors.push(err136);
+                                                      vErrors.push(err133);
                                                     }
                                                     errors++;
                                                   } else {
                                                     if (
-                                                      data52 < 0 ||
-                                                      isNaN(data52)
+                                                      data49 < 0 ||
+                                                      isNaN(data49)
                                                     ) {
-                                                      const err137 = {
+                                                      const err134 = {
                                                         instancePath:
                                                           instancePath +
                                                           "/children/" +
@@ -55713,22 +55639,22 @@ function validate264(
                                                         message: "must be >= 0",
                                                       };
                                                       if (vErrors === null) {
-                                                        vErrors = [err137];
+                                                        vErrors = [err134];
                                                       } else {
-                                                        vErrors.push(err137);
+                                                        vErrors.push(err134);
                                                       }
                                                       errors++;
                                                     }
                                                   }
                                                 }
                                               }
-                                              var valid25 = _errs139 === errors;
+                                              var valid25 = _errs133 === errors;
                                               if (!valid25) {
                                                 break;
                                               }
                                             }
                                           } else {
-                                            const err138 = {
+                                            const err135 = {
                                               instancePath:
                                                 instancePath + "/children",
                                               schemaPath:
@@ -55738,14 +55664,14 @@ function validate264(
                                               message: "must be array",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err138];
+                                              vErrors = [err135];
                                             } else {
-                                              vErrors.push(err138);
+                                              vErrors.push(err135);
                                             }
                                             errors++;
                                           }
                                         }
-                                        var valid24 = _errs137 === errors;
+                                        var valid24 = _errs131 === errors;
                                       } else {
                                         var valid24 = true;
                                       }
@@ -55754,14 +55680,14 @@ function validate264(
                                           data.invocation_slot_bytes !==
                                           undefined
                                         ) {
-                                          let data53 =
+                                          let data50 =
                                             data.invocation_slot_bytes;
-                                          const _errs141 = errors;
+                                          const _errs135 = errors;
                                           if (
-                                            typeof data53 !== "string" &&
-                                            data53 !== null
+                                            typeof data50 !== "string" &&
+                                            data50 !== null
                                           ) {
-                                            const err139 = {
+                                            const err136 = {
                                               instancePath:
                                                 instancePath +
                                                 "/invocation_slot_bytes",
@@ -55776,22 +55702,22 @@ function validate264(
                                               message: "must be string,null",
                                             };
                                             if (vErrors === null) {
-                                              vErrors = [err139];
+                                              vErrors = [err136];
                                             } else {
-                                              vErrors.push(err139);
+                                              vErrors.push(err136);
                                             }
                                             errors++;
                                           }
-                                          var valid24 = _errs141 === errors;
+                                          var valid24 = _errs135 === errors;
                                         } else {
                                           var valid24 = true;
                                         }
                                         if (valid24) {
                                           if (data.kind !== undefined) {
-                                            let data54 = data.kind;
-                                            const _errs143 = errors;
-                                            if (typeof data54 !== "string") {
-                                              const err140 = {
+                                            let data51 = data.kind;
+                                            const _errs137 = errors;
+                                            if (typeof data51 !== "string") {
+                                              const err137 = {
                                                 instancePath:
                                                   instancePath + "/kind",
                                                 schemaPath:
@@ -55801,14 +55727,14 @@ function validate264(
                                                 message: "must be string",
                                               };
                                               if (vErrors === null) {
-                                                vErrors = [err140];
+                                                vErrors = [err137];
                                               } else {
-                                                vErrors.push(err140);
+                                                vErrors.push(err137);
                                               }
                                               errors++;
                                             }
-                                            if ("provider" !== data54) {
-                                              const err141 = {
+                                            if ("provider" !== data51) {
+                                              const err138 = {
                                                 instancePath:
                                                   instancePath + "/kind",
                                                 schemaPath:
@@ -55821,19 +55747,19 @@ function validate264(
                                                   "must be equal to constant",
                                               };
                                               if (vErrors === null) {
-                                                vErrors = [err141];
+                                                vErrors = [err138];
                                               } else {
-                                                vErrors.push(err141);
+                                                vErrors.push(err138);
                                               }
                                               errors++;
                                             }
-                                            var valid24 = _errs143 === errors;
+                                            var valid24 = _errs137 === errors;
                                           } else {
                                             var valid24 = true;
                                           }
                                           if (valid24) {
                                             if (data.provider !== undefined) {
-                                              const _errs145 = errors;
+                                              const _errs139 = errors;
                                               if (
                                                 !validate267(data.provider, {
                                                   instancePath:
@@ -55853,7 +55779,7 @@ function validate264(
                                                       );
                                                 errors = vErrors.length;
                                               }
-                                              var valid24 = _errs145 === errors;
+                                              var valid24 = _errs139 === errors;
                                             } else {
                                               var valid24 = true;
                                             }
@@ -55862,7 +55788,7 @@ function validate264(
                                       }
                                     }
                                   } else {
-                                    const err142 = {
+                                    const err139 = {
                                       instancePath,
                                       schemaPath: "#/oneOf/16/type",
                                       keyword: "type",
@@ -55870,14 +55796,14 @@ function validate264(
                                       message: "must be object",
                                     };
                                     if (vErrors === null) {
-                                      vErrors = [err142];
+                                      vErrors = [err139];
                                     } else {
-                                      vErrors.push(err142);
+                                      vErrors.push(err139);
                                     }
                                     errors++;
                                   }
                                 }
-                                var _valid0 = _errs135 === errors;
+                                var _valid0 = _errs129 === errors;
                                 if (_valid0 && valid0) {
                                   valid0 = false;
                                   passing0 = [passing0, 16];
@@ -55910,7 +55836,7 @@ function validate264(
     }
   }
   if (!valid0) {
-    const err143 = {
+    const err140 = {
       instancePath,
       schemaPath: "#/oneOf",
       keyword: "oneOf",
@@ -55918,9 +55844,9 @@ function validate264(
       message: "must match exactly one schema in oneOf",
     };
     if (vErrors === null) {
-      vErrors = [err143];
+      vErrors = [err140];
     } else {
-      vErrors.push(err143);
+      vErrors.push(err140);
     }
     errors++;
     validate264.errors = vErrors;
@@ -55959,14 +55885,14 @@ function validate264(
           props0.slot_bytes = true;
         }
         if (data.id !== undefined) {
-          let data56 = data.id;
-          const _errs146 = errors;
+          let data53 = data.id;
+          const _errs140 = errors;
           if (
             !(
-              typeof data56 == "number" &&
-              !(data56 % 1) &&
-              !isNaN(data56) &&
-              isFinite(data56)
+              typeof data53 == "number" &&
+              !(data53 % 1) &&
+              !isNaN(data53) &&
+              isFinite(data53)
             )
           ) {
             validate264.errors = [
@@ -55980,9 +55906,9 @@ function validate264(
             ];
             return false;
           }
-          if (errors === _errs146) {
-            if (typeof data56 == "number" && isFinite(data56)) {
-              if (data56 > 4294967295 || isNaN(data56)) {
+          if (errors === _errs140) {
+            if (typeof data53 == "number" && isFinite(data53)) {
+              if (data53 > 4294967295 || isNaN(data53)) {
                 validate264.errors = [
                   {
                     instancePath: instancePath + "/id",
@@ -55994,7 +55920,7 @@ function validate264(
                 ];
                 return false;
               } else {
-                if (data56 < 0 || isNaN(data56)) {
+                if (data53 < 0 || isNaN(data53)) {
                   validate264.errors = [
                     {
                       instancePath: instancePath + "/id",
@@ -56009,13 +55935,13 @@ function validate264(
               }
             }
           }
-          var valid26 = _errs146 === errors;
+          var valid26 = _errs140 === errors;
         } else {
           var valid26 = true;
         }
         if (valid26) {
           if (data.slot_bytes !== undefined) {
-            const _errs148 = errors;
+            const _errs142 = errors;
             if (typeof data.slot_bytes !== "string") {
               validate264.errors = [
                 {
@@ -56028,7 +55954,7 @@ function validate264(
               ];
               return false;
             }
-            var valid26 = _errs148 === errors;
+            var valid26 = _errs142 === errors;
           } else {
             var valid26 = true;
           }
@@ -59995,6 +59921,7 @@ const schema100 = {
       enum: [
         "Swap",
         "New",
+        "IsUnique",
         "Len",
         "Contains",
         "Index",
@@ -60093,6 +60020,7 @@ function validate303(
     !(
       data === "Swap" ||
       data === "New" ||
+      data === "IsUnique" ||
       data === "Len" ||
       data === "Contains" ||
       data === "Index" ||
@@ -60695,6 +60623,7 @@ const schema103 = {
     {
       enum: [
         "New",
+        "CursorNext",
         "Len",
         "Index",
         "Get",
@@ -60763,6 +60692,7 @@ function validate309(
   if (
     !(
       data === "New" ||
+      data === "CursorNext" ||
       data === "Len" ||
       data === "Index" ||
       data === "Get" ||
@@ -60909,7 +60839,16 @@ validate309.evaluated = { dynamicProps: false, dynamicItems: false };
 const schema104 = {
   description:
     "Ordinary set operations using the same element and receiver type templates.",
-  enum: ["New", "Len", "Contains", "Insert", "Remove", "Clear", "Elements"],
+  enum: [
+    "New",
+    "CursorNext",
+    "Len",
+    "Contains",
+    "Insert",
+    "Remove",
+    "Clear",
+    "Elements",
+  ],
   type: "string",
 };
 function validate311(
@@ -60946,6 +60885,7 @@ function validate311(
   if (
     !(
       data === "New" ||
+      data === "CursorNext" ||
       data === "Len" ||
       data === "Contains" ||
       data === "Insert" ||

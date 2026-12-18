@@ -1661,16 +1661,16 @@ MUTATIONS = [
         "vector_cow",
         "vector",
         "vec.rs",
-        "if !(*v).data.is_null() && (*buffer_owner(v)).load(Ordering::Acquire) != 1 {",
-        "if false && !(*v).data.is_null() && (*buffer_owner(v)).load(Ordering::Acquire) != 1 {",
+        "if v.is_null() || hew_vec_is_unique(v) {",
+        "if true {",
         "vector_shared_set",
     ),
     (
         "vector_width_push_move",
         "vector_width",
-        "vec.rs",
-        "            if moved != 0 {\n                hew_vec_push_owned_move(v, data);",
-        "            if moved == 0 {\n                hew_vec_push_owned_move(v, data);",
+        "vec/managed.rs",
+        "return push_bounded(slot, data, moved, &owner);\n        }\n        if moved != 0 {",
+        "return push_bounded(slot, data, moved, &owner);\n        }\n        if moved == 0 {",
         None,
     ),
     (
@@ -1685,8 +1685,8 @@ MUTATIONS = [
         "vector_width_backing_owner",
         "vector_width",
         "vec.rs",
-        "if (*buffer_owner(v)).fetch_add(1, Ordering::Relaxed) >= isize::MAX as usize {",
-        "if (*buffer_owner(v)).fetch_add(0, Ordering::Relaxed) >= isize::MAX as usize {",
+        "if value.owners.fetch_add(1, Ordering::Relaxed) >= isize::MAX as usize {",
+        "if value.owners.fetch_add(0, Ordering::Relaxed) >= isize::MAX as usize {",
         None,
     ),
     (
@@ -1725,8 +1725,8 @@ MUTATIONS = [
         "vector_spurious_abort",
         "vector",
         "vec.rs",
-        'pub unsafe extern "C" fn hew_vec_make_unique(v: *mut HewVec) {',
-        'pub unsafe extern "C" fn hew_vec_make_unique(v: *mut HewVec) { unsafe { abort_vector() };',
+        "unsafe fn unique(slot: *mut *mut HewVec, needed: usize) -> (*mut HewVec, OldVector) {",
+        "unsafe fn unique(slot: *mut *mut HewVec, needed: usize) -> (*mut HewVec, OldVector) { unsafe { abort_vector() };",
         "vector_shared_set",
     ),
     (
@@ -1781,8 +1781,8 @@ MUTATIONS = [
         "vector_truncate_narrowing",
         "vector",
         "vec.rs",
-        "checked_index(new_len, old_len)",
-        "checked_index(new_len as u32 as i64, old_len)",
+        "checked_range(0, new_len, old_len)",
+        "checked_range(0, new_len as u32 as i64, old_len)",
         "vector_truncate_checks_entire",
     ),
     (
@@ -1813,8 +1813,8 @@ MUTATIONS = [
         "vector_direct_abort",
         "vector",
         "vec.rs",
-        "align.max(core::mem::align_of::<AtomicUsize>()))\n                .unwrap_or_else(|_| abort_vector());",
-        "align.max(core::mem::align_of::<AtomicUsize>()))\n                .unwrap_or_else(|_| libc::abort());",
+        "Layout::from_size_align(size.max(1), align).unwrap_or_else(|_| allocation_size_overflow())",
+        "Layout::from_size_align(size.max(1), align).unwrap_or_else(|_| libc::abort())",
         "vector_buffer_layout_checks_full_width_extents",
     ),
     (
@@ -1834,60 +1834,57 @@ MUTATIONS = [
         "vector_owned_self_overwrite",
     ),
 ]
-DETACH = "hew_vec_make_unique(v);"
-REMOVED = """
-        // Move the removed element OUT into `out` before the shift. No drop —
-        // possession transfers to the caller.
-        if idx != 0 {
-            """
-SCALARS = ".add(index).write(val);"
-SLICE = "\n        let slice = core::slice::from_raw_parts_mut((*v).data.cast"
-# Each site that detaches a shared backing before it writes, but for strings:
-# the text around the detach.
+# Truncation copies only the surviving prefix. Other mutations detach
+# the complete live range through the ordinary owner-slot operation.
+DETACH = "let (v, _old) = unique(slot, 0);"
 DETACHES = {
-    "grow": ("if capacity - (*v).front >= needed {\n            ", ""),
-    "set_i32": ("", "\n        (*v).data.cast::<i32>()" + SCALARS),
-    "set_bool": ("", "\n        (*v).data.cast::<bool>()" + SCALARS),
-    "set_scalar": ("", "\n                (*v).data.cast::<$ty>()" + SCALARS),
-    "set_i64": ("", "\n        (*v).data.cast::<i64>()" + SCALARS),
-    "set_f64": ("", "\n        (*v).data.cast::<f64>()" + SCALARS),
-    "set_ptr": ("", "\n        let slot = (*v).data.cast::<*mut c_void>().add(index);"),
-    "sort_i32": ("", SLICE + "::<i32>(), len);\n        slice.sort_unstable();"),
-    "sort_i64": ("", SLICE + "::<i64>(), len);"),
-    "sort_f64": ("", SLICE + "::<f64>(), len);"),
-    "reverse_i32": ("", SLICE + "::<i32>(), len);\n        slice.reverse();"),
-    "remove_value": ("", "\n                let data = (*v).data.cast::<$ty>();"),
-    "remove_scalar": (
-        "",
-        "\n        }\n                let data = (*v).data.cast::<$ty>();",
-    ),
-    "remove_ptr": (
-        "",
-        "\n        }\n        let data = (*v).data.cast::<*mut c_void>();",
-    ),
-    "remove_layout": ("abort_layout_aware_operation();\n        }" + REMOVED, ""),
-    "remove_owned": ('require_index(index, len, "Vec.remove()");' + REMOVED, ""),
-    "swap": ("", "\n        let elem_size = (*v).elem_size;\n        let pi ="),
-    "take": ("", "\n        let src = (*v).data.add(index * layout.size);"),
+    "set": 'armed: !copy,\n        };\n        let index = require_index(index, (*v).len, "Vec.set()");',
+    "remove_owned": 'let idx = require_index(index, len, "Vec.remove()");',
+    "swap": "if i == j {\n            return;\n        }",
+    "pop": "if (*v).len == 0 {\n            return 0;\n        }",
 }
 MUTATIONS += [
     (
         f"vector_width_{name}_detach",
         "vector_width",
         "vec.rs",
-        before + DETACH + after,
-        before + after,
+        before + "\n        " + DETACH,
+        before,
         None,
     )
-    for name, (before, after) in DETACHES.items()
+    for name, before in DETACHES.items()
 ]
 MUTATIONS += [
+    (
+        "vector_width_truncate_detach",
+        "vector_width",
+        "vec.rs",
+        "if !hew_vec_is_unique(v) {",
+        "if false {",
+        None,
+    ),
     (
         "vector_width_managed_detach",
         "vector_width",
         "vec/managed.rs",
-        "else {\n            hew_vec_make_unique(vector);",
+        "else {\n            hew_vec_make_unique(slot);",
         "else {",
+        None,
+    ),
+    (
+        "vector_width_append_detach",
+        "vector_width",
+        "vec.rs",
+        "let (dst, _old) = unique(slot, new_len);",
+        "// Deliberately write into shared storage.",
+        None,
+    ),
+    (
+        "vector_width_push_detach",
+        "vector_width",
+        "vec.rs",
+        "let (v, _old) = unique(slot, new_len);\n        let data = ensure_cap_with_source(v, new_len, data);\n        let dst = (*v).data.add(len * elem_size);\n        // Memcpy first",
+        "let data = ensure_cap_with_source(v, new_len, data);\n        let dst = (*v).data.add(len * elem_size);\n        // Memcpy first",
         None,
     ),
 ]

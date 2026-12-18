@@ -351,6 +351,168 @@ mod tests {
     }
 
     #[test]
+    fn shared_truncate_reserves_only_the_retained_prefix() {
+        use crate::vec::{
+            hew_vec_clone_owned, hew_vec_free_owned, hew_vec_new_with_elem_layout,
+            hew_vec_push_owned_move, hew_vec_truncate_release,
+        };
+        // Four eight-byte slots and ten bytes of text. Only two new slots fit.
+        for limit in [57, 58] {
+            let owner = ValueOwner::new(Some(limit));
+            let layout = vector_layout();
+            // SAFETY: both handles and their matching account interests remain
+            // live until the test explicitly releases them in the same account.
+            unsafe {
+                let mut v = hew_vec_new_with_elem_layout(
+                    &raw const crate::layout_intrinsics::hew_layout_val_string,
+                );
+                for word in ["a", "bb", "ccc", "dddd"] {
+                    let text = hew_cabi::string::string_from_str(word);
+                    hew_vec_push_owned_move(&raw mut v, (&raw const text).cast());
+                }
+                let mut copy = hew_vec_clone_owned(v);
+                for value in [v, copy] {
+                    owner
+                        .acquire_value(&layout, (&raw const value).cast())
+                        .unwrap()
+                        .commit();
+                }
+                super::super::with_value_owner(&Some(owner.clone()), || {
+                    assert_eq!(owner.live_bytes(), 42);
+                    crate::hew_clear_error();
+                    crate::release_walker::hew_release_sync(hew_vec_truncate_release(
+                        &raw mut copy,
+                        2,
+                    ));
+                    assert_eq!((*v).len, 4);
+                    if limit == 58 {
+                        assert!(crate::hew_last_error().is_null());
+                        assert_ne!(v, copy);
+                        assert_eq!((*copy).len, 2);
+                        assert_eq!(owner.live_bytes(), 58);
+                    } else {
+                        assert!(!crate::hew_last_error().is_null());
+                        crate::hew_clear_error();
+                        assert_eq!(v, copy);
+                        assert_eq!(owner.live_bytes(), 42);
+                    }
+                    hew_vec_free_owned(v);
+                    assert_eq!(owner.live_bytes(), if limit == 58 { 19 } else { 42 });
+                    hew_vec_free_owned(copy);
+                    assert_eq!(owner.live_bytes(), 0);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_transfer_reuses_immutable_string_edges_and_rolls_back_refusal() {
+        use crate::owned_value_budget::transfer::ValueTransfer;
+        use hew_cabi::managed::HewManagedStorageVisitor;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static VISITS: AtomicUsize = AtomicUsize::new(0);
+
+        unsafe extern "C" fn count_string(
+            slot: *const c_void,
+            visitor: *const HewManagedStorageVisitor,
+        ) -> i32 {
+            VISITS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: the vector pins a canonical string slot and the visitor.
+            unsafe { super::super::visit::hew_managed_visit_string(slot, visitor) }
+        }
+        static ELEMENT: HewManagedValueDescriptor = HewManagedValueDescriptor {
+            slot_bytes: 8,
+            visit: Some(count_string),
+        };
+        for n in [4_usize, 16] {
+            let width = 8 * n as u64 + 3;
+            let sender = ValueOwner::new(Some(width));
+            let recipient = ValueOwner::new(Some(width));
+            let small = ValueOwner::new(Some(width - 1));
+            let layout = vector_layout();
+            let element = HewValueLayout {
+                managed: &raw const ELEMENT,
+                ..crate::layout_intrinsics::hew_layout_val_string
+            };
+            // SAFETY: all transfers pin this vector and its descriptor until
+            // completion. Only the accepted recipient releases the value.
+            unsafe {
+                let mut v = crate::vec::hew_vec_new_with_elem_layout(&raw const element);
+                let text = hew_cabi::string::string_from_str("abc");
+                for _ in 0..n {
+                    crate::vec::hew_vec_push_owned(&raw mut v, (&raw const text).cast());
+                }
+                hew_cabi::string::string_release(text);
+                let slot = (&raw const v).cast();
+                sender.acquire_value(&layout, slot).unwrap().commit();
+                let transfer = |to: &ValueOwner| {
+                    ValueTransfer::prepare(
+                        Some(sender.clone()),
+                        Some(to.clone()),
+                        &raw const layout,
+                        slot,
+                    )
+                };
+                assert!(matches!(transfer(&small), Err(HEAP_EXCEEDED)));
+                assert_eq!(small.live_bytes(), 0);
+                assert_eq!(sender.live_bytes(), width);
+                drop(transfer(&recipient).unwrap());
+                assert_eq!(recipient.live_bytes(), 0);
+                assert_eq!(sender.live_bytes(), width);
+                VISITS.store(0, Ordering::Relaxed);
+                transfer(&recipient).unwrap().commit().unwrap();
+                assert_eq!(VISITS.load(Ordering::Relaxed), n);
+                assert_eq!(sender.live_bytes(), 0);
+                assert_eq!(recipient.live_bytes(), width);
+                recipient.release_value(&layout, slot).unwrap();
+                assert_eq!(recipient.live_bytes(), 0);
+                crate::vec::hew_vec_free_owned(v);
+            }
+        }
+    }
+
+    #[test]
+    fn retried_transfer_discards_an_unfinished_leaf_range() {
+        use crate::owned_value_budget::transfer::ValueTransfer;
+        let sender = ValueOwner::new(Some(35));
+        let recipient = ValueOwner::new(Some(35));
+        let layout = vector_layout();
+        // SAFETY: the vector stays pinned across both attempts. Each
+        // successful acquisition corresponds to a physical reference.
+        unsafe {
+            let mut vector = crate::vec::hew_vec_new_with_elem_layout(
+                &raw const crate::layout_intrinsics::hew_layout_val_string,
+            );
+            let text = hew_cabi::string::string_from_str("abc");
+            crate::vec::hew_vec_push_owned_move(&raw mut vector, (&raw const text).cast());
+            let slot = (&raw const vector).cast();
+            sender.acquire_value(&layout, slot).unwrap().commit();
+            let reserved = recipient.reserve_new(1).unwrap();
+            let mut transfer = ValueTransfer::begin(
+                Some(sender.clone()),
+                Some(recipient.clone()),
+                &raw const layout,
+                slot,
+            );
+            assert_eq!(transfer.poll_prepare(), Err(HEAP_EXCEEDED));
+            drop(reserved);
+            // An unrelated admission of the same backing means the retry
+            // will stop at its parent. The sender must still refund the text.
+            let alias = crate::vec::hew_vec_clone_owned(vector);
+            recipient.acquire_value(&layout, slot).unwrap().commit();
+            transfer.acquire().unwrap();
+            transfer.commit().unwrap();
+            assert_eq!(sender.live_bytes(), 0);
+            assert_eq!(recipient.live_bytes(), 35);
+            recipient.release_value(&layout, slot).unwrap();
+            crate::vec::hew_vec_free_owned(alias);
+            recipient.release_value(&layout, slot).unwrap();
+            crate::vec::hew_vec_free_owned(vector);
+            assert_eq!(recipient.live_bytes(), 0);
+        }
+    }
+
+    #[test]
     fn moved_input_stays_owned_until_the_private_result_is_adopted() {
         let owner = ValueOwner::new(Some(14));
         let text_layout = &crate::layout_intrinsics::hew_layout_val_string;
@@ -369,8 +531,11 @@ mod tests {
             };
             let permit = MaterializationPermit::prepare(owner.clone(), 8, &[input]).unwrap();
             assert_eq!(owner.live_bytes(), 6);
-            let value = crate::vec::hew_vec_new_with_elem_layout_capacity(text_layout, 1);
-            crate::vec::hew_vec_push_owned_move(value, (&raw const text).cast_mut().cast());
+            let mut value = crate::vec::hew_vec_new_with_elem_layout_capacity(text_layout, 1);
+            crate::vec::hew_vec_push_owned_move(
+                &raw mut value,
+                (&raw const text).cast_mut().cast(),
+            );
             permit
                 .commit(&vector_layout(), (&raw const value).cast())
                 .unwrap();

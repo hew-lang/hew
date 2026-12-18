@@ -705,6 +705,10 @@ pub trait IntoIterator {
 // Vec — declarative runtime-backed method surface
 // ---------------------------------------------------------------------------
 impl<T> Vec<T> {
+    #[extern_symbol(hew_vec_is_unique)]
+    fn cursor_is_unique(self) -> bool {}
+    #[extern_symbol(hew_vec_get_clone_managed)]
+    fn cursor_read(self, index: i64) -> T {}
     /// Exchange two owned elements. Both indices must be in bounds.
     #[extern_symbol(hew_vec_swap)]
     pub fn swap(self, left: i64, right: i64) {}
@@ -737,25 +741,48 @@ impl<T> Vec<T> {
 // ---------------------------------------------------------------------------
 // VecIter — concrete IntoIterator impl for Vec<T>
 // ---------------------------------------------------------------------------
-/// An owned double-ended cursor over the vector's remaining live elements.
-/// Construction transfers the vector without rebuilding its elements. Each
-/// unshared end step takes O(1) time and moves one element without cloning.
-/// Untaken elements retain their order and are released by ordinary Vec cleanup.
-/// Source and cursor copies follow the element type's ordinary value-copy rules.
+/// An owned double-ended cursor. Shared cursors skip the slots they have
+/// yielded. A unique cursor moves the next slot out, exchanging it with a
+/// skipped slot at that end if another holder has since released its copy.
 pub type VecIter<T> {
     values: Vec<T>;
+    front: i64;
+    back: i64;
 }
 
 impl<T> Iterator for VecIter<T> {
     type Item = T;
     fn next(var self) -> Option<T> {
-        if self.values.is_empty() { .None } else { .Some(self.values.remove(0)) }
+        if self.front + self.back >= self.values.len() {
+            .None
+        } else if self.values.cursor_is_unique() {
+            if self.front != 0 {
+                self.values.swap(0, self.front);
+            }
+            .Some(self.values.remove(0))
+        } else {
+            let item = self.values.cursor_read(self.front);
+            self.front += 1;
+            .Some(item)
+        }
     }
 }
 
 impl<T> DoubleEndedIterator for VecIter<T> {
     fn next_back(var self) -> Option<T> {
-        if self.values.is_empty() { .None } else { .Some(self.values.pop()) }
+        let last = self.values.len() - 1;
+        if self.front + self.back > last {
+            .None
+        } else if self.values.cursor_is_unique() {
+            if self.back != 0 {
+                self.values.swap(last, last - self.back);
+            }
+            .Some(self.values.pop())
+        } else {
+            let item = self.values.cursor_read(last - self.back);
+            self.back += 1;
+            .Some(item)
+        }
     }
 }
 
@@ -763,7 +790,7 @@ impl<T> IntoIterator for Vec<T> {
     type Item = T;
     type IntoIter = VecIter<T>;
     fn into_iter(consume self) -> VecIter<T> {
-        VecIter { values: self }
+        VecIter { values: self, front: 0, back: 0 }
     }
 }
 
@@ -774,15 +801,57 @@ impl<T> Vec<T> {
     }
 }
 
-// HashSet iteration uses the ordinary IntoIterator contract and Vec cursor.
+/// An owned cursor over a set in unspecified slot order. The reverse
+/// position counts from the far end, starting at -1. The remaining count
+/// prevents the two ends from yielding the same element.
+pub type HashSetIter<K: Hash + Eq> {
+    values: HashSet<K>;
+    front: i64;
+    back: i64;
+    remaining: i64;
+}
+
+impl<K: Hash + Eq + Clone> Iterator for HashSetIter<K> {
+    type Item = K;
+    fn next(var self) -> Option<K> {
+        if self.remaining == 0 {
+            .None
+        } else {
+            match self.values.cursor_next(self.front) {
+                .Some((slot, item)) => {
+                    self.front = slot;
+                    self.remaining -= 1;
+                    .Some(item)
+                }
+                .None => .None,
+            }
+        }
+    }
+}
+
+impl<K: Hash + Eq + Clone> DoubleEndedIterator for HashSetIter<K> {
+    fn next_back(var self) -> Option<K> {
+        if self.remaining == 0 {
+            .None
+        } else {
+            match self.values.cursor_next(self.back) {
+                .Some((slot, item)) => {
+                    self.back = slot;
+                    self.remaining -= 1;
+                    .Some(item)
+                }
+                .None => .None,
+            }
+        }
+    }
+}
+
 impl<K: Hash + Eq + Clone> IntoIterator for HashSet<K> {
     type Item = K;
-    type IntoIter = VecIter<K>;
-
-    /// Snapshot the elements in unspecified order, leaving the set live.
-    /// Later set mutations cannot change the returned cursor.
-    fn into_iter(consume self) -> VecIter<K> {
-        self.to_vec().into_iter()
+    type IntoIter = HashSetIter<K>;
+    fn into_iter(consume self) -> HashSetIter<K> {
+        let remaining = self.len();
+        HashSetIter { values: self, front: 0, back: -1, remaining: remaining }
     }
 }
 
@@ -887,23 +956,20 @@ impl<K: Hash + Eq, V> HashMap<K, V> {
 /// Each yielded pair is independently owned. The source map remains usable,
 /// and later changes to it do not affect this cursor. Iteration order is
 /// unspecified. Exhaustion leaves the cursor live until ordinary scope cleanup.
-pub type HashMapIter<K, V> {
-    ks: Vec<K>;
-    vs: Vec<V>;
+pub type HashMapIter<K: Hash + Eq, V> {
+    entries: HashMap<K, V>;
     idx: i64;
 }
 
-impl<K: Clone, V: Clone> Iterator for HashMapIter<K, V> {
+impl<K: Hash + Eq + Clone, V: Clone> Iterator for HashMapIter<K, V> {
     type Item = (K, V);
-    /// Yield `Some((ks[idx], vs[idx]))` and advance `idx`; `None` at the end.
     fn next(var self) -> Option<(K, V)> {
-        if self.idx >= self.ks.len() {
-            .None
-        } else {
-            let k = self.ks[self.idx];
-            let v = self.vs[self.idx];
-            self.idx = self.idx + 1;
-            .Some((k, v))
+        match self.entries.cursor_next(self.idx) {
+            .Some((slot, key, value)) => {
+                self.idx = slot;
+                .Some((key, value))
+            }
+            .None => .None,
         }
     }
 }
@@ -911,10 +977,8 @@ impl<K: Clone, V: Clone> Iterator for HashMapIter<K, V> {
 impl<K: Hash + Eq + Clone, V: Clone> IntoIterator for HashMap<K, V> {
     type Item = (K, V);
     type IntoIter = HashMapIter<K, V>;
-
-    /// Snapshot both projections while leaving the source map usable.
     fn into_iter(consume self) -> HashMapIter<K, V> {
-        HashMapIter { ks: self.keys(), vs: self.values(), idx: 0 }
+        HashMapIter { entries: self, idx: 0 }
     }
 }
 

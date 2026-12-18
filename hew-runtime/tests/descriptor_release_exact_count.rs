@@ -152,10 +152,10 @@ fn layout<T>(drop_fn: unsafe extern "C-unwind" fn(*mut c_void)) -> HewValueLayou
 
 unsafe fn make_vec<T>(layout: &HewValueLayout, values: &[T]) -> *mut HewVec {
     // SAFETY: the descriptor matches T and every source lives through the copy.
-    let vec = unsafe { hew_vec_new_with_elem_layout(layout) };
+    let mut vec = unsafe { hew_vec_new_with_elem_layout(layout) };
     for value in values {
         // SAFETY: push-by-move copies exactly one T into the matching Vec layout.
-        unsafe { hew_vec_push_owned_move(vec, (value as *const T).cast()) };
+        unsafe { hew_vec_push_owned_move(&raw mut vec, (value as *const T).cast()) };
     }
     vec
 }
@@ -274,7 +274,7 @@ fn assert_map_value_releases() {
     };
     // SAFETY: every descriptor matches the inserted key/value blobs.
     unsafe {
-        let map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
+        let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
         for key in 0..2i64 {
             let inner = [
                 RecordOwningHeap {
@@ -287,7 +287,7 @@ fn assert_map_value_releases() {
             let vec = make_vec(&inner_layout, &inner);
             map_status::success(|result_out, fault_out| {
                 hew_hashmap_insert_layout(
-                    map,
+                    &raw mut map,
                     (&raw const key).cast(),
                     (&raw const vec).cast(),
                     result_out,
@@ -389,11 +389,11 @@ fn suppressed_release_fails_exact_count_for_each_issue_2553_shape() {
     let key = 1i64;
     // SAFETY: this deliberately seeds a shallow map-value release.
     unsafe {
-        let map =
+        let mut map =
             hew_hashmap_new_with_layout(&raw const key_layout, &raw const shallow_value_layout);
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                map,
+                &raw mut map,
                 (&raw const key).cast(),
                 (&raw const vec).cast(),
                 result_out,
@@ -512,11 +512,11 @@ fn injected_extra_release_helper() {
             let key = 1i64;
             // SAFETY: the explicit value drop is the injected extra release.
             unsafe {
-                let map =
+                let mut map =
                     hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
                 map_status::success(|result_out, fault_out| {
                     hew_hashmap_insert_layout(
-                        map,
+                        &raw mut map,
                         (&raw const key).cast(),
                         (&raw const vec).cast(),
                         result_out,

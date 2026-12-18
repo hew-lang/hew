@@ -1183,6 +1183,7 @@ fn a_receiver_kept_whole_where_steps_can_fail_lowers() {
         // A runtime operation fails only where its contract says so.
         "let conn = self.conn; self.count = self.items.len(); self.conn = conn; 0",
         "let label = f\"{divisor}\"; let conn = self.conn; self.count = label.len(); self.conn = conn; 0",
+        // Clearing a shared plain vector needs no payload reservation.
         "let conn = self.conn; self.items.clear(); self.conn = conn; 0",
     ] {
         lower(&touch(body));

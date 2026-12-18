@@ -1599,7 +1599,7 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
     fn probe_insert(
         &self,
         key: &ResolvedTy,
-        collection: BasicValueEnum<'ctx>,
+        collection: PointerValue<'ctx>,
         input: PointerValue<'ctx>,
         value: Option<PointerValue<'ctx>>,
     ) -> CodegenResult<(IntValue<'ctx>, PointerValue<'ctx>)> {
@@ -1612,7 +1612,10 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
             failure: self.fail,
             allocations: Some(self.allocations),
         };
-        let outputs = value.into_iter().map(Into::into).collect::<Vec<_>>();
+        let outputs = std::iter::once(collection)
+            .chain(value)
+            .map(Into::into)
+            .collect::<Vec<_>>();
         let (unique, cursor) = callbacks.probe(CollectionProbe {
             key,
             begin: if value.is_some() {
@@ -1620,7 +1623,15 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
             } else {
                 "hew_hashset_probe_begin"
             },
-            receiver: collection,
+            receiver: self
+                .values
+                .builder
+                .build_load(
+                    self.values.ctx.ptr_type(AddressSpace::default()),
+                    collection,
+                    "wire.collection.owner",
+                )
+                .llvm_ctx("restore decoded collection after callback")?,
             input,
             inserting: true,
             commit: if value.is_some() {
@@ -1784,19 +1795,10 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
             .llvm_ctx("iterate decoded collection")?;
         builder.position_at_end(body);
         self.child_into(key, key_slot)?;
-        let load_collection = || {
-            builder
-                .build_load(pointer, output.slot, "wire.collection.owner")
-                .llvm_ctx("restore decoded collection after callback")
-        };
         if let (Some(value), Some(value_slot)) = (value, value_slot) {
             self.child_into(value, value_slot)?;
-            let (unique, cursor) = self.probe_insert(
-                key,
-                load_collection()?,
-                key_slot.slot,
-                Some(value_slot.slot),
-            )?;
+            let (unique, cursor) =
+                self.probe_insert(key, output.slot, key_slot.slot, Some(value_slot.slot))?;
             self.mark(value_slot, false)?;
             self.release(key_slot)?;
             release::drain(&self.values, self.frame.as_ref(), cursor)?;
@@ -1811,12 +1813,11 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
                 &self.values,
                 "hew_vec_push_owned_move",
                 None,
-                &[load_collection()?, key_slot.slot.into()],
+                &[output.slot.into(), key_slot.slot.into()],
             )?;
             self.mark(key_slot, false)?;
         } else {
-            let (unique, cursor) =
-                self.probe_insert(key, load_collection()?, key_slot.slot, None)?;
+            let (unique, cursor) = self.probe_insert(key, output.slot, key_slot.slot, None)?;
             self.release(key_slot)?;
             release::drain(&self.values, self.frame.as_ref(), cursor)?;
             let status = builder

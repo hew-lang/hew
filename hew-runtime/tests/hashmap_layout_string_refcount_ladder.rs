@@ -1,29 +1,6 @@
-//! Non-vacuous refcount-ladder tests for the header-aware `String`-element
-//! ownership contract of `HewLayoutHashMap` / `HewLayoutHashSet`.
-//!
-//! Map string ingress is an
-//! ownership-transfer **MOVE** of an already-header-aware string (no copy-in,
-//! no retain on insert), and the matched release side is
-//! `*_clone_layout` (retain via `hew_string_clone`) /
-//! `*_free_layout` / `*_remove_layout` (release via the descriptor `drop_fn`).
-//!
-//! They are deliberately **non-vacuous**: every case asserts
-//! the *visible* header refcount transition (`1→2→1→0`) read directly from the
-//! C-string header at `data - CSTRING_HEADER_SIZE + 8`. A test that only
-//! checked "no crash" would pass even if clone/drop were inert (the
-//! pre-`__PAGEZERO`-fix bug, where macOS misclassified heap strings as static
-//! literals and made every retain/release a no-op). Here:
-//!   - `insert` MUST NOT bump rc (MOVE, not retain) — caught by asserting rc
-//!     stays 1 across insert;
-//!   - `clone` MUST bump rc `1→2` for both K and V — caught directly;
-//!   - `free` / `remove` MUST decrement and free-at-zero — caught by the
-//!     `2→1` transition (and by `ASan`'s free-at-zero / no-UAF / no-double-free
-//!     on `ffi_boundary`, the second net).
-//!
-//! These use the REAL runtime descriptors (`hew_layout_key_string` /
-//! `hew_layout_val_string`) and the REAL header-aware allocator
-//! (`malloc_cstring`), so the path exercised is the one codegen wires for
-//! `map<string, V>` / `set<string>`.
+//! String ingress moves one owner into each occupied slot. A copy retains
+//! only the backing. A write detaches and acquires the affected level's
+//! elements before replacing or releasing them.
 
 #![allow(
     clippy::undocumented_unsafe_blocks,
@@ -85,7 +62,7 @@ unsafe fn element_refcount(data: *const HewString) -> u32 {
 /// `m` must be a valid string-keyed/valued `HewLayoutHashMap`; `key`/`val`
 /// must be live header-aware strings whose ownership transfers to the map.
 unsafe fn insert_move(
-    m: *mut hew_runtime::hashmap::HewLayoutHashMap,
+    m: &mut *mut hew_runtime::hashmap::HewLayoutHashMap,
     key: *mut HewString,
     val: *mut HewString,
 ) -> bool {
@@ -106,17 +83,13 @@ unsafe fn insert_move(
     }
 }
 
-/// The canonical clone ladder: insert MOVEs (no rc bump), clone retains both K
-/// and V (`1→2`), freeing one map releases one owner of each (`2→1`), freeing
-/// the last map frees the elements at zero (proved no-UAF/no-double-free under
-/// `ASan` on `ffi_boundary`). The visible rc transitions are the non-vacuous
-/// bar — they fail if `hew_string_clone` / `hew_string_drop` were inert.
+/// Two aliases leave a single string owner in each table field.
 #[test]
 fn hashmap_string_kv_clone_retains_and_free_releases() {
     // SAFETY: all FFI calls use a valid string-keyed/valued map + header-aware
     // strings; the rc reads observe live headers.
     unsafe {
-        let m = hew_hashmap_new_with_layout(
+        let mut m = hew_hashmap_new_with_layout(
             &raw const hew_layout_key_string,
             &raw const hew_layout_val_string,
         );
@@ -126,7 +99,7 @@ fn hashmap_string_kv_clone_retains_and_free_releases() {
         assert_eq!(element_refcount(k), 1, "fresh key is a sole owner");
         assert_eq!(element_refcount(v), 1, "fresh value is a sole owner");
 
-        let was_new = insert_move(m, k, v);
+        let was_new = insert_move(&mut m, k, v);
         assert!(was_new, "vacant insert reports a new entry");
 
         // INGRESS IS A MOVE: insert transfers ownership, it does NOT retain.
@@ -143,31 +116,23 @@ fn hashmap_string_kv_clone_retains_and_free_releases() {
             "insert MOVES the value — no retain on ingress (rc stays 1)",
         );
 
-        // Clone retains a second owner of BOTH K and V (header-aware COW alias).
+        // Only the table owner count changes.
         let cloned = hew_hashmap_clone_layout(m);
         assert!(!cloned.is_null(), "clone of a non-null map is non-null");
-        assert_eq!(
-            element_refcount(k),
-            2,
-            "clone must retain the key: rc 1→2 (fails if hew_string_clone inert)",
-        );
-        assert_eq!(
-            element_refcount(v),
-            2,
-            "clone must retain the value: rc 1→2 (fails if hew_string_clone inert)",
-        );
+        assert_eq!(element_refcount(k), 1, "clone retains the backing alone");
+        assert_eq!(element_refcount(v), 1, "clone retains the backing alone");
 
         // Free the original: releases exactly one owner of each element.
         hew_hashmap_free_layout(m);
         assert_eq!(
             element_refcount(k),
             1,
-            "free releases exactly one key owner: rc 2→1 (fails if drop inert)",
+            "the remaining alias still owns the table",
         );
         assert_eq!(
             element_refcount(v),
             1,
-            "free releases exactly one value owner: rc 2→1 (fails if drop inert)",
+            "the remaining alias still owns the table",
         );
 
         // Free the clone: releases the last owners (free-at-zero). ASan proves
@@ -182,28 +147,27 @@ fn hashmap_string_kv_clone_retains_and_free_releases() {
 fn hashmap_string_remove_releases_owners() {
     // SAFETY: see above.
     unsafe {
-        let m = hew_hashmap_new_with_layout(
+        let mut m = hew_hashmap_new_with_layout(
             &raw const hew_layout_key_string,
             &raw const hew_layout_val_string,
         );
 
         let k = make_string("beta");
         let v = make_string("two");
-        insert_move(m, k, v);
+        insert_move(&mut m, k, v);
         assert_eq!(element_refcount(k), 1);
         assert_eq!(element_refcount(v), 1);
 
-        // Clone gives a second owner (rc 2) so the element survives the remove
-        // and we can read the post-remove rc.
+        // A snapshot keeps the entry alive after removal.
         let cloned = hew_hashmap_clone_layout(m);
-        assert_eq!(element_refcount(k), 2, "clone retains key: 1→2");
-        assert_eq!(element_refcount(v), 2, "clone retains value: 1→2");
+        assert_eq!(element_refcount(k), 1, "clone retains the backing alone");
+        assert_eq!(element_refcount(v), 1, "clone retains the backing alone");
 
         // Remove from the original by probing with the same-content key blob.
         let probe: *const HewString = k;
         let removed = map_status::success(|result_out, fault_out| {
             hew_hashmap_remove_layout(
-                m,
+                &raw mut m,
                 (&raw const probe).cast::<c_void>(),
                 result_out,
                 fault_out,
@@ -234,7 +198,7 @@ fn hashmap_string_remove_releases_owners() {
 fn hashmap_string_overwrite_releases_old_value_keeps_key() {
     // SAFETY: see above.
     unsafe {
-        let m = hew_hashmap_new_with_layout(
+        let mut m = hew_hashmap_new_with_layout(
             &raw const hew_layout_key_string,
             &raw const hew_layout_val_string,
         );
@@ -251,7 +215,7 @@ fn hashmap_string_overwrite_releases_old_value_keeps_key() {
             "v1 has a second owner before insert"
         );
 
-        insert_move(m, k, v1);
+        insert_move(&mut m, k, v1);
         // MOVE: the map took v1's owner that originated from `make_string`; the
         // extra owner is independent. rc stays 2.
         assert_eq!(
@@ -271,7 +235,7 @@ fn hashmap_string_overwrite_releases_old_value_keeps_key() {
         let v2_slot: *const HewString = v2;
         let was_new = map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const dup_key_slot).cast::<c_void>(),
                 (&raw const v2_slot).cast::<c_void>(),
                 result_out,
@@ -305,14 +269,12 @@ fn hashmap_string_overwrite_releases_old_value_keeps_key() {
     }
 }
 
-/// `HashSet` parity: the element IS the map key. Insert MOVEs, clone retains
-/// (`1→2`), free/remove release (`2→1→0`). One full ladder through the set
-/// entry points.
+/// A set uses the same ownership contract as a map key.
 #[test]
 fn hashset_string_element_clone_retains_and_free_releases() {
     // SAFETY: see above; set element layout is the String key descriptor.
     unsafe {
-        let s = hew_hashset_new_with_layout(&raw const hew_layout_key_string);
+        let mut s = hew_hashset_new_with_layout(&raw const hew_layout_key_string);
 
         let e = make_string("delta");
         assert_eq!(element_refcount(e), 1, "fresh element is a sole owner");
@@ -320,7 +282,7 @@ fn hashset_string_element_clone_retains_and_free_releases() {
         let e_slot: *const HewString = e;
         let was_new = map_status::success(|result_out, fault_out| {
             hew_hashset_insert_layout(
-                s,
+                &raw mut s,
                 (&raw const e_slot).cast::<c_void>(),
                 result_out,
                 fault_out,
@@ -335,17 +297,13 @@ fn hashset_string_element_clone_retains_and_free_releases() {
 
         let cloned = hew_hashset_clone_layout(s);
         assert!(!cloned.is_null());
-        assert_eq!(
-            element_refcount(e),
-            2,
-            "clone must retain the element: rc 1→2 (fails if hew_string_clone inert)",
-        );
+        assert_eq!(element_refcount(e), 1, "clone retains the backing alone");
 
         // Remove from the original: releases the original's owner (2→1).
         let probe: *const HewString = e;
         let removed = map_status::success(|result_out, fault_out| {
             hew_hashset_remove_layout(
-                s,
+                &raw mut s,
                 (&raw const probe).cast::<c_void>(),
                 result_out,
                 fault_out,
@@ -369,7 +327,7 @@ fn hashmap_abandoned_resize_preserves_string_owners() {
     // SAFETY: retained strings outlive the borrowed probes and map. Each probe
     // is drained synchronously before its allocation or receiver is released.
     unsafe {
-        let map = hew_hashmap_new_with_layout(
+        let mut map = hew_hashmap_new_with_layout(
             &raw const hew_layout_key_string,
             &raw const hew_layout_val_string,
         );
@@ -379,7 +337,7 @@ fn hashmap_abandoned_resize_preserves_string_owners() {
             let key = make_string(&format!("key {index}"));
             let value = make_string(&format!("value {index}"));
             assert!(insert_move(
-                map,
+                &mut map,
                 hew_string_clone(key),
                 hew_string_clone(value)
             ));

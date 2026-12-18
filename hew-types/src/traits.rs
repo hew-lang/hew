@@ -1,6 +1,6 @@
 //! Trait definitions and automatic marker trait derivation.
 //!
-//! This module handles both built-in marker traits (Send, Frozen, Copy, etc.)
+//! This module handles both built-in marker traits (Send, Copy, etc.)
 //! and user-defined traits with methods.
 
 use crate::ty::Ty;
@@ -17,8 +17,6 @@ pub enum MarkerTrait {
     Send,
     /// Safe to share references across threads
     Sync,
-    /// Deeply immutable (implies Send)
-    Frozen,
     /// Implicitly copied on assignment
     Copy,
     /// Has `.clone()` method
@@ -59,7 +57,6 @@ impl MarkerTrait {
         Some(match self {
             Self::Send => P::Send,
             Self::Sync => P::Sync,
-            Self::Frozen => P::Frozen,
             Self::Copy => P::Copy,
             Self::Clone => P::Clone,
             Self::Eq => P::Eq,
@@ -83,7 +80,6 @@ impl MarkerTrait {
         match predicate {
             P::Send => Self::Send,
             P::Sync => Self::Sync,
-            P::Frozen => Self::Frozen,
             P::Copy => Self::Copy,
             P::Clone => Self::Clone,
             P::Eq => Self::Eq,
@@ -286,13 +282,8 @@ impl TraitRegistry {
             crate::KnownDecl::ActorTimerMailbox.head(),
             MarkerTrait::Sync,
         );
-        registry.register_negative_impl(
-            crate::KnownDecl::ActorTimerMailbox.head(),
-            MarkerTrait::Frozen,
-        );
         registry.register_negative_impl(crate::KnownDecl::Timer.head(), MarkerTrait::Send);
         registry.register_negative_impl(crate::KnownDecl::Timer.head(), MarkerTrait::Sync);
-        registry.register_negative_impl(crate::KnownDecl::Timer.head(), MarkerTrait::Frozen);
         registry
     }
 
@@ -425,7 +416,7 @@ impl TraitRegistry {
     /// Marker traits are derived automatically based on the structure of the type:
     /// - Primitives implement most marker traits
     /// - Composite types implement a trait if all their components do
-    /// - Actor handles are always `Send` and `Frozen`
+    /// - Actor handles are always `Send`
     /// - Negative impls can override automatic derivation
     #[must_use]
     pub fn implements_marker(&self, ty: &Ty, marker: MarkerTrait) -> bool {
@@ -494,7 +485,7 @@ impl TraitRegistry {
         }
         match ty {
             Ty::GenericCallable { callable, .. } => visiting.query(callable, marker),
-            // Primitives: always Send, Sync, Frozen, Copy, Clone, Eq, Ord, Hash, Debug.
+            // Primitives: always Send, Sync, Copy, Clone, Eq, Ord, Hash, Debug.
             // NOT Resource: primitives own no OS/runtime resource and need no drop close.
             // Isize/Usize are platform-sized integers: same marker set as fixed-width ints.
             // `instant` is a monotonic i64-nanos timestamp — ABI-identical to a
@@ -533,7 +524,7 @@ impl TraitRegistry {
                 !matches!(marker, MarkerTrait::Ord | MarkerTrait::Resource)
             }
 
-            // String: Send + Sync + Clone + Encode + Decode, but NOT Frozen (mutable), NOT Copy
+            // String: Send + Sync + Clone + Encode + Decode, but NOT Copy
             Ty::String => matches!(
                 marker,
                 MarkerTrait::Send
@@ -574,7 +565,7 @@ impl TraitRegistry {
             ),
 
             // Local actor references are immutable identities, not resources:
-            // Send + Sync + Frozen + Copy + Clone + Debug.
+            // Send + Sync + Copy + Clone + Debug.
             Ty::Named {
                 head: crate::TypeHead::Actor(_),
                 ..
@@ -582,7 +573,6 @@ impl TraitRegistry {
                 marker,
                 MarkerTrait::Send
                     | MarkerTrait::Sync
-                    | MarkerTrait::Frozen
                     | MarkerTrait::Copy
                     | MarkerTrait::Clone
                     | MarkerTrait::Debug
@@ -596,7 +586,6 @@ impl TraitRegistry {
                 marker,
                 MarkerTrait::Send
                     | MarkerTrait::Sync
-                    | MarkerTrait::Frozen
                     | MarkerTrait::Copy
                     | MarkerTrait::Clone
                     | MarkerTrait::Eq
@@ -612,11 +601,9 @@ impl TraitRegistry {
                 head: crate::TypeHead::Builtin(BuiltinType::Range),
                 args,
             } if args.len() == 1 => match marker {
-                MarkerTrait::Send
-                | MarkerTrait::Sync
-                | MarkerTrait::Copy
-                | MarkerTrait::Clone
-                | MarkerTrait::Frozen => visiting.query(&args[0], marker),
+                MarkerTrait::Send | MarkerTrait::Sync | MarkerTrait::Copy | MarkerTrait::Clone => {
+                    visiting.query(&args[0], marker)
+                }
                 _ => false,
             },
 
@@ -741,13 +728,10 @@ impl TraitRegistry {
                     );
                 }
                 // Built-in generic collections: Send/Clone/Debug if elements are,
-                // but NOT Copy or Frozen (heap-allocated, mutable)
+                // but NOT Copy (heap-allocated, mutable)
                 if builtin.is_some_and(BuiltinType::is_collection) {
                     return match marker {
-                        MarkerTrait::Copy
-                        | MarkerTrait::Frozen
-                        | MarkerTrait::Ord
-                        | MarkerTrait::PartialOrd => false,
+                        MarkerTrait::Copy | MarkerTrait::Ord | MarkerTrait::PartialOrd => false,
                         _ => args.iter().all(|a| visiting.query(a, marker)),
                     };
                 }
@@ -768,8 +752,7 @@ impl TraitRegistry {
                     };
                 }
                 // Rc<T>/Weak<T>: reference-counted, single-threaded — explicitly
-                // NOT Send or Sync. Both support Clone and Drop, but not Copy or
-                // Frozen.
+                // NOT Send or Sync. Both support Clone and Drop, but not Copy.
                 if matches!(builtin, Some(BuiltinType::Rc | BuiltinType::Weak)) {
                     return matches!(marker, MarkerTrait::Clone | MarkerTrait::Drop);
                 }
@@ -856,7 +839,7 @@ impl TraitRegistry {
             }),
 
             // Task<T> is a compiler-internal consume-once handle. It is NOT
-            // Copy, Clone, Frozen, or Eq. It IS Send iff T is Send (the task
+            // Copy, Clone, or Eq. It IS Send iff T is Send (the task
             // executes on a thread; crossing the fork-block boundary is
             // structurally send-safe). For all other markers it is false today;
             // the full marker set for Task<T> is revisited when task handles
@@ -881,12 +864,6 @@ impl TraitRegistry {
         self.negative_impls
             .get(&head)
             .is_some_and(|markers| markers.contains(&marker))
-    }
-
-    /// Check if a type is deeply immutable.
-    #[must_use]
-    pub fn is_frozen(&self, ty: &Ty) -> bool {
-        self.implements_marker(ty, MarkerTrait::Frozen)
     }
 
     /// Check if a type is safe to share references across threads.
@@ -1219,7 +1196,6 @@ mod tests {
         assert!(registry.is_sync(&vec_i32));
         assert!(registry.implements_marker(&vec_i32, MarkerTrait::Clone));
         assert!(!registry.implements_marker(&vec_i32, MarkerTrait::Copy));
-        assert!(!registry.implements_marker(&vec_i32, MarkerTrait::Frozen));
     }
 
     #[test]
@@ -1244,7 +1220,6 @@ mod tests {
         assert!(registry.is_sync(&set));
         assert!(registry.implements_marker(&set, MarkerTrait::Clone));
         assert!(!registry.implements_marker(&set, MarkerTrait::Copy));
-        assert!(!registry.implements_marker(&set, MarkerTrait::Frozen));
     }
 
     #[test]
@@ -1283,7 +1258,6 @@ mod tests {
                 MarkerTrait::Sync,
                 MarkerTrait::Copy,
                 MarkerTrait::Clone,
-                MarkerTrait::Frozen,
             ] {
                 assert!(registry.implements_marker(&range(element.clone()), marker));
             }
@@ -1291,20 +1265,14 @@ mod tests {
         let local = Ty::named_for_test("Rc", vec![Ty::I64]);
         assert!(!registry.is_send(&range(local.clone())));
         assert!(!registry.is_sync(&range(local.clone())));
-        assert!(!registry.implements_marker(&range(local.clone()), MarkerTrait::Copy));
-        assert!(!registry.implements_marker(&range(local), MarkerTrait::Frozen));
+        assert!(!registry.implements_marker(&range(local), MarkerTrait::Copy));
         let borrowed = Ty::Borrow {
             pointee: Box::new(Ty::I64),
         };
         assert!(!registry.is_send(&range(borrowed)));
         let parameter = crate::ParamHead::for_test("RangeElement");
         let abstract_range = range(Ty::param(parameter));
-        for marker in [
-            MarkerTrait::Send,
-            MarkerTrait::Copy,
-            MarkerTrait::Clone,
-            MarkerTrait::Frozen,
-        ] {
+        for marker in [MarkerTrait::Send, MarkerTrait::Copy, MarkerTrait::Clone] {
             assert!(!registry.implements_marker(&abstract_range, marker));
             assert!(registry.implements_marker_with_bounds(
                 &abstract_range,
@@ -1323,7 +1291,7 @@ mod tests {
         };
         assert!(registry.is_send(&range));
         let authored_range = Ty::user_for_test("Range", vec![Ty::I64]);
-        for marker in [MarkerTrait::Copy, MarkerTrait::Clone, MarkerTrait::Frozen] {
+        for marker in [MarkerTrait::Copy, MarkerTrait::Clone] {
             assert!(!registry.implements_marker(&range, marker));
             assert!(!registry.implements_marker(&authored_range, marker));
         }
@@ -1497,7 +1465,7 @@ mod tests {
     }
 
     /// Both handles are resources with a `Debug` impl; neither is Copy,
-    /// Frozen, Eq, Hash or Display.
+    /// Eq, Hash or Display.
     #[test]
     fn stream_and_sink_marker_inventory() {
         let registry = TraitRegistry::new();
@@ -1505,7 +1473,6 @@ mod tests {
             assert!(registry.implements_marker(&handle, MarkerTrait::Resource));
             assert!(registry.implements_marker(&handle, MarkerTrait::Debug));
             assert!(!registry.implements_marker(&handle, MarkerTrait::Copy));
-            assert!(!registry.implements_marker(&handle, MarkerTrait::Frozen));
             assert!(!registry.implements_marker(&handle, MarkerTrait::Eq));
             assert!(!registry.implements_marker(&handle, MarkerTrait::Hash));
             assert!(!registry.implements_marker(&handle, MarkerTrait::Display));

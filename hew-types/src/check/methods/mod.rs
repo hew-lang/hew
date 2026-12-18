@@ -376,6 +376,16 @@ fn collection_dispatch_registry_impl() -> ImplRegistry {
         ],
         methods: vec![
             (
+                "cursor_next".to_string(),
+                MethodTarget {
+                    symbol_name: "hew_hashmap_cursor_next_layout".to_string(),
+                    family: MethodTargetFamily::HashMap(HashMapMethod::CursorNext),
+                    abi: RuntimeAbi::ByRef,
+                    call_hint: CallAbiHint::RuntimeShim,
+                    consumes_receiver: false,
+                },
+            ),
+            (
                 "insert".to_string(),
                 MethodTarget {
                     symbol_name: "hew_hashmap_insert_layout".to_string(),
@@ -522,6 +532,16 @@ fn collection_dispatch_registry_impl() -> ImplRegistry {
         ],
         methods: vec![
             (
+                "cursor_next".to_string(),
+                MethodTarget {
+                    symbol_name: "hew_hashmap_cursor_next_layout".to_string(),
+                    family: MethodTargetFamily::HashSet(HashSetMethod::CursorNext),
+                    abi: RuntimeAbi::ByRef,
+                    call_hint: CallAbiHint::RuntimeShim,
+                    consumes_receiver: false,
+                },
+            ),
+            (
                 "insert".to_string(),
                 MethodTarget {
                     symbol_name: "hew_hashset_insert_layout".to_string(),
@@ -582,9 +602,6 @@ fn collection_dispatch_registry_impl() -> ImplRegistry {
                 },
             ),
             (
-                // Element snapshot into an owned `Vec<T>` — the projection the
-                // `for x in s` desugar consumes. Borrows the set (reads its
-                // elements, clones each into the fresh Vec); does not consume.
                 "to_vec".to_string(),
                 MethodTarget {
                     symbol_name: "hew_hashset_to_vec_layout".to_string(),

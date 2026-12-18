@@ -845,19 +845,14 @@ pub(crate) fn clone_action_for_type(
         {
             CloneAction::Callable
         }
-        CloneKind::DeepCopy | CloneKind::FieldWise if ids.vectors.contains_key(ty) => {
-            if matches!(ty, ResolvedTy::Array(_, _)) {
-                CloneAction::Array(ids.vectors[ty])
-            } else {
-                CloneAction::Vector(ids.vectors[ty])
-            }
+        CloneKind::DeepCopy | CloneKind::FieldWise
+            if matches!(ty, ResolvedTy::Array(_, _)) && ids.vectors.contains_key(ty) =>
+        {
+            CloneAction::Array(ids.vectors[ty])
         }
-        CloneKind::DeepCopy | CloneKind::FieldWise if ids.maps.contains_key(ty) => {
-            CloneAction::Map(ids.maps[ty])
-        }
-        CloneKind::DeepCopy | CloneKind::FieldWise if ids.sets.contains_key(ty) => {
-            CloneAction::Set(ids.sets[ty])
-        }
+        CloneKind::Retain if ids.vectors.contains_key(ty) => CloneAction::Vector(ids.vectors[ty]),
+        CloneKind::Retain if ids.maps.contains_key(ty) => CloneAction::Map(ids.maps[ty]),
+        CloneKind::Retain if ids.sets.contains_key(ty) => CloneAction::Set(ids.sets[ty]),
         CloneKind::FieldWise if ids.aggregates.contains_key(ty) => {
             CloneAction::Aggregate(ids.aggregates[ty])
         }

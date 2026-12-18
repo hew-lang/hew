@@ -1023,14 +1023,17 @@ impl Drop for ReleaseDriver {
 
 /// Transfer a vector and its initialized values to a consuming traversal.
 /// # Safety
-/// `value` is null or uniquely owned and may not be used after this call.
+/// A non-null `value` transfers one reference. Other owners remain valid.
 #[no_mangle]
 pub unsafe extern "C" fn hew_vec_release_begin(value: *mut HewVec) -> *mut HewReleaseCursor {
-    HewReleaseCursor::new(if value.is_null() {
-        Vec::new()
-    } else {
-        vec![ReleaseItem::Vector { vec: value }]
-    })
+    HewReleaseCursor::new(
+        // SAFETY: caller transfers one physical owner to the release walker.
+        if value.is_null() || !unsafe { crate::vec::last_vector(value) } {
+            Vec::new()
+        } else {
+            vec![ReleaseItem::Vector { vec: value }]
+        },
+    )
 }
 
 /// Transfer a fixed array to the shared forward-index release traversal.
@@ -1044,16 +1047,19 @@ pub unsafe extern "C" fn hew_array_release_begin(value: *mut HewVec) -> *mut Hew
 
 /// Transfer a map and its occupied slots to a consuming traversal.
 /// # Safety
-/// `value` is null or uniquely owned and may not be used after this call.
+/// A non-null `value` transfers one reference. Other owners remain valid.
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashmap_release_begin(
     value: *mut HewLayoutHashMap,
 ) -> *mut HewReleaseCursor {
-    HewReleaseCursor::new(if value.is_null() {
-        Vec::new()
-    } else {
-        vec![ReleaseItem::Map { map: value }]
-    })
+    HewReleaseCursor::new(
+        // SAFETY: caller transfers one physical owner to the release walker.
+        if value.is_null() || !unsafe { crate::hashmap::last_map(value) } {
+            Vec::new()
+        } else {
+            vec![ReleaseItem::Map { map: value }]
+        },
+    )
 }
 
 /// Yield the next initialized owner, or null once all storage is released.
@@ -1529,9 +1535,9 @@ mod tests {
         // SAFETY: the test transfers each initialized owner once and completes
         // every yielded semantic release before advancing the storage cursor.
         unsafe {
-            let vector = crate::vec::hew_vec_new_with_elem_layout(&LAYOUT);
+            let mut vector = crate::vec::hew_vec_new_with_elem_layout(&LAYOUT);
             for value in [11_i64, 22, 33] {
-                crate::vec::hew_vec_push_owned_move(vector, (&raw const value).cast());
+                crate::vec::hew_vec_push_owned_move(&raw mut vector, (&raw const value).cast());
             }
             let cursor = hew_vec_release_begin(vector);
             for expected in [11, 22, 33] {

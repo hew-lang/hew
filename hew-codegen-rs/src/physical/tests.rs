@@ -1488,7 +1488,7 @@ fn scalar_push_appends_inline_and_reaches_runtime_only_to_grow_or_detach() {
         static VECTOR_RELEASES: Cell<u32> = const { Cell::new(0) };
     }
     unsafe extern "C" fn counted_push(
-        vector: *mut hew_runtime::vec::HewVec,
+        vector: *mut *mut hew_runtime::vec::HewVec,
         data: *const std::ffi::c_void,
         moved: u32,
         state: *const hew_runtime::coro_state::HewCoroState,

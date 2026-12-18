@@ -1,6 +1,8 @@
 import {
   vectorElement,
-  vectorItems,
+  type VmMap,
+  type MapStorage,
+  type CollectionStorage,
   vectorLength,
   vectorStorage,
   type VmValue,
@@ -95,19 +97,13 @@ export class ManagedLayouts {
       value.managedCaptures = row.captures;
     if (row.kind === "dynamic" && value.kind === "dyn")
       value.managedPayload ??= this.types.get(value.value);
-    if (value.kind === "vector") {
-      const storage = value.storage ?? vectorStorage(value);
-      if (row.kind === "bytes") {
-        storage.bytes = true;
-        storage.shareOnCopy = true;
-      } else if (
-        row.kind === "vector" ||
-        row.kind === "array" ||
-        row.kind === "slice"
-      ) {
-        storage.shareOnCopy = row.share_on_copy;
-      }
-    }
+    if (value.kind === "vector" && row.kind === "bytes")
+      (value.storage ?? vectorStorage(value)).bytes = true;
+  }
+
+  private leaf(type: number): boolean {
+    const row = this.row(type);
+    return row.kind === "scalar" || row.kind === "handle";
   }
 
   width(type: number, capacity: number | bigint = 1): bigint {
@@ -214,22 +210,10 @@ export class ManagedLayouts {
         return value;
       case "array":
       case "vector":
-      case "slice": {
+      case "slice":
         if (value.kind !== "vector")
           throw new Error("managed copy has no sequence");
-        const storage = vectorStorage(value);
-        if (row.share_on_copy && vectorLength(value)) return value;
-        const items = vectorItems(value).map((item) =>
-          this.copy(item, row.element),
-        );
-        return {
-          ...value,
-          items,
-          offset: 0,
-          length: undefined,
-          storage: { ...storage, items, capacity: items.length, owners: 1 },
-        };
-      }
+        return value;
       case "aggregate":
         if (value.kind !== "record")
           throw new Error("managed copy has no fields");
@@ -277,25 +261,9 @@ export class ManagedLayouts {
         return result;
       }
       case "map":
-      case "set": {
+      case "set":
         if (value.kind !== "map") throw new Error("managed copy has no map");
-        const key = row.kind === "map" ? row.key : row.element;
-        return {
-          ...value,
-          entries: new Map(
-            [...value.entries].map(([slot, entry]) => [
-              slot,
-              {
-                key: this.copy(entry.key, key),
-                value:
-                  row.kind === "map"
-                    ? this.copy(entry.value, row.value)
-                    : entry.value,
-              },
-            ]),
-          ),
-        };
-      }
+        return value;
       case "dynamic":
         if (value.kind !== "dyn") throw new Error("managed copy has no box");
         return {
@@ -356,12 +324,14 @@ export class ManagedLayouts {
     // Keep the parent edge with each pending visit instead of using the JS stack.
     const pending: Array<{ identity: object; children: () => void }> = [];
     let parent: object | undefined;
+    let recording: Allocations | undefined;
     const allocation = (
       identity: object,
       bytes: bigint,
       children?: () => void,
     ): void => {
       checked(bytes);
+      recording?.set(identity, bytes);
       if (storageVisitor) {
         if (!storageVisitor(identity, bytes, parent)) return;
       } else {
@@ -372,6 +342,38 @@ export class ManagedLayouts {
         allocations.set(identity, bytes);
       }
       if (children) pending.push({ identity, children });
+    };
+    // Transfer admission, commitment and sender release can all describe
+    // the same immutable slots. Replay their distinct payload identities
+    // without reading the elements or changing reference counts.
+    const slots = (
+      storage: CollectionStorage,
+      children: number[],
+      scan: () => void,
+    ) => {
+      if (storageVisitor && children.every((child) => this.leaf(child))) return;
+      if (
+        substitution ||
+        stringGrowth ||
+        storage.owners <= 1 ||
+        !children.every(
+          (child) =>
+            this.leaf(child) ||
+            ["string", "bytes"].includes(this.row(child).kind),
+        )
+      ) {
+        scan();
+        return;
+      }
+      if (storage.retained) {
+        for (const [identity, bytes] of storage.retained)
+          allocation(identity, bytes);
+        return;
+      }
+      recording = new Map();
+      scan();
+      storage.retained = recording;
+      recording = undefined;
     };
     const visit = (value: VmValue, type: number): void => {
       if (substitution?.before === value) value = substitution.after;
@@ -409,13 +411,11 @@ export class ManagedLayouts {
             throw new Error("managed sequence has no backing");
           const storage = value.storage ?? vectorStorage(value);
           if (storage.capacity)
-            allocation(
-              storage,
-              this.width(row.element, storage.capacity),
-              () => {
+            allocation(storage, this.width(row.element, storage.capacity), () =>
+              slots(storage, [row.element], () => {
                 for (let index = 0; index < vectorLength(value); index++)
                   visit(vectorElement(value, index)!, row.element);
-              },
+              }),
             );
           return;
         }
@@ -441,17 +441,23 @@ export class ManagedLayouts {
         case "set": {
           if (value.kind !== "map")
             throw new Error("managed map has no backing");
-          const capacity = value.capacity ?? 0;
+          const { capacity } = value.storage;
           const key = row.kind === "map" ? row.key : row.element;
           const slot =
             this.width(key) + (row.kind === "map" ? this.width(row.value) : 0n);
           if (capacity)
-            allocation(value.entries, checked(slot * BigInt(capacity)), () => {
-              for (const entry of value.entries.values()) {
-                visit(entry.key, key);
-                if (row.kind === "map") visit(entry.value, row.value);
-              }
-            });
+            allocation(value.storage, checked(slot * BigInt(capacity)), () =>
+              slots(
+                value.storage,
+                row.kind === "map" ? [key, row.value] : [key],
+                () => {
+                  for (const entry of value.storage.entries.values()) {
+                    visit(entry.key, key);
+                    if (row.kind === "map") visit(entry.value, row.value);
+                  }
+                },
+              ),
+            );
           return;
         }
         case "callable": {
@@ -697,10 +703,54 @@ export class ManagedBudget {
   }
 
   checkPayload(bytes: bigint, children: readonly ManagedRoot[]): void {
-    const allocations = this.allocations(children);
-    allocations.set({}, checked(bytes));
-    if (this.refuses(total(allocations))) throw new HeapExceeded();
+    // With no incoming edges the retained graph already accounts for
+    // everything except the new allocation.
+    const retained = children.length
+      ? total(this.allocations(children))
+      : this.liveBytes;
+    if (this.refuses(checked(retained + checked(bytes))))
+      throw new HeapExceeded();
     this.changed();
+  }
+
+  /** Stored inputs remain live across the call. An insertion only needs
+   * additional storage for a copied key, growth, or the detached level. */
+  checkMapMutation(
+    value: VmMap,
+    type: number,
+    staged: MapStorage,
+    copiedKey?: VmValue,
+  ): void {
+    const detached = value.storage.owners > 1;
+    const { capacity } = staged;
+    const row = this.layouts.row(type);
+    if (row.kind !== "map" && row.kind !== "set")
+      throw new Error("map has no canonical entry descriptor");
+    const key = row.kind === "map" ? row.key : row.element;
+    const children: ManagedRoot[] = [];
+    if (copiedKey)
+      children.push({ value: this.layouts.copy(copiedKey, key), type: key });
+    if (detached) {
+      // The staged table contains exactly the entries that survive the
+      // mutation. In particular a shared clear has no children to copy.
+      for (const entry of staged.entries.values()) {
+        children.push({ value: this.layouts.copy(entry.key, key), type: key });
+        if (row.kind === "map")
+          children.push({
+            value: this.layouts.copy(entry.value, row.value),
+            type: row.value,
+          });
+      }
+    }
+    const additional = detached ? capacity : capacity - value.storage.capacity;
+    if (additional) {
+      const bytes =
+        this.layouts.width(key, additional) +
+        (row.kind === "map" ? this.layouts.width(row.value, additional) : 0n);
+      this.checkPayload(bytes, children);
+    } else if (children.length) {
+      this.check(children);
+    }
   }
 
   checkMutation(before: VmValue, after: VmValue, detached = false): void {

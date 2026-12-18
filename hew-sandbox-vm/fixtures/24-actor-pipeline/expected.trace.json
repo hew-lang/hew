@@ -251,7 +251,7 @@
     }
   },
   "fixture_id": "actor-pipeline",
-  "hew_version": "0.13.1",
+  "hew_version": "0.15.0",
   "profile": "sandbox.sandbox-vm-export.v0",
   "replay": {
     "inputs": [

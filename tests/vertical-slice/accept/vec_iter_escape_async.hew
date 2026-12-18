@@ -1,12 +1,5 @@
-// `Vec::iter()` cursor escape across a suspension — build a cursor in an inner
-// block (whose source vec drops at the block exit), hold it across an `await`,
-// then consume it.
-//
-// The cursor owns an independent clone of the buffer, so the inner block's
-// scope-exit free of `v` does not dangle the cursor while it is suspended at the
-// `await`. After the suspension the cursor still reads live memory. A borrowed
-// cursor would dangle across the await and return a wrong sum (or fault on a
-// scribbled buffer). 40 + 2 = 42.
+// The cursor keeps the backing alive after a local vector leaves scope and
+// across a suspension. Its two elements still sum to 42 on resumption.
 
 actor Echo {
     receive fn ping() -> i64 {

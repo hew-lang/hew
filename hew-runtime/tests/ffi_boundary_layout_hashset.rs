@@ -120,34 +120,46 @@ fn layout_hashset_free_null_is_noop() {
     unsafe { hew_hashset_free_layout(ptr::null_mut()) };
 }
 
-/// `hew_hashset_clone_layout` deep-copies a non-empty set: the clone observes
-/// every original element, and the two handles are independent storage (freed
-/// separately, with no double-free / use-after-free).
-/// A sanitizer build (`make asan`) flags any invalid free or out-of-bounds
-/// read.
+/// A non-empty set shares its backing until the first mutation. Both
+/// owners release independently, including after a detach.
 #[test]
-fn layout_hashset_clone_deep_copies_non_empty() {
+fn layout_hashset_clone_detaches_on_remove() {
     let kl = elem_layout_point();
     // SAFETY: layout is valid; all set pointers are from the layout ctor/clone.
     unsafe {
-        let src = hew_hashset_new_with_layout(&raw const kl);
+        let mut src = hew_hashset_new_with_layout(&raw const kl);
 
         let a: [i64; 2] = [1, 2];
         let b: [i64; 2] = [3, 4];
         let c: [i64; 2] = [5, 6];
         map_status::success(|result_out, fault_out| {
-            hew_hashset_insert_layout(src, a.as_ptr().cast::<c_void>(), result_out, fault_out)
+            hew_hashset_insert_layout(
+                &raw mut src,
+                a.as_ptr().cast::<c_void>(),
+                result_out,
+                fault_out,
+            )
         });
         map_status::success(|result_out, fault_out| {
-            hew_hashset_insert_layout(src, b.as_ptr().cast::<c_void>(), result_out, fault_out)
+            hew_hashset_insert_layout(
+                &raw mut src,
+                b.as_ptr().cast::<c_void>(),
+                result_out,
+                fault_out,
+            )
         });
         map_status::success(|result_out, fault_out| {
-            hew_hashset_insert_layout(src, c.as_ptr().cast::<c_void>(), result_out, fault_out)
+            hew_hashset_insert_layout(
+                &raw mut src,
+                c.as_ptr().cast::<c_void>(),
+                result_out,
+                fault_out,
+            )
         });
         assert_eq!(hew_hashset_len_layout(src), 3);
 
         let clone = hew_hashset_clone_layout(src.cast_const());
-        assert!(!clone.is_null(), "clone of non-null set must be non-null");
+        assert_eq!(clone, src);
         assert_eq!(
             hew_hashset_len_layout(clone),
             3,
@@ -167,8 +179,14 @@ fn layout_hashset_clone_deep_copies_non_empty() {
 
         // Independence: removing from the source must not touch the clone.
         map_status::success(|result_out, fault_out| {
-            hew_hashset_remove_layout(src, a.as_ptr().cast::<c_void>(), result_out, fault_out)
+            hew_hashset_remove_layout(
+                &raw mut src,
+                a.as_ptr().cast::<c_void>(),
+                result_out,
+                fault_out,
+            )
         });
+        assert_ne!(clone, src);
         assert_eq!(hew_hashset_len_layout(src), 2);
         assert_eq!(
             hew_hashset_len_layout(clone),

@@ -181,13 +181,13 @@ fn take_fault(status: i32, fault: *mut c_void, failure: Failure) {
 unsafe fn fill_map(len: i64) -> *mut map::HewLayoutHashMap {
     // SAFETY: both descriptors describe the owned key/value slots used below.
     unsafe {
-        let result = map::hew_hashmap_new_with_layout(&raw const KEY, &raw const VALUE);
+        let mut result = map::hew_hashmap_new_with_layout(&raw const KEY, &raw const VALUE);
         for number in 0..len {
             let key = owned(number);
             let value = owned(number + 1000);
             assert!(map_status::success(|out, fault| {
                 map::hew_hashmap_insert_layout(
-                    result,
+                    &raw mut result,
                     (&raw const key).cast(),
                     (&raw const value).cast(),
                     out,
@@ -253,7 +253,7 @@ fn map_lookup_and_removal_faults_leave_every_result_and_owner_untouched() {
             reset();
             // SAFETY: this scenario owns the map, query and sentinel slots independently.
             unsafe {
-                let map = fill_map(2);
+                let mut map = fill_map(2);
                 let mut key = owned(1);
                 let mut sentinel = owned(-100);
                 let original_number = sentinel.number;
@@ -291,13 +291,13 @@ fn map_lookup_and_removal_faults_leave_every_result_and_owner_untouched() {
                         &raw mut fault,
                     ),
                     Lookup::Remove => map::hew_hashmap_remove_layout(
-                        map,
+                        &raw mut map,
                         (&raw const key).cast(),
                         &raw mut present,
                         &raw mut fault,
                     ),
                     Lookup::Take => map::hew_hashmap_remove_take_layout(
-                        map,
+                        &raw mut map,
                         (&raw const key).cast(),
                         (&raw mut sentinel).cast(),
                         &raw mut present,
@@ -327,7 +327,7 @@ fn assert_probe_owners_unchanged(before: Counts) {
 unsafe fn map_insert_fault(len: i64, number: i64, copy_in: bool, failure: Failure) {
     // SAFETY: map and two independent input owners stay live until explicit cleanup.
     unsafe {
-        let map = fill_map(len);
+        let mut map = fill_map(len);
         let mut key = owned(number);
         let mut value = owned(9000);
         let geometry = ((*map).entries, (*map).cap, (*map).len);
@@ -337,7 +337,7 @@ unsafe fn map_insert_fault(len: i64, number: i64, copy_in: bool, failure: Failur
         configure(Some(failure));
         let status = if copy_in {
             map::hew_hashmap_insert_clone_layout(
-                map,
+                &raw mut map,
                 (&raw const key).cast(),
                 (&raw const value).cast(),
                 &raw mut present,
@@ -345,7 +345,7 @@ unsafe fn map_insert_fault(len: i64, number: i64, copy_in: bool, failure: Failur
             )
         } else {
             map::hew_hashmap_insert_layout(
-                map,
+                &raw mut map,
                 (&raw const key).cast(),
                 (&raw const value).cast(),
                 &raw mut present,
@@ -371,7 +371,7 @@ unsafe fn map_insert_fault(len: i64, number: i64, copy_in: bool, failure: Failur
 unsafe fn map_insert_take_fault(len: i64, number: i64, failure: Failure) {
     // SAFETY: map and two independent input owners stay live until explicit cleanup.
     unsafe {
-        let map = fill_map(len);
+        let mut map = fill_map(len);
         let mut key = owned(number);
         let mut value = owned(9000);
         let geometry = ((*map).entries, (*map).cap, (*map).len);
@@ -380,7 +380,7 @@ unsafe fn map_insert_take_fault(len: i64, number: i64, failure: Failure) {
         let mut fault = ptr::null_mut();
         configure(Some(failure));
         let status = map::hew_hashmap_insert_take_layout(
-            map,
+            &raw mut map,
             (&raw const key).cast(),
             (&raw const value).cast(),
             &raw mut present,
@@ -418,14 +418,14 @@ fn map_take_insertion_moves_the_value_in_and_releases_it_once() {
     // SAFETY: the map owns the moved value after a zero status; the caller's
     // slot is not released again.
     unsafe {
-        let map = fill_map(1);
+        let mut map = fill_map(1);
         let key = owned(7);
         let value = owned(9000);
         let mut present = false;
         let mut fault = ptr::null_mut();
         configure(None);
         let status = map::hew_hashmap_insert_take_layout(
-            map,
+            &raw mut map,
             (&raw const key).cast(),
             (&raw const value).cast(),
             &raw mut present,
@@ -492,7 +492,7 @@ fn copy_in_failure_preserves_inputs_borrowed_from_the_same_map() {
             // SAFETY: iterator borrows are released before insertion; the map
             // remains live and the failed insertion must not invalidate its slots.
             unsafe {
-                let map = fill_map(len);
+                let mut map = fill_map(len);
                 let iterator = map::hew_hashmap_iter_new_layout(map);
                 let mut key = ptr::null();
                 let mut value = ptr::null();
@@ -509,7 +509,7 @@ fn copy_in_failure_preserves_inputs_borrowed_from_the_same_map() {
                 let mut fault = ptr::null_mut();
                 configure(Some(failure));
                 let status = map::hew_hashmap_insert_clone_layout(
-                    map,
+                    &raw mut map,
                     key,
                     value,
                     &raw mut present,
@@ -531,11 +531,16 @@ fn copy_in_failure_preserves_inputs_borrowed_from_the_same_map() {
 unsafe fn fill_set(len: i64) -> *mut set::HewLayoutHashSet {
     // SAFETY: the descriptor matches each transferred Owned element.
     unsafe {
-        let result = set::hew_hashset_new_with_layout(&raw const KEY);
+        let mut result = set::hew_hashset_new_with_layout(&raw const KEY);
         for number in 0..len {
             let value = owned(number);
             assert!(map_status::success(|out, fault| {
-                set::hew_hashset_insert_layout(result, (&raw const value).cast(), out, fault)
+                set::hew_hashset_insert_layout(
+                    &raw mut result,
+                    (&raw const value).cast(),
+                    out,
+                    fault,
+                )
             }));
         }
         result
@@ -567,7 +572,7 @@ enum SetAction {
 unsafe fn set_operation_fault(len: i64, number: i64, action: SetAction, failure: Failure) {
     // SAFETY: the set and the independent input remain live through failure and cleanup.
     unsafe {
-        let set = fill_set(len);
+        let mut set = fill_set(len);
         let mut value = owned(number);
         let before = COUNTS.get();
         let mut present = true;
@@ -575,13 +580,13 @@ unsafe fn set_operation_fault(len: i64, number: i64, action: SetAction, failure:
         configure(Some(failure));
         let status = match action {
             SetAction::Insert => set::hew_hashset_insert_layout(
-                set,
+                &raw mut set,
                 (&raw const value).cast(),
                 &raw mut present,
                 &raw mut fault,
             ),
             SetAction::CopyInsert => set::hew_hashset_insert_clone_layout(
-                set,
+                &raw mut set,
                 (&raw const value).cast(),
                 &raw mut present,
                 &raw mut fault,
@@ -593,7 +598,7 @@ unsafe fn set_operation_fault(len: i64, number: i64, action: SetAction, failure:
                 &raw mut fault,
             ),
             SetAction::Remove => set::hew_hashset_remove_layout(
-                set,
+                &raw mut set,
                 (&raw const value).cast(),
                 &raw mut present,
                 &raw mut fault,
@@ -648,7 +653,7 @@ fn set_copy_in_fault_preserves_an_element_borrowed_from_the_same_set() {
             // SAFETY: iterator storage is released before insertion; the set
             // remains live and failed insertion must preserve its element slots.
             unsafe {
-                let set = fill_set(len);
+                let mut set = fill_set(len);
                 let iterator = set::hew_hashset_iter_new_layout(set);
                 let mut element = ptr::null();
                 assert!(set::hew_hashset_iter_next_layout(
@@ -662,7 +667,7 @@ fn set_copy_in_fault_preserves_an_element_borrowed_from_the_same_set() {
                 let mut fault = ptr::null_mut();
                 configure(Some(failure));
                 let status = set::hew_hashset_insert_clone_layout(
-                    set,
+                    &raw mut set,
                     element,
                     &raw mut present,
                     &raw mut fault,

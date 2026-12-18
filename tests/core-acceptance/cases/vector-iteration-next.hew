@@ -67,13 +67,36 @@ fn shared_handles() {
     assert(Rc.new([8, 9]).is_unique());
 }
 
-// State8 + retained scalar backing32 + reply8 fits exactly. End removal
+// Keep both source and cursor alive during the first two reads. Then drop
+// the source's reference and drain the remaining slots by move.
+fn shared_to_unique(n: i64) {
+    var source: Vec<Rc<i64>> = [];
+    for i in 0..n {
+        source.push(Rc.new(i));
+    }
+    var cursor = source.iter();
+    let front = cursor.next().expect("shared front");
+    let back = cursor.next_back().expect("shared back");
+    assert(front.strong_count() == 2 && back.strong_count() == 2);
+    assert(source.len() == n);
+    source.clear();
+    for i in 1 .. (n / 2) {
+        let left = cursor.next().expect("unique front");
+        let right = cursor.next_back().expect("unique back");
+        assert(left.is_unique() && right.is_unique());
+        assert(left.get() == i && right.get() == n - 1 - i);
+    }
+    assert(cursor.next().is_none() && cursor.next_back().is_none());
+}
+
+// State8 + retained scalar backing32 + reply8 fits exactly. Cursor steps
 // must not detach the backing shared with the caller.
 #[max_heap(48)]
 actor SharedEnds {
     var values: Vec<i64>;
     receive fn take() -> i64 {
-        values.remove(0) + values.pop()
+        var cursor = values.iter();
+        cursor.next().expect("first") + cursor.next_back().expect("last")
     }
 }
 
@@ -107,7 +130,18 @@ fn prefix_storage() {
 }
 
 fn main() -> i64 {
+    let units = [(), ()];
+    var shared = units.iter();
+    assert(shared.next().is_some());
+    assert(shared.next_back().is_some());
+    assert(shared.next().is_none());
+    var unique = units.into_iter();
+    assert(unique.next_back().is_some());
+    assert(unique.next().is_some());
+    assert(unique.next_back().is_none());
     shared_handles();
+    shared_to_unique(4);
+    shared_to_unique(16);
     prefix_storage();
     let retained = [0, 1, 2, 3];
     let ends = spawn SharedEnds { values: retained };

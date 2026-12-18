@@ -158,7 +158,7 @@ fn string_key_is_consumed_on_insert_vacant() {
     STRING_FREE_COUNT.store(0, Ordering::SeqCst);
     let (kl, vl) = make_descriptors();
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
 
         // Caller produces an owned C string and stages it in a slot-shaped
         // local (a `*mut c_char` is what the kernel will copy into the slot).
@@ -167,7 +167,7 @@ fn string_key_is_consumed_on_insert_vacant() {
         let v: i32 = 42;
         let was_new = map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const key_slot).cast::<c_void>(),
                 (&raw const v).cast::<c_void>(),
                 result_out,
@@ -197,7 +197,7 @@ fn string_key_caller_owns_duplicate_on_insert_overwrite() {
     STRING_FREE_COUNT.store(0, Ordering::SeqCst);
     let (kl, vl) = make_descriptors();
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
 
         // Vacant insert: transfer first allocation.
         let first = CString::new("dup").unwrap().into_raw();
@@ -205,7 +205,7 @@ fn string_key_caller_owns_duplicate_on_insert_overwrite() {
         let v1: i32 = 1;
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const first_slot).cast::<c_void>(),
                 (&raw const v1).cast::<c_void>(),
                 result_out,
@@ -223,7 +223,7 @@ fn string_key_caller_owns_duplicate_on_insert_overwrite() {
         let v2: i32 = 2;
         let was_new = map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const duplicate_slot).cast::<c_void>(),
                 (&raw const v2).cast::<c_void>(),
                 result_out,

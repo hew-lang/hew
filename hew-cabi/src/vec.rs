@@ -29,15 +29,15 @@ pub struct HewTypeLayout {
 
 /// Discriminator for element ownership semantics.
 ///
-/// Used by clone/truncate/free/clear to decide whether elements need
-/// deep-copy (`strdup`) or individual `free`.
+/// Legacy size-only producers use this tag to select string retain and
+/// release callbacks. Typed vectors carry the complete descriptor.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElemKind {
     /// Plain value type (i32, i64, f64, structs, etc.) — no special handling.
     Plain = 0,
     /// Managed string (`*const HewString`). Push/set retain the borrowed input;
-    /// clone/slice/append retain each stored owner. Get returns a retained owner
+    /// slice/append retain each stored owner. Get returns a retained owner
     /// and pop transfers the removed owner to the caller. The caller releases
     /// either result with `string_release`; free/truncate release stored owners.
     /// Null is the canonical empty string and remains a valid element.
@@ -51,11 +51,9 @@ pub enum ElemKind {
 #[derive(Debug)]
 pub struct HewVec {
     /// Pointer to the first live element. The allocation begins `front`
-    /// elements before this address, with an atomic pointer-sized reference
-    /// count immediately before that allocation start. Both addresses preserve
-    /// the element descriptor's alignment.
-    /// Plain elements without clone or release callbacks may share a buffer;
-    /// mutation must make it unique first. Each vector owns a separate header.
+    /// elements before this address. The descriptor and payload belong to a
+    /// single counted owner shared by all copies. A mutator borrows an owning
+    /// handle slot exclusively and publishes its replacement into that slot.
     pub data: *mut u8,
     /// Number of elements currently stored.
     pub len: usize,
@@ -79,6 +77,9 @@ pub struct HewVec {
     /// never dangles. Plain `_layout` constructors widen their thunk-less
     /// `HewTypeLayout` argument into this authoritative shape with null thunks.
     pub layout_storage: HewValueLayout,
+    /// Physical owners including snapshots and cursors. Only the runtime
+    /// changes this count. The final release destroys all live elements.
+    pub owners: core::sync::atomic::AtomicUsize,
 }
 
 // Vectors use the shared `HewValueLayout` value protocol.
@@ -108,7 +109,8 @@ const _: () = {
     assert!(core::mem::offset_of!(HewVec, elem_kind) == 40);
     assert!(core::mem::offset_of!(HewVec, layout) == 48);
     assert!(core::mem::offset_of!(HewVec, layout_storage) == 56);
-    assert!(core::mem::size_of::<HewVec>() == 120);
+    assert!(core::mem::offset_of!(HewVec, owners) == 120);
+    assert!(core::mem::size_of::<HewVec>() == 128);
 };
 
 #[cfg(target_pointer_width = "32")]
@@ -121,7 +123,8 @@ const _: () = {
     assert!(core::mem::offset_of!(HewVec, elem_kind) == 20);
     assert!(core::mem::offset_of!(HewVec, layout) == 24);
     assert!(core::mem::offset_of!(HewVec, layout_storage) == 28);
-    assert!(core::mem::size_of::<HewVec>() == 60);
+    assert!(core::mem::offset_of!(HewVec, owners) == 60);
+    assert!(core::mem::size_of::<HewVec>() == 64);
 };
 
 // ---------------------------------------------------------------------------
@@ -129,8 +132,10 @@ const _: () = {
 // ---------------------------------------------------------------------------
 
 extern "C" {
-    /// Detach shared element storage before writing it through a unique header.
-    pub fn hew_vec_make_unique(v: *mut HewVec);
+    /// Check whether an owner can mutate its backing in place.
+    pub fn hew_vec_is_unique(v: *const HewVec) -> bool;
+    /// Detach shared element storage, replacing the owner in this slot.
+    pub fn hew_vec_make_unique(v: *mut *mut HewVec);
     // Constructors
     pub fn hew_vec_new() -> *mut HewVec;
     pub fn hew_vec_new_i64() -> *mut HewVec;
@@ -143,18 +148,22 @@ extern "C" {
     pub fn hew_vec_new_with_elem_layout(layout: *const HewValueLayout) -> *mut HewVec;
 
     // Push
-    pub fn hew_vec_push_i32(v: *mut HewVec, val: i32);
-    pub fn hew_vec_push_i64(v: *mut HewVec, val: i64);
-    pub fn hew_vec_push_f64(v: *mut HewVec, val: f64);
+    pub fn hew_vec_push_i32(v: *mut *mut HewVec, val: i32);
+    pub fn hew_vec_push_i64(v: *mut *mut HewVec, val: i64);
+    pub fn hew_vec_push_f64(v: *mut *mut HewVec, val: f64);
     /// Retain a borrowed managed string, including canonical empty.
-    pub fn hew_vec_push_str(v: *mut HewVec, val: *const HewString);
-    pub fn hew_vec_push_layout(v: *mut HewVec, data: *const c_void, layout: *const HewTypeLayout);
-    // Owned-element push: memcpy + clone_fn (deep copy in).
-    pub fn hew_vec_push_owned(v: *mut HewVec, data: *const c_void);
+    pub fn hew_vec_push_str(v: *mut *mut HewVec, val: *const HewString);
+    pub fn hew_vec_push_layout(
+        v: *mut *mut HewVec,
+        data: *const c_void,
+        layout: *const HewTypeLayout,
+    );
+    // Owned-element push: seed the slot and apply its clone recipe.
+    pub fn hew_vec_push_owned(v: *mut *mut HewVec, data: *const c_void);
     // Owned-element push by MOVE: memcpy only, no clone_fn. For a fresh,
     // single-use element source (the array-literal desugar) whose heap
     // ownership transfers to the Vec; the source is dead after the call.
-    pub fn hew_vec_push_owned_move(v: *mut HewVec, data: *const c_void);
+    pub fn hew_vec_push_owned_move(v: *mut *mut HewVec, data: *const c_void);
 
     // Get
     pub fn hew_vec_get_i64(v: *mut HewVec, index: i64) -> i64;
@@ -169,28 +178,28 @@ extern "C" {
 
     // Set
     /// Retain the borrowed replacement and release the previous stored owner.
-    pub fn hew_vec_set_str(v: *mut HewVec, index: i64, val: *const HewString);
+    pub fn hew_vec_set_str(v: *mut *mut HewVec, index: i64, val: *const HewString);
     // Owned-element set: drop_fn old, then memcpy + clone_fn new.
-    pub fn hew_vec_set_owned(v: *mut HewVec, index: i64, data: *const c_void);
+    pub fn hew_vec_set_owned(v: *mut *mut HewVec, index: i64, data: *const c_void);
 
     // Pop
     /// Transfer the removed managed owner to the caller for release.
-    pub fn hew_vec_pop_str(v: *mut HewVec) -> *const HewString;
+    pub fn hew_vec_pop_str(v: *mut *mut HewVec) -> *const HewString;
     // Owned-element pop: memcpy to `out` (move out), NO drop.
-    pub fn hew_vec_pop_owned(v: *mut HewVec, out: *mut c_void) -> i32;
+    pub fn hew_vec_pop_owned(v: *mut *mut HewVec, out: *mut c_void) -> i32;
 
     // Queries
     pub fn hew_vec_len(v: *mut HewVec) -> i64;
 
     // Mutation
-    pub fn hew_vec_clear(v: *mut HewVec);
+    pub fn hew_vec_clear(v: *mut *mut HewVec);
     pub fn hew_vec_free(v: *mut HewVec);
     pub fn hew_vec_clone(v: *const HewVec) -> *mut HewVec;
     // Descriptor-driven clone/free pair, using the same recursive protocol as
     // `hew_vec_clone`/`hew_vec_free`.
     pub fn hew_vec_clone_owned(v: *const HewVec) -> *mut HewVec;
     pub fn hew_vec_free_owned(v: *mut HewVec);
-    pub fn hew_vec_swap(v: *mut HewVec, i: i64, j: i64);
+    pub fn hew_vec_swap(v: *mut *mut HewVec, i: i64, j: i64);
 
     // Contains
     /// Compare complete managed text, including embedded NUL and empty values.

@@ -7,11 +7,12 @@ use super::{
     key_hash, require_clone, slot_key, slot_state, slot_val, HewLayoutHashMap, EMPTY, OCCUPIED,
     TOMBSTONE,
 };
-use crate::owned_value_budget::{BackingChange, ManagedStorage};
+use crate::owned_value_budget::{self, BackingChange, DetachPermit, ManagedStorage};
 use crate::release_walker::{hew_release_sync, HewReleaseCursor};
 use core::{ffi::c_void, ptr};
 use hew_cabi::hash_policy::{home_slot, insertion_capacity, next_slot};
 use hew_cabi::map::{HewMapProbeStatus, HewValueDropThunk, HewValueLayout};
+use std::sync::atomic::Ordering;
 
 #[derive(Debug, Clone, Copy)]
 enum Phase {
@@ -360,6 +361,171 @@ impl HewLayoutMapProbe {
     }
 }
 
+/// Reservation for one receiver update. The decision to detach remains
+/// stable if another holder concurrently releases its reference.
+struct MapWrite {
+    slot: *mut *mut HewLayoutHashMap,
+    shared: bool,
+    backing: Option<BackingChange>,
+    children: Option<DetachPermit>,
+}
+
+impl MapWrite {
+    unsafe fn prepare(
+        slot: *mut *mut HewLayoutHashMap,
+        cap: usize,
+        checked: bool,
+    ) -> Result<Self, i32> {
+        // SAFETY: the caller holds a live handle in this exclusive receiver slot.
+        unsafe {
+            let source = super::handle(slot);
+            let map = source.as_ref().ok_or(hew_cabi::managed::UNDESCRIBED)?;
+            let shared = map.owners.load(Ordering::Acquire) != 1;
+            let mut write = Self {
+                slot,
+                shared,
+                backing: None,
+                children: None,
+            };
+            if checked && (shared || map.cap != cap) {
+                if let Some(owner) = owned_value_budget::current_owner() {
+                    let old = if shared {
+                        None
+                    } else {
+                        Some(ManagedStorage {
+                            identity: map.entries as usize,
+                            bytes: super::managed::backing_bytes(map, map.cap)?,
+                        })
+                    };
+                    let bytes = super::managed::backing_bytes(map, cap)?;
+                    write.backing = Some(
+                        owner
+                            .prepare_backing_change(old, bytes, !shared)
+                            .map_err(|_| hew_cabi::managed::HEAP_EXCEEDED)?,
+                    );
+                    if shared {
+                        write.children =
+                            Some(owned_value_budget::prepare_map_detach(&owner, source)?);
+                    }
+                }
+            }
+            Ok(write)
+        }
+    }
+
+    unsafe fn detach(self, entries: *mut u8, cap: usize) -> *mut HewLayoutHashMap {
+        // SAFETY: either the source or the staged rehash pins these slot bits.
+        // No fallible step remains once the detached owners have been copied.
+        unsafe {
+            let old = *self.slot;
+            let detached = super::copy_map(&*old, entries, cap);
+            if let Some(children) = self.children {
+                children.commit_map(detached);
+            }
+            if let Some(backing) = self.backing {
+                backing.commit((*detached).entries as usize);
+            }
+            self.slot.write(detached);
+            owned_value_budget::with_value_owner(&None, || super::release_map(old, false));
+            detached
+        }
+    }
+
+    unsafe fn publish(self, probe: &mut HewLayoutMapProbe) -> *mut HewLayoutHashMap {
+        // SAFETY: caller retains this probe's loans and has staged borrowed
+        // operands. A private rehash moves entries. A shared one clones them.
+        unsafe {
+            if *self.slot != probe.map {
+                std::process::abort();
+            }
+            if self.shared {
+                let detached = self.detach(probe.entries, probe.cap);
+                // Staged scratch is still borrowed. Drop frees those bits using
+                // the replacement's identical layout without dropping entries.
+                probe.map = detached;
+            } else {
+                probe.publish_resize();
+                if let Some(backing) = self.backing {
+                    backing.commit((*probe.map).entries as usize);
+                }
+            }
+            probe.map
+        }
+    }
+}
+
+pub(super) unsafe fn ensure_unique(
+    slot: *mut *mut HewLayoutHashMap,
+    checked: bool,
+) -> Result<*mut HewLayoutHashMap, i32> {
+    // SAFETY: the caller has exclusive access to this live owner slot.
+    unsafe {
+        let map = super::handle(slot);
+        if map.is_null() {
+            return Err(hew_cabi::managed::UNDESCRIBED);
+        }
+        let plan = MapWrite::prepare(slot, (*map).cap, checked)?;
+        Ok(if plan.shared {
+            plan.detach((*map).entries, (*map).cap)
+        } else {
+            map
+        })
+    }
+}
+
+/// Remove a found entry after checking the full cost of a required detach.
+/// A quota refusal leaves the ready probe and its owner slot intact.
+/// # Safety
+/// The probe and slot refer to the same map. All outputs are writable and disjoint.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn hew_hashmap_probe_remove_take_checked(
+    probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
+    out: *mut c_void,
+    release_out: *mut *mut HewReleaseCursor,
+    status: *mut i32,
+) -> bool {
+    cabi_guard!(status.is_null(), false);
+    // SAFETY: caller provides a live lookup probe and writable outputs.
+    unsafe {
+        status.write(hew_cabi::managed::UNDESCRIBED);
+        if probe.is_null() || release_out.is_null() || super::handle(slot) != (*probe).map {
+            return false;
+        }
+        release_out.write(ptr::null_mut());
+        if (*probe).found {
+            if (*(*probe).map).val_layout.size > 0 && out.is_null() {
+                return false;
+            }
+            match ensure_unique(slot, true) {
+                Ok(map) => (*probe).map = map,
+                Err(error) => {
+                    status.write(error);
+                    return false;
+                }
+            }
+        }
+        status.write(0);
+        hew_hashmap_probe_remove_take(probe, slot, out, release_out)
+    }
+}
+
+/// Remove a found element after checking the full cost of a required detach.
+/// # Safety
+/// The probe and slot refer to the same set. The outputs are writable and disjoint.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn hew_hashset_probe_remove_checked(
+    probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
+    release_out: *mut *mut HewReleaseCursor,
+    status: *mut i32,
+) -> bool {
+    // SAFETY: the set's zero-sized value does not need an output slot.
+    unsafe {
+        hew_hashmap_probe_remove_take_checked(probe, slot, ptr::null_mut(), release_out, status)
+    }
+}
+
 /// # Safety
 /// Consume one ready lookup probe whose receiver remains borrowed. No output
 /// owner is acquired, and no user callback is invoked.
@@ -431,6 +597,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_get_borrow(
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_probe_remove_take(
     probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     out: *mut c_void,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
@@ -451,12 +618,13 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_remove_take(
             crate::set_last_error("hew_hashmap_probe_remove_take: out is null");
             return false;
         }
-        remove(&probe, Some(out), release_out)
+        remove(&probe, slot, Some(out), release_out)
     }
 }
 
 unsafe fn remove(
     probe: &HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     output: Option<*mut c_void>,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
@@ -468,7 +636,7 @@ unsafe fn remove(
     // SAFETY: the ready probe identifies one occupied entry in the exclusively
     // borrowed map. It changes ownership without an intervening callback request.
     unsafe {
-        let map = &mut *probe.map;
+        let map = &mut *ensure_unique(slot, false).unwrap_or_else(|_| std::process::abort());
         let key = slot_key(map.entries, probe.index, map.stride, map.key_offset);
         let value = slot_val(map.entries, probe.index, map.stride, map.val_offset);
         let mut displaced = vec![HewReleaseCursor::detached(key.cast(), map.key_layout.value)];
@@ -496,7 +664,7 @@ enum InsertMode {
 
 type ValuePermit = Option<crate::owned_value_budget::materialize::MaterializationPermit>;
 
-unsafe fn input_permit(
+pub(super) unsafe fn input_permit(
     layout: *const hew_cabi::value::HewValueLayout,
     slot: *const c_void,
     copied: bool,
@@ -526,7 +694,7 @@ unsafe fn input_permit(
     unsafe { MaterializationPermit::prepare(owner, 0, &inputs).map(Some) }
 }
 
-unsafe fn adopt_input(
+pub(super) unsafe fn adopt_input(
     permit: ValuePermit,
     layout: &hew_cabi::value::HewValueLayout,
     slot: *const c_void,
@@ -541,12 +709,17 @@ unsafe fn adopt_input(
 
 unsafe fn insert(
     probe: HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     value: *const c_void,
     mode: InsertMode,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
     // SAFETY: raw glue uses its enclosing materialization permit, if bounded.
-    unsafe { insert_prepared(probe, value, mode, release_out, None, None, None) }
+    unsafe {
+        let write =
+            MapWrite::prepare(slot, probe.cap, false).unwrap_or_else(|_| std::process::abort());
+        insert_prepared(probe, value, mode, release_out, None, None, write)
+    }
 }
 
 struct InsertScratch {
@@ -605,7 +778,7 @@ unsafe fn insert_prepared(
     release_out: *mut *mut HewReleaseCursor,
     key_permit: ValuePermit,
     value_permit: ValuePermit,
-    backing: Option<BackingChange>,
+    write: MapWrite,
 ) -> bool {
     // SAFETY: snapshot geometry before allocating or changing the map.
     let (key_layout, value_layout, stride, key_offset, val_offset) = unsafe {
@@ -665,11 +838,7 @@ unsafe fn insert_prepared(
         }
         adopt_input(key_permit, &key_layout, key.cast());
         adopt_input(value_permit, &value_layout, val.cast());
-        probe.publish_resize();
-        let map = &mut *probe.map;
-        if let Some(backing) = backing {
-            backing.commit(map.entries as usize);
-        }
+        let map = &mut *write.publish(&mut probe);
         let destination_key = slot_key(map.entries, probe.index, stride, key_offset);
         let destination_value = slot_val(map.entries, probe.index, stride, val_offset);
         let mut displaced = Vec::new();
@@ -700,6 +869,7 @@ unsafe fn insert_prepared(
 
 unsafe fn insert_checked(
     probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     value: *const c_void,
     mode: InsertMode,
     release_out: *mut *mut HewReleaseCursor,
@@ -710,32 +880,12 @@ unsafe fn insert_checked(
     unsafe {
         status.write(0);
         let map = &*(*probe).map;
-        // Rehash scratch borrows the old owners through every authored
-        // callback. Only this commit creates the new owning table.
-        let backing = if (*probe).staged {
-            if let Some(owner) = crate::owned_value_budget::current_owner() {
-                let prepared = (|| {
-                    let old = ManagedStorage {
-                        identity: map.entries as usize,
-                        bytes: super::managed::backing_bytes(map, map.cap)?,
-                    };
-                    let bytes = super::managed::backing_bytes(map, (*probe).cap)?;
-                    owner
-                        .prepare_backing_change(Some(old), bytes, true)
-                        .map_err(|_| hew_cabi::managed::HEAP_EXCEEDED)
-                })();
-                match prepared {
-                    Ok(backing) => Some(backing),
-                    Err(error) => {
-                        status.write(error);
-                        return false;
-                    }
-                }
-            } else {
-                None
+        let write = match MapWrite::prepare(slot, (*probe).cap, true) {
+            Ok(write) => write,
+            Err(error) => {
+                status.write(error);
+                return false;
             }
-        } else {
-            None
         };
         let key = match input_permit(
             &raw const map.key_layout.value,
@@ -763,7 +913,7 @@ unsafe fn insert_checked(
             release_out,
             key,
             value_permit,
-            backing,
+            write,
         )
     }
 }
@@ -825,6 +975,7 @@ const fn requires_value_pointer(layout: HewValueLayout, clone_semantics: bool) -
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_clone_checked(
     probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     value: *const c_void,
     release_out: *mut *mut HewReleaseCursor,
     status: *mut i32,
@@ -832,7 +983,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_clone_checked(
     cabi_guard!(status.is_null(), false);
     // SAFETY: status is writable; guard remaining required pointers before forwarding.
     unsafe { status.write(0) };
-    if probe.is_null() || release_out.is_null() {
+    if probe.is_null() || slot.is_null() || release_out.is_null() {
         // SAFETY: status verified non-null above.
         unsafe { status.write(hew_cabi::managed::UNDESCRIBED) };
         return false;
@@ -845,7 +996,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_clone_checked(
         return false;
     }
     // SAFETY: forwarded ready probe, matching input and checked output contracts.
-    unsafe { insert_checked(probe, value, InsertMode::Clone, release_out, status) }
+    unsafe { insert_checked(probe, slot, value, InsertMode::Clone, release_out, status) }
 }
 
 /// Checked affine-value insertion; refusal preserves the probe and input owner.
@@ -854,6 +1005,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_clone_checked(
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take_checked(
     probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     value: *const c_void,
     release_out: *mut *mut HewReleaseCursor,
     status: *mut i32,
@@ -861,7 +1013,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take_checked(
     cabi_guard!(status.is_null(), false);
     // SAFETY: status is writable; guard remaining required pointers before forwarding.
     unsafe { status.write(0) };
-    if probe.is_null() || release_out.is_null() {
+    if probe.is_null() || slot.is_null() || release_out.is_null() {
         // SAFETY: status verified non-null above.
         unsafe { status.write(hew_cabi::managed::UNDESCRIBED) };
         return false;
@@ -874,7 +1026,16 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take_checked(
         return false;
     }
     // SAFETY: forwarded ready probe, matching input and checked output contracts.
-    unsafe { insert_checked(probe, value, InsertMode::TakeValue, release_out, status) }
+    unsafe {
+        insert_checked(
+            probe,
+            slot,
+            value,
+            InsertMode::TakeValue,
+            release_out,
+            status,
+        )
+    }
 }
 
 /// Checked copied set insertion using the map's shared ownership transaction.
@@ -883,34 +1044,14 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take_checked(
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_clone_checked(
     probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     release_out: *mut *mut HewReleaseCursor,
     status: *mut i32,
 ) -> bool {
     cabi_guard!(status.is_null(), false);
     // SAFETY: status is writable; guard remaining required pointers before forwarding.
     unsafe { status.write(0) };
-    if probe.is_null() || release_out.is_null() {
-        // SAFETY: status verified non-null above.
-        unsafe { status.write(hew_cabi::managed::UNDESCRIBED) };
-        return false;
-    }
-    // SAFETY: the set's value descriptor is the canonical plain zero-width slot.
-    unsafe { insert_checked(probe, ptr::null(), InsertMode::Clone, release_out, status) }
-}
-
-/// Checked affine set insertion using the map's shared ownership transaction.
-/// # Safety
-/// Arguments satisfy set insert-take and status is writable.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_take_checked(
-    probe: *mut HewLayoutMapProbe,
-    release_out: *mut *mut HewReleaseCursor,
-    status: *mut i32,
-) -> bool {
-    cabi_guard!(status.is_null(), false);
-    // SAFETY: status is writable; guard remaining required pointers before forwarding.
-    unsafe { status.write(0) };
-    if probe.is_null() || release_out.is_null() {
+    if probe.is_null() || slot.is_null() || release_out.is_null() {
         // SAFETY: status verified non-null above.
         unsafe { status.write(hew_cabi::managed::UNDESCRIBED) };
         return false;
@@ -919,6 +1060,38 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_take_checked(
     unsafe {
         insert_checked(
             probe,
+            slot,
+            ptr::null(),
+            InsertMode::Clone,
+            release_out,
+            status,
+        )
+    }
+}
+
+/// Checked affine set insertion using the map's shared ownership transaction.
+/// # Safety
+/// Arguments satisfy set insert-take and status is writable.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_take_checked(
+    probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
+    release_out: *mut *mut HewReleaseCursor,
+    status: *mut i32,
+) -> bool {
+    cabi_guard!(status.is_null(), false);
+    // SAFETY: status is writable; guard remaining required pointers before forwarding.
+    unsafe { status.write(0) };
+    if probe.is_null() || slot.is_null() || release_out.is_null() {
+        // SAFETY: status verified non-null above.
+        unsafe { status.write(hew_cabi::managed::UNDESCRIBED) };
+        return false;
+    }
+    // SAFETY: the set's value descriptor is the canonical plain zero-width slot.
+    unsafe {
+        insert_checked(
+            probe,
+            slot,
             ptr::null(),
             InsertMode::TakeElement,
             release_out,
@@ -933,6 +1106,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_take_checked(
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_clone(
     probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     value: *const c_void,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
@@ -951,7 +1125,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_clone(
         return false;
     }
     // SAFETY: forwarded live insertion operands and ready probe ownership.
-    unsafe { insert(ready(probe), value, InsertMode::Clone, release_out) }
+    unsafe { insert(ready(probe), slot, value, InsertMode::Clone, release_out) }
 }
 
 /// # Safety
@@ -960,6 +1134,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_clone(
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take(
     probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     value: *const c_void,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
@@ -984,7 +1159,15 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take(
         return false;
     }
     // SAFETY: forwarded key loan, value transfer and ready probe ownership.
-    unsafe { insert(ready(probe), value, InsertMode::TakeValue, release_out) }
+    unsafe {
+        insert(
+            ready(probe),
+            slot,
+            value,
+            InsertMode::TakeValue,
+            release_out,
+        )
+    }
 }
 
 /// # Safety
@@ -993,6 +1176,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take(
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_clone(
     probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
     if probe.is_null() {
@@ -1004,7 +1188,15 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_clone(
         return false;
     }
     // SAFETY: a set probe's value descriptor is the plain zero-sized marker.
-    unsafe { insert(ready(probe), ptr::null(), InsertMode::Clone, release_out) }
+    unsafe {
+        insert(
+            ready(probe),
+            slot,
+            ptr::null(),
+            InsertMode::Clone,
+            release_out,
+        )
+    }
 }
 
 /// # Safety
@@ -1013,6 +1205,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_clone(
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_take(
     probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
     if probe.is_null() {
@@ -1035,6 +1228,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_take(
     unsafe {
         insert(
             ready(probe),
+            slot,
             ptr::null(),
             InsertMode::TakeElement,
             release_out,
@@ -1048,6 +1242,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_take(
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashset_probe_remove(
     probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
     release_out: *mut *mut HewReleaseCursor,
 ) -> bool {
     if probe.is_null() {
@@ -1059,7 +1254,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_remove(
         return false;
     }
     // SAFETY: the set probe borrows its wrapped map, whose value is plain ZST.
-    unsafe { remove(&ready(probe), None, release_out) }
+    unsafe { remove(&ready(probe), slot, None, release_out) }
 }
 
 /// The synchronous C ABI uses the same state machine. Generated Hew code
@@ -1124,23 +1319,31 @@ pub(super) unsafe fn get_pointer(probe: *mut HewLayoutMapProbe) -> *const c_void
     }
 }
 
-pub(super) unsafe fn remove_drop(probe: *mut HewLayoutMapProbe) -> bool {
+pub(super) unsafe fn remove_drop(
+    probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
+) -> bool {
     // SAFETY: the caller transfers a ready removal probe and captures releases.
     unsafe {
         let mut cursor = ptr::null_mut();
-        let found = remove(&ready(probe), None, &raw mut cursor);
+        let found = remove(&ready(probe), slot, None, &raw mut cursor);
         hew_release_sync(cursor);
         found
     }
 }
 
-pub(super) unsafe fn insert_transfer(probe: *mut HewLayoutMapProbe, value: *const c_void) -> bool {
+pub(super) unsafe fn insert_transfer(
+    probe: *mut HewLayoutMapProbe,
+    slot: *mut *mut HewLayoutHashMap,
+    value: *const c_void,
+) -> bool {
     // SAFETY: the C transfer-in contract lends independent owners, taking the
     // value on both paths and the key only for a new entry.
     unsafe {
         let mut cursor = ptr::null_mut();
         let inserted = insert(
             ready(probe),
+            slot,
             value,
             InsertMode::RawTransfer,
             &raw mut cursor,
@@ -1158,7 +1361,7 @@ mod tests {
     use crate::layout_intrinsics::{hew_layout_key_i64, hew_layout_val_i64, hew_layout_val_unit};
     use hew_cabi::map::HewMapKeyLayout;
     use hew_cabi::value::HewTypeOwnershipKind;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     static KEY_DROPS: AtomicUsize = AtomicUsize::new(0);
     static VAL_DROPS: AtomicUsize = AtomicUsize::new(0);
@@ -1244,7 +1447,7 @@ mod tests {
         // SAFETY: all descriptors, keys, and probes are owned by this test.
         unsafe {
             for val_layout in [hew_layout_val_i64, zst_drop_val, zst_clone_val] {
-                let map = hew_hashmap_new_with_layout(
+                let mut map = hew_hashmap_new_with_layout(
                     &raw const hew_layout_key_i64,
                     &raw const val_layout,
                 );
@@ -1256,6 +1459,7 @@ mod tests {
                 let mut status = 0_i32;
                 assert!(!hew_hashmap_probe_insert_clone_checked(
                     probe,
+                    &raw mut map,
                     ptr::null(),
                     &raw mut release,
                     &raw mut status,
@@ -1265,6 +1469,7 @@ mod tests {
                 status = 0;
                 assert!(!hew_hashmap_probe_insert_take_checked(
                     probe,
+                    &raw mut map,
                     ptr::null(),
                     &raw mut release,
                     &raw mut status,
@@ -1276,6 +1481,7 @@ mod tests {
                 let p_clone = drive_ready(hew_hashmap_probe_begin(map, (&raw const key).cast(), 1));
                 assert!(!hew_hashmap_probe_insert_clone(
                     p_clone,
+                    &raw mut map,
                     ptr::null(),
                     &raw mut release,
                 ));
@@ -1284,6 +1490,7 @@ mod tests {
                 let p_take = drive_ready(hew_hashmap_probe_begin(map, (&raw const key).cast(), 1));
                 assert!(!hew_hashmap_probe_insert_take(
                     p_take,
+                    &raw mut map,
                     ptr::null(),
                     &raw mut release,
                 ));
@@ -1317,7 +1524,7 @@ mod tests {
         // SAFETY: all descriptors, keys, values, and probes are owned by this test.
         unsafe {
             // Null `release_out` on non-checked probe ops frees probe and drops moved value/element.
-            let drop_only_map =
+            let mut drop_only_map =
                 hew_hashmap_new_with_layout(&raw const counted_key_layout, &raw const zst_drop_val);
             let k1 = 11_i64;
             let v1 = 0_u8;
@@ -1328,6 +1535,7 @@ mod tests {
             ));
             assert!(!hew_hashmap_probe_insert_take(
                 p_take_null_rel,
+                &raw mut drop_only_map,
                 (&raw const v1).cast(),
                 ptr::null_mut(),
             ));
@@ -1340,6 +1548,7 @@ mod tests {
             ));
             assert!(!hew_hashmap_probe_insert_clone(
                 p_clone_null_rel,
+                &raw mut drop_only_map,
                 (&raw const v1).cast(),
                 ptr::null_mut(),
             ));
@@ -1351,44 +1560,52 @@ mod tests {
             ));
             assert!(!hew_hashmap_probe_remove_take(
                 p_rem_null_rel,
+                &raw mut drop_only_map,
                 ptr::null_mut(),
                 ptr::null_mut(),
             ));
             hew_hashmap_free_layout(drop_only_map);
 
             // HashSet null `release_out` on insert_take drops transferred element and frees probe.
-            let set = hew_hashset_new_with_layout(&raw const counted_key_layout);
+            let mut set = hew_hashset_new_with_layout(&raw const counted_key_layout);
             let k2 = 22_i64;
-            let s_take = drive_ready(crate::hashset::hew_hashset_probe_begin(
-                set,
-                (&raw const k2).cast(),
-                1,
+            let probe = |set, inserting| {
+                drive_ready(crate::hashset::hew_hashset_probe_begin(
+                    set,
+                    (&raw const k2).cast(),
+                    inserting,
+                ))
+            };
+            let s_take = probe(set, 1);
+            assert!(!hew_hashset_probe_insert_take(
+                s_take,
+                &raw mut set,
+                ptr::null_mut()
             ));
-            assert!(!hew_hashset_probe_insert_take(s_take, ptr::null_mut()));
             assert_eq!(KEY_DROPS.load(Ordering::SeqCst), 1);
 
-            let s_clone = drive_ready(crate::hashset::hew_hashset_probe_begin(
-                set,
-                (&raw const k2).cast(),
-                1,
+            let s_clone = probe(set, 1);
+            assert!(!hew_hashset_probe_insert_clone(
+                s_clone,
+                &raw mut set,
+                ptr::null_mut()
             ));
-            assert!(!hew_hashset_probe_insert_clone(s_clone, ptr::null_mut()));
 
-            let s_rem = drive_ready(crate::hashset::hew_hashset_probe_begin(
-                set,
-                (&raw const k2).cast(),
-                0,
+            let s_rem = probe(set, 0);
+            assert!(!hew_hashset_probe_remove(
+                s_rem,
+                &raw mut set,
+                ptr::null_mut()
             ));
-            assert!(!hew_hashset_probe_remove(s_rem, ptr::null_mut()));
 
             // Valid HashSet insert_clone with null value via unit descriptor still succeeds.
-            let s_ok = drive_ready(crate::hashset::hew_hashset_probe_begin(
-                set,
-                (&raw const k2).cast(),
-                1,
-            ));
+            let s_ok = probe(set, 1);
             let mut set_rel = ptr::null_mut();
-            assert!(hew_hashset_probe_insert_clone(s_ok, &raw mut set_rel));
+            assert!(hew_hashset_probe_insert_clone(
+                s_ok,
+                &raw mut set,
+                &raw mut set_rel
+            ));
             hew_release_sync(set_rel);
             hew_hashset_free_layout(set);
             assert_eq!(KEY_DROPS.load(Ordering::SeqCst), 2);

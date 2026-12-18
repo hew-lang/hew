@@ -1,5 +1,5 @@
 // HashSet for-in reaches the declared IntoIterator impl and owns its
-// element snapshot through VecIter. Elements 10, 20, 30 sum to 60; the count
+// element snapshot through HashSetIter. Elements 10, 20, 30 sum to 60; the count
 // guard checks that all are visited and the set stays live after the loop.
 pub fn main() -> i64 {
     var s: HashSet<i64> = HashSet.new();

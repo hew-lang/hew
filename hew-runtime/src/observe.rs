@@ -43,6 +43,11 @@ struct HeapCounters {
     freed: AtomicU64,
     allocations: AtomicU64,
     frees: AtomicU64,
+    collection_retains: AtomicU64,
+    collection_detaches: AtomicU64,
+    collection_copied_elements: AtomicU64,
+    collection_copied_bytes: AtomicU64,
+    collection_traversed_slots: AtomicU64,
 }
 
 impl HeapCounters {
@@ -52,6 +57,11 @@ impl HeapCounters {
             freed: AtomicU64::new(0),
             allocations: AtomicU64::new(0),
             frees: AtomicU64::new(0),
+            collection_retains: AtomicU64::new(0),
+            collection_detaches: AtomicU64::new(0),
+            collection_copied_elements: AtomicU64::new(0),
+            collection_copied_bytes: AtomicU64::new(0),
+            collection_traversed_slots: AtomicU64::new(0),
         }
     }
 }
@@ -91,6 +101,11 @@ pub struct HotCounterSnapshot {
     pub heap_freed_total: u64,
     pub heap_allocations_total: u64,
     pub heap_frees_total: u64,
+    pub collection_retains_total: u64,
+    pub collection_detaches_total: u64,
+    pub collection_copied_elements_total: u64,
+    pub collection_copied_bytes_total: u64,
+    pub collection_traversed_slots_total: u64,
     pub actor_turns_total: u64,
     pub actor_turn_duration_ns_total: u64,
 }
@@ -182,6 +197,44 @@ pub(crate) fn record_heap_alloc(size: u64) {
 pub(crate) fn record_heap_free(size: u64) {
     if observe_hot_tier_enabled() {
         record_heap_free_slow(size);
+    }
+}
+
+/// Count backing interests independently of allocator activity.
+#[inline]
+pub(crate) fn record_collection_retain() {
+    if observe_hot_tier_enabled() {
+        HEAP_COUNTERS[current_shard()]
+            .collection_retains
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Count the occupied elements and payload bytes copied into private storage.
+/// A map element comprises its key and value, excluding table padding.
+pub(crate) fn record_collection_detach(elements: usize, width: usize, slots: usize) {
+    if observe_hot_tier_enabled() {
+        let counters = &HEAP_COUNTERS[current_shard()];
+        counters.collection_detaches.fetch_add(1, Ordering::Relaxed);
+        counters
+            .collection_copied_elements
+            .fetch_add(elements as u64, Ordering::Relaxed);
+        counters
+            .collection_copied_bytes
+            .fetch_add((elements * width) as u64, Ordering::Relaxed);
+        counters
+            .collection_traversed_slots
+            .fetch_add(slots as u64, Ordering::Relaxed);
+    }
+}
+
+/// Count examined slots, including vacancies and tombstones.
+#[inline]
+pub(crate) fn record_collection_traversal(slots: usize) {
+    if observe_hot_tier_enabled() {
+        HEAP_COUNTERS[current_shard()]
+            .collection_traversed_slots
+            .fetch_add(slots as u64, Ordering::Relaxed);
     }
 }
 
@@ -432,6 +485,14 @@ pub fn hot_counters_snapshot() -> HotCounterSnapshot {
         snapshot.heap_freed_total += counters.freed.load(Ordering::Relaxed);
         snapshot.heap_allocations_total += counters.allocations.load(Ordering::Relaxed);
         snapshot.heap_frees_total += counters.frees.load(Ordering::Relaxed);
+        snapshot.collection_retains_total += counters.collection_retains.load(Ordering::Relaxed);
+        snapshot.collection_detaches_total += counters.collection_detaches.load(Ordering::Relaxed);
+        snapshot.collection_copied_elements_total +=
+            counters.collection_copied_elements.load(Ordering::Relaxed);
+        snapshot.collection_copied_bytes_total +=
+            counters.collection_copied_bytes.load(Ordering::Relaxed);
+        snapshot.collection_traversed_slots_total +=
+            counters.collection_traversed_slots.load(Ordering::Relaxed);
     }
     snapshot
 }
@@ -1316,6 +1377,15 @@ mod native {
             counters.freed.store(0, Ordering::Relaxed);
             counters.allocations.store(0, Ordering::Relaxed);
             counters.frees.store(0, Ordering::Relaxed);
+            counters.collection_retains.store(0, Ordering::Relaxed);
+            counters.collection_detaches.store(0, Ordering::Relaxed);
+            counters
+                .collection_copied_elements
+                .store(0, Ordering::Relaxed);
+            counters.collection_copied_bytes.store(0, Ordering::Relaxed);
+            counters
+                .collection_traversed_slots
+                .store(0, Ordering::Relaxed);
         }
         for record in &DISPATCH_SHARDS {
             record.turns.store(0, Ordering::Relaxed);

@@ -118,16 +118,13 @@ pub enum ManagedLayout {
     Bytes,
     Vector {
         element: u32,
-        share_on_copy: bool,
     },
     Array {
         element: u32,
         length: String,
-        share_on_copy: bool,
     },
     Slice {
         element: u32,
-        share_on_copy: bool,
     },
     Map {
         key: u32,

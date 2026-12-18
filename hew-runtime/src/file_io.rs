@@ -616,7 +616,7 @@ pub unsafe extern "C" fn hew_fs_mkdir_all(path: *const HewString) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn hew_fs_list_dir(path: *const HewString) -> *mut crate::vec::HewVec {
     // SAFETY: allocate an empty string vector for the result.
-    let v = unsafe { crate::vec::hew_vec_new_str() };
+    let mut v = unsafe { crate::vec::hew_vec_new_str() };
     // SAFETY: path is a borrowed managed handle.
     let Some(rust_path) = (unsafe { file_path(path, "hew_fs_list_dir", Access::Read) }) else {
         return v;
@@ -656,7 +656,7 @@ pub unsafe extern "C" fn hew_fs_list_dir(path: *const HewString) -> *mut crate::
         let managed_name = hew_cabi::string::string_from_str(&name);
         // SAFETY: the vec retains one owner; release the local owner afterwards.
         unsafe {
-            crate::vec::hew_vec_push_str(v, managed_name);
+            crate::vec::hew_vec_push_str(&raw mut v, managed_name);
             hew_cabi::string::string_release(managed_name);
         }
     }

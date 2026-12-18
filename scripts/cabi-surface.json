@@ -8535,13 +8535,28 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_hashmap_clear_checked( *mut *mut HewLayoutHashMap, *mut i32, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_hashmap_clear_checked( *mut *mut HewLayoutHashMap, *mut i32, ) -> *mut HewReleaseCursor"
+      },
+      "symbol": "hew_hashmap_clear_checked"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_clear_layout( *mut HewLayoutHashMap)",
-        "wasm32-wasip1": "fn hew_hashmap_clear_layout( *mut HewLayoutHashMap)"
+        "native": "fn hew_hashmap_clear_layout( *mut *mut HewLayoutHashMap)",
+        "wasm32-wasip1": "fn hew_hashmap_clear_layout( *mut *mut HewLayoutHashMap)"
       },
       "symbol": "hew_hashmap_clear_layout"
     },
@@ -8555,8 +8570,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_clear_release( *mut HewLayoutHashMap, ) -> *mut HewReleaseCursor",
-        "wasm32-wasip1": "fn hew_hashmap_clear_release( *mut HewLayoutHashMap, ) -> *mut HewReleaseCursor"
+        "native": "fn hew_hashmap_clear_release( *mut *mut HewLayoutHashMap, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_hashmap_clear_release( *mut *mut HewLayoutHashMap, ) -> *mut HewReleaseCursor"
       },
       "symbol": "hew_hashmap_clear_release"
     },
@@ -8604,6 +8619,21 @@
         "wasm32-wasip1": "fn hew_hashmap_contains_key_layout( *const HewLayoutHashMap, *const c_void, *mut bool, *mut *mut c_void, ) -> i32"
       },
       "symbol": "hew_hashmap_contains_key_layout"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_hashmap_cursor_next_layout( *const HewLayoutHashMap, i64, *mut i64, *mut c_void, *mut c_void, *mut i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashmap_cursor_next_layout( *const HewLayoutHashMap, i64, *mut i64, *mut c_void, *mut c_void, *mut i32, ) -> bool"
+      },
+      "symbol": "hew_hashmap_cursor_next_layout"
     },
     {
       "availability": [
@@ -8699,8 +8729,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_insert_layout( *mut HewLayoutHashMap, *const c_void, *const c_void, *mut bool, *mut *mut c_void, ) -> i32",
-        "wasm32-wasip1": "fn hew_hashmap_insert_layout( *mut HewLayoutHashMap, *const c_void, *const c_void, *mut bool, *mut *mut c_void, ) -> i32"
+        "native": "fn hew_hashmap_insert_layout( *mut *mut HewLayoutHashMap, *const c_void, *const c_void, *mut bool, *mut *mut c_void, ) -> i32",
+        "wasm32-wasip1": "fn hew_hashmap_insert_layout( *mut *mut HewLayoutHashMap, *const c_void, *const c_void, *mut bool, *mut *mut c_void, ) -> i32"
       },
       "symbol": "hew_hashmap_insert_layout"
     },
@@ -8948,8 +8978,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_probe_insert_clone( *mut HewLayoutMapProbe, *const c_void, *mut *mut HewReleaseCursor, ) -> bool",
-        "wasm32-wasip1": "fn hew_hashmap_probe_insert_clone( *mut HewLayoutMapProbe, *const c_void, *mut *mut HewReleaseCursor, ) -> bool"
+        "native": "fn hew_hashmap_probe_insert_clone( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *const c_void, *mut *mut HewReleaseCursor, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashmap_probe_insert_clone( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *const c_void, *mut *mut HewReleaseCursor, ) -> bool"
       },
       "symbol": "hew_hashmap_probe_insert_clone"
     },
@@ -8963,8 +8993,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_probe_insert_clone_checked( *mut HewLayoutMapProbe, *const c_void, *mut *mut HewReleaseCursor, *mut i32, ) -> bool",
-        "wasm32-wasip1": "fn hew_hashmap_probe_insert_clone_checked( *mut HewLayoutMapProbe, *const c_void, *mut *mut HewReleaseCursor, *mut i32, ) -> bool"
+        "native": "fn hew_hashmap_probe_insert_clone_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *const c_void, *mut *mut HewReleaseCursor, *mut i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashmap_probe_insert_clone_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *const c_void, *mut *mut HewReleaseCursor, *mut i32, ) -> bool"
       },
       "symbol": "hew_hashmap_probe_insert_clone_checked"
     },
@@ -8978,8 +9008,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_probe_insert_take( *mut HewLayoutMapProbe, *const c_void, *mut *mut HewReleaseCursor, ) -> bool",
-        "wasm32-wasip1": "fn hew_hashmap_probe_insert_take( *mut HewLayoutMapProbe, *const c_void, *mut *mut HewReleaseCursor, ) -> bool"
+        "native": "fn hew_hashmap_probe_insert_take( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *const c_void, *mut *mut HewReleaseCursor, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashmap_probe_insert_take( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *const c_void, *mut *mut HewReleaseCursor, ) -> bool"
       },
       "symbol": "hew_hashmap_probe_insert_take"
     },
@@ -8993,8 +9023,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_probe_insert_take_checked( *mut HewLayoutMapProbe, *const c_void, *mut *mut HewReleaseCursor, *mut i32, ) -> bool",
-        "wasm32-wasip1": "fn hew_hashmap_probe_insert_take_checked( *mut HewLayoutMapProbe, *const c_void, *mut *mut HewReleaseCursor, *mut i32, ) -> bool"
+        "native": "fn hew_hashmap_probe_insert_take_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *const c_void, *mut *mut HewReleaseCursor, *mut i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashmap_probe_insert_take_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *const c_void, *mut *mut HewReleaseCursor, *mut i32, ) -> bool"
       },
       "symbol": "hew_hashmap_probe_insert_take_checked"
     },
@@ -9023,10 +9053,25 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_probe_remove_take( *mut HewLayoutMapProbe, *mut c_void, *mut *mut HewReleaseCursor, ) -> bool",
-        "wasm32-wasip1": "fn hew_hashmap_probe_remove_take( *mut HewLayoutMapProbe, *mut c_void, *mut *mut HewReleaseCursor, ) -> bool"
+        "native": "fn hew_hashmap_probe_remove_take( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut c_void, *mut *mut HewReleaseCursor, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashmap_probe_remove_take( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut c_void, *mut *mut HewReleaseCursor, ) -> bool"
       },
       "symbol": "hew_hashmap_probe_remove_take"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_hashmap_probe_remove_take_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut c_void, *mut *mut HewReleaseCursor, *mut i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashmap_probe_remove_take_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut c_void, *mut *mut HewReleaseCursor, *mut i32, ) -> bool"
+      },
+      "symbol": "hew_hashmap_probe_remove_take_checked"
     },
     {
       "availability": [
@@ -9113,8 +9158,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_remove_layout( *mut HewLayoutHashMap, *const c_void, *mut bool, *mut *mut c_void, ) -> i32",
-        "wasm32-wasip1": "fn hew_hashmap_remove_layout( *mut HewLayoutHashMap, *const c_void, *mut bool, *mut *mut c_void, ) -> i32"
+        "native": "fn hew_hashmap_remove_layout( *mut *mut HewLayoutHashMap, *const c_void, *mut bool, *mut *mut c_void, ) -> i32",
+        "wasm32-wasip1": "fn hew_hashmap_remove_layout( *mut *mut HewLayoutHashMap, *const c_void, *mut bool, *mut *mut c_void, ) -> i32"
       },
       "symbol": "hew_hashmap_remove_layout"
     },
@@ -9128,8 +9173,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_remove_take_layout( *mut HewLayoutHashMap, *const c_void, *mut c_void, *mut bool, *mut *mut c_void, ) -> i32",
-        "wasm32-wasip1": "fn hew_hashmap_remove_take_layout( *mut HewLayoutHashMap, *const c_void, *mut c_void, *mut bool, *mut *mut c_void, ) -> i32"
+        "native": "fn hew_hashmap_remove_take_layout( *mut *mut HewLayoutHashMap, *const c_void, *mut c_void, *mut bool, *mut *mut c_void, ) -> i32",
+        "wasm32-wasip1": "fn hew_hashmap_remove_take_layout( *mut *mut HewLayoutHashMap, *const c_void, *mut c_void, *mut bool, *mut *mut c_void, ) -> i32"
       },
       "symbol": "hew_hashmap_remove_take_layout"
     },
@@ -9173,8 +9218,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashset_clear_layout( *mut HewLayoutHashSet)",
-        "wasm32-wasip1": "fn hew_hashset_clear_layout( *mut HewLayoutHashSet)"
+        "native": "fn hew_hashset_clear_layout( *mut *mut HewLayoutHashSet)",
+        "wasm32-wasip1": "fn hew_hashset_clear_layout( *mut *mut HewLayoutHashSet)"
       },
       "symbol": "hew_hashset_clear_layout"
     },
@@ -9188,8 +9233,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashset_clear_release( *mut HewLayoutHashSet, ) -> *mut HewReleaseCursor",
-        "wasm32-wasip1": "fn hew_hashset_clear_release( *mut HewLayoutHashSet, ) -> *mut HewReleaseCursor"
+        "native": "fn hew_hashset_clear_release( *mut *mut HewLayoutHashSet, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_hashset_clear_release( *mut *mut HewLayoutHashSet, ) -> *mut HewReleaseCursor"
       },
       "symbol": "hew_hashset_clear_release"
     },
@@ -9278,8 +9323,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashset_insert_layout( *mut HewLayoutHashSet, *const c_void, *mut bool, *mut *mut c_void, ) -> i32",
-        "wasm32-wasip1": "fn hew_hashset_insert_layout( *mut HewLayoutHashSet, *const c_void, *mut bool, *mut *mut c_void, ) -> i32"
+        "native": "fn hew_hashset_insert_layout( *mut *mut HewLayoutHashSet, *const c_void, *mut bool, *mut *mut c_void, ) -> i32",
+        "wasm32-wasip1": "fn hew_hashset_insert_layout( *mut *mut HewLayoutHashSet, *const c_void, *mut bool, *mut *mut c_void, ) -> i32"
       },
       "symbol": "hew_hashset_insert_layout"
     },
@@ -9436,8 +9481,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashset_probe_insert_clone( *mut HewLayoutMapProbe, *mut *mut HewReleaseCursor, ) -> bool",
-        "wasm32-wasip1": "fn hew_hashset_probe_insert_clone( *mut HewLayoutMapProbe, *mut *mut HewReleaseCursor, ) -> bool"
+        "native": "fn hew_hashset_probe_insert_clone( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashset_probe_insert_clone( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, ) -> bool"
       },
       "symbol": "hew_hashset_probe_insert_clone"
     },
@@ -9451,8 +9496,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashset_probe_insert_clone_checked( *mut HewLayoutMapProbe, *mut *mut HewReleaseCursor, *mut i32, ) -> bool",
-        "wasm32-wasip1": "fn hew_hashset_probe_insert_clone_checked( *mut HewLayoutMapProbe, *mut *mut HewReleaseCursor, *mut i32, ) -> bool"
+        "native": "fn hew_hashset_probe_insert_clone_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, *mut i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashset_probe_insert_clone_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, *mut i32, ) -> bool"
       },
       "symbol": "hew_hashset_probe_insert_clone_checked"
     },
@@ -9466,8 +9511,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashset_probe_insert_take( *mut HewLayoutMapProbe, *mut *mut HewReleaseCursor, ) -> bool",
-        "wasm32-wasip1": "fn hew_hashset_probe_insert_take( *mut HewLayoutMapProbe, *mut *mut HewReleaseCursor, ) -> bool"
+        "native": "fn hew_hashset_probe_insert_take( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashset_probe_insert_take( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, ) -> bool"
       },
       "symbol": "hew_hashset_probe_insert_take"
     },
@@ -9481,8 +9526,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashset_probe_insert_take_checked( *mut HewLayoutMapProbe, *mut *mut HewReleaseCursor, *mut i32, ) -> bool",
-        "wasm32-wasip1": "fn hew_hashset_probe_insert_take_checked( *mut HewLayoutMapProbe, *mut *mut HewReleaseCursor, *mut i32, ) -> bool"
+        "native": "fn hew_hashset_probe_insert_take_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, *mut i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashset_probe_insert_take_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, *mut i32, ) -> bool"
       },
       "symbol": "hew_hashset_probe_insert_take_checked"
     },
@@ -9496,10 +9541,25 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashset_probe_remove( *mut HewLayoutMapProbe, *mut *mut HewReleaseCursor, ) -> bool",
-        "wasm32-wasip1": "fn hew_hashset_probe_remove( *mut HewLayoutMapProbe, *mut *mut HewReleaseCursor, ) -> bool"
+        "native": "fn hew_hashset_probe_remove( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashset_probe_remove( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, ) -> bool"
       },
       "symbol": "hew_hashset_probe_remove"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_hashset_probe_remove_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, *mut i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashset_probe_remove_checked( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut *mut HewReleaseCursor, *mut i32, ) -> bool"
+      },
+      "symbol": "hew_hashset_probe_remove_checked"
     },
     {
       "availability": [
@@ -9526,8 +9586,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashset_remove_layout( *mut HewLayoutHashSet, *const c_void, *mut bool, *mut *mut c_void, ) -> i32",
-        "wasm32-wasip1": "fn hew_hashset_remove_layout( *mut HewLayoutHashSet, *const c_void, *mut bool, *mut *mut c_void, ) -> i32"
+        "native": "fn hew_hashset_remove_layout( *mut *mut HewLayoutHashSet, *const c_void, *mut bool, *mut *mut c_void, ) -> i32",
+        "wasm32-wasip1": "fn hew_hashset_remove_layout( *mut *mut HewLayoutHashSet, *const c_void, *mut bool, *mut *mut c_void, ) -> i32"
       },
       "symbol": "hew_hashset_remove_layout"
     },
@@ -15953,8 +16013,8 @@
         "result": "none"
       },
       "signature": {
-        "native": "fn hew_random_shuffle_i64( *mut HewVec)",
-        "wasm32-wasip1": "fn hew_random_shuffle_i64( *mut HewVec)"
+        "native": "fn hew_random_shuffle_i64( *mut *mut HewVec)",
+        "wasm32-wasip1": "fn hew_random_shuffle_i64( *mut *mut HewVec)"
       },
       "symbol": "hew_random_shuffle_i64"
     },
@@ -21989,8 +22049,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_append_managed( *mut HewVec, *const HewVec, *const HewCoroState, ) -> i32",
-        "wasm32-wasip1": "fn hew_vec_append_managed( *mut HewVec, *const HewVec, *const HewCoroState, ) -> i32"
+        "native": "fn hew_vec_append_managed( *mut *mut HewVec, *const HewVec, *const HewCoroState, ) -> i32",
+        "wasm32-wasip1": "fn hew_vec_append_managed( *mut *mut HewVec, *const HewVec, *const HewCoroState, ) -> i32"
       },
       "symbol": "hew_vec_append_managed"
     },
@@ -22026,8 +22086,8 @@
         "result": "none"
       },
       "signature": {
-        "native": "fn hew_vec_clear( *mut HewVec)",
-        "wasm32-wasip1": "fn hew_vec_clear( *mut HewVec)"
+        "native": "fn hew_vec_clear( *mut *mut HewVec)",
+        "wasm32-wasip1": "fn hew_vec_clear( *mut *mut HewVec)"
       },
       "symbol": "hew_vec_clear"
     },
@@ -22041,8 +22101,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_clear_release( *mut HewVec) -> *mut HewReleaseCursor",
-        "wasm32-wasip1": "fn hew_vec_clear_release( *mut HewVec) -> *mut HewReleaseCursor"
+        "native": "fn hew_vec_clear_release( *mut *mut HewVec) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_vec_clear_release( *mut *mut HewVec) -> *mut HewReleaseCursor"
       },
       "symbol": "hew_vec_clear_release"
     },
@@ -22233,6 +22293,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_vec_is_unique( *const HewVec) -> bool",
+        "wasm32-wasip1": "fn hew_vec_is_unique( *const HewVec) -> bool"
+      },
+      "symbol": "hew_vec_is_unique"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -22283,8 +22358,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_make_unique( *mut HewVec)",
-        "wasm32-wasip1": "fn hew_vec_make_unique( *mut HewVec)"
+        "native": "fn hew_vec_make_unique( *mut *mut HewVec)",
+        "wasm32-wasip1": "fn hew_vec_make_unique( *mut *mut HewVec)"
       },
       "symbol": "hew_vec_make_unique"
     },
@@ -22298,8 +22373,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_make_unique_managed( *mut HewVec, *const HewCoroState, ) -> i32",
-        "wasm32-wasip1": "fn hew_vec_make_unique_managed( *mut HewVec, *const HewCoroState, ) -> i32"
+        "native": "fn hew_vec_make_unique_managed( *mut *mut HewVec, *const HewCoroState, ) -> i32",
+        "wasm32-wasip1": "fn hew_vec_make_unique_managed( *mut *mut HewVec, *const HewCoroState, ) -> i32"
       },
       "symbol": "hew_vec_make_unique_managed"
     },
@@ -22474,8 +22549,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_pop_owned( *mut HewVec, *mut core::ffi::c_void) -> i32",
-        "wasm32-wasip1": "fn hew_vec_pop_owned( *mut HewVec, *mut core::ffi::c_void) -> i32"
+        "native": "fn hew_vec_pop_owned( *mut *mut HewVec, *mut core::ffi::c_void, ) -> i32",
+        "wasm32-wasip1": "fn hew_vec_pop_owned( *mut *mut HewVec, *mut core::ffi::c_void, ) -> i32"
       },
       "symbol": "hew_vec_pop_owned"
     },
@@ -22489,8 +22564,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_pop_str( *mut HewVec) -> *const HewString",
-        "wasm32-wasip1": "fn hew_vec_pop_str( *mut HewVec) -> *const HewString"
+        "native": "fn hew_vec_pop_str( *mut *mut HewVec) -> *const HewString",
+        "wasm32-wasip1": "fn hew_vec_pop_str( *mut *mut HewVec) -> *const HewString"
       },
       "symbol": "hew_vec_pop_str"
     },
@@ -22504,8 +22579,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_push_f64( *mut HewVec, f64)",
-        "wasm32-wasip1": "fn hew_vec_push_f64( *mut HewVec, f64)"
+        "native": "fn hew_vec_push_f64( *mut *mut HewVec, f64)",
+        "wasm32-wasip1": "fn hew_vec_push_f64( *mut *mut HewVec, f64)"
       },
       "symbol": "hew_vec_push_f64"
     },
@@ -22519,8 +22594,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_push_i32( *mut HewVec, i32)",
-        "wasm32-wasip1": "fn hew_vec_push_i32( *mut HewVec, i32)"
+        "native": "fn hew_vec_push_i32( *mut *mut HewVec, i32)",
+        "wasm32-wasip1": "fn hew_vec_push_i32( *mut *mut HewVec, i32)"
       },
       "symbol": "hew_vec_push_i32"
     },
@@ -22534,8 +22609,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_push_i64( *mut HewVec, i64)",
-        "wasm32-wasip1": "fn hew_vec_push_i64( *mut HewVec, i64)"
+        "native": "fn hew_vec_push_i64( *mut *mut HewVec, i64)",
+        "wasm32-wasip1": "fn hew_vec_push_i64( *mut *mut HewVec, i64)"
       },
       "symbol": "hew_vec_push_i64"
     },
@@ -22549,8 +22624,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_push_layout( *mut HewVec, *const core::ffi::c_void, *const HewTypeLayout, )",
-        "wasm32-wasip1": "fn hew_vec_push_layout( *mut HewVec, *const core::ffi::c_void, *const HewTypeLayout, )"
+        "native": "fn hew_vec_push_layout( *mut *mut HewVec, *const core::ffi::c_void, *const HewTypeLayout, )",
+        "wasm32-wasip1": "fn hew_vec_push_layout( *mut *mut HewVec, *const core::ffi::c_void, *const HewTypeLayout, )"
       },
       "symbol": "hew_vec_push_layout"
     },
@@ -22564,8 +22639,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_push_managed( *mut HewVec, *const c_void, u32, *const HewCoroState, ) -> i32",
-        "wasm32-wasip1": "fn hew_vec_push_managed( *mut HewVec, *const c_void, u32, *const HewCoroState, ) -> i32"
+        "native": "fn hew_vec_push_managed( *mut *mut HewVec, *const c_void, u32, *const HewCoroState, ) -> i32",
+        "wasm32-wasip1": "fn hew_vec_push_managed( *mut *mut HewVec, *const c_void, u32, *const HewCoroState, ) -> i32"
       },
       "symbol": "hew_vec_push_managed"
     },
@@ -22579,8 +22654,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_push_owned( *mut HewVec, *const core::ffi::c_void)",
-        "wasm32-wasip1": "fn hew_vec_push_owned( *mut HewVec, *const core::ffi::c_void)"
+        "native": "fn hew_vec_push_owned( *mut *mut HewVec, *const core::ffi::c_void, )",
+        "wasm32-wasip1": "fn hew_vec_push_owned( *mut *mut HewVec, *const core::ffi::c_void, )"
       },
       "symbol": "hew_vec_push_owned"
     },
@@ -22602,8 +22677,8 @@
         "result": "none"
       },
       "signature": {
-        "native": "fn hew_vec_push_owned_move( *mut HewVec, *const core::ffi::c_void)",
-        "wasm32-wasip1": "fn hew_vec_push_owned_move( *mut HewVec, *const core::ffi::c_void)"
+        "native": "fn hew_vec_push_owned_move( *mut *mut HewVec, *const core::ffi::c_void, )",
+        "wasm32-wasip1": "fn hew_vec_push_owned_move( *mut *mut HewVec, *const core::ffi::c_void, )"
       },
       "symbol": "hew_vec_push_owned_move"
     },
@@ -22617,8 +22692,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_push_str( *mut HewVec, *const HewString)",
-        "wasm32-wasip1": "fn hew_vec_push_str( *mut HewVec, *const HewString)"
+        "native": "fn hew_vec_push_str( *mut *mut HewVec, *const HewString)",
+        "wasm32-wasip1": "fn hew_vec_push_str( *mut *mut HewVec, *const HewString)"
       },
       "symbol": "hew_vec_push_str"
     },
@@ -22647,8 +22722,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_remove_at_owned( *mut HewVec, i64, *mut core::ffi::c_void, ) -> i32",
-        "wasm32-wasip1": "fn hew_vec_remove_at_owned( *mut HewVec, i64, *mut core::ffi::c_void, ) -> i32"
+        "native": "fn hew_vec_remove_at_owned( *mut *mut HewVec, i64, *mut core::ffi::c_void, ) -> i32",
+        "wasm32-wasip1": "fn hew_vec_remove_at_owned( *mut *mut HewVec, i64, *mut core::ffi::c_void, ) -> i32"
       },
       "symbol": "hew_vec_remove_at_owned"
     },
@@ -22662,8 +22737,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_set_managed( *mut HewVec, i64, *const c_void, u32, *const HewCoroState, *mut *mut HewReleaseCursor, ) -> i32",
-        "wasm32-wasip1": "fn hew_vec_set_managed( *mut HewVec, i64, *const c_void, u32, *const HewCoroState, *mut *mut HewReleaseCursor, ) -> i32"
+        "native": "fn hew_vec_set_managed( *mut *mut HewVec, i64, *const c_void, u32, *const HewCoroState, *mut *mut HewReleaseCursor, ) -> i32",
+        "wasm32-wasip1": "fn hew_vec_set_managed( *mut *mut HewVec, i64, *const c_void, u32, *const HewCoroState, *mut *mut HewReleaseCursor, ) -> i32"
       },
       "symbol": "hew_vec_set_managed"
     },
@@ -22677,8 +22752,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_set_owned( *mut HewVec, i64, *const c_void)",
-        "wasm32-wasip1": "fn hew_vec_set_owned( *mut HewVec, i64, *const c_void)"
+        "native": "fn hew_vec_set_owned( *mut *mut HewVec, i64, *const c_void, )",
+        "wasm32-wasip1": "fn hew_vec_set_owned( *mut *mut HewVec, i64, *const c_void, )"
       },
       "symbol": "hew_vec_set_owned"
     },
@@ -22701,8 +22776,8 @@
         "result": "none"
       },
       "signature": {
-        "native": "fn hew_vec_set_owned_move( *mut HewVec, i64, *const c_void, )",
-        "wasm32-wasip1": "fn hew_vec_set_owned_move( *mut HewVec, i64, *const c_void, )"
+        "native": "fn hew_vec_set_owned_move( *mut *mut HewVec, i64, *const c_void, )",
+        "wasm32-wasip1": "fn hew_vec_set_owned_move( *mut *mut HewVec, i64, *const c_void, )"
       },
       "symbol": "hew_vec_set_owned_move"
     },
@@ -22716,8 +22791,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_set_owned_move_release( *mut HewVec, i64, *const c_void, ) -> *mut HewReleaseCursor",
-        "wasm32-wasip1": "fn hew_vec_set_owned_move_release( *mut HewVec, i64, *const c_void, ) -> *mut HewReleaseCursor"
+        "native": "fn hew_vec_set_owned_move_release( *mut *mut HewVec, i64, *const c_void, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_vec_set_owned_move_release( *mut *mut HewVec, i64, *const c_void, ) -> *mut HewReleaseCursor"
       },
       "symbol": "hew_vec_set_owned_move_release"
     },
@@ -22731,8 +22806,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_set_owned_release( *mut HewVec, i64, *const c_void, ) -> *mut HewReleaseCursor",
-        "wasm32-wasip1": "fn hew_vec_set_owned_release( *mut HewVec, i64, *const c_void, ) -> *mut HewReleaseCursor"
+        "native": "fn hew_vec_set_owned_release( *mut *mut HewVec, i64, *const c_void, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_vec_set_owned_release( *mut *mut HewVec, i64, *const c_void, ) -> *mut HewReleaseCursor"
       },
       "symbol": "hew_vec_set_owned_release"
     },
@@ -22746,8 +22821,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_set_str( *mut HewVec, i64, *const HewString)",
-        "wasm32-wasip1": "fn hew_vec_set_str( *mut HewVec, i64, *const HewString)"
+        "native": "fn hew_vec_set_str( *mut *mut HewVec, i64, *const HewString, )",
+        "wasm32-wasip1": "fn hew_vec_set_str( *mut *mut HewVec, i64, *const HewString, )"
       },
       "symbol": "hew_vec_set_str"
     },
@@ -22785,8 +22860,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_vec_swap( *mut HewVec, i64, i64)",
-        "wasm32-wasip1": "fn hew_vec_swap( *mut HewVec, i64, i64)"
+        "native": "fn hew_vec_swap( *mut *mut HewVec, i64, i64)",
+        "wasm32-wasip1": "fn hew_vec_swap( *mut *mut HewVec, i64, i64)"
       },
       "symbol": "hew_vec_swap"
     },

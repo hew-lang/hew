@@ -3,7 +3,8 @@
 //! Layout-backed open-addressing hash map (`HewLayoutHashMap`) with C ABI.
 //! Stores opaque key/value blobs whose identity is delegated to
 //! caller-supplied hash and equality thunks; uses linear probing with
-//! tombstones.
+//! tombstones. Each mutator takes an in/out handle slot. The slot must own
+//! the probed map until commit. A detach replaces only this handle.
 #![expect(
     clippy::cast_possible_wrap,
     reason = "hew_hashmap_len_layout casts usize→i64; workspace caps len well below i64::MAX so the cast is lossless"
@@ -11,6 +12,7 @@
 
 use core::ffi::c_void;
 use core::ptr;
+use std::sync::atomic::{fence, AtomicUsize, Ordering};
 
 use crate::release_walker::{self, HewReleaseCursor, ReleaseItem};
 pub(crate) use hew_cabi::hash_policy::INITIAL_CAPACITY as LAYOUT_INIT_CAP;
@@ -97,14 +99,9 @@ pub fn layout_init_capacity_for_link_anchor() -> u64 {
 ///
 /// # Concurrency
 ///
-/// This type contains **no internal synchronization**. Every operation
-/// (`insert_layout` / `get_layout` / `contains_key_layout` / `remove_layout`
-/// / `len_layout` / `free_layout`) requires the caller to guarantee exclusive
-/// access for the duration of the call. Borrowed value pointers returned by
-/// `get_layout` are invalidated by any subsequent mutating call (insert /
-/// remove / free) — concurrent access from another thread, or retention of
-/// such pointers across a free, is undefined behaviour. See
-/// [`hew_hashmap_free_layout`] for the precise free-time contract.
+/// Multiple owners may read the table. Mutators borrow one owning handle
+/// slot exclusively, detaching before changing shared contents. Interior
+/// borrows remain valid only until the owning handle is mutated or released.
 #[repr(C)]
 #[derive(Debug)]
 pub struct HewLayoutHashMap {
@@ -127,6 +124,8 @@ pub struct HewLayoutHashMap {
     pub key_layout: HewMapKeyLayout,
     /// Value descriptor, snapshotted the same way.
     pub val_layout: HewValueLayout,
+    /// Owners of this complete backing, including iteration snapshots.
+    pub owners: AtomicUsize,
 }
 
 impl HewLayoutHashMap {
@@ -154,15 +153,16 @@ impl HewLayoutHashMap {
 
 /// Opaque cursor for borrowing occupied entries from a layout-backed map.
 ///
-/// The cursor owns no collection data. The map must remain alive and must not
-/// be mutated until the cursor is freed.
+/// The cursor pins its own snapshot until released.
 #[repr(C)]
 #[derive(Debug)]
 pub struct HewLayoutHashMapIter {
-    map: *const HewLayoutHashMap,
-    next_slot: usize,
+    pub(crate) map: *const HewLayoutHashMap,
+    pub(crate) next_slot: usize,
 }
 
+mod cursor;
+pub use cursor::*;
 mod probe;
 pub use probe::*;
 pub(crate) mod managed;
@@ -172,8 +172,7 @@ pub use managed::*;
 ///
 /// # Safety
 ///
-/// `m` must point to a live map and remain live and unmodified until the
-/// returned iterator is freed.
+/// `m` must point to a live map with cloneable entries.
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashmap_iter_new_layout(
     m: *const HewLayoutHashMap,
@@ -181,7 +180,8 @@ pub unsafe extern "C" fn hew_hashmap_iter_new_layout(
     // SAFETY: m is a live map per this fn's contract.
     unsafe { validate_op_map(m) };
     Box::into_raw(Box::new(HewLayoutHashMapIter {
-        map: m,
+        // SAFETY: the caller lends a live map through construction.
+        map: unsafe { hew_hashmap_clone_layout(m) },
         next_slot: 0,
     }))
 }
@@ -190,9 +190,8 @@ pub unsafe extern "C" fn hew_hashmap_iter_new_layout(
 ///
 /// # Safety
 ///
-/// `iter`, `out_key`, and `out_value` must be non-null. The iterator's map
-/// must still be live and unmodified. Returned pointers remain valid only
-/// while that condition holds.
+/// `iter`, `out_key` and `out_value` must be non-null. The iterator retains
+/// the backing and the returned pointers borrow it until the cursor is freed.
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashmap_iter_next_layout(
     iter: *mut HewLayoutHashMapIter,
@@ -213,6 +212,7 @@ pub unsafe extern "C" fn hew_hashmap_iter_next_layout(
     while cursor.next_slot < map.cap {
         let index = cursor.next_slot;
         cursor.next_slot += 1;
+        crate::observe::record_collection_traversal(1);
         // SAFETY: index is below map.cap and validate_op_map established the
         // backing allocation and layout invariants.
         if unsafe { *slot_state(map.entries, index, map.stride) } != OCCUPIED {
@@ -243,7 +243,9 @@ pub unsafe extern "C" fn hew_hashmap_iter_next_layout(
 pub unsafe extern "C" fn hew_hashmap_iter_free_layout(iter: *mut HewLayoutHashMapIter) {
     if !iter.is_null() {
         // SAFETY: iter has unique ownership from Box::into_raw per the contract.
-        drop(unsafe { Box::from_raw(iter) });
+        let cursor = unsafe { Box::from_raw(iter) };
+        // SAFETY: the iterator owns one independent backing interest.
+        unsafe { hew_hashmap_free_layout(cursor.map.cast_mut()) };
     }
 }
 
@@ -654,12 +656,27 @@ pub unsafe extern "C" fn hew_hashmap_new_with_layout(
     // SAFETY: same — see comment above.
     let val_layout_snapshot = unsafe { ptr::read(val_layout) };
 
-    let cap = LAYOUT_INIT_CAP;
+    // SAFETY: both layouts and the slot geometry were validated together.
+    unsafe {
+        allocate_map(
+            key_layout_snapshot,
+            val_layout_snapshot,
+            LAYOUT_INIT_CAP,
+            (key_offset, val_offset, stride, entries_align),
+        )
+    }
+}
+
+unsafe fn allocate_map(
+    key_layout: HewMapKeyLayout,
+    val_layout: HewValueLayout,
+    cap: usize,
+    (key_offset, val_offset, stride, entries_align): (usize, usize, usize, usize),
+) -> *mut HewLayoutHashMap {
     // SAFETY: cap > 0, stride > 0, entries_align is power of two.
     let entries = unsafe { alloc_layout_entries(cap, stride, entries_align) };
 
-    // Keep the handle on the same libc allocator family as Vec and HashSet.
-    // SAFETY: malloc returns storage suitably aligned for HewLayoutHashMap.
+    // The runtime header allocator preserves pointer alignment.
     let raw: *mut HewLayoutHashMap =
         crate::mem::buf_try_alloc(core::mem::size_of::<HewLayoutHashMap>()).cast(); // ALLOCATOR-PAIRING: GlobalAlloc
     if raw.is_null() {
@@ -669,19 +686,20 @@ pub unsafe extern "C" fn hew_hashmap_new_with_layout(
     }
     // SAFETY: raw is a fresh allocation of HewLayoutHashMap size.
     unsafe {
-        crate::code_owner::CodeRoot::retain_for_carrier(key_layout_snapshot.value.code_owner);
-        crate::code_owner::CodeRoot::retain_for_carrier(val_layout_snapshot.code_owner);
+        crate::code_owner::CodeRoot::retain_for_carrier(key_layout.value.code_owner);
+        crate::code_owner::CodeRoot::retain_for_carrier(val_layout.code_owner);
         ptr::write(
             raw,
             HewLayoutHashMap {
+                owners: AtomicUsize::new(1),
                 entries,
                 len: 0,
                 cap,
                 key_offset,
                 val_offset,
                 stride,
-                key_layout: key_layout_snapshot,
-                val_layout: val_layout_snapshot,
+                key_layout,
+                val_layout,
             },
         );
     }
@@ -702,6 +720,18 @@ fn require_clone(layout: &HewValueLayout, label: &str) {
 /// Copy one value through the shared descriptor. The callback replaces owning
 /// leaves after the complete representation is seeded, exactly as for vectors.
 unsafe fn clone_layout_blob(layout: HewValueLayout, src: *const u8, dst: *mut u8, label: &str) {
+    // SAFETY: the caller supplies a readable source and an uninitialized destination.
+    if let Err(status) = unsafe { try_clone_blob(layout, src, dst, label) } {
+        abort_layout_clone(format!("{label}: clone callback returned {status}"));
+    }
+}
+
+unsafe fn try_clone_blob(
+    layout: HewValueLayout,
+    src: *const u8,
+    dst: *mut u8,
+    label: &str,
+) -> Result<(), i32> {
     require_clone(&layout, label);
     if layout.size > 0 {
         // SAFETY: the caller supplies live, non-overlapping value slots of this layout.
@@ -711,14 +741,13 @@ unsafe fn clone_layout_blob(layout: HewValueLayout, src: *const u8, dst: *mut u8
         // SAFETY: the descriptor's callback accepts the two concrete value slots.
         let status = unsafe { clone(src.cast(), dst.cast()) };
         if status != 0 {
-            abort_layout_clone(format!("{label}: clone callback returned {status}"));
+            return Err(status);
         }
     }
+    Ok(())
 }
 
-/// Deep-clone a layout-backed map, duplicating owned slot blobs when the
-/// key and value descriptors provide concrete clone callbacks. Both roles use
-/// the same copy protocol as vector elements.
+/// Retain one independent owner of the map without copying any slots.
 ///
 /// # Safety
 ///
@@ -737,73 +766,72 @@ pub unsafe extern "C" fn hew_hashmap_clone_layout(
 
     // SAFETY: m non-null and constructed via hew_hashmap_new_with_layout.
     let src = unsafe { &*m };
-    let entries_align = core::cmp::max(src.key_layout.value.align, src.val_layout.align);
     require_clone(&src.key_layout.value, "map key");
     require_clone(&src.val_layout, "map value");
 
-    // SAFETY: source map was validated at construction time.
-    let cloned_entries = unsafe { alloc_layout_entries(src.cap, src.stride, entries_align) };
-    // SAFETY: malloc returns storage suitably aligned for HewLayoutHashMap.
-    let cloned: *mut HewLayoutHashMap =
-        crate::mem::buf_try_alloc(core::mem::size_of::<HewLayoutHashMap>()).cast(); // ALLOCATOR-PAIRING: GlobalAlloc
-    if cloned.is_null() {
-        // SAFETY: entries just allocated with these params.
-        unsafe { dealloc_layout_entries(cloned_entries, src.cap, src.stride, entries_align) };
+    crate::observe::record_collection_retain();
+    if src.owners.fetch_add(1, Ordering::Relaxed) >= isize::MAX as usize {
         std::process::abort();
     }
-    // SAFETY: cloned is a fresh allocation of HewLayoutHashMap size.
+    m.cast_mut()
+}
+
+pub(crate) unsafe fn handle(slot: *mut *mut HewLayoutHashMap) -> *mut HewLayoutHashMap {
+    // SAFETY: each non-null receiver slot contains one live map handle.
+    unsafe { slot.as_ref().copied().unwrap_or(ptr::null_mut()) }
+}
+
+/// Detach from the original table or from the probe's borrowed rehash. Each
+/// field is cloned exactly once into its final position without re-probing.
+unsafe fn copy_map(src: &HewLayoutHashMap, entries: *mut u8, cap: usize) -> *mut HewLayoutHashMap {
+    crate::observe::record_collection_detach(
+        src.len,
+        src.key_layout.value.size + src.val_layout.size,
+        cap,
+    );
+    let entries_align = src.key_layout.value.align.max(src.val_layout.align);
+    // SAFETY: the original table validates both descriptors and all offsets.
     unsafe {
-        crate::code_owner::CodeRoot::retain_for_carrier(src.key_layout.value.code_owner);
-        crate::code_owner::CodeRoot::retain_for_carrier(src.val_layout.code_owner);
-        ptr::write(
-            cloned,
-            HewLayoutHashMap {
-                entries: cloned_entries,
-                len: src.len,
-                cap: src.cap,
-                key_offset: src.key_offset,
-                val_offset: src.val_offset,
-                stride: src.stride,
-                key_layout: src.key_layout,
-                val_layout: src.val_layout,
-            },
+        let cloned = allocate_map(
+            src.key_layout,
+            src.val_layout,
+            cap,
+            (src.key_offset, src.val_offset, src.stride, entries_align),
         );
+        let output = (*cloned).entries;
+        for idx in 0..cap {
+            let state = *slot_state(entries, idx, src.stride);
+            if state == OCCUPIED {
+                let src_key = slot_key(entries, idx, src.stride, src.key_offset);
+                let dst_key = slot_key(output, idx, src.stride, src.key_offset);
+                let src_val = slot_val(entries, idx, src.stride, src.val_offset);
+                let dst_val = slot_val(output, idx, src.stride, src.val_offset);
+                // Publish occupancy only after both owners are initialized.
+                // The walker then sees exactly the successfully copied prefix.
+                if let Err(status) =
+                    try_clone_blob(src.key_layout.value, src_key, dst_key, "map key")
+                {
+                    crate::owned_value_budget::with_value_owner(&None, || {
+                        release_map(cloned, false);
+                    });
+                    abort_layout_clone(format!("map key: clone callback returned {status}"));
+                }
+                if let Err(status) = try_clone_blob(src.val_layout, src_val, dst_val, "map value") {
+                    crate::owned_value_budget::with_value_owner(&None, || {
+                        release_walker::hew_release_sync(HewReleaseCursor::detached(
+                            dst_key.cast(),
+                            src.key_layout.value,
+                        ));
+                        release_map(cloned, false);
+                    });
+                    abort_layout_clone(format!("map value: clone callback returned {status}"));
+                }
+                (*cloned).len += 1;
+            }
+            *slot_state(output, idx, src.stride) = state;
+        }
+        cloned
     }
-
-    for idx in 0..src.cap {
-        // SAFETY: idx < cap, offsets/stride came from the source map.
-        let src_state = unsafe { *slot_state(src.entries, idx, src.stride) };
-        // SAFETY: idx < cap in the cloned allocation.
-        let dst_state = unsafe { slot_state(cloned_entries, idx, src.stride) };
-        // SAFETY: dst_state is in-bounds.
-        unsafe { *dst_state = src_state };
-        if src_state != OCCUPIED {
-            continue;
-        }
-        // SAFETY: occupied slot has valid blobs at the stored offsets.
-        let src_key = unsafe { slot_key(src.entries, idx, src.stride, src.key_offset) };
-        // SAFETY: destination slot is in-bounds in the cloned allocation.
-        let dst_key = unsafe { slot_key(cloned_entries, idx, src.stride, src.key_offset) };
-        // SAFETY: forwarded blob contracts.
-        unsafe {
-            clone_layout_blob(src.key_layout.value, src_key, dst_key, "map key");
-        }
-        // SAFETY: occupied slot has a valid value blob.
-        let src_val = unsafe { slot_val(src.entries, idx, src.stride, src.val_offset) };
-        // SAFETY: destination slot is in-bounds in the cloned allocation.
-        let dst_val = unsafe { slot_val(cloned_entries, idx, src.stride, src.val_offset) };
-        // SAFETY: forwarded blob contracts.
-        unsafe {
-            clone_layout_blob(
-                src.val_layout,
-                src_val,
-                dst_val,
-                "hew_hashmap_clone_layout value",
-            );
-        }
-    }
-
-    cloned
 }
 
 // ---------------------------------------------------------------------------
@@ -829,12 +857,14 @@ pub unsafe extern "C" fn hew_hashmap_clone_layout(
 /// its descriptors. A zero-sized plain value may use a null `val`; a value
 /// requiring a clone callback must supply a non-null slot even when zero-sized.
 pub unsafe extern "C-unwind" fn hew_hashmap_insert_clone_layout(
-    m: *mut HewLayoutHashMap,
+    slot: *mut *mut HewLayoutHashMap,
     key: *const c_void,
     val: *const c_void,
     present_out: *mut bool,
     fault_out: *mut *mut c_void,
 ) -> i32 {
+    // SAFETY: the caller exclusively lends the receiver slot.
+    let m = unsafe { handle(slot) };
     cabi_guard!(
         m.is_null() || key.is_null() || present_out.is_null() || fault_out.is_null(),
         hew_cabi::managed::UNDESCRIBED
@@ -860,7 +890,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_insert_clone_layout(
     };
     let mut cursor = ptr::null_mut();
     // SAFETY: callbacks completed; commit follows this entry's copy/take contract.
-    let inserted = unsafe { hew_hashmap_probe_insert_clone(probe, val, &raw mut cursor) };
+    let inserted = unsafe { hew_hashmap_probe_insert_clone(probe, slot, val, &raw mut cursor) };
     // SAFETY: C callers use synchronous descriptors and own the returned cursor.
     unsafe { release_walker::hew_release_sync(cursor) };
     // SAFETY: the caller supplies writable result/fault output slots.
@@ -888,12 +918,14 @@ pub unsafe extern "C-unwind" fn hew_hashmap_insert_clone_layout(
 /// descriptor. `val` must be an independent owner of a value blob matching the
 /// value descriptor; the caller must not release it after a zero status.
 pub unsafe extern "C-unwind" fn hew_hashmap_insert_take_layout(
-    m: *mut HewLayoutHashMap,
+    slot: *mut *mut HewLayoutHashMap,
     key: *const c_void,
     val: *const c_void,
     present_out: *mut bool,
     fault_out: *mut *mut c_void,
 ) -> i32 {
+    // SAFETY: the caller exclusively lends the receiver slot.
+    let m = unsafe { handle(slot) };
     cabi_guard!(
         m.is_null() || key.is_null() || present_out.is_null() || fault_out.is_null(),
         hew_cabi::managed::UNDESCRIBED
@@ -919,7 +951,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_insert_take_layout(
     };
     let mut cursor = ptr::null_mut();
     // SAFETY: callbacks completed; commit follows this entry's copy/take contract.
-    let inserted = unsafe { hew_hashmap_probe_insert_take(probe, val, &raw mut cursor) };
+    let inserted = unsafe { hew_hashmap_probe_insert_take(probe, slot, val, &raw mut cursor) };
     // SAFETY: C callers use synchronous descriptors and own the returned cursor.
     unsafe { release_walker::hew_release_sync(cursor) };
     // SAFETY: the caller supplies writable result/fault output slots.
@@ -954,12 +986,14 @@ pub unsafe extern "C-unwind" fn hew_hashmap_insert_take_layout(
 /// (when size > 0).
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_insert_layout(
-    m: *mut HewLayoutHashMap,
+    slot: *mut *mut HewLayoutHashMap,
     key: *const c_void,
     val: *const c_void,
     present_out: *mut bool,
     fault_out: *mut *mut c_void,
 ) -> i32 {
+    // SAFETY: the caller exclusively lends the receiver slot.
+    let m = unsafe { handle(slot) };
     cabi_guard!(
         m.is_null() || key.is_null() || present_out.is_null() || fault_out.is_null(),
         hew_cabi::managed::UNDESCRIBED
@@ -984,7 +1018,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_insert_layout(
         Err(status) => return status,
     };
     // SAFETY: ready transfer-in consumes value and a vacant key only.
-    let inserted = unsafe { probe::insert_transfer(probe, val) };
+    let inserted = unsafe { probe::insert_transfer(probe, slot, val) };
     // SAFETY: caller supplies writable scalar and fault outputs.
     unsafe { complete(present_out, inserted, fault_out) }
 }
@@ -1192,11 +1226,13 @@ pub unsafe extern "C" fn hew_hashmap_contains_key_layout(
 /// Same as [`hew_hashmap_get_layout`].
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_remove_layout(
-    m: *mut HewLayoutHashMap,
+    slot: *mut *mut HewLayoutHashMap,
     key: *const c_void,
     present_out: *mut bool,
     fault_out: *mut *mut c_void,
 ) -> i32 {
+    // SAFETY: the caller exclusively lends the receiver slot.
+    let m = unsafe { handle(slot) };
     cabi_guard!(
         m.is_null() || key.is_null() || present_out.is_null() || fault_out.is_null(),
         hew_cabi::managed::UNDESCRIBED
@@ -1209,7 +1245,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_remove_layout(
         Err(status) => return status,
     };
     // SAFETY: the ready removal releases the occupied key and value once.
-    let found = unsafe { probe::remove_drop(probe) };
+    let found = unsafe { probe::remove_drop(probe, slot) };
     // SAFETY: caller supplies writable scalar and fault outputs.
     unsafe { complete(present_out, found, fault_out) }
 }
@@ -1234,12 +1270,14 @@ pub unsafe extern "C-unwind" fn hew_hashmap_remove_layout(
 /// storage for exactly `val_layout.size` bytes at `val_layout.align`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_remove_take_layout(
-    m: *mut HewLayoutHashMap,
+    slot: *mut *mut HewLayoutHashMap,
     key: *const c_void,
     out: *mut c_void,
     present_out: *mut bool,
     fault_out: *mut *mut c_void,
 ) -> i32 {
+    // SAFETY: the caller exclusively lends the receiver slot.
+    let m = unsafe { handle(slot) };
     cabi_guard!(
         m.is_null() || key.is_null() || present_out.is_null() || fault_out.is_null(),
         hew_cabi::managed::UNDESCRIBED
@@ -1258,7 +1296,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_remove_take_layout(
     };
     let mut cursor = ptr::null_mut();
     // SAFETY: ready removal transfers the value into disjoint output storage.
-    let found = unsafe { hew_hashmap_probe_remove_take(probe, out, &raw mut cursor) };
+    let found = unsafe { hew_hashmap_probe_remove_take(probe, slot, out, &raw mut cursor) };
     // SAFETY: C callers use synchronous descriptors and own the returned cursor.
     unsafe { release_walker::hew_release_sync(cursor) };
     // SAFETY: caller supplies writable scalar and fault outputs.
@@ -1282,15 +1320,13 @@ pub unsafe extern "C" fn hew_hashmap_len_layout(m: *const HewLayoutHashMap) -> i
     map.len as i64
 }
 
-/// Free a layout-backed map and its byte storage. A null `m` is a no-op.
-///
-/// The caller must have exclusive access: no other thread may be using `m`,
-/// and any value pointer borrowed from `get_layout` dangles once this returns.
+/// Release one map owner, destroying storage on last release. A null `m` is a no-op.
+/// Any borrow made through this handle must end before it is released.
 ///
 /// # Safety
 ///
 /// `m` must have been returned by [`hew_hashmap_new_with_layout`] (or be null).
-/// After this call, `m` is invalid.
+/// This transfers one backing interest to the runtime.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_free_layout(m: *mut HewLayoutHashMap) {
     // SAFETY: forwarded allocation contract.
@@ -1307,7 +1343,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_free_layout(m: *mut HewLayoutHashMap
 /// # Safety
 ///
 /// `m` must have been returned by [`hew_hashmap_new_with_layout`] (or be null).
-/// After this call, `m` is invalid.
+/// This transfers one backing interest to the runtime.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_free_layout_walk(m: *mut HewLayoutHashMap) {
     // SAFETY: forwarded allocation contract.
@@ -1335,6 +1371,27 @@ unsafe fn map_needs_slot_drop(m: *mut HewLayoutHashMap) -> bool {
             || map_ref.val_layout.release_start.is_some())
 }
 
+/// Retire one physical interest. Read accounting data while it is pinned,
+/// then let only the terminal release enter the slot walker.
+pub(crate) unsafe fn last_map(m: *mut HewLayoutHashMap) -> bool {
+    // SAFETY: caller transfers a live physical map owner.
+    unsafe {
+        let owner = crate::owned_value_budget::current_owner();
+        let release = owner
+            .as_ref()
+            .filter(|_| (*m).owners.load(Ordering::Acquire) != 1)
+            .map(|owner| crate::owned_value_budget::prepare_shared_map_release(owner, m));
+        if (*m).owners.fetch_sub(1, Ordering::Release) == 1 {
+            fence(Ordering::Acquire);
+            return true;
+        }
+        if let Some(release) = release {
+            release.commit();
+        }
+        false
+    }
+}
+
 /// Release a whole map through the walker.
 ///
 /// `deferred` joins a walk already in progress instead of draining here, which
@@ -1349,6 +1406,9 @@ pub(crate) unsafe fn release_map(m: *mut HewLayoutHashMap, deferred: bool) {
     }
     // SAFETY: caller guarantees the allocation contract.
     unsafe {
+        if !last_map(m) {
+            return;
+        }
         if !map_needs_slot_drop(m) {
             free_map_storage(m);
             return;
@@ -1456,24 +1516,62 @@ pub(crate) unsafe fn free_map_storage(m: *mut HewLayoutHashMap) {
 ///
 /// `m` must be a valid `HewLayoutHashMap` pointer (non-null).
 #[no_mangle]
-pub unsafe extern "C-unwind" fn hew_hashmap_clear_layout(m: *mut HewLayoutHashMap) {
+pub unsafe extern "C-unwind" fn hew_hashmap_clear_layout(m: *mut *mut HewLayoutHashMap) {
     cabi_guard!(m.is_null());
     // SAFETY: the synchronous ABI consumes the shared detached owner traversal.
     unsafe { release_walker::hew_release_sync(hew_hashmap_clear_release(m)) };
 }
 
 /// Empty the map before returning its detached key/value owners for release.
+/// A refused capacity reservation leaves the map unchanged and sets the
+/// thread's last error. Generated callers use the explicit status below.
 /// # Safety
-/// `m` is a live exclusively borrowed map. The returned cursor is owned.
+/// `slot` is a live exclusively borrowed map. The returned cursor is owned.
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashmap_clear_release(
-    m: *mut HewLayoutHashMap,
+    slot: *mut *mut HewLayoutHashMap,
 ) -> *mut HewReleaseCursor {
-    cabi_guard!(m.is_null(), ptr::null_mut());
-    // SAFETY: the receiver owns every occupied slot; no callback runs until all
-    // entries have transferred and the visible map is empty.
+    // SAFETY: the synchronous caller lends the same exclusive handle slot.
     unsafe {
+        let mut status = 0;
+        let cursor = hew_hashmap_clear_checked(slot, &raw mut status);
+        if status == hew_cabi::managed::HEAP_EXCEEDED {
+            crate::set_last_error("clearing a shared table exceeds the managed heap budget");
+        }
+        cursor
+    }
+}
+
+/// Clear a map or its zero-sized set specialization. A shared table needs
+/// only initial capacity. Quota refusal leaves the receiver unchanged.
+/// # Safety
+/// The caller lends a live owner slot and writable, disjoint status output.
+/// On success the caller must drain the returned release cursor.
+#[no_mangle]
+pub unsafe extern "C" fn hew_hashmap_clear_checked(
+    slot: *mut *mut HewLayoutHashMap,
+    status: *mut i32,
+) -> *mut HewReleaseCursor {
+    cabi_guard!(status.is_null(), ptr::null_mut());
+    // SAFETY: the slot pins all descriptors and entries until publication.
+    unsafe {
+        status.write(hew_cabi::managed::UNDESCRIBED);
+        let m = handle(slot);
+        cabi_guard!(m.is_null(), ptr::null_mut());
         validate_op_map(m);
+        if (*m).owners.load(Ordering::Acquire) != 1 {
+            let result = managed::empty_replacement(&*m);
+            match result {
+                Ok(empty) => slot.write(empty),
+                Err(error) => {
+                    status.write(error);
+                    return ptr::null_mut();
+                }
+            }
+            status.write(0);
+            return release_walker::hew_hashmap_release_begin(m);
+        }
+        status.write(0);
         let map = &mut *m;
         let mut cursors = Vec::new();
         for index in 0..map.cap {
@@ -1503,20 +1601,8 @@ pub unsafe extern "C" fn hew_hashmap_clear_release(
 // protocol into a new caller-owned `HewVec`; owned types without a clone
 // callback abort.
 //
-// WHY eager Vec (not lazy iterator): every Hew collection iterates a snapshot.
-// `for x in v`, `for x in s` and `for (k, v) in m` all walk owned copies, so a
-// yielded element is independently droppable and mutating the source inside the
-// loop is defined rather than refused. These projections are that contract for
-// maps: `HashMapIter<K, V>` holds the `keys()` and `values()` snapshots and a
-// cursor index (`std/builtins.hew`).
-// WHEN obsolete: when Hew adopts borrowed iteration — a cursor that holds a
-// loan on its source, with mutation during iteration refused by the checker.
-// That is a language semantics change across Vec, HashSet and HashMap, not a
-// runtime gap: `hew_hashmap_iter_*_layout` below is already a real lazy cursor
-// and has been unused by the compiler for exactly this reason.
-// WHAT the real solution looks like: a loan on the iterated place for the
-// loop's extent, the existing lazy cursor entries wired into the for-in
-// desugar for all three collections, and a diagnostic naming the loan.
+// Only explicit projection methods materialize vectors. Iterators keep a
+// retained backing and a private next-slot index.
 
 /// Collect one field from each occupied slot using the vector's copy protocol.
 unsafe fn collect_layout_field(
@@ -1526,7 +1612,7 @@ unsafe fn collect_layout_field(
 ) -> *mut HewVec {
     require_clone(&layout, "map projection");
     // SAFETY: the descriptor was validated by the map constructor and is copied by the vector.
-    let result = unsafe { crate::vec::hew_vec_new_with_elem_layout(&raw const layout) };
+    let mut result = unsafe { crate::vec::hew_vec_new_with_elem_layout(&raw const layout) };
     for index in 0..map.cap {
         // SAFETY: the state byte is inside the live map allocation.
         if unsafe { *slot_state(map.entries, index, map.stride) } != OCCUPIED {
@@ -1535,7 +1621,7 @@ unsafe fn collect_layout_field(
         // SAFETY: an occupied slot contains a live value at the supplied field offset.
         let source = unsafe { map.entries.add(index * map.stride + offset) };
         // SAFETY: push borrows the field and creates an independent value through the same descriptor.
-        unsafe { crate::vec::hew_vec_push_owned(result, source.cast()) };
+        unsafe { crate::vec::hew_vec_push_owned(&raw mut result, source.cast()) };
     }
     result
 }
@@ -1609,7 +1695,7 @@ pub unsafe extern "C" fn hew_hashmap_entries_layout(
 
     // SAFETY: pair_layout is non-null and a valid element descriptor, which is
     // exactly this constructor's precondition.
-    let vec = unsafe { crate::vec::hew_vec_new_with_elem_layout(pair_layout) };
+    let mut vec = unsafe { crate::vec::hew_vec_new_with_elem_layout(pair_layout) };
     if vec.is_null() {
         return core::ptr::null_mut();
     }
@@ -1649,7 +1735,7 @@ pub unsafe extern "C" fn hew_hashmap_entries_layout(
                 scratch.add(v_offset),
                 "hew_hashmap_entries_layout value",
             );
-            crate::vec::hew_vec_push_owned_move(vec, scratch.cast::<c_void>());
+            crate::vec::hew_vec_push_owned_move(&raw mut vec, scratch.cast::<c_void>());
             std::alloc::dealloc(scratch, scratch_layout);
         }
     }
@@ -1694,7 +1780,7 @@ mod review_tests {
     fn insert_layout_null_val_clears_fault_out_before_returning_undescribed() {
         // SAFETY: map, key, and output pointers are valid stack locals owned by test.
         unsafe {
-            let map = hew_hashmap_new_with_layout(
+            let mut map = hew_hashmap_new_with_layout(
                 &raw const hew_layout_key_i64,
                 &raw const hew_layout_val_i64,
             );
@@ -1705,7 +1791,7 @@ mod review_tests {
             let mut fault_clone = sentinel;
             assert_eq!(
                 hew_hashmap_insert_clone_layout(
-                    map,
+                    &raw mut map,
                     (&raw const key).cast(),
                     ptr::null(),
                     &raw mut present,
@@ -1718,7 +1804,7 @@ mod review_tests {
             let mut fault_take = sentinel;
             assert_eq!(
                 hew_hashmap_insert_take_layout(
-                    map,
+                    &raw mut map,
                     (&raw const key).cast(),
                     ptr::null(),
                     &raw mut present,
@@ -1731,7 +1817,7 @@ mod review_tests {
             let mut fault_raw = sentinel;
             assert_eq!(
                 hew_hashmap_insert_layout(
-                    map,
+                    &raw mut map,
                     (&raw const key).cast(),
                     ptr::null(),
                     &raw mut present,

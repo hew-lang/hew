@@ -9,25 +9,65 @@ use hew_cabi::managed::{
 };
 use hew_cabi::value::HewValueLayout;
 
-struct Walk<'a> {
+// A same-account alias needs exactly one edge and one undo entry.
+pub(super) type Undo = smallvec::SmallVec<[(usize, Option<Retention>); 1]>;
+
+/// Ranges index the destination acquisition. A source that still owns an
+/// alias stops at the parent and never replays its children.
+pub(super) type LeafEdges = std::collections::HashMap<usize, std::ops::Range<usize>>;
+type Replay<'a> = (&'a LeafEdges, &'a [ManagedStorage]);
+
+pub(super) struct Walk<'a> {
+    record: Option<&'a mut LeafEdges>,
+    replay: Option<Replay<'a>>,
     owner: &'a ValueOwner,
-    ledger: &'a mut Ledger,
-    kind: HewManagedWalkKind,
-    undo: Vec<(usize, Option<Retention>)>,
-    edges: Vec<ManagedStorage>,
-    fresh: u64,
+    pub(super) ledger: &'a mut Ledger,
+    pub(super) kind: HewManagedWalkKind,
+    pub(super) undo: Undo,
+    edges: smallvec::SmallVec<[ManagedStorage; 1]>,
+    pub(super) fresh: u64,
 }
 
-impl Walk<'_> {
-    fn rollback(&mut self) {
-        for (identity, previous) in self.undo.drain(..).rev() {
-            if let Some(current) = self.ledger.storage.remove(&identity) {
-                self.ledger.live -= current.bytes;
-            }
-            if let Some(previous) = previous {
-                self.ledger.live += previous.bytes;
-                self.ledger.storage.insert(identity, previous);
-            }
+pub(super) fn rollback(ledger: &mut Ledger, undo: &mut Undo) {
+    for (identity, previous) in undo.drain(..).rev() {
+        if let Some(current) = ledger.storage.remove(&identity) {
+            ledger.live -= current.bytes;
+        }
+        if let Some(previous) = previous {
+            ledger.live += previous.bytes;
+            ledger.storage.insert(identity, previous);
+        }
+    }
+}
+
+impl<'a> Walk<'a> {
+    pub(super) fn new(
+        owner: &'a ValueOwner,
+        ledger: &'a mut Ledger,
+        kind: HewManagedWalkKind,
+    ) -> Self {
+        Self {
+            owner,
+            ledger,
+            kind,
+            record: None,
+            replay: None,
+            undo: Undo::new(),
+            edges: smallvec::SmallVec::new(),
+            fresh: 0,
+        }
+    }
+
+    pub(super) fn rollback(&mut self) {
+        rollback(self.ledger, &mut self.undo);
+    }
+
+    pub(super) fn visitor(&mut self) -> HewManagedStorageVisitor {
+        HewManagedStorageVisitor {
+            context: (self as *mut Self).cast(),
+            storage: edge,
+            leaf_edges: (self.record.is_some() || self.replay.is_some()).then_some(leaf_edges),
+            kind: self.kind,
         }
     }
 
@@ -96,14 +136,41 @@ impl Walk<'_> {
     }
 
     unsafe fn value(&mut self, layout: &HewValueLayout, slot: *const c_void) -> i32 {
-        let visitor = HewManagedStorageVisitor {
-            context: (self as *mut Self).cast(),
-            storage: edge,
-            kind: self.kind,
-        };
+        let visitor = self.visitor();
         // SAFETY: the caller retains the concrete slot and its defining layout.
         unsafe { visit_value(layout, slot, &raw const visitor) }
     }
+}
+
+unsafe extern "C" fn leaf_edges(
+    context: *mut c_void,
+    identity: *const c_void,
+    complete: bool,
+) -> i32 {
+    // SAFETY: only Walk::visitor installs this callback and lends its context.
+    let walk = unsafe { &mut *context.cast::<Walk<'_>>() };
+    let id = identity as usize;
+    if let Some(cache) = &mut walk.record {
+        let end = walk.edges.len();
+        if complete {
+            if let Some(range) = cache.get_mut(&id) {
+                range.end = end;
+            }
+        } else {
+            cache.insert(id, end..end);
+        }
+    } else if let Some((cache, edges)) = walk.replay {
+        if let Some(range) = cache.get(&id) {
+            for child in &edges[range.clone()] {
+                match walk.edge(child.identity, child.bytes) {
+                    DESCEND | SKIP_DESCENDANTS => {}
+                    failure => return failure,
+                }
+            }
+            return SKIP_DESCENDANTS;
+        }
+    }
+    DESCEND
 }
 
 unsafe extern "C" fn edge(context: *mut c_void, identity: *const c_void, bytes: u64) -> i32 {
@@ -124,15 +191,19 @@ impl ValueOwner {
         layout: &HewValueLayout,
         slot: *const c_void,
     ) -> Result<Acquisition, i32> {
+        // SAFETY: this acquisition has no frozen transfer to replay.
+        unsafe { self.acquire_for_transfer(layout, slot, None) }
+    }
+
+    pub(super) unsafe fn acquire_for_transfer(
+        &self,
+        layout: &HewValueLayout,
+        slot: *const c_void,
+        record: Option<&mut LeafEdges>,
+    ) -> Result<Acquisition, i32> {
         let mut ledger = self.ledger();
-        let mut walk = Walk {
-            owner: self,
-            ledger: &mut ledger,
-            kind: HewManagedWalkKind::Retain,
-            undo: Vec::new(),
-            edges: Vec::new(),
-            fresh: 0,
-        };
+        let mut walk = Walk::new(self, &mut ledger, HewManagedWalkKind::Retain);
+        walk.record = record;
         // SAFETY: the caller supplies a stable concrete value.
         let status = unsafe { walk.value(layout, slot) };
         if status != 0 {
@@ -159,7 +230,7 @@ impl ValueOwner {
         slot: *const c_void,
     ) -> Result<(), i32> {
         // SAFETY: the public contract retains the exact typed value through this walk.
-        unsafe { self.release_with_kind(layout, slot, HewManagedWalkKind::Release) }
+        unsafe { self.release_for_transfer(layout, slot, None) }
     }
 
     /// Release one rehomed cell's old payload. Nested Rc cells retain their own
@@ -173,8 +244,23 @@ impl ValueOwner {
     ) -> Result<(), i32> {
         // SAFETY: the owning transfer pins this payload until every rebind completes.
         unsafe {
-            self.release_with_kind(layout, slot, HewManagedWalkKind::ReleaseTransferredPayload)
+            self.release_with_kind(
+                layout,
+                slot,
+                HewManagedWalkKind::ReleaseTransferredPayload,
+                None,
+            )
         }
+    }
+
+    pub(super) unsafe fn release_for_transfer(
+        &self,
+        layout: &HewValueLayout,
+        slot: *const c_void,
+        replay: Option<Replay<'_>>,
+    ) -> Result<(), i32> {
+        // SAFETY: the source and any acquisition are pinned to the same value.
+        unsafe { self.release_with_kind(layout, slot, HewManagedWalkKind::Release, replay) }
     }
 
     unsafe fn release_with_kind(
@@ -182,16 +268,11 @@ impl ValueOwner {
         layout: &HewValueLayout,
         slot: *const c_void,
         kind: HewManagedWalkKind,
+        replay: Option<Replay<'_>>,
     ) -> Result<(), i32> {
         let mut ledger = self.ledger();
-        let mut walk = Walk {
-            owner: self,
-            ledger: &mut ledger,
-            kind,
-            undo: Vec::new(),
-            edges: Vec::new(),
-            fresh: 0,
-        };
+        let mut walk = Walk::new(self, &mut ledger, kind);
+        walk.replay = replay;
         // SAFETY: the caller retains the value until after its release walk.
         let status = unsafe { walk.value(layout, slot) };
         if status != 0 {
@@ -236,8 +317,10 @@ impl ValueOwner {
             owner: self,
             ledger: &mut ledger,
             kind: HewManagedWalkKind::ClonePlan,
-            undo: Vec::new(),
-            edges: Vec::new(),
+            record: None,
+            replay: None,
+            undo: Undo::new(),
+            edges: smallvec::SmallVec::new(),
             fresh,
         };
         let mut status = 0;
@@ -282,14 +365,7 @@ impl StorageReservation {
         let mut ledger = self.owner.ledger();
         ledger.reserved -= self.bytes;
         let before = ledger.live;
-        let mut walk = Walk {
-            owner: &self.owner,
-            ledger: &mut ledger,
-            kind: HewManagedWalkKind::Retain,
-            undo: Vec::new(),
-            edges: Vec::new(),
-            fresh: 0,
-        };
+        let mut walk = Walk::new(&self.owner, &mut ledger, HewManagedWalkKind::Retain);
         // SAFETY: the caller retains the freshly constructed, unpublished value.
         let status = unsafe { walk.value(layout, slot) };
         if status != 0 || walk.ledger.live - before > self.bytes {

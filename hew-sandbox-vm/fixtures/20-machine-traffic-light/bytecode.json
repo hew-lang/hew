@@ -14,7 +14,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.13.1",
+  "compiler_version": "hew-wasm-0.15.0",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -8234,7 +8234,7 @@
       ],
       "entry": 0,
       "id": 4,
-      "name": "__hew_fn_TrafficLight::_$default_62178",
+      "name": "__hew_fn_TrafficLight::_$default_64414",
       "params": [],
       "places": []
     },
@@ -8569,7 +8569,7 @@
       "source_site": 20
     }
   ],
-  "hew_version": "0.13.1",
+  "hew_version": "0.15.0",
   "managed_types": [
     {
       "id": 0,
@@ -8729,14 +8729,12 @@
       "element": 0,
       "id": 13,
       "kind": "vector",
-      "share_on_copy": true,
       "slot_bytes": "8"
     },
     {
       "element": 8,
       "id": 14,
       "kind": "vector",
-      "share_on_copy": true,
       "slot_bytes": "8"
     },
     {
@@ -8886,27 +8884,27 @@
     {
       "column": 5,
       "file": "std/builtins.hew",
-      "line": 616
+      "line": 625
     },
     {
       "column": 15,
       "file": "std/builtins.hew",
-      "line": 617
+      "line": 626
     },
     {
       "column": 30,
       "file": "std/builtins.hew",
-      "line": 618
+      "line": 627
     },
     {
       "column": 31,
       "file": "std/builtins.hew",
-      "line": 619
+      "line": 628
     },
     {
       "column": 9,
       "file": "std/builtins.hew",
-      "line": 617
+      "line": 626
     }
   ],
   "strings": [

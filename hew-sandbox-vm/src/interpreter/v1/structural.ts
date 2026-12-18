@@ -1,4 +1,9 @@
-import { vectorItems, renderStdout, type VmValue } from "../values.js";
+import {
+  occupiedSlots,
+  vectorItems,
+  renderStdout,
+  type VmValue,
+} from "../values.js";
 
 import type { StructuralRecipe } from "./package.js";
 export type { StructuralRecipe } from "./package.js";
@@ -80,7 +85,7 @@ export class StructuralRenderer {
           this.sequence(
             "{",
             "}",
-            [...value.entries.values()].map(({ key, value }) => [
+            [...occupiedSlots(value.storage)].map(({ key, value }) => [
               { value: key, recipe: recipe.members[0]! },
               ": ",
               { value, recipe: recipe.members[1]! },

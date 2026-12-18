@@ -1,7 +1,6 @@
 //! Array, vector, map and set operations.
 
 use super::*;
-use inkwell::values::BasicValue;
 use runtime_abi::vector_header;
 
 /// The C-ABI `HewVec` prefix used by checked element access.
@@ -27,125 +26,50 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
 
     fn make_vector_unique(
         &self,
-        vector: PointerValue<'ctx>,
+        slot: PointerValue<'ctx>,
         failure: &PhysicalEdge,
     ) -> CodegenResult<()> {
-        let unique = self.vector_buffer_unique(vector)?;
-        let ready = self
-            .ctx
-            .append_basic_block(self.value, "vector.mutation.ready");
-        let detach = self
-            .ctx
-            .append_basic_block(self.value, "vector.buffer.detach");
-        self.builder
-            .build_conditional_branch(unique, ready, detach)
-            .llvm_ctx("select vector buffer detachment")?;
-        self.builder.position_at_end(detach);
-        let function = get_or_declare_external(
-            self.llvm,
-            "hew_vec_make_unique_managed",
-            self.ctx
-                .i32_type()
-                .fn_type(&[vector.get_type().into(), vector.get_type().into()], false),
-        )?;
-        let state = self.invocation_state();
+        let function = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_make_unique_managed")?;
         let status = self
             .runtime_call_value(
                 function,
-                &[vector.into(), state.into()],
+                &[slot.into(), self.invocation_state().into()],
                 "vector.detach.status",
             )?
             .into_int_value();
-        self.check_budget_status(status, failure)?;
-        self.builder
-            .build_unconditional_branch(ready)
-            .llvm_ctx("continue with unique vector storage")?;
-        self.builder.position_at_end(ready);
-        Ok(())
+        self.check_budget_status(status, failure)
     }
 
-    /// Whether an allocated vector buffer has no other header sharing it.
-    /// The vector must have a non-null buffer.
-    fn vector_buffer_unique(&self, vector: PointerValue<'ctx>) -> CodegenResult<IntValue<'ctx>> {
-        let target = self.target_data;
-        let word = self.ctx.ptr_sized_int_type(target, None);
-        let data = self
-            .builder
-            .build_load(
-                self.ctx.ptr_type(AddressSpace::default()),
-                vector,
-                "vector.data",
-            )
-            .llvm_ctx("load vector buffer before mutation")?
+    fn clear_table(
+        &self,
+        slot: PointerValue<'ctx>,
+        failure: Option<&PhysicalEdge>,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let function = runtime_abi::declare(self.ctx, self.llvm, "hew_hashmap_clear_checked")?;
+        let status = self
+            .value_emitter()
+            .entry_scratch(self.ctx.i32_type().into(), "table.clear.status")?;
+        let cursor = self
+            .runtime_call_value(function, &[slot.into(), status.into()], "table.clear")?
             .into_pointer_value();
-        let header = vector_header_type(self.ctx, target);
-        let front_slot = self
+        let status = self
             .builder
-            .build_struct_gep(header, vector, vector_header::FRONT, "vector.front.slot")
-            .llvm_ctx("address consumed vector prefix")?;
-        let width_slot = self
-            .builder
-            .build_struct_gep(
-                header,
-                vector,
-                vector_header::ELEM_SIZE,
-                "vector.width.slot",
-            )
-            .llvm_ctx("address vector element width")?;
-        let front = self
-            .builder
-            .build_load(word, front_slot, "vector.front")
-            .llvm_ctx("load consumed vector prefix")?
+            .build_load(self.ctx.i32_type(), status, "table.clear.outcome")
+            .llvm_ctx("check empty table admission")?
             .into_int_value();
-        let width = self
-            .builder
-            .build_load(word, width_slot, "vector.width")
-            .llvm_ctx("load vector element width")?
-            .into_int_value();
-        let prefix = self
-            .builder
-            .build_int_mul(front, width, "vector.prefix.bytes")
-            .llvm_ctx("size consumed vector prefix")?;
-        let offset = self
-            .builder
-            .build_int_add(
-                prefix,
-                word.const_int(u64::from(word.get_bit_width() / 8), false),
-                "vector.owner.offset",
-            )
-            .llvm_ctx("include vector reference count")?;
-        let negative = self
-            .builder
-            .build_int_neg(offset, "vector.owner.backwards")
-            .llvm_ctx("locate vector allocation owner")?;
-        // SAFETY: the reference count precedes the allocation's original data,
-        // while the live data pointer follows the consumed prefix.
-        let owner = unsafe {
-            self.builder.build_in_bounds_gep(
-                self.ctx.i8_type(),
-                data,
-                &[negative],
-                "vector.buffer.owner",
-            )
-        }
-        .llvm_ctx("address vector buffer reference count")?;
-        let references = self
-            .builder
-            .build_load(word, owner, "vector.buffer.references")
-            .llvm_ctx("load vector buffer reference count")?;
-        references
-            .as_instruction_value()
-            .ok_or_else(|| CodegenError::FailClosed("vector reference count is not a load".into()))?
-            .set_atomic_ordering(inkwell::AtomicOrdering::Acquire)
-            .llvm_ctx("synchronize vector buffer ownership")?;
-        self.builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                references.into_int_value(),
-                word.const_int(1, false),
-                "vector.buffer.unique",
-            )
-            .llvm_ctx("test vector buffer uniqueness")
+        self.check_budget_status(
+            status,
+            failure
+                .ok_or_else(|| CodegenError::FailClosed("table clear lacks a quota edge".into()))?,
+        )?;
+        Ok(cursor)
+    }
+
+    fn vector_buffer_unique(&self, vector: PointerValue<'ctx>) -> CodegenResult<IntValue<'ctx>> {
+        let function = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_is_unique")?;
+        Ok(self
+            .runtime_call_value(function, &[vector.into()], "vector.buffer.unique")?
+            .into_int_value())
     }
 
     /// Append a scalar in place when the unique buffer has spare capacity.
@@ -333,6 +257,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         glue: PhysicalVectorId,
     ) -> CodegenResult<()> {
         let array = self.new_array_storage(glue)?;
+        self.store(dest, array.into())?;
+        let array_slot = self.slots[dest.0 as usize];
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let push = get_or_declare_external(
             self.llvm,
@@ -344,12 +270,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         for field in fields {
             self.runtime_call_void(
                 push,
-                &[array.into(), self.slots[field.0 as usize].into()],
+                &[array_slot.into(), self.slots[field.0 as usize].into()],
                 "array.element",
             )?;
             self.clear_owned(*field)?;
         }
-        self.store(dest, array.into())
+        Ok(())
     }
 
     pub(super) fn emit_array_repeat(
@@ -366,12 +292,14 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             ));
         };
         let array = self.new_array_storage(glue)?;
+        self.store(dest, array.into())?;
+        let array_slot = self.slots[dest.0 as usize];
         if *length == 0 {
             if let Some(action) = descriptor.element.destroy {
                 self.destroy_owned_operand(seed, action)?;
             }
             self.clear_owned(seed)?;
-            return self.store(dest, array.into());
+            return Ok(());
         }
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let push_ty = self
@@ -397,7 +325,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             index.add_incoming(&[(&i64_ty.const_zero(), before)]);
             self.runtime_call_void(
                 push,
-                &[array.into(), self.slots[seed.0 as usize].into()],
+                &[array_slot.into(), self.slots[seed.0 as usize].into()],
                 "array.repeat.element",
             )?;
             let next = self
@@ -426,11 +354,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let push = get_or_declare_external(self.llvm, "hew_vec_push_owned_move", push_ty)?;
         self.runtime_call_void(
             push,
-            &[array.into(), self.slots[seed.0 as usize].into()],
+            &[array_slot.into(), self.slots[seed.0 as usize].into()],
             "array.repeat.last",
         )?;
         self.clear_owned(seed)?;
-        self.store(dest, array.into())
+        Ok(())
     }
 
     /// Load the compiled `*HewRegex` for the literal slot named by `index`.
@@ -579,9 +507,18 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             return self.emit_result_edge(Some(result), normal);
         }
         let receiver = source(0)?;
+        let slot = self.slots[receiver.0 as usize];
         let vector = self.load(receiver, "vector.receiver")?.into_pointer_value();
         match operation {
             PhysicalVectorOp::New => unreachable!("new handled before receiver loading"),
+            PhysicalVectorOp::IsUnique => {
+                let unique = self.vector_buffer_unique(vector)?;
+                let value = self
+                    .builder
+                    .build_int_z_extend(unique, self.ctx.i8_type(), "vector.unique")
+                    .llvm_ctx("store the C Boolean in a Hew value")?;
+                self.store(result, value.into())?;
+            }
             PhysicalVectorOp::Len => {
                 self.store(result, self.vector_length(vector)?.into())?;
             }
@@ -632,7 +569,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         .runtime_call_value(
                             function,
                             &[
-                                vector.into(),
+                                slot.into(),
                                 self.slots[source(1)?.0 as usize].into(),
                                 self.ctx
                                     .i32_type()
@@ -671,22 +608,20 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     let function =
                         external_unary_ptr(self.ctx, self.llvm, "hew_vec_clear_release")?;
                     let cursor = self
-                        .runtime_call_value(function, &[vector.into()], "vector.clear")?
+                        .runtime_call_value(function, &[slot.into()], "vector.clear")?
                         .into_pointer_value();
-                    self.clear_owned(receiver)?;
-                    self.store(result, vector.into())?;
+                    self.publish_collection(receiver, result)?;
                     release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
                     return self.emit_result_edge(Some(result), normal);
                 }
-                self.clear_owned(receiver)?;
-                self.store(result, vector.into())?;
+                self.publish_collection(receiver, result)?;
             }
             PhysicalVectorOp::Swap => {
                 let left = self.load(source(1)?, "vector.swap.left")?.into_int_value();
                 let right = self.load(source(2)?, "vector.swap.right")?.into_int_value();
                 self.emit_vector_index_guard(vector, left, failure()?, true)?;
                 self.emit_vector_index_guard(vector, right, failure()?, true)?;
-                self.make_vector_unique(vector, failure()?)?;
+                self.make_vector_unique(slot, failure()?)?;
                 let function = get_or_declare_external(
                     self.llvm,
                     "hew_vec_swap",
@@ -696,11 +631,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 )?;
                 self.runtime_call_void(
                     function,
-                    &[vector.into(), left.into(), right.into()],
+                    &[slot.into(), left.into(), right.into()],
                     "vector.swap",
                 )?;
-                self.clear_owned(receiver)?;
-                self.store(result, vector.into())?;
+                self.publish_collection(receiver, result)?;
             }
             PhysicalVectorOp::Set => {
                 let index = self.load(source(1)?, "vector.set.index")?.into_int_value();
@@ -740,8 +674,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     if moved {
                         self.clear_owned(source(2)?)?;
                     }
-                    self.clear_owned(receiver)?;
-                    self.store(result, vector.into())?;
+                    self.publish_collection(receiver, result)?;
                     self.builder
                         .build_unconditional_branch(done)
                         .llvm_ctx("finish inline scalar vector store")?;
@@ -771,7 +704,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .runtime_call_value(
                         function,
                         &[
-                            vector.into(),
+                            slot.into(),
                             index.into(),
                             self.slots[source(2)?.0 as usize].into(),
                             self.ctx
@@ -793,8 +726,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 if moved {
                     self.clear_owned(source(2)?)?;
                 }
-                self.clear_owned(receiver)?;
-                self.store(result, vector.into())?;
+                self.publish_collection(receiver, result)?;
                 release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
                 if let Some(done) = done {
                     self.builder
@@ -930,13 +862,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let status = self
                     .runtime_call_value(
                         function,
-                        &[vector.into(), source_vector.into(), state.into()],
+                        &[slot.into(), source_vector.into(), state.into()],
                         "vector.append.status",
                     )?
                     .into_int_value();
                 self.check_budget_status(status, failure()?)?;
-                self.clear_owned(receiver)?;
-                self.store(result, vector.into())?;
+                self.publish_collection(receiver, result)?;
             }
             PhysicalVectorOp::Join => {
                 let function = get_or_declare_external(
@@ -1044,44 +975,22 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 // pop selects the final element through its existing entry.
                 let index = match operation {
                     PhysicalVectorOp::TakeFirst { .. } => Some(i64_ty.const_zero()),
-                    PhysicalVectorOp::Remove { .. } => {
-                        let index = self
-                            .load(source(1)?, "vector.remove.index")?
-                            .into_int_value();
-                        self.emit_vector_index_guard(vector, index, failure()?, false)?;
-                        Some(index)
-                    }
+                    PhysicalVectorOp::Remove { .. } => Some(
+                        self.load(source(1)?, "vector.remove.index")?
+                            .into_int_value(),
+                    ),
                     _ => None,
                 };
+                // Pop only requires a nonempty vector. Check before reserving
+                // a replacement so an invalid take always raises a bounds fault.
+                self.emit_vector_index_guard(
+                    vector,
+                    index.unwrap_or_else(|| i64_ty.const_zero()),
+                    failure()?,
+                    false,
+                )?;
+                self.make_vector_unique(slot, failure()?)?;
                 let status = if let Some(index) = index {
-                    if matches!(operation, PhysicalVectorOp::TakeFirst { .. }) {
-                        self.emit_vector_index_guard(vector, index, failure()?, false)?;
-                    }
-                    // Taking the front changes only this vector's header.
-                    // Shared buffers contain callback-free plain elements;
-                    // their bytes need detaching only for a middle removal.
-                    let ready = self.ctx.append_basic_block(self.value, "vector.take.ready");
-                    let detach = self
-                        .ctx
-                        .append_basic_block(self.value, "vector.take.detach");
-                    let front = self
-                        .builder
-                        .build_int_compare(
-                            IntPredicate::EQ,
-                            index,
-                            i64_ty.const_zero(),
-                            "vector.take.front",
-                        )
-                        .llvm_ctx("test header-only vector removal")?;
-                    self.builder
-                        .build_conditional_branch(front, ready, detach)
-                        .llvm_ctx("select vector removal storage")?;
-                    self.builder.position_at_end(detach);
-                    self.make_vector_unique(vector, failure()?)?;
-                    self.builder
-                        .build_unconditional_branch(ready)
-                        .llvm_ctx("continue vector removal")?;
-                    self.builder.position_at_end(ready);
                     let function = get_or_declare_external(
                         self.llvm,
                         "hew_vec_remove_at_owned",
@@ -1091,7 +1000,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     )?;
                     self.runtime_call_value(
                         function,
-                        &[vector.into(), index.into(), output.into()],
+                        &[slot.into(), index.into(), output.into()],
                         "vector.take.status",
                     )?
                     .into_int_value()
@@ -1105,7 +1014,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     )?;
                     self.runtime_call_value(
                         function,
-                        &[vector.into(), output.into()],
+                        &[slot.into(), output.into()],
                         "vector.pop.status",
                     )?
                     .into_int_value()
@@ -1127,6 +1036,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .build_conditional_branch(found, present, absent)
                     .llvm_ctx("select vector pop outcome")?;
                 self.builder.position_at_end(absent);
+                let zero = i64_ty.const_zero();
+                self.initialize_bounds_fault(
+                    hew_runtime::fault::BOUNDS_VECTOR_INDEX,
+                    zero,
+                    zero,
+                    zero,
+                )?;
                 self.emit_edge(failure()?)?;
                 self.builder.position_at_end(present);
                 let element = self
@@ -1137,7 +1053,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     llvm_type(self.ctx, &self.slot_layout(result)?.repr)?.into_struct_type();
                 let pair = self
                     .builder
-                    .build_insert_value(tuple_ty.const_zero(), vector, 0, "vector.pop.receiver")
+                    .build_insert_value(
+                        tuple_ty.const_zero(),
+                        self.load(receiver, "vector.updated")?,
+                        0,
+                        "vector.pop.receiver",
+                    )
                     .llvm_ctx("construct updated vector result")?
                     .into_struct_value();
                 let pair = self
@@ -1161,6 +1082,83 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     "collection descriptor `{symbol}` was not emitted"
                 ))
             })
+    }
+
+    fn emit_cursor_next(
+        &self,
+        collection: BasicValueEnum<'ctx>,
+        index: StorageId,
+        result: StorageId,
+        option: PhysicalVariantId,
+        failure: Option<&PhysicalEdge>,
+    ) -> CodegenResult<()> {
+        let values = self.value_emitter();
+        let item = &values.variant_glue(option)?.variants[0].fields[0].ty;
+        let tuple = llvm_type(self.ctx, &self.layout(item)?.repr)?.into_struct_type();
+        let output = values.entry_scratch(tuple.into(), "cursor.item")?;
+        let field = |index| {
+            self.builder
+                .build_struct_gep(tuple, output, index, "cursor.field")
+                .llvm_ctx("address cursor output")
+        };
+        let value = if tuple.count_fields() == 3 {
+            field(2)?
+        } else {
+            self.ctx.ptr_type(AddressSpace::default()).const_null()
+        };
+        let status = values.entry_scratch(self.ctx.i32_type().into(), "cursor.status")?;
+        let function = runtime_abi::declare(self.ctx, self.llvm, "hew_hashmap_cursor_next_layout")?;
+        let found = self
+            .runtime_call_value(
+                function,
+                &[
+                    collection.into(),
+                    self.load(index, "cursor.position")?.into(),
+                    field(0)?.into(),
+                    field(1)?.into(),
+                    value.into(),
+                    status.into(),
+                ],
+                "cursor.found",
+            )?
+            .into_int_value();
+        let status = self
+            .builder
+            .build_load(self.ctx.i32_type(), status, "cursor.outcome")
+            .llvm_ctx("check cursor admission")?
+            .into_int_value();
+        self.check_budget_status(
+            status,
+            failure.ok_or_else(|| CodegenError::FailClosed("cursor lacks a quota edge".into()))?,
+        )?;
+        let present = self.ctx.append_basic_block(self.value, "cursor.present");
+        let absent = self.ctx.append_basic_block(self.value, "cursor.absent");
+        let done = self.ctx.append_basic_block(self.value, "cursor.done");
+        self.builder
+            .build_conditional_branch(found, present, absent)
+            .llvm_ctx("test cursor exhaustion")?;
+        self.builder.position_at_end(absent);
+        self.write_variant_value(self.slots[result.0 as usize], 1, &[], option)?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish exhausted cursor")?;
+        self.builder.position_at_end(present);
+        let item = self
+            .builder
+            .build_load(tuple, output, "cursor.value")
+            .llvm_ctx("take cursor output")?;
+        self.write_variant_value(self.slots[result.0 as usize], 0, &[item], option)?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish yielded cursor")?;
+        self.builder.position_at_end(done);
+        Ok(())
+    }
+
+    fn publish_collection(&self, receiver: StorageId, result: StorageId) -> CodegenResult<()> {
+        let updated = self.load(receiver, "collection.updated")?;
+        self.clear_owned(receiver)?;
+        self.store(result, updated)
     }
 
     fn store_receiver_pair(
@@ -1236,6 +1234,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     failure,
                 );
             }
+            PhysicalMapOp::CursorNext { result: option } => {
+                self.emit_cursor_next(map, source(1)?, result, option, failure)?;
+            }
             PhysicalMapOp::Len => {
                 let function = get_or_declare_external(
                     self.llvm,
@@ -1279,7 +1280,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                             } else {
                                 "hew_hashmap_probe_insert_clone"
                             },
-                            commit_args: &[self.slots[source(2)?.0 as usize].into()],
+                            commit_args: &[
+                                self.slots[receiver.0 as usize].into(),
+                                self.slots[source(2)?.0 as usize].into(),
+                            ],
                             releases: true,
                             budget_checked: true,
                         },
@@ -1290,13 +1294,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     }
                     cursor.expect("map insertion detaches displaced owners")
                 } else {
-                    let function =
-                        external_unary_ptr(self.ctx, self.llvm, "hew_hashmap_clear_release")?;
-                    self.runtime_call_value(function, &[map.into()], "map.clear")?
-                        .into_pointer_value()
+                    let slot = self.slots[receiver.0 as usize];
+                    self.clear_table(slot, failure)?
                 };
-                self.clear_owned(receiver)?;
-                self.store(result, map)?;
+                self.publish_collection(receiver, result)?;
                 release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
             }
             PhysicalMapOp::Keys | PhysicalMapOp::Values => {
@@ -1391,6 +1392,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             PhysicalMapOp::GetBorrow { .. } => "hew_hashmap_probe_get_borrow",
             _ => "hew_hashmap_probe_get_clone",
         };
+        let outputs = [self.slots[receiver.0 as usize].into(), output.into()];
+        let removing = matches!(operation, PhysicalMapOp::Remove { .. });
         let (found, cursor) = self.emit_collection_probe(
             CollectionProbe {
                 key: &glue.key.ty,
@@ -1399,12 +1402,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 input: self.slots[key.0 as usize],
                 inserting: false,
                 commit: symbol,
-                commit_args: &[output.into()],
-                releases: matches!(operation, PhysicalMapOp::Remove { .. }),
-                budget_checked: matches!(
-                    operation,
-                    PhysicalMapOp::Get { .. } | PhysicalMapOp::Index
-                ),
+                commit_args: if removing { &outputs } else { &outputs[1..] },
+                releases: removing,
+                budget_checked: removing
+                    || matches!(operation, PhysicalMapOp::Get { .. } | PhysicalMapOp::Index),
             },
             failure,
         )?;
@@ -1506,6 +1507,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let set = self.load(receiver, "set.receiver")?;
         match operation {
             PhysicalSetOp::New => unreachable!("constructor already emitted"),
+            PhysicalSetOp::CursorNext { result: option } => {
+                self.emit_cursor_next(set, source(1)?, result, option, failure)?;
+            }
             PhysicalSetOp::Len => {
                 let function = get_or_declare_external(
                     self.llvm,
@@ -1530,6 +1534,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     PhysicalSetOp::Remove { .. } => "hew_hashset_probe_remove",
                     _ => unreachable!("matched membership operation"),
                 };
+                let slot = [self.slots[receiver.0 as usize].into()];
                 let (present, cursor) = self.emit_collection_probe(
                     CollectionProbe {
                         key: &self.module.set_glue[glue.0 as usize].element.ty,
@@ -1538,9 +1543,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         input: self.slots[source(1)?.0 as usize],
                         inserting: matches!(operation, PhysicalSetOp::Insert { .. }),
                         commit: symbol,
-                        commit_args: &[],
+                        commit_args: if operation == PhysicalSetOp::Contains {
+                            &[]
+                        } else {
+                            &slot
+                        },
                         releases: operation != PhysicalSetOp::Contains,
-                        budget_checked: matches!(operation, PhysicalSetOp::Insert { .. }),
+                        budget_checked: operation != PhysicalSetOp::Contains,
                     },
                     failure,
                 )?;
@@ -1557,13 +1566,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 }
             }
             PhysicalSetOp::Clear => {
-                let function =
-                    external_unary_ptr(self.ctx, self.llvm, "hew_hashset_clear_release")?;
-                let cursor = self
-                    .runtime_call_value(function, &[set.into()], "set.clear")?
-                    .into_pointer_value();
-                self.clear_owned(receiver)?;
-                self.store(result, set)?;
+                let slot = self.slots[receiver.0 as usize];
+                let cursor = self.clear_table(slot, failure)?;
+                self.publish_collection(receiver, result)?;
                 release::drain(&self.value_emitter(), self.frame.as_ref(), cursor)?;
             }
             PhysicalSetOp::Elements => {

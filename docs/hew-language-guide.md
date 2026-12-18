@@ -701,7 +701,7 @@ fn main() {
 
 `v[i]` traps on an out-of-bounds index. For supported cloneable elements,
 it reads an owned value without moving the element out; a concrete
-`Vec<string>` read leaves the vector usable and may copy or share storage.
+`Vec<string>` read retains the string and leaves the vector usable.
 Clone-free elements are borrowed instead. In a generic body with unbounded
 `T`, indexing borrows at every instantiation, even when instantiated with a
 cloneable type. A borrowed read cannot consume the element; use `into_iter()`
@@ -998,8 +998,8 @@ fn main() {
 `.keys()` returns a `Vec<K>` snapshot of every key; `.values()` returns a `Vec<V>` snapshot of the corresponding values. Order is unspecified but both snapshots use the same internal order, so `keys()[i]` maps to `values()[i]`. Both return new Vecs — safe to iterate or pass to other functions.
 
 Use `for (key, value) in m` to iterate paired entries directly, or
-`m.into_iter()` to obtain a `HashMapIter<K, V>` cursor. Both take an owned
-snapshot and leave `m` usable. Later changes to `m` do not change that cursor.
+`m.into_iter()` to obtain a `HashMapIter<K, V>` cursor. Both retain the table
+and keep a slot position. Later changes to `m` do not change that cursor.
 Iteration order is unspecified.
 
 `HashMap<K, V>` implements the ordinary `IntoIterator` trait with
@@ -1027,7 +1027,10 @@ fn main() {
 
 Set membership is `.contains(x)` (note: `.contains_key` is the HashMap spelling). Inserts dedup automatically. An element type must be `Hash` and `Eq`: scalars, `string`, `bytes`, and tuples, `Vec`s, records and enums of those, `Option` and `Result` included. The same types are valid `HashMap` keys.
 
-`.to_vec()` returns a `Vec<T>` snapshot of every element (order unspecified) — the same eager-clone pattern `HashMap.keys()`/`.values()` use. `.clear()` removes every element and resets `.len()` to 0, same as `HashMap.clear()`.
+`s.into_iter()` returns a double-ended `HashSetIter<T>`. It retains the table
+and keeps its own positions. Use `s.to_vec()` when you need a vector of all
+the elements in unspecified order. Like `m.keys()` and `m.values()`, this
+builds a new vector. Calling `.clear()` empties the set.
 
 ## Functions and ownership
 
@@ -1274,6 +1277,24 @@ fn main() {
     println(total(xs));   // total borrows xs, so it remains usable
 }
 ```
+
+Copying a `Vec`, `HashMap` or `HashSet` retains one backing in constant time.
+This holds for a binding, a capture and a message. An iterator also keeps
+the backing alive. A write through a shared handle detaches just that
+collection. For example, changing a copy of a `Vec<Vec<string>>` leaves
+the inner vectors shared until one of them changes. A unique collection
+updates in place and can grow as needed. A collection of move-only elements
+remains move-only.
+
+Clearing a shared collection releases its reference to the old backing.
+The other copies keep their contents. The cleared vector starts with no
+slots, and a cleared map or set starts with an empty table at its initial
+capacity. Clearing a unique collection keeps its capacity for reuse.
+
+`Send` is the only marker for crossing actor and task boundaries. `Sync`
+governs concurrent borrows. Each actor counts a shared backing once against
+its heap limit. A write that needs a new backing must fit the new storage
+before the change takes effect.
 
 An ordinary borrowed argument stays usable after the call. A parameter marked
 `consume` accepts ownership. Ordinary values copy when the caller needs them
@@ -4701,15 +4722,11 @@ fn main() {
 
 `std.iter` builds lazy adapters (`map`, `filter`, `take`, `skip`) over any `Iterator`; terminal helpers (`fold`, `count`, `collect`, `any`, `all`, `sum`, `product`) drive an adapter chain to completion. Drive a `Vec<T>` through the lazy surface via `v.iter()` (takes an independent snapshot, keeping `v` live) or `v.into_iter()` (accepts ownership, copying an ordinary `v` if it is reused).
 
-`v.iter()` creates an independent snapshot, while `v.into_iter()` owns the
-supplied vector. `VecIter` keeps untaken elements in order and releases that
-remainder in order on early drop. Constructing a cursor from an owned vector
-takes O(1) time without rebuilding its elements, and either end advances in
-O(1) time without cloning the yielded element. Source and cursor copies follow
-ordinary value semantics: plain elements can share immutable storage, while
-copying managed elements can take O(n) time. Taking an end element from shared
-plain storage changes only the cursor's header; subsequent writes detach the
-storage as needed.
+A `VecIter` holds the vector and its own positions at both ends. Creating
+a cursor takes constant time. A step from either end moves the element when
+the vector is unique. If another holder still needs the slot, the cursor
+copies only the yielded value. Dropping the last holder releases the
+remaining elements.
 
 Every adapter also carries the same method surface, so a chain reads fluently
 end to end instead of nesting free-function calls after the first `.filter`

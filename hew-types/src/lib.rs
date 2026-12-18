@@ -1,7 +1,7 @@
 //! Hew type checker with bidirectional inference.
 //!
 //! Implements constraint-based type inference with unification,
-//! automatic marker trait derivation (Send, Frozen, Copy),
+//! automatic marker trait derivation (Send, Copy),
 //! and exhaustive pattern match checking.
 
 pub mod actor_delivery;

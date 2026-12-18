@@ -94,6 +94,13 @@ fn main() {
     assert(reversed == [12, 10, 8]);
     let filtered = counts().into_iter().filter(|x: i64| x % 2 == 0).map(|x: i64| x * 10).rev().collect();
     assert(filtered == [60, 40, 20]);
+    var members: HashSet<i64> = HashSet.new();
+    members.insert(3);
+    members.insert(4);
+    members.insert(5);
+    let forward = members.into_iter().collect();
+    let backward = members.into_iter().rev().collect();
+    assert(forward.len() == 3 && backward == forward.into_iter().rev().collect());
     let restored = iter.collect(iter.rev(iter.rev(counts().into_iter())));
     assert(restored == counts());
     let labels = lines().into_iter().rev().map(|line: Line| line.label).collect();

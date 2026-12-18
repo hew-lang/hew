@@ -305,7 +305,12 @@ pub mod tracing {
 }
 
 // Reading the observe tier is outside the runtime-handle ownership contract.
-#[cfg(feature = "runtime_loom")]
+#[cfg(any(feature = "runtime_loom", feature = "vector"))]
 pub mod observe {
+    #[cfg(feature = "runtime_loom")]
     pub fn configure_from_env() {}
+    #[cfg(feature = "vector")]
+    pub fn record_collection_retain() {}
+    #[cfg(feature = "vector")]
+    pub fn record_collection_detach(_: usize, _: usize, _: usize) {}
 }

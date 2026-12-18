@@ -361,7 +361,6 @@ impl TypeParamId {
 pub enum Predicate {
     Send,
     Sync,
-    Frozen,
     Copy,
     Clone,
     Eq,
@@ -377,10 +376,9 @@ pub enum Predicate {
 }
 
 impl Predicate {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 14] = [
         Self::Send,
         Self::Sync,
-        Self::Frozen,
         Self::Copy,
         Self::Clone,
         Self::Eq,
@@ -401,7 +399,6 @@ impl Predicate {
         match self {
             Self::Send => "Send",
             Self::Sync => "Sync",
-            Self::Frozen => "Frozen",
             Self::Copy => "Copy",
             Self::Clone => "Clone",
             Self::Eq => "Eq",

@@ -76,6 +76,33 @@ impl Builder<'_, '_> {
         Ok(Some(self.control_state()))
     }
 
+    // A move-only vector cannot have a second owner. Specialize the
+    // private cursor branch before constructing any copy operations for
+    // its item. The condition itself still evaluates the receiver once.
+    fn unique_cursor(&mut self, condition: &HirExpr) -> Result<bool, SirLoweringError> {
+        use super::{CallTarget, HirExprKind, TypeInstanceKey};
+        use hew_types::{CloneKind, RuntimeCallFamily, VecValueOp};
+        let HirExprKind::Call {
+            target:
+                CallTarget::Runtime(RuntimeCallFamily::Vector(VecValueOp::IsUnique))
+                | CallTarget::DeclaredRuntime {
+                    family: RuntimeCallFamily::Vector(VecValueOp::IsUnique),
+                    ..
+                },
+            args,
+            ..
+        } = &condition.kind
+        else {
+            return Ok(false);
+        };
+        let [receiver] = args.as_slice() else {
+            return Ok(false);
+        };
+        let ty = self.ty(&receiver.ty);
+        self.service.require_type_facts(&ty)?;
+        Ok(self.service.checked_facts.rows()[&TypeInstanceKey(ty)].clone == CloneKind::None)
+    }
+
     pub(super) fn lower_if(
         &mut self,
         whole: &HirExpr,
@@ -83,10 +110,18 @@ impl Builder<'_, '_> {
         then_expr: &HirExpr,
         else_expr: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
+        let unique = self.unique_cursor(condition)?;
         let live_before = self.owned_live.clone();
         let condition = self.lower_read_operand(condition, "if condition")?;
         // The condition's temporaries end before the branch it chooses.
         self.end_evaluation_temporaries(live_before)?;
+        if unique {
+            let ty = self.ty(&whole.ty);
+            return self
+                .lower_selected_body(then_expr, &ty)?
+                .map(|result| result.value)
+                .ok_or_else(|| SirLoweringError::from("empty unique cursor branch"));
+        }
         let then_block = self.new_block(Vec::new());
         let else_block = self.new_block(Vec::new());
         let join_ty = self.ty(&whole.ty);

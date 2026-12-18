@@ -2396,6 +2396,7 @@ fn main() {}"#,
                         }],
                     ),
                     ResolvedTy::I64,
+                    ResolvedTy::I64,
                 ],
                 ..DeclaredType::default()
             },
@@ -2407,16 +2408,10 @@ fn main() {}"#,
         decls
     }
 
-    /// `std/builtins.hew::HashMapIter<K, V> { ks: Vec<K>, vs: Vec<V>, idx: i64 }`.
-    /// Split out of `declarations()` to keep that function under the line cap.
+    /// The cursor owns the map and an independent slot position.
     fn hashmap_iter_declared_type() -> DeclaredType {
-        let vec_of_param = |name: &str| {
-            ResolvedTy::named_builtin(
-                BuiltinType::Vec,
-                vec![ResolvedTy::TypeParam {
-                    name: crate::ParamHead::for_test(name),
-                }],
-            )
+        let param = |name: &str| ResolvedTy::TypeParam {
+            name: crate::ParamHead::for_test(name),
         };
         DeclaredType {
             builtin: Some(BuiltinType::HashMapIter),
@@ -2424,7 +2419,10 @@ fn main() {}"#,
                 crate::ParamHead::for_test("K"),
                 crate::ParamHead::for_test("V"),
             ],
-            members: vec![vec_of_param("K"), vec_of_param("V"), ResolvedTy::I64],
+            members: vec![
+                ResolvedTy::named_builtin(BuiltinType::HashMap, vec![param("K"), param("V")]),
+                ResolvedTy::I64,
+            ],
             ..DeclaredType::default()
         }
     }
@@ -2742,12 +2740,13 @@ fn main() {}"#,
                 BuiltinType::Option => Some((ValueClass::BitCopy, CloneKind::Bits)),
                 BuiltinType::Result => Some((ValueClass::CowValue, CloneKind::FieldWise)),
                 // A collection's buffer is heap, so it is never `BitCopy`.
-                BuiltinType::Vec
-                | BuiltinType::HashSet
-                | BuiltinType::JsonValue
-                | BuiltinType::YamlValue
-                | BuiltinType::TomlValue => Some((ValueClass::CowValue, CloneKind::DeepCopy)),
-                BuiltinType::HashMap | BuiltinType::HashMapIter | BuiltinType::VecIter => {
+                BuiltinType::Vec | BuiltinType::HashSet | BuiltinType::HashMap => {
+                    Some((ValueClass::CowValue, CloneKind::Retain))
+                }
+                BuiltinType::JsonValue | BuiltinType::YamlValue | BuiltinType::TomlValue => {
+                    Some((ValueClass::CowValue, CloneKind::DeepCopy))
+                }
+                BuiltinType::HashMapIter | BuiltinType::VecIter => {
                     Some((ValueClass::CowValue, CloneKind::FieldWise))
                 }
                 BuiltinType::CrashInfo | BuiltinType::NodeError => {
@@ -2884,7 +2883,7 @@ fn main() {}"#,
             "Vec<Conn>"
         );
         assert_eq!(
-            (ValueClass::AffineResource, CloneKind::FieldWise),
+            (ValueClass::AffineResource, CloneKind::Retain),
             facts(&vec_of(rc(ResolvedTy::I64))),
             "Vec<Rc<i64>>"
         );

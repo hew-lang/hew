@@ -152,12 +152,12 @@ fn owned_entries_allocations_are_freed_exactly_once_after_map_drop() {
     };
 
     unsafe {
-        let map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
+        let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
         for key in [11_i64, 22_i64] {
             let source = allocate(key.cast_unsigned());
             map_status::success(|result_out, fault_out| {
                 hew_hashmap_insert_layout(
-                    map,
+                    &raw mut map,
                     (&raw const key).cast(),
                     (&raw const source).cast(),
                     result_out,

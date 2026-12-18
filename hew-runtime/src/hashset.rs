@@ -1,6 +1,6 @@
 //! Hew runtime: `hashset` module.
 //!
-//! Layout-backed hash set (`HewLayoutHashSet`): a thin wrapper over
+//! Layout-backed hash set (`HewLayoutHashSet`): a specialization of
 //! `HewLayoutHashMap` that fixes the value layout to the ZST (`size=0, align=1`)
 //! marker. Element identity is delegated to the caller-supplied
 //! `HewMapKeyLayout` thunks; no probe logic is duplicated here.
@@ -13,10 +13,10 @@ use hew_cabi::vec::HewTypeOwnershipKind;
 
 use crate::hashmap::{
     hew_hashmap_clear_layout, hew_hashmap_clone_layout, hew_hashmap_contains_key_layout,
-    hew_hashmap_free_layout, hew_hashmap_insert_layout, hew_hashmap_iter_free_layout,
-    hew_hashmap_iter_new_layout, hew_hashmap_iter_next_layout, hew_hashmap_keys_layout,
-    hew_hashmap_len_layout, hew_hashmap_new_with_layout, hew_hashmap_remove_layout, release_map,
-    HewLayoutHashMap, HewLayoutHashMapIter,
+    hew_hashmap_insert_layout, hew_hashmap_iter_free_layout, hew_hashmap_iter_new_layout,
+    hew_hashmap_iter_next_layout, hew_hashmap_keys_layout, hew_hashmap_len_layout,
+    hew_hashmap_new_with_layout, hew_hashmap_remove_layout, release_map, HewLayoutHashMap,
+    HewLayoutHashMapIter,
 };
 use crate::vec::HewVec;
 
@@ -42,24 +42,7 @@ static VALUE_LAYOUT: HewValueLayout = HewValueLayout {
 /// Layout-backed hash set over [`HewLayoutHashMap`] with a ZST value layout.
 /// Allocated by `hew_hashset_new_with_layout`; free with
 /// `hew_hashset_free_layout`.
-///
-/// # Concurrency
-///
-/// No internal synchronization. All operations require exclusive access by the
-/// caller for the duration of the call.
-#[repr(C)]
-#[derive(Debug)]
-pub struct HewLayoutHashSet {
-    /// Underlying layout-backed map. Elements are keys; values are ZST.
-    map: *mut HewLayoutHashMap,
-}
-
-/// # Safety
-/// The caller retains the set throughout the borrow.
-pub(crate) unsafe fn managed_map(set: *const HewLayoutHashSet) -> *const HewLayoutHashMap {
-    // SAFETY: the live set owns its map.
-    unsafe { (*set).map }
-}
+pub type HewLayoutHashSet = HewLayoutHashMap;
 
 /// Begin a borrowed set lookup or insertion using the map's shared probe.
 ///
@@ -74,38 +57,32 @@ pub unsafe extern "C" fn hew_hashset_probe_begin(
 ) -> *mut crate::hashmap::HewLayoutMapProbe {
     require_set_elem(set.cast_const(), elem, "hew_hashset_probe_begin");
     // SAFETY: the caller lends a live set and matching element through the probe.
-    unsafe { crate::hashmap::hew_hashmap_probe_begin((*set).map, elem, inserting) }
+    unsafe { crate::hashmap::hew_hashmap_probe_begin(set, elem, inserting) }
 }
 
-/// Opaque borrowing cursor over a layout-backed set.
-#[repr(C)]
-#[derive(Debug)]
-pub struct HewLayoutHashSetIter {
-    inner: *mut HewLayoutHashMapIter,
-}
+/// A set cursor retains the same backing as a map cursor.
+pub type HewLayoutHashSetIter = HewLayoutHashMapIter;
 
 /// Create an iterator over `set`'s elements.
 ///
 /// # Safety
 ///
-/// `set` must remain live and unmodified until the iterator is freed.
+/// `set` must lend a live, cloneable backing through construction.
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashset_iter_new_layout(
     set: *const HewLayoutHashSet,
 ) -> *mut HewLayoutHashSetIter {
     require_set(set, "hew_hashset_iter_new_layout");
-    // SAFETY: validation established set and its wrapped map are live; the
-    // caller guarantees neither is mutated while the iterator exists.
-    let inner = unsafe { hew_hashmap_iter_new_layout((*set).map) };
-    Box::into_raw(Box::new(HewLayoutHashSetIter { inner }))
+    // SAFETY: the constructor retains the validated set as a map.
+    unsafe { hew_hashmap_iter_new_layout(set) }
 }
 
 /// Advance a set iterator, returning a borrowed pointer to its next element.
 ///
 /// # Safety
 ///
-/// `iter` and `out_elem` must be non-null and the source set must remain live
-/// and unmodified.
+/// `iter` and `out_elem` must be non-null. The output borrows the cursor's
+/// snapshot until the cursor is freed.
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashset_iter_next_layout(
     iter: *mut HewLayoutHashSetIter,
@@ -118,7 +95,7 @@ pub unsafe extern "C" fn hew_hashset_iter_next_layout(
     let mut ignored_value = ptr::null();
     // SAFETY: the arguments were checked above, and the constructor captured a
     // live map iterator whose source remains unmodified by contract.
-    unsafe { hew_hashmap_iter_next_layout((*iter).inner, out_elem, &raw mut ignored_value) }
+    unsafe { hew_hashmap_iter_next_layout(iter, out_elem, &raw mut ignored_value) }
 }
 
 /// Free a set iterator. A null pointer is a no-op.
@@ -129,12 +106,8 @@ pub unsafe extern "C" fn hew_hashset_iter_next_layout(
 /// [`hew_hashset_iter_new_layout`].
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashset_iter_free_layout(iter: *mut HewLayoutHashSetIter) {
-    if !iter.is_null() {
-        // SAFETY: iter has unique ownership from Box::into_raw per the contract.
-        let cursor = unsafe { Box::from_raw(iter) };
-        // SAFETY: cursor.inner is the still-live iterator owned by cursor.
-        unsafe { hew_hashmap_iter_free_layout(cursor.inner) };
-    }
+    // SAFETY: a set cursor is exactly a retained map cursor.
+    unsafe { hew_hashmap_iter_free_layout(iter) }
 }
 
 // ---------------------------------------------------------------------------
@@ -214,27 +187,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_new_with_layout(
     }
     // SAFETY: elem_layout non-null (checked above); VALUE_LAYOUT is 'static and
     // satisfies the ZST contract (size=0, align=1, Plain).
-    let map = unsafe { hew_hashmap_new_with_layout(elem_layout, &raw const VALUE_LAYOUT) };
-    // hew_hashmap_new_with_layout aborts on OOM and on layout violations, so a
-    // null return here is impossible under the current implementation; guard
-    // defensively anyway.
-    if map.is_null() {
-        crate::set_last_error("hew_hashset_new_with_layout: inner map allocation failed");
-        std::process::abort();
-    }
-    // SAFETY: allocating the outer HewLayoutHashSet struct via the sized-block allocator.
-    let set: *mut HewLayoutHashSet =
-        crate::mem::buf_try_alloc(core::mem::size_of::<HewLayoutHashSet>()).cast(); // ALLOCATOR-PAIRING: GlobalAlloc
-    if set.is_null() {
-        // Free the successfully-allocated inner map before aborting.
-        // SAFETY: map was returned by hew_hashmap_new_with_layout.
-        unsafe { hew_hashmap_free_layout(map) };
-        crate::set_last_error("hew_hashset_new_with_layout: struct allocation failed");
-        std::process::abort();
-    }
-    // SAFETY: set is a fresh sized-block allocation sized for HewLayoutHashSet.
-    unsafe { (*set).map = map };
-    set
+    unsafe { hew_hashmap_new_with_layout(elem_layout, &raw const VALUE_LAYOUT) }
 }
 
 /// Construct a set after reserving its ordinary initial element capacity.
@@ -282,7 +235,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_new_with_layout_checked(
 ///
 /// # String-element ownership: inherits the map key MOVE contract
 ///
-/// A `HashSet<T>` is a thin wrapper whose element *is* the underlying map key
+/// A `HashSet<T>` is a map specialization whose element is the map key
 /// (the value layout is the ZST marker). It therefore inherits
 /// `hew_hashmap_insert_layout`'s String-element contract verbatim: for a
 /// `String` element codegen wires the header-aware `hew_layout_key_string`
@@ -292,7 +245,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_new_with_layout_checked(
 /// consumed; on the already-present path the stored element is reused and the
 /// caller's duplicate is NOT consumed here (the map's conditional-key
 /// asymmetry — see `hew_hashmap_insert_layout`). The matched release side is
-/// `hew_hashset_clone_layout` (retain via `hew_string_clone`) /
+/// `hew_hashset_clone_layout` (retain backing) /
 /// `hew_hashset_free_layout` / `hew_hashset_remove_layout` (release via the
 /// descriptor `drop_fn`), preserving the clone-retains / drop-releases
 /// symmetry.
@@ -313,16 +266,18 @@ pub unsafe extern "C-unwind" fn hew_hashset_new_with_layout_checked(
 /// size and alignment match the `elem_layout` registered at construction.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashset_insert_layout(
-    set: *mut HewLayoutHashSet,
+    set: *mut *mut HewLayoutHashSet,
     elem: *const c_void,
     present_out: *mut bool,
     fault_out: *mut *mut c_void,
 ) -> i32 {
-    require_set_elem(set.cast_const(), elem, "hew_hashset_insert_layout");
+    // SAFETY: a non-null receiver slot contains the caller's live set.
+    let receiver = unsafe { crate::hashmap::handle(set) };
+    require_set_elem(receiver, elem, "hew_hashset_insert_layout");
     // SAFETY: set non-null per check; map is a valid HewLayoutHashMap pointer.
     // ZST value contract: pass ptr::null() — validate_op_inputs inside
     // hew_hashmap_insert_layout allows null val when val_size == 0.
-    unsafe { hew_hashmap_insert_layout((*set).map, elem, ptr::null(), present_out, fault_out) }
+    unsafe { hew_hashmap_insert_layout(set, elem, ptr::null(), present_out, fault_out) }
 }
 
 /// Insert an independent copy of a borrowed element.
@@ -341,16 +296,18 @@ pub unsafe extern "C-unwind" fn hew_hashset_insert_layout(
 ///
 /// `set` must be live and `elem` must borrow a slot matching its element descriptor.
 pub unsafe extern "C-unwind" fn hew_hashset_insert_clone_layout(
-    set: *mut HewLayoutHashSet,
+    set: *mut *mut HewLayoutHashSet,
     elem: *const c_void,
     present_out: *mut bool,
     fault_out: *mut *mut c_void,
 ) -> i32 {
-    require_set_elem(set, elem, "hew_hashset_insert_clone_layout");
-    // SAFETY: the set owns a live map with a plain zero-sized value descriptor.
+    // SAFETY: a non-null receiver slot contains the caller's live set.
+    let receiver = unsafe { crate::hashmap::handle(set) };
+    require_set_elem(receiver, elem, "hew_hashset_insert_clone_layout");
+    // SAFETY: the set is a live map with a plain zero-sized value descriptor.
     unsafe {
         crate::hashmap::hew_hashmap_insert_clone_layout(
-            (*set).map,
+            set,
             elem,
             ptr::null(),
             present_out,
@@ -386,7 +343,7 @@ pub unsafe extern "C" fn hew_hashset_contains_layout(
 ) -> i32 {
     require_set_elem(set, elem, "hew_hashset_contains_layout");
     // SAFETY: set non-null per check; map pointer valid.
-    unsafe { hew_hashmap_contains_key_layout((*set).map, elem, present_out, fault_out) }
+    unsafe { hew_hashmap_contains_key_layout(set, elem, present_out, fault_out) }
 }
 
 // ---------------------------------------------------------------------------
@@ -411,14 +368,16 @@ pub unsafe extern "C" fn hew_hashset_contains_layout(
 /// Same as [`hew_hashset_insert_layout`].
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashset_remove_layout(
-    set: *mut HewLayoutHashSet,
+    set: *mut *mut HewLayoutHashSet,
     elem: *const c_void,
     present_out: *mut bool,
     fault_out: *mut *mut c_void,
 ) -> i32 {
-    require_set_elem(set.cast_const(), elem, "hew_hashset_remove_layout");
+    // SAFETY: a non-null receiver slot contains the caller's live set.
+    let receiver = unsafe { crate::hashmap::handle(set) };
+    require_set_elem(receiver, elem, "hew_hashset_remove_layout");
     // SAFETY: set non-null per check; map pointer valid.
-    unsafe { hew_hashmap_remove_layout((*set).map, elem, present_out, fault_out) }
+    unsafe { hew_hashmap_remove_layout(set, elem, present_out, fault_out) }
 }
 
 // ---------------------------------------------------------------------------
@@ -434,10 +393,12 @@ pub unsafe extern "C-unwind" fn hew_hashset_remove_layout(
 ///
 /// `set` must be a valid `HewLayoutHashSet` pointer.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn hew_hashset_clear_layout(set: *mut HewLayoutHashSet) {
-    require_set(set.cast_const(), "hew_hashset_clear_layout");
+pub unsafe extern "C-unwind" fn hew_hashset_clear_layout(set: *mut *mut HewLayoutHashSet) {
+    // SAFETY: a non-null receiver slot contains the caller's live set.
+    let receiver = unsafe { crate::hashmap::handle(set) };
+    require_set(receiver, "hew_hashset_clear_layout");
     // SAFETY: set non-null per check; map pointer valid.
-    unsafe { hew_hashmap_clear_layout((*set).map) }
+    unsafe { hew_hashmap_clear_layout(set) }
 }
 
 // ---------------------------------------------------------------------------
@@ -449,11 +410,13 @@ pub unsafe extern "C-unwind" fn hew_hashset_clear_layout(set: *mut HewLayoutHash
 /// `set` is a live exclusively borrowed set. The returned cursor is owned.
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashset_clear_release(
-    set: *mut HewLayoutHashSet,
+    set: *mut *mut HewLayoutHashSet,
 ) -> *mut crate::release_walker::HewReleaseCursor {
-    require_set(set.cast_const(), "hew_hashset_clear_release");
-    // SAFETY: set validation proves the wrapped map is live.
-    unsafe { crate::hashmap::hew_hashmap_clear_release((*set).map) }
+    // SAFETY: a non-null receiver slot contains the caller's live set.
+    let receiver = unsafe { crate::hashmap::handle(set) };
+    require_set(receiver, "hew_hashset_clear_release");
+    // SAFETY: set validation proves the backing map is live.
+    unsafe { crate::hashmap::hew_hashmap_clear_release(set) }
 }
 
 /// Return the number of elements in the set.
@@ -467,7 +430,7 @@ pub unsafe extern "C" fn hew_hashset_clear_release(
 pub unsafe extern "C" fn hew_hashset_len_layout(set: *const HewLayoutHashSet) -> i64 {
     require_set(set, "hew_hashset_len_layout");
     // SAFETY: set non-null per check; map pointer valid.
-    unsafe { hew_hashmap_len_layout((*set).map) }
+    unsafe { hew_hashmap_len_layout(set) }
 }
 
 /// Return `true` when the layout-backed set has no elements.
@@ -489,9 +452,7 @@ pub unsafe extern "C" fn hew_hashset_is_empty_layout(set: *const HewLayoutHashSe
 /// [`hew_hashmap_keys_layout`], which clones each element into the owned Vec
 /// using the element layout's clone discipline (the same fresh-owner
 /// clone-on-read the map accessor establishes). The caller owns the returned
-/// `HewVec`; order is unspecified (slot-walk order). This is the projection the
-/// `for x in s` desugar snapshots into a `VecIter` cursor — each yielded element
-/// is independently droppable and the source set is unchanged.
+/// `HewVec`. Order is unspecified (slot-walk order).
 ///
 /// A null `set` returns null fail-closed.
 ///
@@ -507,7 +468,7 @@ pub unsafe extern "C" fn hew_hashset_to_vec_layout(set: *const HewLayoutHashSet)
     }
     // SAFETY: set checked non-null above; map was constructed via
     // hew_hashmap_new_with_layout, so keys_layout reads its occupied slots.
-    unsafe { hew_hashmap_keys_layout((*set).map) }
+    unsafe { hew_hashmap_keys_layout(set) }
 }
 
 /// Snapshot set elements through the checked map projection authority.
@@ -521,7 +482,7 @@ pub unsafe extern "C" fn hew_hashset_to_vec_layout_checked(
 ) -> *mut HewVec {
     // SAFETY: a set uniquely owns this same layout-backed map.
     unsafe {
-        let map = set.as_ref().map_or(ptr::null(), |set| set.map.cast_const());
+        let map = set;
         crate::hashmap::hew_hashmap_keys_layout_checked(map, layout, status)
     }
 }
@@ -530,9 +491,7 @@ pub unsafe extern "C" fn hew_hashset_to_vec_layout_checked(
 // Clone (layout-backed)
 // ---------------------------------------------------------------------------
 
-/// Deep-clone a layout-backed set and its underlying storage.
-///
-/// The inner map copies every element through its shared value descriptor.
+/// Retain one independent set owner without visiting any key.
 /// Release the independent result with [`hew_hashset_free_layout`].
 ///
 /// # Safety
@@ -544,33 +503,11 @@ pub unsafe extern "C" fn hew_hashset_to_vec_layout_checked(
 pub unsafe extern "C-unwind" fn hew_hashset_clone_layout(
     set: *const HewLayoutHashSet,
 ) -> *mut HewLayoutHashSet {
-    if set.is_null() {
-        return ptr::null_mut();
-    }
-    // SAFETY: set non-null; map was constructed via hew_hashmap_new_with_layout.
-    let cloned_map = unsafe { hew_hashmap_clone_layout((*set).map) };
-    // A live set always owns a non-null inner map; cloning must preserve that invariant.
-    if cloned_map.is_null() {
-        crate::set_last_error("hew_hashset_clone_layout: inner map clone failed");
-        std::process::abort();
-    }
-    // SAFETY: allocating the outer HewLayoutHashSet struct via the sized-block
-    // allocator, matching the allocator used by hew_hashset_new_with_layout.
-    let cloned: *mut HewLayoutHashSet =
-        crate::mem::buf_try_alloc(core::mem::size_of::<HewLayoutHashSet>()).cast(); // ALLOCATOR-PAIRING: GlobalAlloc
-    if cloned.is_null() {
-        // Free the successfully-cloned inner map before aborting.
-        // SAFETY: cloned_map was returned by hew_hashmap_clone_layout.
-        unsafe { hew_hashmap_free_layout(cloned_map) };
-        crate::set_last_error("hew_hashset_clone_layout: struct allocation failed");
-        std::process::abort();
-    }
-    // SAFETY: cloned is a fresh sized-block allocation sized for HewLayoutHashSet.
-    unsafe { (*cloned).map = cloned_map };
-    cloned
+    // SAFETY: a set has the map's exact backing representation.
+    unsafe { hew_hashmap_clone_layout(set) }
 }
 
-/// Clone a set through its compiler-authored typed copy plan.
+/// Check admission before retaining the set backing.
 /// # Safety
 /// Set and matching result descriptor remain live; status is writable.
 #[no_mangle]
@@ -579,23 +516,8 @@ pub unsafe extern "C-unwind" fn hew_hashset_clone_layout_checked(
     layout: *const HewValueLayout,
     status: *mut i32,
 ) -> *mut HewLayoutHashSet {
-    // SAFETY: the source handle slot borrows the original set until adoption.
-    unsafe {
-        crate::hashmap::managed::result(
-            layout,
-            status,
-            || {
-                Ok((
-                    0,
-                    vec![crate::hashmap::managed::copied(
-                        layout,
-                        (&raw const set).cast(),
-                    )],
-                ))
-            },
-            || hew_hashset_clone_layout(set),
-        )
-    }
+    // SAFETY: the map and set use the same carrier and alias protocol.
+    unsafe { crate::hashmap::hew_hashmap_clone_layout_checked(set, layout, status) }
 }
 
 // ---------------------------------------------------------------------------
@@ -613,7 +535,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_clone_layout_checked(
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashset_free_layout(set: *mut HewLayoutHashSet) {
     // SAFETY: forwarded allocation contract.
-    unsafe { release_set(set, false) }
+    unsafe { release_map(set, false) }
 }
 
 /// Free a layout-backed set through the walker, joining a walk already in
@@ -629,25 +551,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_free_layout(set: *mut HewLayoutHashS
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashset_free_layout_walk(set: *mut HewLayoutHashSet) {
     // SAFETY: forwarded allocation contract.
-    unsafe { release_set(set, true) }
-}
-
-/// Release a whole set: the header owns nothing but its backing map, so it goes
-/// first and the elements release through the map's walk.
-///
-/// # Safety
-///
-/// `set` must be null or a set allocation this call exclusively owns.
-unsafe fn release_set(set: *mut HewLayoutHashSet, deferred: bool) {
-    if set.is_null() {
-        return;
-    }
-    // SAFETY: set non-null; map was constructed via hew_hashmap_new_with_layout.
-    let map = unsafe { (*set).map };
-    // SAFETY: set was allocated via the sized-block allocator in hew_hashset_new_with_layout.
-    unsafe { crate::mem::buf_free(set.cast()) };
-    // SAFETY: the set uniquely owned its backing map.
-    unsafe { release_map(map, deferred) };
+    unsafe { release_map(set, true) }
 }
 
 /// Transfer a set into its backing map's consuming release traversal.
@@ -657,18 +561,8 @@ unsafe fn release_set(set: *mut HewLayoutHashSet, deferred: bool) {
 pub unsafe extern "C" fn hew_hashset_release_begin(
     set: *mut HewLayoutHashSet,
 ) -> *mut crate::release_walker::HewReleaseCursor {
-    let map = if set.is_null() {
-        ptr::null_mut()
-    } else {
-        // SAFETY: the caller transfers the header and its unique backing map.
-        unsafe {
-            let map = (*set).map;
-            crate::mem::buf_free(set.cast());
-            map
-        }
-    };
-    // SAFETY: the detached map owner transfers to the returned cursor.
-    unsafe { crate::release_walker::hew_hashmap_release_begin(map) }
+    // SAFETY: the caller transfers one set owner into the map walker.
+    unsafe { crate::release_walker::hew_hashmap_release_begin(set) }
 }
 
 #[cfg(test)]

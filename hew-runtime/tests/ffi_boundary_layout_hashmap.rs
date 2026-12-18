@@ -200,7 +200,7 @@ fn layout_hashmap_staged_callbacks_preserve_contents_across_abandonment() {
     // Each pending request keeps its map and stack query alive. Commit takes
     // plain copied values, and map free is the sole collection storage owner.
     unsafe {
-        let map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
+        let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
         for key in 0_i64..40 {
             let value = key * 7;
             let abandoned = hew_hashmap_probe_begin(map, (&raw const key).cast(), 1);
@@ -218,6 +218,7 @@ fn layout_hashmap_staged_callbacks_preserve_contents_across_abandonment() {
             let mut release = std::ptr::null_mut();
             assert!(hew_hashmap_probe_insert_take(
                 probe,
+                &raw mut map,
                 (&raw const value).cast(),
                 &raw mut release
             ));
@@ -237,6 +238,7 @@ fn layout_hashmap_staged_callbacks_preserve_contents_across_abandonment() {
         let mut release = std::ptr::null_mut();
         assert!(hew_hashmap_probe_remove_take(
             probe,
+            &raw mut map,
             (&raw mut value).cast(),
             &raw mut release
         ));
@@ -362,8 +364,8 @@ mod histories {
         // The fixed-size buffers meet every generated size and alignment.
         // A borrowed value is read before either handle is mutated again.
         unsafe {
-            let map = hew_hashmap_new_with_layout(&raw const key, &raw const value);
-            let set = hew_hashset_new_with_layout(&raw const key);
+            let mut map = hew_hashmap_new_with_layout(&raw const key, &raw const value);
+            let mut set = hew_hashset_new_with_layout(&raw const key);
             let tables = Tables { map, set, value };
             assert!(!map.is_null() && !set.is_null());
             assert_eq!(hew_hashmap_len_layout(map), 0);
@@ -377,15 +379,15 @@ mod histories {
                 if insert {
                     let val = Blob(bytes);
                     let added = success(|r, f| {
-                        hew_hashmap_insert_layout(map, k, val.0.as_ptr().cast(), r, f)
+                        hew_hashmap_insert_layout(&raw mut map, k, val.0.as_ptr().cast(), r, f)
                     });
                     assert_eq!(added, expected_map.insert(identity, bytes).is_none());
-                    let added = success(|r, f| hew_hashset_insert_layout(set, k, r, f));
+                    let added = success(|r, f| hew_hashset_insert_layout(&raw mut set, k, r, f));
                     assert_eq!(added, expected_set.insert(identity));
                 } else {
-                    let removed = success(|r, f| hew_hashmap_remove_layout(map, k, r, f));
+                    let removed = success(|r, f| hew_hashmap_remove_layout(&raw mut map, k, r, f));
                     assert_eq!(removed, expected_map.remove(identity).is_some());
-                    let removed = success(|r, f| hew_hashset_remove_layout(set, k, r, f));
+                    let removed = success(|r, f| hew_hashset_remove_layout(&raw mut set, k, r, f));
                     assert_eq!(removed, expected_set.remove(identity));
                 }
                 assert_eq!(hew_hashmap_len_layout(map), expected_map.len() as i64);
@@ -467,7 +469,7 @@ fn layout_hashmap_mixed_align_key_value_stride() {
     let kl = key_layout_i64();
     let vl = val_layout(4, 4);
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
         let map: &HewLayoutHashMap = &*m;
         assert_eq!(map.key_offset, 8);
         assert_eq!(map.val_offset, 16);
@@ -481,7 +483,7 @@ fn layout_hashmap_mixed_align_key_value_stride() {
         let val: i32 = -123;
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const key).cast::<c_void>(),
                 (&raw const val).cast::<c_void>(),
                 result_out,
@@ -774,7 +776,7 @@ fn op_inputs_null_val_with_zero_size_ok() {
     // insert must succeed.
     let kl = key_layout_i64();
     let vl = val_layout(0, 1); // ZST value, align==1 (the only legal ZST val layout)
-    let m = unsafe { hew_hashmap_new_with_layout(&raw const kl, &raw const vl) };
+    let mut m = unsafe { hew_hashmap_new_with_layout(&raw const kl, &raw const vl) };
 
     // First: drive the validator directly — should not panic.
     let key: i64 = 42;
@@ -790,7 +792,7 @@ fn op_inputs_null_val_with_zero_size_ok() {
     let inserted = unsafe {
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const key).cast::<c_void>(),
                 ptr::null(),
                 result_out,

@@ -159,6 +159,7 @@ pub(crate) mod tests {
     impl Capture {
         pub(crate) fn visitor(&mut self, kind: HewManagedWalkKind) -> HewManagedStorageVisitor {
             HewManagedStorageVisitor {
+                leaf_edges: None,
                 context: core::ptr::from_mut(self).cast(),
                 storage: record,
                 kind,

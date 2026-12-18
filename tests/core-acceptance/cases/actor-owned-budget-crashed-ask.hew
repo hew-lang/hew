@@ -1,0 +1,41 @@
+actor Sink {
+    receive fn put(values: Vec<string>) -> i64 {
+        values.len()
+    }
+    receive fn numbers(values: Vec<i64>) -> i64 {
+        values.len()
+    }
+    receive fn crash() {
+        panic("target crashed");
+    }
+}
+
+#[max_heap(100000)]
+actor Relay {
+    receive fn relay(values: Vec<string>, dead: Sink) -> i64 {
+        var local = values;
+        assert(dead.put(local).is_err());
+        local.push("relay");
+        local.len()
+    }
+    receive fn discard(dead: Sink) -> i64 {
+        let strings = ["value".to_upper()];
+        let plain: Vec<i64> = [1];
+        assert(dead.put(strings).is_err());
+        assert(dead.numbers(plain).is_err());
+        strings.len() + plain.len()
+    }
+}
+
+fn main() {
+    let original = ["a", "b"];
+    let dead = spawn Sink;
+    let _ = dead.crash();
+    stopped(dead);
+    let relay = spawn Relay;
+    println(relay.relay(original, dead).expect("relay"));
+    println(relay.discard(dead).expect("discard"));
+    println(original.len());
+    stop(relay);
+    stopped(relay);
+}

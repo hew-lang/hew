@@ -345,6 +345,7 @@ impl MethodTargetFamily {
 /// `collection_dispatch_registry_impl`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HashMapMethod {
+    CursorNext,
     Insert,
     /// The insert `replace` runs after removing the key, sealed to
     /// `std.builtins`: the slot is empty, so it releases nothing.
@@ -366,13 +367,14 @@ pub enum HashMapMethod {
 /// `Set for HashSet<T>` impl in `collection_dispatch_registry_impl`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HashSetMethod {
+    CursorNext,
     Insert,
     Contains,
     Remove,
     Len,
     IsEmpty,
     Clone,
-    /// Snapshot all elements into an owned `Vec<T>` (the `for x in s` source).
+    /// Snapshot all elements into an owned `Vec<T>`.
     ToVec,
     Clear,
 }
@@ -381,6 +383,8 @@ pub enum HashSetMethod {
 /// `Seq for Vec<T>` impl in `collection_dispatch_registry_impl`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VecMethod {
+    IsUnique,
+    CursorRead,
     Swap,
     Push,
     Pop,

@@ -622,8 +622,19 @@ pub unsafe fn release(env: *mut HewMsgEnvelope) {
                     .unwrap_or_else(|_| std::process::abort());
             }
             if let Some(layout) = (*env).layout.as_ref() {
-                if let Some(drop) = layout.drop_fn {
-                    drop((*env).payload);
+                if layout.drop_fn.is_some() {
+                    // The envelope's graph has already been refunded. In
+                    // particular, a refused ask runs in the sender's context
+                    // while that sender may still own aliases. Drain even
+                    // deferred children before restoring the ambient account.
+                    crate::owned_value_budget::with_value_owner(&None, || {
+                        crate::release_walker::release_now(
+                            crate::release_walker::ReleaseItem::Value {
+                                slot: (*env).payload,
+                                layout: *layout,
+                            },
+                        );
+                    });
                 }
             } else if let Some(drop) = (*env).drop_glue {
                 drop((*env).payload);
@@ -837,6 +848,63 @@ mod tests {
                     assert_eq!(((*env).payload as usize) % 16, 0);
                     assert_eq!(owner.live_bytes(), 14);
                     release(env);
+                    assert_eq!(owner.live_bytes(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unadmitted_payload_releases_only_its_own_account_edge() {
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+
+        let layout = &crate::layout_intrinsics::hew_layout_val_string;
+        // SAFETY: the envelope and the sender own independent references to
+        // the same initialized string, each released once through its layout.
+        unsafe {
+            for inline in [true, false] {
+                for charged in [true, false] {
+                    let owner = ValueOwner::new(Some(14));
+                    let retained = hew_cabi::string::string_from_str("shared");
+                    let slot = (&raw const retained).cast();
+                    owner.acquire_value(layout, slot).unwrap().commit();
+                    let request = crate::string::hew_string_clone(retained);
+                    if charged {
+                        owner.acquire_value(layout, slot).unwrap().commit();
+                    }
+                    let envelope = with_value_owner(&charged.then(|| owner.clone()), || {
+                        if inline {
+                            seal_checked_inline(
+                                (&raw const request).cast(),
+                                layout.size,
+                                drop_probe,
+                                None,
+                                layout,
+                                ptr::null(),
+                            )
+                        } else {
+                            let wrapper = crate::mem::buf_try_alloc(layout.size);
+                            assert!(!wrapper.is_null());
+                            wrapper
+                                .cast::<*mut hew_cabi::string::HewString>()
+                                .write(request);
+                            seal_checked(
+                                wrapper,
+                                layout.size,
+                                drop_probe,
+                                None,
+                                layout,
+                                ptr::null(),
+                            )
+                        }
+                    })
+                    .unwrap();
+                    assert_eq!(owner.live_bytes(), if charged { 14 } else { 6 });
+                    with_value_owner(&Some(owner.clone()), || {
+                        assert!(release_cursor(envelope).is_null());
+                        assert_eq!(owner.live_bytes(), 6);
+                        crate::string::hew_string_drop_managed(retained);
+                    });
                     assert_eq!(owner.live_bytes(), 0);
                 }
             }

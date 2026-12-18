@@ -7581,6 +7581,22 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Vector,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::Vector(VecValueOp::IsUnique) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "vec.value.is_unique",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[A {
+                        ty: K::Receiver(BuiltinType::Vec),
+                        effect: E::Borrow,
+                    }],
+                    result: R::BitCopy(K::Bool),
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Vector,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::Vector(VecValueOp::Len) => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "vec.value.len",
@@ -7755,7 +7771,10 @@ impl RuntimeCallFamily {
                         K::Receiver(BuiltinType::Vec),
                         K::TypeArgument(0),
                     ])),
-                    failures: &[RuntimeLogicalFailure::IndexOutOfBounds],
+                    failures: &[
+                        RuntimeLogicalFailure::HeapExceeded,
+                        RuntimeLogicalFailure::IndexOutOfBounds,
+                    ],
                 }),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
@@ -8069,6 +8088,31 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Map,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::Map(MapValueOp::CursorNext) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "map.value.cursor_next",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::Receiver(BuiltinType::HashMap),
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                    ],
+                    result: R::IndependentValue(K::Applied(
+                        BuiltinType::Option,
+                        &[K::Tuple(&[K::I64, K::TypeArgument(0), K::TypeArgument(1)])],
+                    )),
+                    failures: &[RuntimeLogicalFailure::HeapExceeded],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Map,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::Map(MapValueOp::Len) => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "map.value.len",
@@ -8259,7 +8303,10 @@ impl RuntimeCallFamily {
                         K::Receiver(BuiltinType::HashMap),
                         K::Applied(BuiltinType::Option, &[K::TypeArgument(1)]),
                     ])),
-                    failures: &[RuntimeLogicalFailure::CallbackFault],
+                    failures: &[
+                        RuntimeLogicalFailure::HeapExceeded,
+                        RuntimeLogicalFailure::CallbackFault,
+                    ],
                 }),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
@@ -8275,7 +8322,7 @@ impl RuntimeCallFamily {
                         effect: E::Move,
                     }],
                     result: R::UpdatedReceiver(K::Receiver(BuiltinType::HashMap)),
-                    failures: &[],
+                    failures: &[RuntimeLogicalFailure::HeapExceeded],
                 }),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
@@ -8345,6 +8392,31 @@ impl RuntimeCallFamily {
                 contract: Some(RuntimeSemanticContract {
                     arguments: &[],
                     result: R::FreshOwned(K::Receiver(BuiltinType::HashSet)),
+                    failures: &[RuntimeLogicalFailure::HeapExceeded],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Set,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::Set(SetValueOp::CursorNext) => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "set.value.cursor_next",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::Receiver(BuiltinType::HashSet),
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                    ],
+                    result: R::IndependentValue(K::Applied(
+                        BuiltinType::Option,
+                        &[K::Tuple(&[K::I64, K::TypeArgument(0)])],
+                    )),
                     failures: &[RuntimeLogicalFailure::HeapExceeded],
                 }),
                 staging: RuntimeStaging::Declared,
@@ -8436,7 +8508,10 @@ impl RuntimeCallFamily {
                         K::Receiver(BuiltinType::HashSet),
                         K::Bool,
                     ])),
-                    failures: &[RuntimeLogicalFailure::CallbackFault],
+                    failures: &[
+                        RuntimeLogicalFailure::HeapExceeded,
+                        RuntimeLogicalFailure::CallbackFault,
+                    ],
                 }),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
@@ -8452,7 +8527,7 @@ impl RuntimeCallFamily {
                         effect: E::Move,
                     }],
                     result: R::UpdatedReceiver(K::Receiver(BuiltinType::HashSet)),
-                    failures: &[],
+                    failures: &[RuntimeLogicalFailure::HeapExceeded],
                 }),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,

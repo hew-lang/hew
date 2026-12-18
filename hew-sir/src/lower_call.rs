@@ -2790,8 +2790,10 @@ impl Builder<'_, '_> {
                 }
             }
         }
-        let semantic_result_ty =
-            (instantiated.result_ty != ResolvedTy::Unit).then_some(instantiated.result_ty);
+        // An element read can produce a unit value. Only the call contract
+        // determines whether the continuation receives a result.
+        let semantic_result_ty = (!matches!(contract.result, RuntimeResultEffect::Unit))
+            .then_some(instantiated.result_ty);
         match (contract.result, &semantic_result_ty) {
             (RuntimeResultEffect::Unit, None) if self.ty(&expr.ty) == ResolvedTy::Unit => {}
             (RuntimeResultEffect::UpdatedReceiver(_), Some(_))

@@ -357,9 +357,9 @@ export type ManagedType = {
   | { kind: "handle"; category: ManagedHandle }
   | { kind: "string" }
   | { kind: "bytes" }
-  | { kind: "vector"; element: number; share_on_copy: boolean }
-  | { kind: "array"; element: number; length: string; share_on_copy: boolean }
-  | { kind: "slice"; element: number; share_on_copy: boolean }
+  | { kind: "vector"; element: number }
+  | { kind: "array"; element: number; length: string }
+  | { kind: "slice"; element: number }
   | { kind: "map"; key: number; value: number }
   | { kind: "set"; element: number }
   | {
@@ -409,6 +409,7 @@ export type ManagedType = {
 );
 export type MapValueOp =
   | "New"
+  | "CursorNext"
   | "Len"
   | "Index"
   | "Get"
@@ -1078,6 +1079,7 @@ export type ServiceOp =
   | "CloseExport";
 export type SetValueOp =
   | "New"
+  | "CursorNext"
   | "Len"
   | "Contains"
   | "Insert"
@@ -1400,6 +1402,7 @@ export type VariantShape = {
 export type VecValueOp =
   | "Swap"
   | "New"
+  | "IsUnique"
   | "Len"
   | "Contains"
   | "Index"

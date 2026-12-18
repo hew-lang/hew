@@ -17,6 +17,42 @@ fn check_ok(source: &str) -> TypeCheckOutput {
 }
 
 #[test]
+fn unbounded_element_cannot_escape_through_the_private_cursor_read() {
+    let result = check("fn read<T>(items: Vec<T>) -> T { items.cursor_read(0) }");
+    assert!(
+        result
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::UndefinedMethod
+                && error.message.contains("cursor_read")),
+        "{:?}",
+        result.errors
+    );
+}
+
+#[test]
+fn only_std_cursors_can_read_physical_collection_slots() {
+    for (ty, constructor, method) in [
+        ("Vec<i64>", "[]", "cursor_is_unique()"),
+        ("Vec<i64>", "[]", "cursor_read(0)"),
+        ("HashSet<i64>", "HashSet.new()", "cursor_next(0)"),
+        ("HashMap<i64, i64>", "HashMap.new()", "cursor_next(0)"),
+    ] {
+        let result = check(&format!(
+            "fn main() {{ let items: {ty} = {constructor}; items.{method}; }}"
+        ));
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|error| error.kind == TypeErrorKind::UndefinedMethod),
+            "private cursor operation {ty}.{method} must be hidden: {:?}",
+            result.errors
+        );
+    }
+}
+
+#[test]
 fn set_snapshot_has_the_canonical_element_result_and_dispatch() {
     let source = r#"type Member {
     name: string;

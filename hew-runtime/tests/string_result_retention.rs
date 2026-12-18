@@ -172,9 +172,9 @@ fn vector_string_get_retains_one_share_in_either_release_order() {
         // SAFETY: the vector retains the inserted string. The getter and
         // vector each own one share until their respective releases.
         unsafe {
-            let vector = hew_vec_new_str();
+            let mut vector = hew_vec_new_str();
             let original = string_from_str("element");
-            hew_vec_push_str(vector, original);
+            hew_vec_push_str(&raw mut vector, original);
             hew_string_drop(original);
             assert_eq!(string_owner_count(original), 1);
             let share = hew_vec_get_str(vector, 0).cast_mut();

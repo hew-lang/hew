@@ -1006,7 +1006,7 @@ pub unsafe extern "C" fn hew_http_response_headers(resp: *const HewHttpResponse)
     let layout = string_pair_elem_layout();
     // SAFETY: `layout` is a fully-populated descriptor on the caller's stack;
     // `hew_vec_new_with_elem_layout` copies it into the vec's inline storage.
-    let vec = unsafe { hew_cabi::vec::hew_vec_new_with_elem_layout(&raw const layout) };
+    let mut vec = unsafe { hew_cabi::vec::hew_vec_new_with_elem_layout(&raw const layout) };
     if vec.is_null() {
         http_allocation_failed(
             "hew_http_response_headers",
@@ -1048,7 +1048,10 @@ pub unsafe extern "C" fn hew_http_response_headers(resp: *const HewHttpResponse)
         // bumps the refcount on both strings (rc: 1→2).
         // SAFETY: vec is a valid owned-layout HewVec; &pair is a HewStringPair.
         unsafe {
-            hew_cabi::vec::hew_vec_push_owned(vec, std::ptr::addr_of!(pair).cast::<c_void>());
+            hew_cabi::vec::hew_vec_push_owned(
+                &raw mut vec,
+                std::ptr::addr_of!(pair).cast::<c_void>(),
+            );
         }
         // Release the source copy (rc: 2→1).  The vec slot is now the sole owner.
         // SAFETY: pair.name and pair.value are managed strings.
@@ -1120,7 +1123,7 @@ mod tests {
     unsafe fn make_tuple_vec(pairs: &[(&str, &str)]) -> *mut HewVec {
         let layout = string_pair_elem_layout();
         // SAFETY: the descriptor matches HewStringPair and is copied into the Vec.
-        let vec = unsafe { hew_cabi::vec::hew_vec_new_with_elem_layout(&raw const layout) };
+        let mut vec = unsafe { hew_cabi::vec::hew_vec_new_with_elem_layout(&raw const layout) };
         assert!(!vec.is_null(), "test setup must allocate a HewVec");
         for (name, value) in pairs {
             let pair = HewStringPair {
@@ -1129,7 +1132,10 @@ mod tests {
             };
             // SAFETY: vec is descriptor-backed and pair matches its element layout.
             unsafe {
-                hew_cabi::vec::hew_vec_push_owned(vec, std::ptr::addr_of!(pair).cast::<c_void>());
+                hew_cabi::vec::hew_vec_push_owned(
+                    &raw mut vec,
+                    std::ptr::addr_of!(pair).cast::<c_void>(),
+                );
                 string_release(pair.name);
                 string_release(pair.value);
             };

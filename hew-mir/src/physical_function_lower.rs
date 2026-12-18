@@ -1558,6 +1558,9 @@ impl FunctionLowerer<'_> {
             .ok_or_else(|| PhysicalError::new("map receiver has no physical glue identity"))?;
         let operation = match op {
             MapValueOp::New => PhysicalMapOp::New,
+            MapValueOp::CursorNext => PhysicalMapOp::CursorNext {
+                result: self.variant_id(&value.ty)?,
+            },
             MapValueOp::Len => PhysicalMapOp::Len,
             MapValueOp::Index => PhysicalMapOp::Index,
             MapValueOp::Get => PhysicalMapOp::Get {
@@ -1618,6 +1621,9 @@ impl FunctionLowerer<'_> {
             .ok_or_else(|| PhysicalError::new("set receiver has no physical glue identity"))?;
         let operation = match op {
             SetValueOp::New => PhysicalSetOp::New,
+            SetValueOp::CursorNext => PhysicalSetOp::CursorNext {
+                result: self.variant_id(&value.ty)?,
+            },
             SetValueOp::Len => PhysicalSetOp::Len,
             SetValueOp::Contains => PhysicalSetOp::Contains,
             SetValueOp::Insert => PhysicalSetOp::Insert {
@@ -1795,6 +1801,7 @@ impl FunctionLowerer<'_> {
         let operation = match op {
             VecValueOp::Swap => PhysicalVectorOp::Swap,
             VecValueOp::New => PhysicalVectorOp::New,
+            VecValueOp::IsUnique => PhysicalVectorOp::IsUnique,
             VecValueOp::Len => PhysicalVectorOp::Len,
             VecValueOp::Contains => PhysicalVectorOp::Contains,
             VecValueOp::Index => PhysicalVectorOp::Index,

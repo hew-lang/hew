@@ -94,6 +94,7 @@ pub(crate) fn verify_vector_call(
             verify_vector_pair_result(module, tuple, glue, result)?;
         }
         PhysicalVectorOp::New
+        | PhysicalVectorOp::IsUnique
         | PhysicalVectorOp::Len
         | PhysicalVectorOp::Index
         | PhysicalVectorOp::Push
@@ -149,6 +150,28 @@ pub(crate) fn verify_optional_value(
     Ok(())
 }
 
+fn verify_cursor_step(
+    module: &PhysicalModule,
+    option: PhysicalVariantId,
+    result: &ResolvedTy,
+    fields: &[&PhysicalValueRecipe],
+) -> Result<(), PhysicalError> {
+    let option = variant_glue(module, option)?;
+    let mut payload = vec![ResolvedTy::I64];
+    payload.extend(fields.iter().map(|field| field.ty.clone()));
+    if &option.ty != result
+        || option.is_indirect
+        || option.variants.len() != 2
+        || option.variants[0].fields.len() != 1
+        || option.variants[0].fields[0].ty != ResolvedTy::Tuple(payload)
+        || !option.variants[1].fields.is_empty()
+        || fields.iter().any(|field| field.clone.is_none())
+    {
+        return Err(PhysicalError::new("invalid cursor item recipe"));
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_map_call(
     module: &PhysicalModule,
     operation: PhysicalMapOp,
@@ -185,6 +208,9 @@ pub(crate) fn verify_map_call(
                 ));
             }
             verify_optional_value(module, option, &pair.fields[1].ty, &glue.value)?;
+        }
+        PhysicalMapOp::CursorNext { result: option } => {
+            verify_cursor_step(module, option, result, &[&glue.key, &glue.value])?;
         }
         PhysicalMapOp::Entries { result: vector } => {
             let vector = vector_glue(module, vector)?;
@@ -229,6 +255,9 @@ pub(crate) fn verify_set_call(
         return Err(PhysicalError::new(
             "physical set operation uses a foreign set descriptor",
         ));
+    }
+    if let PhysicalSetOp::CursorNext { result: option } = operation {
+        verify_cursor_step(module, option, result, &[&glue.element])?;
     }
     if let PhysicalSetOp::Insert { result: pair } | PhysicalSetOp::Remove { result: pair } =
         operation

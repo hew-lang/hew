@@ -674,8 +674,7 @@ fn hash_map_slots_match_the_runtime_layout() {
     assert_eq!(dies.name(dies.member(shapes, "value").1), "Rect");
 }
 
-/// `HashSet<T>` is a handle to the set, which holds a map whose slots carry
-/// the element as their key and no value.
+/// `HashSet<T>` points directly to a table with key-only slots.
 #[test]
 fn a_hash_set_is_a_map_without_values() {
     use hew_runtime::hashmap::compute_slot_layout;
@@ -685,11 +684,10 @@ fn a_hash_set_is_a_map_without_values() {
     assert_eq!(dies.name(set), "HashSet<i64>.Header");
     assert_eq!(
         dies.get(set).byte_size,
-        Some(std::mem::size_of::<HewLayoutHashSet>() as u64),
-        "the set is exactly its map pointer"
+        Some(std::mem::offset_of!(HewLayoutHashSet, key_layout) as u64),
+        "the visible prefix ends before the key descriptor"
     );
-    let map = dies.target(dies.member(set, "map").1);
-    let entry = dies.target(dies.member(map, "entries").1);
+    let entry = dies.target(dies.member(set, "entries").1);
     assert_eq!(dies.member_names(entry), ["state", "key"]);
     let (key_offset, _, stride, _) = compute_slot_layout(8, 8, 0, 1).expect("slot layout");
     assert_eq!(dies.member(entry, "key").0, key_offset as u64);

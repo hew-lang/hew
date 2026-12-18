@@ -10,6 +10,19 @@ actor TableStore {
         members.insert(1);
     }
 
+    // The spare 40 bytes cannot hold a second table or both projections.
+    receive fn cursors() -> i64 {
+        let alias = values;
+        let members_copy = members;
+        var pairs = alias.into_iter();
+        var elements = members_copy.into_iter();
+        let (key, value) = pairs.next().expect("map item");
+        assert(key == elements.next().expect("set item"));
+        assert(alias.len() == values.len());
+        assert(members_copy.len() == members.len());
+        value
+    }
+
     receive fn snapshots() -> i64 {
         var total = 0;
         {
@@ -33,6 +46,7 @@ actor TableStore {
 fn main() -> i64 {
     let index = spawn TableStore { values: HashMap.new(), members: HashSet.new() };
     index.fill().expect("fill");
+    assert(index.cursors().expect("retained tables") == 7);
     println(index.snapshots().expect("snapshots"));
     println(index.snapshots().expect("refunded snapshots"));
     match index.retain_two() {

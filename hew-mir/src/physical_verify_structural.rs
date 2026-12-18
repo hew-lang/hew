@@ -562,7 +562,7 @@ pub(crate) fn verify_collection_value_glue(
     let facts = semantic_type_facts(module, ty)?;
     // A map whose value has no clone has none itself; its own clone action is
     // required only where the semantics keep one.
-    let clonable = matches!(facts.clone, CloneKind::DeepCopy | CloneKind::FieldWise);
+    let clonable = facts.clone == CloneKind::Retain;
     if OwnKind::of_class(facts.class) != OwnKind::Owned
         || (!clonable && facts.clone != CloneKind::None)
         || module.target.row(ty)?.repr != PhysicalRepr::Pointer
@@ -965,6 +965,9 @@ pub(crate) fn verify_clone_action(
                     | CloneAction::PoolRetain
                     | CloneAction::RcRetain
                     | CloneAction::WeakRetain
+                    | CloneAction::Set(_)
+                    | CloneAction::Map(_)
+                    | CloneAction::Vector(_)
             )
             | (
                 CloneKind::FieldWise,
@@ -972,11 +975,7 @@ pub(crate) fn verify_clone_action(
             )
             | (
                 CloneKind::DeepCopy | CloneKind::FieldWise,
-                CloneAction::Callable
-                    | CloneAction::Vector(_)
-                    | CloneAction::Array(_)
-                    | CloneAction::Map(_)
-                    | CloneAction::Set(_)
+                CloneAction::Callable | CloneAction::Array(_)
             )
     );
     let owned_builtin = |builtin| ty.is_builtin(builtin) && own == OwnKind::Owned;

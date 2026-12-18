@@ -108,15 +108,15 @@ fn hashmap_of_vec_drops_every_nested_element_exactly_once() {
 
     // SAFETY: all descriptors and inserted blobs match their declared layouts.
     unsafe {
-        let map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
+        let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
         for key in 0..3i64 {
-            let vec = hew_vec_new_with_elem_layout(&raw const elem_layout);
+            let mut vec = hew_vec_new_with_elem_layout(&raw const elem_layout);
             for value in [key * 10, key * 10 + 1] {
-                hew_vec_push_owned(vec, (&raw const value).cast());
+                hew_vec_push_owned(&raw mut vec, (&raw const value).cast());
             }
             map_status::success(|result_out, fault_out| {
                 hew_hashmap_insert_layout(
-                    map,
+                    &raw mut map,
                     (&raw const key).cast(),
                     (&raw const vec).cast(),
                     result_out,

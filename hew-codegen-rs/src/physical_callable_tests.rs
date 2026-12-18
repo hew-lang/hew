@@ -225,7 +225,7 @@ fn generated_environment_clone_separates_vectors_and_honours_partial_masks_at_o0
                 };
                 let fields = &mut *source.environment.cast::<VectorEnvironment>();
                 fields.first = hew_vec_new_i64();
-                hew_vec_push_i64(fields.first, 7);
+                hew_vec_push_i64(&raw mut fields.first, 7);
                 fields.second = if mask == 3 {
                     hew_vec_new_i64()
                 } else {
@@ -241,18 +241,18 @@ fn generated_environment_clone_separates_vectors_and_honours_partial_masks_at_o0
                 assert_ne!(source.environment, copy.environment);
                 let copied = &mut *copy.environment.cast::<VectorEnvironment>();
                 assert_eq!(copied.mask, mask);
-                assert_ne!(copied.first, fields.first);
-                hew_vec_push_i64(copied.first, 9);
+                assert_eq!(copied.first, fields.first);
+                hew_vec_push_i64(&raw mut copied.first, 9);
                 assert_eq!(hew_vec_len(copied.first), 2);
                 assert_eq!(hew_vec_len(fields.first), 1);
                 if mask == 3 {
-                    assert_ne!(copied.second, fields.second);
+                    assert_eq!(copied.second, fields.second);
                     // A take clears only this logical owner. The detached vector
                     // remains usable after the rest of the environment is dropped.
-                    let detached = copied.second;
+                    let mut detached = copied.second;
                     copied.mask &= !2;
                     hew_callable_drop(&raw mut copy);
-                    hew_vec_push_i64(detached, 11);
+                    hew_vec_push_i64(&raw mut detached, 11);
                     assert_eq!(hew_vec_len(detached), 1);
                     hew_vec_free(detached);
                 } else {
@@ -492,7 +492,7 @@ fn failed_nested_callable_clone_rolls_back_completed_fields_and_preserves_output
             };
             let fields = &mut *source.environment.cast::<NestedEnvironment>();
             fields.vector = hew_vec_new_i64();
-            hew_vec_push_i64(fields.vector, 7);
+            hew_vec_push_i64(&raw mut fields.vector, 7);
             fields.callable = HewCallableValue {
                 environment: hew_callable_env_alloc(&raw const nested_descriptor),
                 descriptor: &raw const nested_descriptor,

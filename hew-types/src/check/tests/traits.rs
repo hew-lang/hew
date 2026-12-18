@@ -587,6 +587,40 @@ fn partial_ord_marker_bounds_accept_i64_and_f64() {
 }
 
 #[test]
+fn frozen_bound_requires_a_declared_trait() {
+    let output = check_source(
+        r"
+        fn frozen<T: Frozen>(value: T) -> T { value }
+        fn main() {
+            let span = 0..10;
+            let _ = frozen(span.step_by(3).rev());
+        }
+        ",
+    );
+    assert!(
+        output.errors.iter().any(|e| {
+            e.kind == TypeErrorKind::UndefinedType && e.message.contains("unknown trait `Frozen`")
+        }),
+        "an undeclared bound must be unresolved: {:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn frozen_bound_accepts_a_user_defined_trait() {
+    let output = check_source(
+        r"
+        trait Frozen { fn temperature(self) -> i64; }
+        type Ice {}
+        impl Frozen for Ice { fn temperature(self) -> i64 { -5 } }
+        fn measure<T: Frozen>(value: T) -> i64 { value.temperature() }
+        fn main() { assert(measure(Ice {}) == -5); }
+        ",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
 fn unknown_trait_bound_reports_unknown_trait_not_missing_impl() {
     let source = r"
         fn passthrough<T: Mystery>(x: T) -> T { x }
@@ -2815,7 +2849,7 @@ fn generator_iterator_item_mismatch_is_rejected() {
 // ── Top-level type-alias marker-derivation coverage ────────────────────────
 //
 // `TraitRegistry` has no alias table of its own: structural marker derivation
-// (Send/Copy/Frozen/Sync/Eq/Hash/Clone) walks a named type's registered
+// (Send/Copy/Sync/Eq/Hash/Clone) walks a named type's registered
 // member-type list, and until this fix that list carried an alias field's
 // unexpanded `Ty::Named { Label }` presentation, which the registry treated
 // as an unknown nominal and derived conservatively false for every marker
@@ -2866,7 +2900,6 @@ fn main() {}
     for marker in [
         crate::traits::MarkerTrait::Send,
         crate::traits::MarkerTrait::Copy,
-        crate::traits::MarkerTrait::Frozen,
         crate::traits::MarkerTrait::Sync,
         crate::traits::MarkerTrait::Eq,
         crate::traits::MarkerTrait::Hash,
@@ -2884,7 +2917,6 @@ fn main() {}
     for marker in [
         crate::traits::MarkerTrait::Send,
         crate::traits::MarkerTrait::Copy,
-        crate::traits::MarkerTrait::Frozen,
         crate::traits::MarkerTrait::Sync,
         crate::traits::MarkerTrait::Eq,
         crate::traits::MarkerTrait::Hash,

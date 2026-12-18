@@ -235,28 +235,15 @@ impl<'m> Walker<'m> {
                     },
                     S::String => ManagedLayout::String,
                     S::Bytes => ManagedLayout::Bytes,
-                    S::Vector {
-                        element,
-                        share_on_copy,
-                    } => ManagedLayout::Vector {
+                    S::Vector { element } => ManagedLayout::Vector {
                         element: child(&element)?,
-                        share_on_copy,
                     },
-                    S::Array {
-                        element,
-                        length,
-                        share_on_copy,
-                    } => ManagedLayout::Array {
+                    S::Array { element, length } => ManagedLayout::Array {
                         element: child(&element)?,
                         length: length.to_string(),
-                        share_on_copy,
                     },
-                    S::Slice {
-                        element,
-                        share_on_copy,
-                    } => ManagedLayout::Slice {
+                    S::Slice { element } => ManagedLayout::Slice {
                         element: child(&element)?,
-                        share_on_copy,
                     },
                     S::Map { key, value } => ManagedLayout::Map {
                         key: child(&key)?,

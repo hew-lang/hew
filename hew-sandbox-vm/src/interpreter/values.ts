@@ -19,14 +19,22 @@ export interface RcCell {
   typeName: string;
 }
 
+/** Only immutable child payloads can be cached. The unique writer
+ * invalidates the summary before publishing new slots. */
+export interface CollectionStorage {
+  owners: number;
+  capacity: number;
+  retained?: ReadonlyMap<object, bigint>;
+}
+
 /** The language payload allocation. JS arrays holding view metadata do not
  * determine its capacity or identity. Bytes views retain this complete owner. */
-export interface VectorStorage {
+export interface VectorStorage extends CollectionStorage {
   items: VmValue[];
-  capacity: number;
-  owners: number;
   bytes: boolean;
-  shareOnCopy: boolean;
+  /** Consuming Vec operations move the ends of this backing's live range. */
+  front?: number;
+  length?: number;
 }
 
 export interface VmVector {
@@ -34,9 +42,8 @@ export interface VmVector {
   elementType: string;
   items: VmValue[];
   storage?: VectorStorage;
+  /** Byte-slice offset into the complete shared byte buffer. */
   offset?: number;
-  /** Normal Vec live length; absent for materialized vectors and byte views. */
-  length?: number;
   closed?: boolean;
   storageChanged?: () => void;
   prepareMutation?: (
@@ -44,6 +51,44 @@ export interface VmVector {
     detached: boolean,
     appended?: readonly VmValue[],
   ) => void;
+}
+
+/** A set uses the same slot table with a unit value. Tombstones and
+ * capacity belong to the retained backing, never to individual handles. */
+export interface MapStorage extends CollectionStorage {
+  entries: Map<number, { key: VmValue; value: VmValue }>;
+  tombstones: Set<number>;
+}
+
+export interface VmMap {
+  kind: "map";
+  storage: MapStorage;
+  closed?: boolean;
+  storageChanged?: () => void;
+  prepareMutation?: (staged: MapStorage, copiedKey?: VmValue) => void;
+}
+
+/** Scan in native slot order, without sorting on each insertion. */
+export function* occupiedSlots(storage: MapStorage, start = 0) {
+  const reverse = start < 0;
+  const first = reverse ? storage.capacity + start : start;
+  const step = reverse ? -1 : 1;
+  for (let slot = first; slot >= 0 && slot < storage.capacity; slot += step) {
+    const entry = storage.entries.get(slot);
+    if (entry) yield { slot, ...entry };
+  }
+}
+
+function retain(storage: { owners: number }): void {
+  if (!Number.isSafeInteger(storage.owners + 1) || storage.owners <= 0)
+    throw new Error("invalid collection reference count");
+  storage.owners++;
+}
+
+export function releaseMap(value: VmMap) {
+  if (value.closed) return [];
+  value.closed = true;
+  return --value.storage.owners === 0 ? [...occupiedSlots(value.storage)] : [];
 }
 
 export type VmValue =
@@ -95,22 +140,7 @@ export type VmValue =
       payload: VmValue[];
     }
   | VmVector
-  /** A map or set owns its occupied slots. Selected Hash/Eq operations probe
-   *  the table; tombstones preserve collision chains across removal. */
-  | {
-      kind: "map";
-      entries: Map<string, { key: VmValue; value: VmValue }>;
-      capacity?: number;
-      tombstones?: Set<number>;
-      storageChanged?: () => void;
-      prepareInsert?: (
-        staged: Extract<VmValue, { kind: "map" }>,
-        slot: string,
-        key: VmValue,
-        value: VmValue,
-        copyKey: boolean,
-      ) => void;
-    }
+  | VmMap
   /** A trait object: the vtable the checker selected, and the value it wraps.
    *  A `dyn.call` resolves its method through `vtable`, never through the
    *  wrapped value's shape. */
@@ -232,23 +262,15 @@ export function cloneValue(value: VmValue): VmValue {
         managedCaptures: value.managedCaptures,
       };
     case "map":
-      return {
-        kind: "map",
-        capacity: value.capacity,
-        tombstones: value.tombstones ? new Set(value.tombstones) : undefined,
-        entries: new Map(
-          [...value.entries].map(([key, entry]) => [
-            key,
-            { key: cloneValue(entry.key), value: cloneValue(entry.value) },
-          ]),
-        ),
-      };
+      if (value.closed) throw new Error("cannot copy a released map");
+      retain(value.storage);
+      return { kind: "map", storage: value.storage };
   }
 }
 
-/** The live range is header metadata; the backing keeps its full capacity. */
+/** A partially drained backing retains its full capacity. */
 export function vectorLength(value: VmVector): number {
-  return value.length ?? value.items.length;
+  return value.storage?.length ?? value.items.length;
 }
 
 export function vectorElement(
@@ -256,16 +278,15 @@ export function vectorElement(
   index: number,
 ): VmValue | undefined {
   if (index < 0 || index >= vectorLength(value)) return undefined;
-  return value.items[
-    (value.length === undefined ? 0 : (value.offset ?? 0)) + index
-  ];
+  return value.items[(value.storage?.front ?? 0) + index];
 }
 
 /** Materialize a view only for operations that already traverse its elements. */
 export function vectorItems(value: VmVector): VmValue[] {
-  return value.length === undefined
+  const { front = 0, length } = value.storage ?? {};
+  return length === undefined
     ? value.items
-    : value.items.slice(value.offset ?? 0, (value.offset ?? 0) + value.length);
+    : value.items.slice(front, front + length);
 }
 
 export function vectorStorage(value: VmVector): VectorStorage {
@@ -275,7 +296,6 @@ export function vectorStorage(value: VmVector): VectorStorage {
     capacity: value.items.length,
     owners: 1,
     bytes: false,
-    shareOnCopy: false,
   });
 }
 
@@ -305,7 +325,6 @@ export function byteVectorValue(items: VmValue[]): VmVector {
       capacity: items.length ? Math.max(items.length, 16) : 0,
       owners: 1,
       bytes: true,
-      shareOnCopy: true,
     },
     offset: 0,
   };
@@ -313,18 +332,13 @@ export function byteVectorValue(items: VmValue[]): VmVector {
 
 function cloneVector(value: VmVector): VmVector {
   const storage = vectorStorage(value);
-  // Native Vec clones discard an empty receiver's spare capacity. Bytes
-  // clones retain their allocation even when the visible length is zero.
-  if (storage.bytes || (storage.shareOnCopy && vectorLength(value) !== 0)) {
-    storage.owners++;
-    return { ...value, storage, closed: false };
-  }
-  const items = vectorItems(value).map(cloneValue);
+  retain(storage);
   return {
     kind: "vector",
     elementType: value.elementType,
-    items,
-    storage: { ...storage, items, capacity: items.length, owners: 1 },
+    items: value.items,
+    offset: value.offset,
+    storage,
   };
 }
 
@@ -336,7 +350,7 @@ export function sliceByteVector(
   const storage = vectorStorage(value);
   if (!storage.bytes) throw new Error("bytes slice has no bytes storage");
   if (start === end) return byteVectorValue([]);
-  storage.owners++;
+  retain(storage);
   return {
     kind: "vector",
     elementType: value.elementType,
@@ -375,19 +389,17 @@ export function mutableVector(
   if (detached) {
     const items = vectorItems(value).map(cloneValue);
     storage.owners--;
-    storage = { ...storage, items, capacity, owners: 1 };
+    storage = { bytes: storage.bytes, items, capacity, owners: 1 };
     value.storage = storage;
     value.items = items;
     value.offset = 0;
-    value.length = undefined;
-  } else if (!storage.bytes && value.length !== undefined) {
-    // A sole remaining view can reclaim its consumed prefix without
-    // changing the language allocation's identity or retained capacity.
-    if ((value.offset ?? 0) === 0) value.items.length = value.length;
+  } else if (storage.length !== undefined) {
+    // Reclaim a consumed prefix without changing storage identity.
+    if ((storage.front ?? 0) === 0) value.items.length = storage.length;
     else value.items = vectorItems(value);
     storage.items = value.items;
-    value.offset = 0;
-    value.length = undefined;
+    storage.front = 0;
+    storage.length = undefined;
   }
   if (capacity !== storage.capacity) {
     storage.capacity = capacity;
@@ -395,8 +407,18 @@ export function mutableVector(
   } else if (storage.bytes && (value.offset ?? 0) + needed > capacity) {
     value.offset = 0;
   }
+  storage.retained = undefined;
   if (changed) value.storageChanged?.();
   return value;
+}
+
+/** Slot writes and end removals can leave a consumed prefix in place.
+ * Compacting it on a swap would make a newly unique cursor quadratic. */
+export function writableVectorSlots(value: VmVector): VectorStorage {
+  const storage = vectorStorage(value);
+  if (storage.owners !== 1) return vectorStorage(mutableVector(value));
+  storage.retained = undefined;
+  return storage;
 }
 
 /** Move a normal Vec end in constant time, retaining its allocation identity. */
@@ -408,17 +430,15 @@ export function takeVectorEnd(value: VmVector, back: boolean): VmValue {
     mutableVector(value);
     return (back ? value.items.pop() : value.items.shift())!;
   }
-  const start = value.offset ?? 0;
+  // Shared iterators use Index. An actual remove/pop is a
+  // write, so transfer its element only from the unique backing.
+  const writable = writableVectorSlots(value);
+  const start = writable.front ?? 0;
   const index = start + (back ? length - 1 : 0);
   const item = value.items[index]!;
-  // Managed/affine storage is unique. Clear its moved slot immediately so
-  // the backing cannot retain payload references after ownership transfers.
-  // Shared callback-free plain bytes remain readable by other headers.
-  if (storage.owners === 1) value.items[index] = UNIT;
-  else if (!storage.shareOnCopy)
-    throw new Error("managed vector unexpectedly shares its backing");
-  value.offset = start + (back ? 0 : 1);
-  value.length = length - 1;
+  value.items[index] = UNIT;
+  writable.front = start + (back ? 0 : 1);
+  writable.length = length - 1;
   return item;
 }
 
@@ -434,6 +454,18 @@ export function releaseVector(value: VmVector): VmValue[] {
       : [];
   value.closed = true;
   return items;
+}
+
+/** Return only elements that this owner must release. A snapshot keeps
+ * the old allocation and every element when a shared vector is cleared. */
+export function clearVector(value: VmVector): VmValue[] {
+  const storage = vectorStorage(value);
+  if (storage.owners === 1) return mutableVector(value).items.splice(0);
+  storage.owners--;
+  value.items = [];
+  value.storage = { items: value.items, bytes: false, capacity: 0, owners: 1 };
+  value.storageChanged?.();
+  return [];
 }
 
 export function clearByteVector(value: VmVector): VmVector {
@@ -694,11 +726,11 @@ export function toJsonValue(value: VmValue): JsonValue {
   }
 }
 
-/// A map renders as its entries in insertion order, each a `[key, value]` pair.
+/// A map renders as its entries in slot order, each a `[key, value]` pair.
 export function mapEntriesJson(
   value: Extract<VmValue, { kind: "map" }>,
 ): JsonValue {
-  return [...value.entries.values()].map((entry) => [
+  return [...occupiedSlots(value.storage)].map((entry) => [
     toJsonValue(entry.key),
     toJsonValue(entry.value),
   ]);

@@ -1011,6 +1011,7 @@ pub enum VecValueOp {
     Swap,
     #[default]
     New,
+    IsUnique,
     Len,
     Contains,
     Index,
@@ -1051,6 +1052,8 @@ impl VecValueOp {
     pub const fn from_method(method: crate::VecMethod) -> Option<Self> {
         Some(match method {
             crate::VecMethod::Swap => Self::Swap,
+            crate::VecMethod::CursorRead => Self::Index,
+            crate::VecMethod::IsUnique => Self::IsUnique,
             crate::VecMethod::Len => Self::Len,
             crate::VecMethod::Contains => Self::Contains,
             crate::VecMethod::Get => Self::Get,
@@ -1072,6 +1075,7 @@ impl VecValueOp {
 pub enum MapValueOp {
     #[default]
     New,
+    CursorNext,
     Len,
     Index,
     Get,
@@ -1095,6 +1099,7 @@ impl MapValueOp {
     #[must_use]
     pub const fn from_method(method: crate::HashMapMethod) -> Option<Self> {
         Some(match method {
+            crate::HashMapMethod::CursorNext => Self::CursorNext,
             crate::HashMapMethod::Len => Self::Len,
             crate::HashMapMethod::Get => Self::Get,
             crate::HashMapMethod::ContainsKey => Self::ContainsKey,
@@ -1116,6 +1121,7 @@ impl MapValueOp {
 pub enum SetValueOp {
     #[default]
     New,
+    CursorNext,
     Len,
     Contains,
     Insert,
@@ -1128,6 +1134,7 @@ impl SetValueOp {
     #[must_use]
     pub const fn from_method(method: crate::HashSetMethod) -> Option<Self> {
         Some(match method {
+            crate::HashSetMethod::CursorNext => Self::CursorNext,
             crate::HashSetMethod::Len => Self::Len,
             crate::HashSetMethod::Contains => Self::Contains,
             crate::HashSetMethod::Insert => Self::Insert,

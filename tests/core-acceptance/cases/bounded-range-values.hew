@@ -20,7 +20,7 @@ fn copied_range<T: Clone>(value: Range<T>) -> Range<T> {
     value.clone()
 }
 
-fn frozen<T: Frozen>(value: T) -> T {
+fn sendable<T: Send + Sync>(value: T) -> T {
     value
 }
 
@@ -46,7 +46,7 @@ fn main() {
     assert(span.start == 0);
     assert(span.end == 10);
     assert(total(span) == 45);
-    let (left, right) = duplicate(frozen(span.step_by(3).rev()));
+    let (left, right) = duplicate(sendable(span.step_by(3).rev()));
     assert(total(left) == 18);
     assert(total(copied(right)) == 18);
     assert(total(copied_range(right)) == 18);

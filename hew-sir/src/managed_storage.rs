@@ -41,7 +41,6 @@ impl ManagedSlot {
 pub enum ManagedLayoutError {
     Overflow,
     MissingShape(ResolvedTy),
-    MissingFacts(ResolvedTy),
     RecursiveInline(ResolvedTy),
 }
 
@@ -55,16 +54,13 @@ pub enum ManagedStorageShape {
     Bytes,
     Vector {
         element: ResolvedTy,
-        share_on_copy: bool,
     },
     Array {
         element: ResolvedTy,
         length: u64,
-        share_on_copy: bool,
     },
     Slice {
         element: ResolvedTy,
-        share_on_copy: bool,
     },
     Map {
         key: ResolvedTy,
@@ -225,11 +221,9 @@ pub fn managed_storage_shape(
         T::Array(element, length) => S::Array {
             element: element.as_ref().clone(),
             length: *length,
-            share_on_copy: managed_slot_is_plain(module, element)?,
         },
         T::Slice(element) => S::Slice {
             element: element.as_ref().clone(),
-            share_on_copy: managed_slot_is_plain(module, element)?,
         },
         T::Closure { captures, .. } => S::Callable {
             captures: Some(captures.clone()),
@@ -253,7 +247,6 @@ pub fn managed_storage_shape(
                 match builtin {
                     BuiltinType::Vec => S::Vector {
                         element: args[0].clone(),
-                        share_on_copy: managed_slot_is_plain(module, &args[0])?,
                     },
                     BuiltinType::HashMap => S::Map {
                         key: args[0].clone(),
@@ -373,26 +366,6 @@ fn managed_structural_shape(
     } else {
         Err(ManagedLayoutError::MissingShape(ty.clone()))
     }
-}
-
-/// Whether copying a sequence can share its backing without element callbacks.
-/// This uses the checker's exact copy and ownership facts, the same facts that
-/// produce a Plain native layout with no clone, drop or release callback.
-///
-/// # Errors
-/// Returns an error for missing semantic layout facts or overflowing payload widths.
-pub fn managed_slot_is_plain(
-    module: &SemModule,
-    ty: &ResolvedTy,
-) -> Result<bool, ManagedLayoutError> {
-    let facts = module
-        .type_facts
-        .get(&hew_types::TypeInstanceKey(ty.clone()))
-        .ok_or_else(|| ManagedLayoutError::MissingFacts(ty.clone()))?;
-    Ok(
-        crate::OwnKind::of_class(facts.class) == crate::OwnKind::None
-            && facts.clone == hew_types::CloneKind::Bits,
-    )
 }
 
 /// Resolve widths from the same exact semantic shapes that own field access
@@ -688,28 +661,5 @@ mod tests {
                 children: Vec::new()
             }
         );
-    }
-
-    #[test]
-    fn plain_sequence_eligibility_requires_published_copy_facts() {
-        let mut module = SemModule::default();
-        let ty = ResolvedTy::U64;
-        assert_eq!(
-            managed_slot_is_plain(&module, &ty),
-            Err(ManagedLayoutError::MissingFacts(ty.clone()))
-        );
-        let mut facts = hew_types::TypeFacts {
-            class: hew_types::ValueClass::BitCopy,
-            clone: hew_types::CloneKind::Bits,
-            send: hew_types::SendFact::Known(true),
-            hash: true,
-            eq: true,
-            partial_ord: true,
-        };
-        module.type_facts.insert(ty.clone().into(), facts);
-        assert_eq!(managed_slot_is_plain(&module, &ty), Ok(true));
-        facts.clone = hew_types::CloneKind::FieldWise;
-        module.type_facts.insert(ty.clone().into(), facts);
-        assert_eq!(managed_slot_is_plain(&module, &ty), Ok(false));
     }
 }

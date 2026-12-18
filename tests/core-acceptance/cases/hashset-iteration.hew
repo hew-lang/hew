@@ -19,13 +19,17 @@ fn scalar_snapshot() {
                 total = total + value;
                 seen = seen + 1;
             }
-            .None => { break; }
+            .None => {
+                break;
+            }
         }
     }
     assert(cursor.next().is_none());
     println(f"scalar {seen} {total} {values.len()} {values.contains(99)}");
     var current = 0;
-    for value in values { current = current + value; }
+    for value in values {
+        current = current + value;
+    }
     println(f"current {current} {values.len()}");
 }
 
@@ -36,7 +40,9 @@ fn owned_snapshot() {
     let cursor = values.into_iter();
     values.clear();
     var chars = 0;
-    for value in cursor { chars = chars + value.len(); }
+    for value in cursor {
+        chars = chars + value.len();
+    }
     println(f"owned {chars} {values.len()}");
     values.insert("kept");
     values.insert("other");
@@ -60,12 +66,18 @@ fn make_members() -> HashSet<string> {
 fn source_shapes() {
     let holder = Holder { members: make_members() };
     var field_chars = 0;
-    for value in holder.members { field_chars = field_chars + value.len(); }
+    for value in holder.members {
+        field_chars = field_chars + value.len();
+    }
     let pair = (holder.members, 7);
     var tuple_chars = 0;
-    for value in pair.0 { tuple_chars = tuple_chars + value.len(); }
+    for value in pair.0 {
+        tuple_chars = tuple_chars + value.len();
+    }
     var temp_chars = 0;
-    for value in make_members() { temp_chars = temp_chars + value.len(); }
+    for value in make_members() {
+        temp_chars = temp_chars + value.len();
+    }
     var explicit_chars = 0;
     for value in make_members().into_iter() {
         explicit_chars = explicit_chars + value.len();
@@ -73,7 +85,38 @@ fn source_shapes() {
     println(f"shapes {field_chars} {tuple_chars} {temp_chars} {explicit_chars} {pair.0.len()}");
 }
 
+// The two ends must not overlap even after deleting a slot and copying the
+// cursor. The table is allowed to choose any order.
+fn mixed_ends() {
+    var values: HashSet<i64> = HashSet.new();
+    for n in 0..9 {
+        values.insert(n);
+    }
+    values.remove(3);
+    var cursor = values.into_iter();
+    let first = cursor.next().expect("front");
+    var other = cursor;
+    values.clear();
+    let last = cursor.next_back().expect("back");
+    assert(first != last);
+    assert(last == other.next_back().expect("same back"));
+    var seen: HashSet<i64> = HashSet.new();
+    seen.insert(first);
+    seen.insert(last);
+    for _ in 0..3 {
+        let left = cursor.next().expect("next");
+        let right = cursor.next_back().expect("next back");
+        assert(left == other.next().expect("other next"));
+        assert(right == other.next_back().expect("other next back"));
+        seen.insert(left);
+        seen.insert(right);
+    }
+    assert(seen.len() == 8 && !seen.contains(3));
+    assert(cursor.next_back().is_none() && other.next().is_none());
+}
+
 fn main() {
+    mixed_ends();
     scalar_snapshot();
     owned_snapshot();
     source_shapes();

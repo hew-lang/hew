@@ -397,7 +397,6 @@
     "marker_traits": [
       "Send",
       "Sync",
-      "Frozen",
       "Copy",
       "Clone",
       "Eq",

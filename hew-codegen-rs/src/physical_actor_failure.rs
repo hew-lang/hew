@@ -233,6 +233,10 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             "failure.trace.vector",
         )?
         .into_pointer_value();
+        let vector_slot = self.entry_scratch(pointer.into(), "failure.trace.owner")?;
+        self.builder
+            .build_store(vector_slot, output)
+            .llvm_ctx("retain trace owner slot")?;
         let initial = self
             .builder
             .get_insert_block()
@@ -325,7 +329,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
                 .fn_type(&[pointer.into(), pointer.into()], false),
         )?;
         self.builder
-            .build_call(push, &[output.into(), frame_slot.into()], "")
+            .build_call(push, &[vector_slot.into(), frame_slot.into()], "")
             .llvm_ctx("move frame into trace")?;
         let next = self
             .builder
@@ -341,7 +345,11 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             .llvm_ctx("continue trace")?;
         index.add_incoming(&[(&next, back)]);
         self.builder.position_at_end(complete);
-        self.write_variant_value(destination, some, &[output.into()], option.id)?;
+        let output = self
+            .builder
+            .build_load(pointer, vector_slot, "trace.result")
+            .llvm_ctx("load updated trace")?;
+        self.write_variant_value(destination, some, &[output], option.id)?;
         self.builder
             .build_unconditional_branch(done)
             .llvm_ctx("finish captured trace")?;

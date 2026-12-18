@@ -141,11 +141,11 @@ fn empty_record_key_replaces_removes_and_reuses_tombstone() {
     let key = ptr::from_ref(&());
     // SAFETY: all slots and outputs match their descriptors and stay live.
     unsafe {
-        let map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
+        let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
         for value in [41_u64, 42] {
             assert_eq!(
                 success(|out, fault| hew_hashmap_insert_clone_layout(
-                    map,
+                    &raw mut map,
                     key.cast(),
                     (&raw const value).cast(),
                     out,
@@ -159,7 +159,7 @@ fn empty_record_key_replaces_removes_and_reuses_tombstone() {
         assert_eq!(*value.cast::<u64>(), 42);
         let copied = hew_hashmap_clone_layout(map);
         assert!(success(|out, fault| hew_hashmap_remove_layout(
-            map,
+            &raw mut map,
             key.cast(),
             out,
             fault
@@ -172,7 +172,7 @@ fn empty_record_key_replaces_removes_and_reuses_tombstone() {
         )));
         let value = 43_u64;
         assert!(success(|out, fault| hew_hashmap_insert_layout(
-            map,
+            &raw mut map,
             key.cast(),
             (&raw const value).cast(),
             out,
@@ -181,7 +181,7 @@ fn empty_record_key_replaces_removes_and_reuses_tombstone() {
         let original_copy =
             success(|out, fault| hew_hashmap_get_layout(copied, key.cast(), out, fault));
         assert_eq!(*original_copy.cast::<u64>(), 42);
-        hew_hashmap_clear_layout(map);
+        hew_hashmap_clear_layout(&raw mut map);
         assert_eq!(hew_hashmap_len_layout(map), 0);
         hew_hashmap_free_layout(map);
         hew_hashmap_free_layout(copied);
@@ -196,25 +196,25 @@ fn empty_pairs_and_aligned_keys_preserve_each_logical_owner() {
         // SAFETY: zero-sized slots need aligned non-null addresses; the pair
         // owns just its key because the empty value is plain.
         unsafe {
-            let map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const unit);
+            let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const unit);
             assert_eq!((*map).key_layout.value.size, 0);
             assert_eq!((*map).stride, alignment);
             assert!(success(|out, fault| hew_hashmap_insert_clone_layout(
-                map,
+                &raw mut map,
                 (&raw const key).cast(),
                 ptr::from_ref(&()).cast(),
                 out,
                 fault
             )));
             assert!(!success(|out, fault| hew_hashmap_insert_clone_layout(
-                map,
+                &raw mut map,
                 (&raw const key).cast(),
                 ptr::from_ref(&()).cast(),
                 out,
                 fault
             )));
             assert_eq!(live(), usize::from(managed));
-            let copy = hew_hashmap_clone_layout(map);
+            let mut copy = hew_hashmap_clone_layout(map);
             let keys = hew_hashmap_keys_layout(map);
             let entries = hew_hashmap_entries_layout(map, &raw const key_layout.value, 0);
             let keys_copy = vec::hew_vec_clone_owned(keys);
@@ -223,15 +223,15 @@ fn empty_pairs_and_aligned_keys_preserve_each_logical_owner() {
             for projection in [keys, entries, keys_copy, entries_copy, values] {
                 assert_eq!(vec::hew_vec_len(projection), 1);
             }
-            assert_eq!(live(), 6 * usize::from(managed));
+            assert_eq!(live(), 3 * usize::from(managed));
             assert!(success(|out, fault| hew_hashmap_remove_layout(
-                map,
+                &raw mut map,
                 (&raw const key).cast(),
                 out,
                 fault
             )));
             hew_hashmap_free_layout(map);
-            hew_hashmap_clear_layout(copy);
+            hew_hashmap_clear_layout(&raw mut copy);
             hew_hashmap_free_layout(copy);
             for projection in [keys, entries, keys_copy, values] {
                 vec::hew_vec_free_owned(projection);
@@ -249,19 +249,29 @@ fn empty_set_clones_projects_and_releases_aligned_keys() {
     let key = AlignedUnit;
     // SAFETY: the borrowed key is aligned and callbacks own no payload bytes.
     unsafe {
-        let set = hashset::hew_hashset_new_with_layout(&raw const key_layout);
+        let mut set = hashset::hew_hashset_new_with_layout(&raw const key_layout);
         assert!(success(|out, fault| {
-            hashset::hew_hashset_insert_clone_layout(set, (&raw const key).cast(), out, fault)
+            hashset::hew_hashset_insert_clone_layout(
+                &raw mut set,
+                (&raw const key).cast(),
+                out,
+                fault,
+            )
         }));
         assert!(!success(|out, fault| {
-            hashset::hew_hashset_insert_clone_layout(set, (&raw const key).cast(), out, fault)
+            hashset::hew_hashset_insert_clone_layout(
+                &raw mut set,
+                (&raw const key).cast(),
+                out,
+                fault,
+            )
         }));
         let copy = hashset::hew_hashset_clone_layout(set);
         let keys = hashset::hew_hashset_to_vec_layout(set);
         assert_eq!(vec::hew_vec_len(keys), 1);
-        assert_eq!(live(), 3);
+        assert_eq!(live(), 2);
         assert!(success(|out, fault| hashset::hew_hashset_remove_layout(
-            set,
+            &raw mut set,
             (&raw const key).cast(),
             out,
             fault
@@ -280,9 +290,9 @@ fn empty_key_faults_preserve_results_entries_and_staged_owners() {
     let key = AlignedUnit;
     // SAFETY: all slots match descriptors; each failed call transfers its fault.
     unsafe {
-        let map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const unit);
+        let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const unit);
         assert!(success(|out, fault| hew_hashmap_insert_clone_layout(
-            map,
+            &raw mut map,
             (&raw const key).cast(),
             ptr::from_ref(&()).cast(),
             out,
@@ -296,7 +306,7 @@ fn empty_key_faults_preserve_results_entries_and_staged_owners() {
             let mut fault = ptr::null_mut();
             assert_eq!(
                 hew_hashmap_insert_clone_layout(
-                    map,
+                    &raw mut map,
                     (&raw const key).cast(),
                     ptr::from_ref(&()).cast(),
                     &raw mut inserted,
@@ -325,7 +335,7 @@ fn empty_key_faults_preserve_results_entries_and_staged_owners() {
             let mut removed = true;
             assert_eq!(
                 hew_hashmap_remove_layout(
-                    map,
+                    &raw mut map,
                     (&raw const key).cast(),
                     &raw mut removed,
                     &raw mut fault
@@ -358,9 +368,9 @@ fn empty_key_pending_probe_abandonment_keeps_owner() {
     // every callback is drained before the probe or map is freed. Abandonment
     // must not release the owner the map already holds.
     unsafe {
-        let map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const unit);
+        let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const unit);
         assert!(success(|out, fault| hew_hashmap_insert_clone_layout(
-            map,
+            &raw mut map,
             (&raw const key).cast(),
             ptr::from_ref(&()).cast(),
             out,

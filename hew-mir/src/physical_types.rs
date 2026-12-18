@@ -716,6 +716,7 @@ pub struct PhysicalSetGlue {
 pub enum PhysicalVectorOp {
     Swap,
     New,
+    IsUnique,
     Len,
     Contains,
     Index,
@@ -758,6 +759,9 @@ impl PhysicalVectorOp {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalMapOp {
     New,
+    CursorNext {
+        result: PhysicalVariantId,
+    },
     Len,
     Index,
     Get {
@@ -787,6 +791,7 @@ impl PhysicalMapOp {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalSetOp {
     New,
+    CursorNext { result: PhysicalVariantId },
     Len,
     Contains,
     Insert { result: PhysicalAggregateId },

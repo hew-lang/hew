@@ -13,6 +13,7 @@
 //! turn, or a task that ends, instead resumes a wait of its turn on an actor,
 //! and that wait's next poll faults.
 
+use crate::actor_caller::Delivery;
 use crate::coro_state::{HewCoroState, InvocationContext};
 use crate::lifetime::{live_actors, local_handles};
 use crate::util::MutexExt;

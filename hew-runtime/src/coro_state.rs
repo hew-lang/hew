@@ -45,6 +45,8 @@ pub(crate) struct InvocationContext {
     observer: *mut HewCancelObserver,
     previous: *mut InvocationContext,
     pub(crate) actor_stream: Option<ActorStreamBinding>,
+    /// Only the construction root restores the stage of its spawning caller.
+    spawning_stage: Option<crate::actor_caller::DeliveryStage>,
     /// The actor construction this invocation belongs to.
     pub(crate) construction: Option<std::sync::Arc<Construction>>,
     /// Whether only a wake of the operation it waits on resumes this
@@ -192,6 +194,9 @@ enum CleanupIo {
 
 impl Drop for InvocationContext {
     fn drop(&mut self) {
+        if let Some(stage) = self.spawning_stage {
+            crate::actor_caller::restore_stage(stage);
+        }
         if let Some(binding) = self.actor_stream.take() {
             binding.core.unbind_actor_stream(&binding.cancellation);
         }
@@ -300,6 +305,7 @@ unsafe fn context_with_token(
         previous,
         actor_stream: None,
         construction: None,
+        spawning_stage: None,
         resumed_by_operation: false,
     }
 }
@@ -407,6 +413,7 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
             std::ptr::null_mut(),
         )
     };
+    context.spawning_stage = crate::actor_caller::enter_construction();
     context.construction = Some(construction);
     context.resumed_by_operation = execution.resumed_by_operation;
     context.actor_message_type = execution.actor_message_type;

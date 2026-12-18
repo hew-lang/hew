@@ -2898,6 +2898,7 @@ pub extern "C-unwind" fn hew_panic() {
         // null actor lane, so it never gates the unwind decision.
         let _ = crate::trap_code::stamp_current_actor_error_code(101);
         if crate::execution_context::current_context_can_unwind() {
+            crate::fault::raise_trap(101);
             std::panic::panic_any(HewPanic { code: 101 });
         }
         // No catch boundary encloses this stack, and unwinding through a frame

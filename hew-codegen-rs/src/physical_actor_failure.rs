@@ -357,6 +357,48 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         Ok(())
     }
 
+    fn failure_tag(
+        &self,
+        option_ty: &ResolvedTy,
+        destination: PointerValue<'ctx>,
+        snapshot: PointerValue<'ctx>,
+        accessor: &str,
+    ) -> CodegenResult<()> {
+        let (tag_option, some, none) = self.failure_option(option_ty)?;
+        let child_ty = &tag_option.variants[some as usize].fields[0].ty;
+        let tag = self
+            .failure_call(accessor, self.ctx.i32_type().into(), snapshot, None)?
+            .into_int_value();
+        let known = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SGE,
+                tag,
+                self.ctx.i32_type().const_zero(),
+                "failure.tag.known",
+            )
+            .llvm_ctx("test known tag")?;
+        let yes = self.ctx.append_basic_block(self.value, "failure.tag.some");
+        let no = self.ctx.append_basic_block(self.value, "failure.tag.none");
+        let done = self.ctx.append_basic_block(self.value, "failure.tag.done");
+        self.builder
+            .build_conditional_branch(known, yes, no)
+            .llvm_ctx("select optional tag")?;
+        self.builder.position_at_end(no);
+        self.write_variant_value(destination, none, &[], tag_option.id)?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish absent tag")?;
+        self.builder.position_at_end(yes);
+        let value = self.actor_unit_variant(child_ty, tag)?;
+        self.write_variant_value(destination, some, &[value], tag_option.id)?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish known tag")?;
+        self.builder.position_at_end(done);
+        Ok(())
+    }
+
     /// Build every public field from the same borrowed immutable failure.
     pub(in crate::physical) fn emit_failure_info(
         &self,
@@ -373,7 +415,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("CrashInfo lacks its aggregate recipe".into())
             })?;
-        if info.fields.len() != 5 {
+        if info.fields.len() != 6 {
             return Err(CodegenError::FailClosed(
                 "CrashInfo fields disagree with its runtime projection".into(),
             ));
@@ -402,44 +444,12 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         self.builder
             .build_store(field(0, "failure.kind")?, kind_value)
             .llvm_ctx("store crash kind")?;
-        let (trap, some, none) = self.failure_option(&info.fields[1].ty)?;
-        let trap_ty = &trap.variants[some as usize].fields[0].ty;
-        let tag = self
-            .failure_call(
-                "hew_failure_snapshot_trap",
-                self.ctx.i32_type().into(),
-                snapshot,
-                None,
-            )?
-            .into_int_value();
-        let known = self
-            .builder
-            .build_int_compare(
-                IntPredicate::SGE,
-                tag,
-                self.ctx.i32_type().const_zero(),
-                "failure.trap.known",
-            )
-            .llvm_ctx("test known trap")?;
-        let yes = self.ctx.append_basic_block(self.value, "failure.trap.some");
-        let no = self.ctx.append_basic_block(self.value, "failure.trap.none");
-        let done = self.ctx.append_basic_block(self.value, "failure.trap.done");
-        let trap_slot = field(1, "failure.trap")?;
-        self.builder
-            .build_conditional_branch(known, yes, no)
-            .llvm_ctx("select trap")?;
-        self.builder.position_at_end(no);
-        self.write_variant_value(trap_slot, none, &[], trap.id)?;
-        self.builder
-            .build_unconditional_branch(done)
-            .llvm_ctx("finish absent trap")?;
-        self.builder.position_at_end(yes);
-        let value = self.actor_unit_variant(trap_ty, tag)?;
-        self.write_variant_value(trap_slot, some, &[value], trap.id)?;
-        self.builder
-            .build_unconditional_branch(done)
-            .llvm_ctx("finish known trap")?;
-        self.builder.position_at_end(done);
+        self.failure_tag(
+            &info.fields[1].ty,
+            field(1, "failure.trap")?,
+            snapshot,
+            "hew_failure_snapshot_trap",
+        )?;
         let message = self.failure_call(
             "hew_failure_snapshot_message",
             self.ctx.ptr_type(AddressSpace::default()).into(),
@@ -456,6 +466,12 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             None,
         )?;
         self.failure_trace(&info.fields[4].ty, field(4, "failure.trace")?, snapshot)?;
+        self.failure_tag(
+            &info.fields[5].ty,
+            field(5, "failure.stage")?,
+            snapshot,
+            "hew_failure_snapshot_stage",
+        )?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let descriptor = self
             .llvm

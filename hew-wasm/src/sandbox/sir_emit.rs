@@ -984,6 +984,10 @@ impl<'m> Walker<'m> {
                                 name: handler.name.clone(),
                                 message_id: handler.message_id,
                                 every_ns: handler.every_ns,
+                                stage: self
+                                    .module
+                                    .callable(handler.callable)
+                                    .map(|body| body.instance.initial_delivery_stage() as u32),
                                 callable: self.function_id(handler.callable)?,
                                 params: table_index(handler.params.len()),
                                 streams: handler.stream.is_some(),

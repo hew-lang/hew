@@ -95,6 +95,10 @@ impl TaskExecution {
                 request_deadline: crate::request_deadline::RequestDeadline::current(),
             }),
         });
+        execution
+            .wait
+            .delivery
+            .set(crate::actor_caller::current_stage());
         let _ = execution.wait.root.set(Arc::downgrade(&execution));
         // SAFETY: the unpublished task owns its executor association.
         unsafe { checked(task) }.lock_or_recover().execution = Arc::downgrade(&execution);

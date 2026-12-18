@@ -280,7 +280,7 @@ at most 4 from one IPv4 address or IPv6 /64; it closes a further connection
 from that source at accept. Local sockets share one source allowance. A quic-mesh node completes at most 64 inbound
 handshakes at once, each within 5 seconds, and refuses further attempts.
 
-## 4. Protocol-version 14 handshake
+## 4. Protocol-version 15 handshake
 
 An admitted
 carrier may introduce another enrolled node's identity and session as a hint.
@@ -314,7 +314,7 @@ connection cannot be reused, including after TLS key rotation.
 The receiver MUST reject:
 
 - oversized, malformed, duplicate, unknown, missing or trailing fields;
-- protocol version other than `14`;
+- protocol version other than `15`;
 - an all-zero `NodeId`;
 - session incarnation `0`;
 - schema incompatibility;
@@ -407,7 +407,9 @@ fault, wait probes).
 Transport framing carries CBOR wire frames defined by
 `hew-runtime/schemas/envelope.cddl` together with
 `hew-runtime/schemas/node-controls.generated.cddl`. The wire schema version
-is `14`.
+is `15`. A trapped reply can carry a version 2 failure diagnostic. Its
+`stage` is `0` before the handler, `1` in the handler, `2` after the handler
+or `nil` outside delivery. The stage survives omission of diagnostic detail.
 
 Service offers, registry gossip, SWIM and monitor/link DOWN payloads use checked
 internal Hew data declarations in `hew-runtime/protocol/node_controls.hew`. The frontend's closed

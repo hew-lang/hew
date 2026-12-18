@@ -20,7 +20,11 @@ fn main() {
     let builder = spawn Builder;
     match builder.construct() {
         .Ok(_) => panic("failed startup returned a child"),
-        .Err(_) => println("startup fault contained"),
+        .Err(.Trapped(info)) => {
+            assert(info.stage == .None);
+            println("startup fault contained");
+        }
+        .Err(_) => panic("start must trap"),
     }
     stopped(builder);
     println("caller survived startup rollback");

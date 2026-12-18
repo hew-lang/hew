@@ -13,6 +13,8 @@ mod sync {
 #[derive(Clone, Debug)]
 struct OwnedWaker;
 type TaskRoot = ();
+// The graph never reads a continuation’s diagnostic stage.
+type Delivery = ();
 
 #[path = "actor_native_wait_graph_slot.rs"]
 #[allow(dead_code, reason = "the models drive a subset of the slot")]

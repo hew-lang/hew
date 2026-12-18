@@ -135,9 +135,10 @@ setup-result-payload = {
 ; at most 48 frames. It contains values only, never local pointers or handles.
 
 failure-diagnostic = {
-    "version": 1,
+    "version": 2,
     "failure": {
         "code": int .gt 0,
+        "stage": (0..2) / nil, ; before, in or after the handler
         "message": text / nil,
         "site": failure-location / nil,
         "frames": [* failure-frame] / nil,
@@ -188,7 +189,7 @@ wait-probe = [
     0..64, ; hops: nodes crossed before this one
 ]
 
-wire-version = 14        ; current schema version; decoders reject unknown values
+wire-version = 15        ; current schema version; decoders reject unknown values
 node-id = bstr .size 16
 location = wire-location
 node-session = wire-session

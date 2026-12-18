@@ -188,6 +188,7 @@ export type RuntimeContinuation =
         | "context_trace_span"
         | "process_exit"
         | "actor_refusal_log"
+        | "actor_set_stage"
         | "structural_format"
         | "utf8_decode"
         | "close";
@@ -1074,6 +1075,7 @@ const UNIT_FAMILIES = {
   ContextSupervisor: resumable({ handler: "context_supervisor" }),
   ContextTraceSpan: resumable({ handler: "context_trace_span" }),
   ActorRefusalLog: resumable({ handler: "actor_refusal_log" }),
+  ActorSetStage: resumable({ handler: "actor_set_stage" }),
   ActorUnlink: ordinary(() => {
     throw new Error("local observations dispatch through actor.call");
   }),

@@ -775,7 +775,7 @@ impl Checker {
             );
             // Crash hooks and their public crash class are available through
             // the prelude, including field reads and variant construction.
-            for source_name in ["CrashInfo", "CrashAction", "CrashKind"] {
+            for source_name in ["CrashInfo", "CrashAction", "CrashKind", "DeliveryStage"] {
                 self.bind_prelude_item("std.failure", source_name);
                 self.canonical_lifecycle_import_authority.insert((
                     None,

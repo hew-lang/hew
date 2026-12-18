@@ -187,6 +187,13 @@
           "minimum": 0,
           "type": ["integer", "null"]
         },
+        "stage": {
+          "description": "Initial `DeliveryStage` tag, absent on packages predating delivery stages.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": ["integer", "null"]
+        },
         "streams": {
           "type": "boolean"
         }
@@ -4060,6 +4067,16 @@
             },
             "family": {
               "const": "ActorRefusalLog"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "ActorSetStage"
             }
           }
         },

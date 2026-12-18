@@ -140,11 +140,7 @@ mod node_builtin_catalog_tests {
 mod failure_surface_lockstep_tests {
     use super::FAILURE_HEW;
 
-    /// The embedded `FAILURE_HEW` must declare the same
-    /// type surface as the on-disk `std/failure.hew`, or module-graph and
-    /// inline-test checking diverge. Pins the four type names the on-disk file
-    /// declares — `CrashInfo`, `CrashAction`, `CrashNotification`, `CrashKind` —
-    /// so adding/removing one from either copy without the other fails here.
+    /// Inline checking needs the same lifecycle declarations as a module graph.
     #[test]
     fn embedded_failure_surface_declares_full_type_set() {
         let parsed = hew_parser::parse(FAILURE_HEW);
@@ -162,7 +158,13 @@ mod failure_surface_lockstep_tests {
                 _ => None,
             })
             .collect();
-        for expected in ["CrashInfo", "CrashAction", "CrashNotification", "CrashKind"] {
+        for expected in [
+            "CrashInfo",
+            "CrashAction",
+            "CrashNotification",
+            "CrashKind",
+            "DeliveryStage",
+        ] {
             assert!(
                 declared.contains(expected),
                 "embedded FAILURE_HEW is missing `{expected}` (drifted from std/failure.hew); \
@@ -171,10 +173,9 @@ mod failure_surface_lockstep_tests {
         }
     }
 
-    /// `CrashInfo` carries `kind: CrashKind` AND `message: string` in the
-    /// embedded copy.
+    /// Native and sandbox crash projections address these fields by position.
     #[test]
-    fn embedded_crash_info_has_kind_and_message_fields() {
+    fn embedded_crash_info_matches_runtime_field_order() {
         let parsed = hew_parser::parse(FAILURE_HEW);
         let crash_info = parsed
             .program
@@ -197,7 +198,7 @@ mod failure_surface_lockstep_tests {
             .collect();
         assert_eq!(
             field_names,
-            vec!["kind", "trap", "message", "site", "trace"],
+            vec!["kind", "trap", "message", "site", "trace", "stage"],
             "CrashInfo must carry the complete owned failure details"
         );
     }

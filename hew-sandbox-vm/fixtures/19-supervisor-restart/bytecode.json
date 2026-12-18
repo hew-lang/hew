@@ -10,6 +10,7 @@
           "params": 0,
           "reply": 3,
           "result_shape": null,
+          "stage": 1,
           "streams": false
         },
         {
@@ -20,6 +21,7 @@
           "params": 0,
           "reply": 2,
           "result_shape": null,
+          "stage": 1,
           "streams": false
         }
       ],
@@ -38,7 +40,8 @@
         "trap",
         "message",
         "site",
-        "trace"
+        "trace",
+        "stage"
       ],
       "id": 0,
       "name": "CrashInfo"
@@ -178,7 +181,7 @@
             },
             "request_shapes": null,
             "result": {
-              "managed_type": 13,
+              "managed_type": 14,
               "own": "owned",
               "value": 2
             },
@@ -266,7 +269,7 @@
           ],
           "params": [
             {
-              "managed_type": 13,
+              "managed_type": 14,
               "own": "owned",
               "value": 3
             }
@@ -286,7 +289,7 @@
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 13,
+                  "managed_type": 14,
                   "own": "owned",
                   "value": 4
                 }
@@ -330,7 +333,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 13,
+              "managed_type": 14,
               "own": "owned",
               "value": 5
             }
@@ -358,11 +361,11 @@
             },
             "request_shapes": null,
             "result": {
-              "managed_type": 20,
+              "managed_type": 22,
               "own": "owned",
               "value": 6
             },
-            "result_shape": 7,
+            "result_shape": 9,
             "source_site": 3,
             "span": {
               "end": 326,
@@ -466,7 +469,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 20,
+                  "managed_type": 22,
                   "own": "owned",
                   "value": 8
                 }
@@ -484,7 +487,7 @@
           ],
           "params": [
             {
-              "managed_type": 20,
+              "managed_type": 22,
               "own": "owned",
               "value": 7
             }
@@ -500,7 +503,7 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 12,
+                    "managed_type": 13,
                     "own": "owned",
                     "value": 9
                   }
@@ -526,7 +529,7 @@
             ],
             "op": "switch.variant",
             "scrutinee": 8,
-            "shape": 7,
+            "shape": 9,
             "source_site": 3,
             "span": {
               "end": 326,
@@ -556,7 +559,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 10
             }
@@ -582,7 +585,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 20,
+                  "managed_type": 22,
                   "own": "owned",
                   "value": 13
                 }
@@ -593,7 +596,7 @@
               ],
               "op": "variant.make",
               "own": "owned",
-              "shape": 7,
+              "shape": 9,
               "span": null,
               "variant": 1
             }
@@ -672,7 +675,7 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 16
             },
@@ -784,7 +787,7 @@
           ],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 17
             }
@@ -886,7 +889,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 12,
+                  "managed_type": 13,
                   "own": "guaranteed",
                   "value": 19
                 }
@@ -904,7 +907,7 @@
           ],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 18
             }
@@ -920,7 +923,7 @@
               "policy": "wait",
               "sealed": false
             },
-            "error_shape": 9,
+            "error_shape": 11,
             "inputs": [
               {
                 "decision": "borrow",
@@ -932,15 +935,15 @@
             "request_shapes": {
               "failure": 3,
               "message": null,
-              "reason": 11,
+              "reason": 13,
               "request": null
             },
             "result": {
-              "managed_type": 19,
+              "managed_type": 21,
               "own": "owned",
               "value": 20
             },
-            "result_shape": 8,
+            "result_shape": 10,
             "resumes": [
               {
                 "args": [
@@ -972,7 +975,7 @@
           ],
           "params": [
             {
-              "managed_type": 19,
+              "managed_type": 21,
               "own": "owned",
               "value": 21
             }
@@ -1118,7 +1121,7 @@
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 12,
+                  "managed_type": 13,
                   "own": "owned",
                   "value": 22
                 }
@@ -1208,7 +1211,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 23
             }
@@ -1296,7 +1299,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 12,
+                  "managed_type": 13,
                   "own": "guaranteed",
                   "value": 24
                 }
@@ -1324,7 +1327,7 @@
               "policy": "wait",
               "sealed": false
             },
-            "error_shape": 9,
+            "error_shape": 11,
             "inputs": [
               {
                 "decision": "borrow",
@@ -1336,15 +1339,15 @@
             "request_shapes": {
               "failure": 3,
               "message": null,
-              "reason": 11,
+              "reason": 13,
               "request": null
             },
             "result": {
-              "managed_type": 18,
+              "managed_type": 20,
               "own": "owned",
               "value": 25
             },
-            "result_shape": 12,
+            "result_shape": 14,
             "resumes": [
               {
                 "args": [
@@ -1439,7 +1442,7 @@
           ],
           "params": [
             {
-              "managed_type": 18,
+              "managed_type": 20,
               "own": "owned",
               "value": 26
             }
@@ -1515,7 +1518,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 18,
+                  "managed_type": 20,
                   "own": "owned",
                   "value": 27
                 }
@@ -1569,7 +1572,7 @@
             ],
             "op": "switch.variant",
             "scrutinee": 27,
-            "shape": 12,
+            "shape": 14,
             "source_site": 8,
             "span": {
               "end": 434,
@@ -1671,7 +1674,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 18,
+                  "managed_type": 20,
                   "own": "owned",
                   "value": 32
                 }
@@ -1682,7 +1685,7 @@
               ],
               "op": "variant.make",
               "own": "owned",
-              "shape": 12,
+              "shape": 14,
               "span": null,
               "variant": 1
             }
@@ -2023,7 +2026,7 @@
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 13,
+                  "managed_type": 14,
                   "own": "owned",
                   "value": 38
                 }
@@ -2050,7 +2053,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 13,
+              "managed_type": 14,
               "own": "owned",
               "value": 39
             }
@@ -2169,7 +2172,7 @@
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 13,
+                  "managed_type": 14,
                   "own": "owned",
                   "value": 41
                 }
@@ -2259,7 +2262,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 13,
+              "managed_type": 14,
               "own": "owned",
               "value": 42
             }
@@ -2285,11 +2288,11 @@
             },
             "request_shapes": null,
             "result": {
-              "managed_type": 25,
+              "managed_type": 27,
               "own": "none",
               "value": 43
             },
-            "result_shape": 13,
+            "result_shape": 15,
             "source_site": 14,
             "span": {
               "end": 498,
@@ -2357,7 +2360,7 @@
           ],
           "params": [
             {
-              "managed_type": 25,
+              "managed_type": 27,
               "own": "none",
               "value": 44
             }
@@ -2473,12 +2476,12 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 13,
+          "managed_type": 14,
           "origin": "local"
         },
         {
           "id": 1,
-          "managed_type": 12,
+          "managed_type": 13,
           "origin": "local"
         }
       ],
@@ -3007,7 +3010,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 20,
+                  "managed_type": 22,
                   "own": "guaranteed",
                   "value": 2
                 }
@@ -3032,7 +3035,7 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 12,
+                    "managed_type": 13,
                     "own": "guaranteed",
                     "value": 3
                   }
@@ -3058,7 +3061,7 @@
             ],
             "op": "switch.variant",
             "scrutinee": 2,
-            "shape": 7,
+            "shape": 9,
             "source_site": 20,
             "span": null
           }
@@ -3136,7 +3139,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "guaranteed",
               "value": 4
             }
@@ -3156,7 +3159,7 @@
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 12,
+                  "managed_type": 13,
                   "own": "owned",
                   "value": 7
                 }
@@ -3190,7 +3193,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 20,
+                  "managed_type": 22,
                   "own": "owned",
                   "value": 11
                 }
@@ -3215,7 +3218,7 @@
               "results": [
                 12
               ],
-              "shape": 7,
+              "shape": 9,
               "source": 11,
               "span": null,
               "variant": 1
@@ -3303,7 +3306,7 @@
           ],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 8
             }
@@ -3323,7 +3326,7 @@
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 12,
+                  "managed_type": 13,
                   "own": "owned",
                   "value": 9
                 }
@@ -3446,7 +3449,7 @@
           ],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 10
             }
@@ -3544,7 +3547,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 27,
+                  "managed_type": 29,
                   "own": "none",
                   "value": 15
                 }
@@ -4111,7 +4114,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 24
             }
@@ -4153,7 +4156,7 @@
       "name": "__hew_fn_std.result.Result::expect$instance$3",
       "params": [
         {
-          "managed_type": 20,
+          "managed_type": 22,
           "own": "owned",
           "value": 0
         },
@@ -4166,12 +4169,12 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 20,
+          "managed_type": 22,
           "origin": "local"
         },
         {
           "id": 1,
-          "managed_type": 12,
+          "managed_type": 13,
           "origin": "local"
         },
         {
@@ -4242,7 +4245,7 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 1
             },
@@ -4330,7 +4333,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 2
             }
@@ -4392,10 +4395,10 @@
       ],
       "entry": 0,
       "id": 4,
-      "name": "__hew_supervisor_0_member_0_121",
+      "name": "__hew_supervisor_0_member_0_123",
       "params": [
         {
-          "managed_type": 13,
+          "managed_type": 14,
           "own": "owned",
           "value": 0
         }
@@ -4403,7 +4406,7 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 13,
+          "managed_type": 14,
           "origin": "local"
         }
       ],
@@ -4461,7 +4464,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 18,
+                  "managed_type": 20,
                   "own": "guaranteed",
                   "value": 2
                 }
@@ -4512,7 +4515,7 @@
             ],
             "op": "switch.variant",
             "scrutinee": 2,
-            "shape": 12,
+            "shape": 14,
             "source_site": 20,
             "span": null
           }
@@ -5002,7 +5005,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 27,
+                  "managed_type": 29,
                   "own": "none",
                   "value": 15
                 }
@@ -5591,7 +5594,7 @@
       "name": "__hew_fn_std.result.Result::expect$instance$5",
       "params": [
         {
-          "managed_type": 18,
+          "managed_type": 20,
           "own": "owned",
           "value": 0
         },
@@ -5604,7 +5607,7 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 18,
+          "managed_type": 20,
           "origin": "local"
         },
         {
@@ -5667,7 +5670,7 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 22,
+                    "managed_type": 24,
                     "own": "guaranteed",
                     "value": 1
                   }
@@ -5683,7 +5686,7 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 17,
+                    "managed_type": 19,
                     "own": "guaranteed",
                     "value": 3
                   }
@@ -5699,7 +5702,7 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 23,
+                    "managed_type": 25,
                     "own": "guaranteed",
                     "value": 5
                   }
@@ -5767,7 +5770,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 22,
+              "managed_type": 24,
               "own": "guaranteed",
               "value": 2
             }
@@ -5808,7 +5811,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 17,
+              "managed_type": 19,
               "own": "guaranteed",
               "value": 4
             }
@@ -5849,7 +5852,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 23,
+              "managed_type": 25,
               "own": "guaranteed",
               "value": 6
             }
@@ -6297,7 +6300,7 @@
             },
             "request_shapes": null,
             "result": {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 0
             },
@@ -6371,7 +6374,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 13,
               "own": "owned",
               "value": 1
             }
@@ -6518,7 +6521,7 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 23,
+                    "managed_type": 25,
                     "own": "guaranteed",
                     "value": 5
                   }
@@ -6600,7 +6603,7 @@
             ],
             "op": "switch.variant",
             "scrutinee": 0,
-            "shape": 9,
+            "shape": 11,
             "source_site": 32,
             "span": null
           }
@@ -6775,7 +6778,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 23,
+              "managed_type": 25,
               "own": "guaranteed",
               "value": 6
             }
@@ -7133,7 +7136,7 @@
               "aggregate": 2,
               "definitions": [
                 {
-                  "managed_type": 26,
+                  "managed_type": 28,
                   "own": "none",
                   "value": 9
                 }
@@ -8505,7 +8508,7 @@
             ],
             "op": "switch.variant",
             "scrutinee": 0,
-            "shape": 11,
+            "shape": 13,
             "source_site": 49,
             "span": null
           }
@@ -9631,7 +9634,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 27,
+                  "managed_type": 29,
                   "own": "none",
                   "value": 25
                 }
@@ -10146,7 +10149,7 @@
       "name": "__hew_fn_std.builtins.SendError::fmt",
       "params": [
         {
-          "managed_type": 26,
+          "managed_type": 28,
           "own": "none",
           "value": 0
         }
@@ -10386,7 +10389,7 @@
         ],
         [],
         [
-          23
+          25
         ],
         [],
         [],
@@ -10401,7 +10404,7 @@
       "id": 5,
       "indirect": false,
       "kind": "variant",
-      "payload_bytes": "64",
+      "payload_bytes": "72",
       "release": [
         [
           0
@@ -10423,25 +10426,25 @@
         [],
         []
       ],
-      "shape": 9,
-      "slot_bytes": "64"
+      "shape": 11,
+      "slot_bytes": "72"
     },
     {
       "cases": [
         [
-          22
+          24
         ],
         [
-          17
+          19
         ],
         [
-          23
+          25
         ]
       ],
       "id": 6,
       "indirect": false,
       "kind": "variant",
-      "payload_bytes": "64",
+      "payload_bytes": "72",
       "release": [
         [
           0
@@ -10454,7 +10457,7 @@
         ]
       ],
       "shape": 0,
-      "slot_bytes": "64"
+      "slot_bytes": "72"
     },
     {
       "cases": [],
@@ -10463,12 +10466,12 @@
       "kind": "variant",
       "payload_bytes": "4",
       "release": [],
-      "shape": 10,
+      "shape": 12,
       "slot_bytes": "4"
     },
     {
       "fields": [
-        26,
+        28,
         7
       ],
       "id": 8,
@@ -10497,12 +10500,30 @@
       "slot_bytes": "24"
     },
     {
-      "fields": [
-        2,
-        14,
-        0
+      "cases": [
+        [],
+        [],
+        []
       ],
       "id": 10,
+      "indirect": false,
+      "kind": "variant",
+      "payload_bytes": "4",
+      "release": [
+        [],
+        [],
+        []
+      ],
+      "shape": 2,
+      "slot_bytes": "4"
+    },
+    {
+      "fields": [
+        2,
+        15,
+        0
+      ],
+      "id": 11,
       "kind": "aggregate",
       "release": [
         2,
@@ -10533,7 +10554,7 @@
         [],
         []
       ],
-      "id": 11,
+      "id": 12,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -10557,18 +10578,18 @@
         [],
         []
       ],
-      "shape": 4,
+      "shape": 6,
       "slot_bytes": "4"
     },
     {
       "category": "actor",
-      "id": 12,
+      "id": 13,
       "kind": "handle",
       "slot_bytes": "8"
     },
     {
       "category": "actor",
-      "id": 13,
+      "id": 14,
       "kind": "handle",
       "slot_bytes": "8"
     },
@@ -10579,7 +10600,7 @@
         ],
         []
       ],
-      "id": 14,
+      "id": 15,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "28",
@@ -10589,17 +10610,17 @@
         ],
         []
       ],
-      "shape": 2,
+      "shape": 4,
       "slot_bytes": "28"
     },
     {
       "cases": [
         [
-          11
+          10
         ],
         []
       ],
-      "id": 15,
+      "id": 16,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
@@ -10609,39 +10630,39 @@
         ],
         []
       ],
-      "shape": 3,
+      "shape": 1,
       "slot_bytes": "8"
     },
     {
       "cases": [
         [
-          21
-        ],
-        []
-      ],
-      "id": 16,
-      "indirect": false,
-      "kind": "variant",
-      "payload_bytes": "12",
-      "release": [
-        [
-          0
-        ],
-        []
-      ],
-      "shape": 1,
-      "slot_bytes": "12"
-    },
-    {
-      "cases": [
-        [
-          22
+          12
         ],
         []
       ],
       "id": 17,
       "indirect": false,
       "kind": "variant",
+      "payload_bytes": "8",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
+      "shape": 5,
+      "slot_bytes": "8"
+    },
+    {
+      "cases": [
+        [
+          23
+        ],
+        []
+      ],
+      "id": 18,
+      "indirect": false,
+      "kind": "variant",
       "payload_bytes": "12",
       "release": [
         [
@@ -10649,7 +10670,27 @@
         ],
         []
       ],
-      "shape": 6,
+      "shape": 3,
+      "slot_bytes": "12"
+    },
+    {
+      "cases": [
+        [
+          24
+        ],
+        []
+      ],
+      "id": 19,
+      "indirect": false,
+      "kind": "variant",
+      "payload_bytes": "12",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
+      "shape": 8,
       "slot_bytes": "12"
     },
     {
@@ -10661,10 +10702,10 @@
           5
         ]
       ],
-      "id": 18,
+      "id": 20,
       "indirect": false,
       "kind": "variant",
-      "payload_bytes": "68",
+      "payload_bytes": "76",
       "release": [
         [
           0
@@ -10673,8 +10714,8 @@
           0
         ]
       ],
-      "shape": 12,
-      "slot_bytes": "68"
+      "shape": 14,
+      "slot_bytes": "76"
     },
     {
       "cases": [
@@ -10685,10 +10726,10 @@
           5
         ]
       ],
-      "id": 19,
+      "id": 21,
       "indirect": false,
       "kind": "variant",
-      "payload_bytes": "68",
+      "payload_bytes": "76",
       "release": [
         [
           0
@@ -10697,22 +10738,22 @@
           0
         ]
       ],
-      "shape": 8,
-      "slot_bytes": "68"
+      "shape": 10,
+      "slot_bytes": "76"
     },
     {
       "cases": [
         [
-          12
+          13
         ],
         [
           6
         ]
       ],
-      "id": 20,
+      "id": 22,
       "indirect": false,
       "kind": "variant",
-      "payload_bytes": "68",
+      "payload_bytes": "76",
       "release": [
         [
           0
@@ -10721,32 +10762,34 @@
           0
         ]
       ],
-      "shape": 7,
-      "slot_bytes": "68"
+      "shape": 9,
+      "slot_bytes": "76"
     },
     {
-      "element": 10,
-      "id": 21,
+      "element": 11,
+      "id": 23,
       "kind": "vector",
       "slot_bytes": "8"
     },
     {
       "category": "actor",
-      "id": 22,
+      "id": 24,
       "kind": "handle",
       "slot_bytes": "8"
     },
     {
       "fields": [
-        24,
-        15,
+        26,
+        17,
         2,
-        14,
+        15,
+        18,
         16
       ],
-      "id": 23,
+      "id": 25,
       "kind": "aggregate",
       "release": [
+        5,
         4,
         3,
         2,
@@ -10754,7 +10797,7 @@
         0
       ],
       "shape": 0,
-      "slot_bytes": "60"
+      "slot_bytes": "68"
     },
     {
       "cases": [
@@ -10766,7 +10809,7 @@
         [],
         []
       ],
-      "id": 24,
+      "id": 26,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -10779,7 +10822,7 @@
         [],
         []
       ],
-      "shape": 5,
+      "shape": 7,
       "slot_bytes": "4"
     },
     {
@@ -10787,12 +10830,12 @@
         [],
         [],
         [
-          24
+          26
         ],
         [],
         []
       ],
-      "id": 25,
+      "id": 27,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
@@ -10805,7 +10848,7 @@
         [],
         []
       ],
-      "shape": 13,
+      "shape": 15,
       "slot_bytes": "8"
     },
     {
@@ -10828,7 +10871,7 @@
         [],
         []
       ],
-      "id": 26,
+      "id": 28,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
@@ -10851,12 +10894,12 @@
         [],
         []
       ],
-      "shape": 11,
+      "shape": 13,
       "slot_bytes": "12"
     },
     {
       "category": "pointer",
-      "id": 27,
+      "id": 29,
       "kind": "handle",
       "slot_bytes": "8"
     }
@@ -11025,212 +11068,212 @@
     {
       "column": 5,
       "file": "std/builtins.hew",
-      "line": 439
+      "line": 443
     },
     {
       "column": 9,
       "file": "std/builtins.hew",
-      "line": 440
+      "line": 444
     },
     {
       "column": 35,
       "file": "std/builtins.hew",
-      "line": 441
+      "line": 445
     },
     {
       "column": 39,
       "file": "std/builtins.hew",
-      "line": 442
+      "line": 446
     },
     {
       "column": 38,
       "file": "std/builtins.hew",
-      "line": 443
+      "line": 447
     },
     {
       "column": 5,
-      "file": "std/builtins.hew",
-      "line": 504
-    },
-    {
-      "column": 9,
-      "file": "std/builtins.hew",
-      "line": 505
-    },
-    {
-      "column": 45,
-      "file": "std/builtins.hew",
-      "line": 506
-    },
-    {
-      "column": 37,
-      "file": "std/builtins.hew",
-      "line": 507
-    },
-    {
-      "column": 35,
-      "file": "std/builtins.hew",
-      "line": 508
-    },
-    {
-      "column": 38,
       "file": "std/builtins.hew",
       "line": 509
     },
     {
-      "column": 32,
+      "column": 9,
       "file": "std/builtins.hew",
       "line": 510
     },
     {
-      "column": 36,
-      "file": "std/builtins.hew",
-      "line": 512
-    },
-    {
-      "column": 42,
-      "file": "std/builtins.hew",
-      "line": 513
-    },
-    {
-      "column": 41,
-      "file": "std/builtins.hew",
-      "line": 514
-    },
-    {
-      "column": 40,
-      "file": "std/builtins.hew",
-      "line": 515
-    },
-    {
       "column": 45,
-      "file": "std/builtins.hew",
-      "line": 517
-    },
-    {
-      "column": 37,
-      "file": "std/builtins.hew",
-      "line": 518
-    },
-    {
-      "column": 43,
-      "file": "std/builtins.hew",
-      "line": 516
-    },
-    {
-      "column": 38,
       "file": "std/builtins.hew",
       "line": 511
     },
     {
-      "column": 58,
+      "column": 37,
       "file": "std/builtins.hew",
-      "line": 506
-    },
-    {
-      "column": 48,
-      "file": "std/builtins.hew",
-      "line": 507
-    },
-    {
-      "column": 5,
-      "file": "std/builtins.hew",
-      "line": 333
-    },
-    {
-      "column": 15,
-      "file": "std/builtins.hew",
-      "line": 334
-    },
-    {
-      "column": 31,
-      "file": "std/builtins.hew",
-      "line": 339
-    },
-    {
-      "column": 33,
-      "file": "std/builtins.hew",
-      "line": 340
-    },
-    {
-      "column": 36,
-      "file": "std/builtins.hew",
-      "line": 341
+      "line": 512
     },
     {
       "column": 35,
       "file": "std/builtins.hew",
-      "line": 342
+      "line": 513
     },
     {
-      "column": 40,
+      "column": 38,
       "file": "std/builtins.hew",
-      "line": 343
+      "line": 514
+    },
+    {
+      "column": 32,
+      "file": "std/builtins.hew",
+      "line": 515
     },
     {
       "column": 36,
       "file": "std/builtins.hew",
-      "line": 344
+      "line": 517
     },
     {
       "column": 42,
       "file": "std/builtins.hew",
-      "line": 345
-    },
-    {
-      "column": 39,
-      "file": "std/builtins.hew",
-      "line": 346
-    },
-    {
-      "column": 31,
-      "file": "std/builtins.hew",
-      "line": 347
-    },
-    {
-      "column": 51,
-      "file": "std/builtins.hew",
-      "line": 349
-    },
-    {
-      "column": 39,
-      "file": "std/builtins.hew",
-      "line": 335
+      "line": 518
     },
     {
       "column": 41,
       "file": "std/builtins.hew",
-      "line": 336
+      "line": 519
     },
     {
-      "column": 35,
+      "column": 40,
       "file": "std/builtins.hew",
-      "line": 338
+      "line": 520
     },
     {
-      "column": 42,
+      "column": 45,
       "file": "std/builtins.hew",
-      "line": 337
+      "line": 522
     },
     {
       "column": 37,
       "file": "std/builtins.hew",
-      "line": 348
+      "line": 523
     },
     {
-      "column": 9,
+      "column": 43,
       "file": "std/builtins.hew",
-      "line": 334
+      "line": 521
+    },
+    {
+      "column": 38,
+      "file": "std/builtins.hew",
+      "line": 516
+    },
+    {
+      "column": 58,
+      "file": "std/builtins.hew",
+      "line": 511
+    },
+    {
+      "column": 48,
+      "file": "std/builtins.hew",
+      "line": 512
     },
     {
       "column": 5,
       "file": "std/builtins.hew",
-      "line": 423
+      "line": 335
+    },
+    {
+      "column": 15,
+      "file": "std/builtins.hew",
+      "line": 336
+    },
+    {
+      "column": 31,
+      "file": "std/builtins.hew",
+      "line": 341
+    },
+    {
+      "column": 33,
+      "file": "std/builtins.hew",
+      "line": 342
+    },
+    {
+      "column": 36,
+      "file": "std/builtins.hew",
+      "line": 343
+    },
+    {
+      "column": 35,
+      "file": "std/builtins.hew",
+      "line": 344
+    },
+    {
+      "column": 40,
+      "file": "std/builtins.hew",
+      "line": 345
+    },
+    {
+      "column": 36,
+      "file": "std/builtins.hew",
+      "line": 346
+    },
+    {
+      "column": 42,
+      "file": "std/builtins.hew",
+      "line": 347
+    },
+    {
+      "column": 39,
+      "file": "std/builtins.hew",
+      "line": 348
+    },
+    {
+      "column": 31,
+      "file": "std/builtins.hew",
+      "line": 349
+    },
+    {
+      "column": 51,
+      "file": "std/builtins.hew",
+      "line": 351
+    },
+    {
+      "column": 39,
+      "file": "std/builtins.hew",
+      "line": 337
+    },
+    {
+      "column": 41,
+      "file": "std/builtins.hew",
+      "line": 338
+    },
+    {
+      "column": 35,
+      "file": "std/builtins.hew",
+      "line": 340
+    },
+    {
+      "column": 42,
+      "file": "std/builtins.hew",
+      "line": 339
+    },
+    {
+      "column": 37,
+      "file": "std/builtins.hew",
+      "line": 350
     },
     {
       "column": 9,
       "file": "std/builtins.hew",
-      "line": 424
+      "line": 336
+    },
+    {
+      "column": 5,
+      "file": "std/builtins.hew",
+      "line": 427
+    },
+    {
+      "column": 9,
+      "file": "std/builtins.hew",
+      "line": 428
     }
   ],
   "strings": [
@@ -11343,6 +11386,45 @@
         }
       ],
       "id": 1,
+      "name": "Option<std.failure.DeliveryStage>",
+      "runtime_tags": {
+        "OptionNone": 1,
+        "OptionSome": 0
+      }
+    },
+    {
+      "cases": [
+        {
+          "fields": [],
+          "name": "BeforeHandler"
+        },
+        {
+          "fields": [],
+          "name": "InHandler"
+        },
+        {
+          "fields": [],
+          "name": "AfterHandler"
+        }
+      ],
+      "id": 2,
+      "name": "std.failure.DeliveryStage",
+      "runtime_tags": {}
+    },
+    {
+      "cases": [
+        {
+          "fields": [
+            "0"
+          ],
+          "name": "Some"
+        },
+        {
+          "fields": [],
+          "name": "None"
+        }
+      ],
+      "id": 3,
       "name": "Option<Vec<std.failure.StackFrame>>",
       "runtime_tags": {
         "OptionNone": 1,
@@ -11362,7 +11444,7 @@
           "name": "None"
         }
       ],
-      "id": 2,
+      "id": 4,
       "name": "Option<SourceLocation>",
       "runtime_tags": {
         "OptionNone": 1,
@@ -11382,7 +11464,7 @@
           "name": "None"
         }
       ],
-      "id": 3,
+      "id": 5,
       "name": "Option<std.failure.TrapKind>",
       "runtime_tags": {
         "OptionNone": 1,
@@ -11464,7 +11546,7 @@
           "name": "ActorWaitCycle"
         }
       ],
-      "id": 4,
+      "id": 6,
       "name": "std.failure.TrapKind",
       "runtime_tags": {}
     },
@@ -11499,7 +11581,7 @@
           "name": "WaitCycle"
         }
       ],
-      "id": 5,
+      "id": 7,
       "name": "CrashKind",
       "runtime_tags": {
         "CrashKindFault": 0,
@@ -11524,7 +11606,7 @@
           "name": "None"
         }
       ],
-      "id": 6,
+      "id": 8,
       "name": "Option<StartKeys<Worker>>",
       "runtime_tags": {
         "OptionNone": 1,
@@ -11546,7 +11628,7 @@
           "name": "Err"
         }
       ],
-      "id": 7,
+      "id": 9,
       "name": "Result<Worker, StartError>",
       "runtime_tags": {
         "ResultErr": 1,
@@ -11568,7 +11650,7 @@
           "name": "Err"
         }
       ],
-      "id": 8,
+      "id": 10,
       "name": "Result<(), ActorError>",
       "runtime_tags": {
         "ResultErr": 1,
@@ -11636,7 +11718,7 @@
           "name": "Restarting"
         }
       ],
-      "id": 9,
+      "id": 11,
       "name": "ActorError",
       "runtime_tags": {
         "ActorErrorConnectionDropped": 9,
@@ -11656,7 +11738,7 @@
     },
     {
       "cases": [],
-      "id": 10,
+      "id": 12,
       "name": "Never",
       "runtime_tags": {}
     },
@@ -11725,7 +11807,7 @@
           "name": "Restarting"
         }
       ],
-      "id": 11,
+      "id": 13,
       "name": "SendError",
       "runtime_tags": {
         "SendErrorBackpressure": 7,
@@ -11760,7 +11842,7 @@
           "name": "Err"
         }
       ],
-      "id": 12,
+      "id": 14,
       "name": "Result<string, ActorError>",
       "runtime_tags": {
         "ResultErr": 1,
@@ -11792,7 +11874,7 @@
           "name": "LocalShutdown"
         }
       ],
-      "id": 13,
+      "id": 15,
       "name": "DownReason",
       "runtime_tags": {
         "DownReasonCrashed": 2,

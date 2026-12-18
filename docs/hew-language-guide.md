@@ -2520,6 +2520,12 @@ open, use, and close the real resource.
 
 ### #[on(crash)] hook
 
+The hook and a caller matching `ActorError.Trapped(info)` can both inspect
+`info.stage`. A delivery starts in `DeliveryStage.BeforeHandler` when an
+interceptor runs. Refusal cleanup stays there. The handler runs in
+`InHandler`, and its normal return puts the remaining interceptor code in
+`AfterHandler`. A lifecycle or system fault has `stage: .None`.
+
 ```hew
 import std.failure.{CrashInfo, CrashAction};
 

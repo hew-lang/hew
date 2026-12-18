@@ -12,10 +12,140 @@ use super::super::types::ImportBindingKey;
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::super::*;
+use super::type_publication::CachedStdlibReceiverModule;
 use super::*;
 use crate::BuiltinType;
 use hew_parser::ast::Ident;
 use hew_parser::ast::WireMetadata;
+
+struct EmbeddedReceiverModule {
+    module_short: &'static str,
+    extra_type_names: &'static [&'static str],
+    parsed: Option<CachedStdlibReceiverModule>,
+}
+
+struct CachedFailureItems {
+    all: Vec<Spanned<Item>>,
+    without_functions: Vec<Spanned<Item>>,
+}
+
+/// Embedded stdlib parses are immutable; cache them process-wide so repeated
+/// checker constructions do not re-parse thousands of lines of stdlib source.
+fn cached_embedded_builtin_program() -> std::sync::Arc<Program> {
+    static PROGRAM: std::sync::OnceLock<std::sync::Arc<Program>> = std::sync::OnceLock::new();
+    std::sync::Arc::clone(PROGRAM.get_or_init(|| {
+        let parsed = hew_parser::parse(include_str!("../../../../std/builtins.hew"));
+        assert!(parsed.errors.is_empty(), "embedded builtins must parse");
+        let normalized = super::super::machine_normalize::normalize(&parsed.program)
+            .expect("embedded builtin defaults must normalize");
+        std::sync::Arc::new(
+            normalized.map_or(parsed.program, |normalized| normalized.program.clone()),
+        )
+    }))
+}
+
+fn cached_embedded_receiver_modules() -> &'static [EmbeddedReceiverModule] {
+    static MODULES: std::sync::OnceLock<[EmbeddedReceiverModule; 4]> = std::sync::OnceLock::new();
+    MODULES.get_or_init(|| {
+        [
+            EmbeddedReceiverModule {
+                module_short: "string",
+                extra_type_names: &["NumberError"],
+                parsed: CachedStdlibReceiverModule::parse(
+                    "string",
+                    include_str!("../../../../std/string.hew"),
+                    &["string"],
+                    &["NumberError"],
+                ),
+            },
+            EmbeddedReceiverModule {
+                module_short: "io",
+                extra_type_names: &[],
+                parsed: CachedStdlibReceiverModule::parse(
+                    "io",
+                    include_str!("../../../../std/io.hew"),
+                    &["bytes"],
+                    &[],
+                ),
+            },
+            EmbeddedReceiverModule {
+                module_short: "option",
+                extra_type_names: &[],
+                parsed: CachedStdlibReceiverModule::parse(
+                    "option",
+                    include_str!("../../../../std/option.hew"),
+                    &["Option"],
+                    &[],
+                ),
+            },
+            EmbeddedReceiverModule {
+                module_short: "result",
+                extra_type_names: &[],
+                parsed: CachedStdlibReceiverModule::parse(
+                    "result",
+                    include_str!("../../../../std/result.hew"),
+                    &["Result"],
+                    &[],
+                ),
+            },
+        ]
+    })
+}
+
+fn cached_monitor_ref_items() -> Option<&'static [Spanned<Item>]> {
+    static ITEMS: std::sync::OnceLock<Option<Vec<Spanned<Item>>>> = std::sync::OnceLock::new();
+    ITEMS
+        .get_or_init(|| {
+            let parsed = hew_parser::parse(MONITOR_REF_HEW);
+            debug_assert!(
+                parsed.errors.is_empty(),
+                "std/link_monitor.hew failed to parse: {:?}",
+                parsed.errors
+            );
+            parsed.errors.is_empty().then(|| {
+                // The generated projection carries LinkError's declaration so its
+                // ABI surface is source-derived, but that declaration is owned by
+                // std/builtins.hew and was already registered by
+                // register_builtins_hew_impls. Never re-register it under the
+                // std.link_monitor owner used by the rest of this projection.
+                parsed
+                    .program
+                    .items
+                    .into_iter()
+                    .filter(|(item, _)| {
+                        !matches!(item, Item::TypeDecl(decl) if decl.name == Ident::new("LinkError"))
+                    })
+                    .collect()
+            })
+        })
+        .as_deref()
+}
+
+fn cached_failure_items() -> Option<&'static CachedFailureItems> {
+    static ITEMS: std::sync::OnceLock<Option<CachedFailureItems>> = std::sync::OnceLock::new();
+    ITEMS
+        .get_or_init(|| {
+            let parsed = hew_parser::parse(FAILURE_HEW);
+            debug_assert!(
+                parsed.errors.is_empty(),
+                "std/failure.hew failed to parse: {:?}",
+                parsed.errors
+            );
+            parsed.errors.is_empty().then(|| {
+                let all = parsed.program.items;
+                let without_functions = all
+                    .iter()
+                    .filter(|(item, _)| !matches!(item, Item::Function(_)))
+                    .cloned()
+                    .collect();
+                CachedFailureItems {
+                    all,
+                    without_functions,
+                }
+            })
+        })
+        .as_ref()
+}
 
 impl Checker {
     /// Prefer the resolver-selected canonical source over compiler-embedded
@@ -44,15 +174,10 @@ impl Checker {
     /// Materialize the fallback only when no canonical graph source was
     /// selected. Standalone registration helpers also enter through here.
     pub(in crate::check) fn builtin_program(&mut self) -> std::sync::Arc<Program> {
-        std::sync::Arc::clone(self.selected_builtin_program.get_or_insert_with(|| {
-            let parsed = hew_parser::parse(include_str!("../../../../std/builtins.hew"));
-            assert!(parsed.errors.is_empty(), "embedded builtins must parse");
-            let normalized = super::super::machine_normalize::normalize(&parsed.program)
-                .expect("embedded builtin defaults must normalize");
-            std::sync::Arc::new(
-                normalized.map_or(parsed.program, |normalized| normalized.program.clone()),
-            )
-        }))
+        std::sync::Arc::clone(
+            self.selected_builtin_program
+                .get_or_insert_with(cached_embedded_builtin_program),
+        )
     }
 
     /// Register source helpers before imports can revisit their declarations.
@@ -498,30 +623,15 @@ impl Checker {
             StdlibBarePublication::Prelude,
         );
         self.current_module_idx = saved_index;
-        self.register_compiled_stdlib_receiver_impls(
-            "string",
-            include_str!("../../../../std/string.hew"),
-            &["string"],
-            &["NumberError"],
-        );
-        self.register_compiled_stdlib_receiver_impls(
-            "io",
-            include_str!("../../../../std/io.hew"),
-            &["bytes"],
-            &[],
-        );
-        self.register_compiled_stdlib_receiver_impls(
-            "option",
-            include_str!("../../../../std/option.hew"),
-            &["Option"],
-            &[],
-        );
-        self.register_compiled_stdlib_receiver_impls(
-            "result",
-            include_str!("../../../../std/result.hew"),
-            &["Result"],
-            &[],
-        );
+        for module in cached_embedded_receiver_modules() {
+            if let Some(parsed) = &module.parsed {
+                self.register_compiled_stdlib_receiver_impls(
+                    module.module_short,
+                    parsed,
+                    module.extra_type_names,
+                );
+            }
+        }
     }
 
     pub(super) fn register_embedded_builtin_externs(&mut self, program: &hew_parser::ast::Program) {
@@ -609,30 +719,11 @@ impl Checker {
         }
         self.registered_stdlib_hew_sources
             .insert(identity.to_string());
-        let parsed = hew_parser::parse(MONITOR_REF_HEW);
-        debug_assert!(
-            parsed.errors.is_empty(),
-            "std/link_monitor.hew failed to parse: {:?}",
-            parsed.errors
-        );
-        if parsed.errors.is_empty() {
-            // The generated projection carries LinkError's declaration so its
-            // ABI surface is source-derived, but that declaration is owned by
-            // std/builtins.hew and was already registered by
-            // register_builtins_hew_impls. Never re-register it under the
-            // std.link_monitor owner used by the rest of this projection.
-            let items: Vec<_> = parsed
-                .program
-                .items
-                .into_iter()
-                .filter(
-                    |(item, _)| !matches!(item, Item::TypeDecl(decl) if decl.name == Ident::new("LinkError")),
-                )
-                .collect();
+        if let Some(items) = cached_monitor_ref_items() {
             self.register_stdlib_hew_items(
                 "link_monitor",
                 "std.link_monitor",
-                &items,
+                items,
                 StdlibBarePublication::Prelude,
             );
             self.record_canonical_lifecycle_prelude_authority("std.link_monitor");
@@ -666,27 +757,20 @@ impl Checker {
         }
         self.registered_stdlib_hew_sources
             .insert(identity.to_string());
-        let parsed = hew_parser::parse(FAILURE_HEW);
-        debug_assert!(
-            parsed.errors.is_empty(),
-            "std/failure.hew failed to parse: {:?}",
-            parsed.errors
-        );
-        if parsed.errors.is_empty() {
+        if let Some(cached) = cached_failure_items() {
             // With a module graph, the real source walk owns function bodies
             // and signatures. Registering them here as well would duplicate
             // the same declaration; the embedded-only path still needs them.
             let has_search_paths = self.module_registry.has_search_paths();
-            let items: Vec<_> = parsed
-                .program
-                .items
-                .into_iter()
-                .filter(|(item, _)| !has_search_paths || !matches!(item, Item::Function(_)))
-                .collect();
+            let items = if has_search_paths {
+                &cached.without_functions
+            } else {
+                &cached.all
+            };
             self.register_stdlib_hew_items(
                 "failure",
                 "std.failure",
-                &items,
+                items,
                 StdlibBarePublication::Prelude,
             );
             // Crash hooks and their public crash class are available through
@@ -705,7 +789,7 @@ impl Checker {
             // is no import to write — this compiled-in projection IS the
             // source — so the bootstrap carries the same source-path-proven
             // authority the import would have granted.
-            if !self.module_registry.has_search_paths() {
+            if !has_search_paths {
                 self.record_canonical_lifecycle_prelude_authority("std.failure");
             }
         }

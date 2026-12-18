@@ -552,6 +552,12 @@ impl SourceAnalysisBatch {
         }
     }
 
+    /// The immutable frontend options governing this batch.
+    #[must_use]
+    pub fn options(&self) -> &FrontendOptions {
+        &self.options
+    }
+
     /// Admit fresh disk inputs and check them against this batch's frozen overlays.
     #[must_use]
     pub fn run_source_frontend(&mut self, source: &str, label: &str) -> DocumentFrontendState {
@@ -562,6 +568,22 @@ impl SourceAnalysisBatch {
             RootSelection::Module,
             Some(&mut self.dependencies),
         )
+    }
+
+    /// Check `source` against this batch's frozen overlays using the same
+    /// completion and warning-promotion rules as [`check_file_with_state`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FrontendFailure`] when parsing, import resolution, type checking,
+    /// or `warnings_as_errors` promotion fails.
+    pub fn check_source_with_state(
+        &mut self,
+        source: &str,
+        label: &str,
+    ) -> Result<(CheckOutput, FileFrontendState), FrontendFailure> {
+        let state = self.run_source_frontend(source, label);
+        finalize_check_state(state, &self.options)
     }
 
     /// Dependency-only checker pipelines run in this immutable batch.
@@ -882,8 +904,15 @@ pub fn check_file_with_state(
     input: &str,
     options: &FrontendOptions,
 ) -> Result<(CheckOutput, FileFrontendState), FrontendFailure> {
-    let state =
-        run_document_frontend_from(input, None, options, RootSelection::Module).into_result()?;
+    let state = run_document_frontend_from(input, None, options, RootSelection::Module);
+    finalize_check_state(state, options)
+}
+
+fn finalize_check_state(
+    state: DocumentFrontendState,
+    options: &FrontendOptions,
+) -> Result<(CheckOutput, FileFrontendState), FrontendFailure> {
+    let state = state.into_result()?;
     let diagnostics = fail_on_warning_diagnostics(state.diagnostics.clone(), options).map_err(
         |mut failure| {
             failure.inputs = state.typecheck_result.sources.inputs();

@@ -17,6 +17,71 @@ use crate::BuiltinType;
 use hew_parser::ast::Ident;
 use hew_parser::ast::WireMetadata;
 
+pub(super) struct CachedStdlibReceiverModule {
+    extra_types: Vec<(usize, Spanned<Item>)>,
+    impl_items: Vec<(usize, Spanned<Item>)>,
+}
+
+impl CachedStdlibReceiverModule {
+    pub(super) fn parse(
+        module_short: &str,
+        source: &str,
+        receiver_names: &[&str],
+        extra_type_names: &[&str],
+    ) -> Option<Self> {
+        let parsed = hew_parser::parse(source);
+        debug_assert!(
+            parsed.errors.is_empty(),
+            "std/{module_short}.hew failed to parse: {:?}",
+            parsed.errors
+        );
+        if !parsed.errors.is_empty() {
+            return None;
+        }
+        let extra_types = if extra_type_names.is_empty() {
+            Vec::new()
+        } else {
+            parsed
+                .program
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, (item, _))| {
+                    matches!(
+                        item,
+                        Item::TypeDecl(td) if extra_type_names.contains(&td.name.name.as_str())
+                    )
+                })
+                .map(|(ordinal, spanned)| (ordinal, spanned.clone()))
+                .collect()
+        };
+        let impl_items = parsed
+            .program
+            .items
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (item, _))| {
+                let Item::Impl(id) = item else {
+                    return false;
+                };
+                let TypeExpr::Named { path, .. } = &id.target_type.0 else {
+                    return false;
+                };
+                path.as_single().is_some_and(|ident| {
+                    receiver_names
+                        .iter()
+                        .chain(extra_type_names.iter())
+                        .any(|receiver| ident.name.as_str() == *receiver)
+                })
+            })
+            .collect();
+        Some(Self {
+            extra_types,
+            impl_items,
+        })
+    }
+}
+
 impl Checker {
     pub(super) fn type_contains_owned_handle(
         &self,
@@ -125,26 +190,12 @@ impl Checker {
         name.is_some_and(|ident| self.scopes.item(namespace, ident).is_none())
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "registers compiled stdlib receiver impls and pre-seeded types"
-    )]
     pub(super) fn register_compiled_stdlib_receiver_impls(
         &mut self,
         module_short: &str,
-        source: &str,
-        receiver_names: &[&str],
+        cached: &CachedStdlibReceiverModule,
         extra_type_names: &[&str],
     ) {
-        let parsed = hew_parser::parse(source);
-        debug_assert!(
-            parsed.errors.is_empty(),
-            "std/{module_short}.hew failed to parse: {:?}",
-            parsed.errors
-        );
-        if !parsed.errors.is_empty() {
-            return;
-        }
         let module_full_path = format!("std.{module_short}");
         let identity_module = self.defs.mint_module(&module_full_path, &[]);
         if self.defs.module_source(identity_module).is_none() {
@@ -161,17 +212,13 @@ impl Checker {
                 .and_then(|src| self.file_span_indices.path_index(src))
                 .unwrap_or_else(|| self.allocate_embedded_file_index(&module_full_path));
             let saved_idx = std::mem::replace(&mut self.current_module_idx, fallback_file);
-            for (item_ordinal, (item, span)) in parsed.program.items.iter().enumerate() {
-                let include = matches!(
-                    item,
-                    Item::TypeDecl(td) if extra_type_names.contains(&td.name.name.as_str())
-                );
-                if include && self.item_needs_mint_in_scope(identity_module, item) {
+            for (item_ordinal, (item, span)) in &cached.extra_types {
+                if self.item_needs_mint_in_scope(identity_module, item) {
                     self.mint_item_declaration_identities(
                         Some(identity_module),
                         Some(identity_module),
                         crate::check::NominalNamespace::Owned,
-                        item_ordinal,
+                        *item_ordinal,
                         item,
                         span,
                     );
@@ -188,23 +235,19 @@ impl Checker {
                 self.local_type_defs.insert((*name).to_string());
                 self.source_type_defs.insert((*name).to_string());
             }
-            for (item, _) in &parsed.program.items {
+            for (_, (item, _)) in &cached.extra_types {
                 if let Item::TypeDecl(td) = item {
-                    if extra_type_names.contains(&td.name.name.as_str()) {
-                        self.pre_register_type_decl(td);
-                        if let Some(source_def) = self
-                            .type_declaration_identity(td)
-                            .and_then(|id| {
-                                self.type_defs.get(&crate::NominalId::of_declaration(id))
-                            })
-                            .cloned()
-                        {
-                            self.register_canonical_type_def(
-                                &module_full_path,
-                                td.name.name.as_str(),
-                                &source_def,
-                            );
-                        }
+                    self.pre_register_type_decl(td);
+                    if let Some(source_def) = self
+                        .type_declaration_identity(td)
+                        .and_then(|id| self.type_defs.get(&crate::NominalId::of_declaration(id)))
+                        .cloned()
+                    {
+                        self.register_canonical_type_def(
+                            &module_full_path,
+                            td.name.name.as_str(),
+                            &source_def,
+                        );
                     }
                 }
             }
@@ -214,46 +257,34 @@ impl Checker {
             self.current_module = saved_module;
             self.current_module_idx = saved_idx;
         }
-        let impl_items: Vec<(usize, Spanned<Item>)> = parsed
-            .program
-            .items
-            .into_iter()
-            .enumerate()
-            .filter(|(_, (item, _))| {
-                let Item::Impl(id) = item else {
-                    return false;
-                };
-                let TypeExpr::Named { path, .. } = &id.target_type.0 else {
-                    return false;
-                };
-                path.as_single().is_some_and(|ident| {
-                    receiver_names
-                        .iter()
-                        .chain(extra_type_names.iter())
-                        .any(|receiver| ident.name.as_str() == *receiver)
-                })
-            })
-            .collect();
-        if !impl_items.is_empty() {
+        if !cached.impl_items.is_empty() {
             self.register_stdlib_hew_item_bodies_with_ordinals(
                 module_short,
                 &module_full_path,
-                &impl_items,
+                &cached.impl_items,
                 StdlibBarePublication::Prelude,
             );
         }
     }
 
     pub(super) fn register_embedded_regex_module(&mut self) {
-        let parsed = hew_parser::parse(include_str!("../../../../std/text/regex/regex.hew"));
-        debug_assert!(
-            parsed.errors.is_empty(),
-            "std/text/regex/regex.hew failed to parse: {:?}",
-            parsed.errors
-        );
-        if !parsed.errors.is_empty() {
+        static EMBEDDED_REGEX_ITEMS: std::sync::OnceLock<Option<Vec<Spanned<Item>>>> =
+            std::sync::OnceLock::new();
+        let Some(items) = EMBEDDED_REGEX_ITEMS
+            .get_or_init(|| {
+                let parsed =
+                    hew_parser::parse(include_str!("../../../../std/text/regex/regex.hew"));
+                debug_assert!(
+                    parsed.errors.is_empty(),
+                    "std/text/regex/regex.hew failed to parse: {:?}",
+                    parsed.errors
+                );
+                parsed.errors.is_empty().then_some(parsed.program.items)
+            })
+            .as_deref()
+        else {
             return;
-        }
+        };
         let identity_module = self.defs.mint_module("std.text.regex", &[]);
         if self.defs.module_source(identity_module).is_none() {
             self.defs.set_module_package(
@@ -269,7 +300,7 @@ impl Checker {
         self.register_stdlib_hew_items(
             "regex",
             "std.text.regex",
-            &parsed.program.items,
+            items,
             StdlibBarePublication::Import(&None),
         );
         self.is_stdlib_source = saved_stdlib;

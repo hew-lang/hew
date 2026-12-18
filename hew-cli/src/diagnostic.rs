@@ -97,6 +97,12 @@ pub(crate) fn finish_diagnostic_capture() -> String {
     DIAG_CAPTURE.with(|c| c.borrow_mut().take().unwrap_or_default())
 }
 
+/// Replace the per-thread diagnostic capture buffer and return the previous
+/// buffer so callers can restore capture state re-entrantly.
+pub(crate) fn swap_diagnostic_capture(next: Option<String>) -> Option<String> {
+    DIAG_CAPTURE.with(|c| std::mem::replace(&mut *c.borrow_mut(), next))
+}
+
 /// Write a diagnostic line to the active capture buffer, or to stderr if no
 /// capture is active.
 fn diag_println(s: &str) {

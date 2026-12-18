@@ -4616,7 +4616,9 @@ lends its elements through `get` and a plain `for` loop. Use `pop`,
 Use `dyn (Counter + Clone)` when you need a second owner. The concrete
 type must support `Clone` when you put it in the box. Assigning it or
 calling `.clone()` shares the box. A mutable or consuming method gets a
-private copy if another owner still shares the value.
+private copy if another owner still shares the value. If you implement
+`fn clone(self) -> Count` in `impl Clone for Count`, that method builds
+the private copy. Subsequent writes to the unique box keep it in place.
 
 ```hew
 trait Counter {
@@ -4643,6 +4645,13 @@ fn main() {
 
 A `Vec<dyn (Counter + Clone)>` also supports `.iter()` snapshots.
 The snapshot keeps the values alive even if you clear the original vector.
+Calling `counters[i].increment()` updates the element in a mutable vector.
+A binding that borrows a plain trait object from a vector or a parameter
+cannot mutate it, even if you declare the binding with `var`.
+
+Use `dyn (Counter + Send)` to transfer a box to an actor, or
+`dyn (Counter + Clone + Send)` to keep a copy. The compiler checks the
+concrete type against those bounds when you create the box.
 
 ### Choosing between methods with the same name
 

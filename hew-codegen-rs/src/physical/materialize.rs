@@ -148,6 +148,24 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }] = operations
         {
             let ty = &self.storage(*dest)?.ty;
+            let emitter = self.value_emitter();
+            if emitter.calls_clone(*action) {
+                let block = self.ctx.append_basic_block(self.value, "clone.failed");
+                let value = emitter.clone_with_failure(
+                    self.load(*source, "clone.source")?,
+                    self.slot_layout(*source)?,
+                    *action,
+                    Some(value_emitter::CloneFailure {
+                        fault: self.active_fault,
+                        status: self.active_status,
+                        block,
+                    }),
+                )?;
+                self.store(*dest, value)?;
+                self.emit_edge(normal)?;
+                self.builder.position_at_end(block);
+                return self.emit_edge(failure);
+            }
             if matches!(
                 action,
                 CloneAction::StringRetain

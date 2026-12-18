@@ -973,6 +973,7 @@ fn module_with_return() -> SemModule {
         closures: Vec::new(),
         callable_specializations: Vec::new(),
         vtables: Vec::new(),
+        clone_impls: BTreeMap::new(),
         value_capabilities: BTreeMap::new(),
         callables: vec![callable],
         generic_templates: vec![],

@@ -1,0 +1,57 @@
+trait Counter {
+    fn read(self) -> i64;
+    fn bump(var self);
+    fn take(consume self) -> i64;
+}
+
+type Count {
+    n: i64;
+}
+
+impl Clone for Count {
+    fn clone(self) -> Count {
+        panic("copy refused");
+    }
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn bump(var self) {
+        self.n = self.n + 1;
+    }
+    fn take(consume self) -> i64 {
+        self.n
+    }
+}
+
+type Pair {
+    witness: Rc<i64>;
+    count: Count;
+}
+
+fn main() {
+    let witness = Rc.new(0);
+    let source = Pair { witness: witness.clone(), count: Count { n: 2 } };
+    let copied = scope {
+        let copy = source.clone();
+        copy.count.n
+    } handle failure { -1 };
+    assert(copied == -1);
+    assert(witness.strong_count() == 2);
+    assert(source.count.n == 2);
+    let first: dyn (Counter + Clone) = Count { n: 7 };
+    var writer = first;
+    let changed = scope {
+        writer.bump();
+        true
+    } handle failure { false };
+    assert(!changed);
+    assert(writer.read() == 7);
+    let taken = scope {
+        writer.take()
+    } handle failure { -1 };
+    assert(taken == -1);
+    println(first.read());
+}

@@ -42,6 +42,7 @@ import {
   takeVectorEnd,
   sliceByteVector,
   cloneValue,
+  cloneItems,
   compareUtf8,
   boolStringValue,
   stringValue,
@@ -1375,8 +1376,7 @@ const VECTOR_SHIMS = {
 // Keep the original bound for self-append. Passing each item as a call
 // argument would tie the maximum collection size to the host stack.
 function appendCopies(target: VmValue[], items: readonly VmValue[]): void {
-  const length = items.length;
-  for (let i = 0; i < length; i++) target.push(cloneValue(items[i]!));
+  cloneItems(items.length, (index) => cloneValue(items[index]!), target);
 }
 
 function vectorSlice(items: readonly VmValue[]): VmValue {

@@ -1086,6 +1086,8 @@ pub struct SemModule {
     /// Concrete environments in canonical module-local identity order.
     pub closures: Vec<SemClosure>,
     pub callable_specializations: Vec<Vec<ResolvedTy>>,
+    /// Non-suspending concrete clone bodies used by copies and erased detachment.
+    pub clone_impls: BTreeMap<ResolvedTy, CallableId>,
     /// Checker-selected operations demanded by concrete collection keys.
     /// User methods retain their resolved declaration and specialization;
     /// derived operations compose the separately selected component plans.

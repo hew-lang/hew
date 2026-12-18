@@ -394,3 +394,49 @@ test("borrowed vector get exposes a plain object only while its slot owns it", (
   assert.equal(read("GetBorrow", 1n).tag, "OptionNone");
   assert.equal(releaseDynamic(releaseVector(values)[0]), payload);
 });
+
+test("erased dispatch calls the concrete Clone body only when detaching", async () => {
+  const pkg = traitPackage();
+  pkg.strings.push("Grace");
+  pkg.managed_types = [
+    { id: 0, kind: "string", slot_bytes: "8" },
+    { id: 1, kind: "aggregate", shape: 0, fields: [0], slot_bytes: "8", clone_impl: 3 },
+  ];
+  pkg.vtables[0].shared = true;
+  const main = pkg.functions[0].blocks[0];
+  main.ops[1].definitions = [{ value: 1, own: "owned", managed_type: 1 }];
+  main.ops.push({ op: "copy_value", source: 2, dst: 4, span: null });
+  main.term.args[0].value = 4;
+  pkg.functions.push({
+    id: 3,
+    name: "English::clone",
+    params: [{ value: 0, own: "guaranteed", managed_type: 1 }],
+    entry: 0,
+    places: [],
+    blocks: [{
+      id: 0,
+      params: [],
+      ops: [
+        { op: "const.str", dst: 1, str: 2, span: null },
+        { op: "aggregate.make", dst: 2, shape: 0, fields: [1], span: null }
+      ],
+      term: { op: "return", value: { value: 2, decision: "move" }, span: null }
+    }]
+  });
+  for (const receiver of ["borrow", "borrow_mut", "move"]) {
+    pkg.vtables[0].slots[0].receiver = receiver;
+    pkg.functions[2].blocks[0].term.receiver.decision = receiver;
+    const trace = await run(pkg);
+    assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
+    assert.equal(trace.final_state.stdout.join(""),
+      receiver === "borrow" ? "hello Ada\n" : "hello Grace\n");
+  }
+  // Invalid references and a function consuming its input are both refused
+  // during admission, before the caller can observe any output.
+  for (const invalid of [99, 2]) {
+    pkg.managed_types[1].clone_impl = invalid;
+    const trace = await run(pkg);
+    assert.equal(trace.result, "sandbox_rejected");
+    assert.equal(trace.final_state.step_count, 0);
+  }
+});

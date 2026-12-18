@@ -156,7 +156,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 unwind,
             ),
             PhysicalTerminator::CheckedRaiseFault { kind, cleanup } => {
-                self.initialize_active_fault(trap_code(*kind))?;
+                if *kind == TrapKind::HeapExceeded {
+                    self.initialize_acquisition_fault()?;
+                } else {
+                    self.initialize_active_fault(trap_code(*kind))?;
+                }
                 self.emit_edge(cleanup)
             }
             PhysicalTerminator::DynCall {
@@ -1417,6 +1421,41 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         self.initialize_active_fault(HEW_TRAP_STACK_OVERFLOW)?;
         self.emit_edge(overflow)?;
         self.builder.position_at_end(ok);
+        Ok(())
+    }
+
+    /// A copy hook can already have supplied the precise failure. Only
+    /// a quota refusal needs a new fault on the materialization edge.
+    pub(super) fn initialize_acquisition_fault(&self) -> CodegenResult<()> {
+        let heap = hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED;
+        if !self
+            .module
+            .managed_types
+            .values()
+            .any(|ty| matches!(ty.recipe.clone, Some(CloneAction::User(_))))
+        {
+            return self.initialize_active_fault(heap);
+        }
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let fault = self
+            .builder
+            .build_load(pointer, self.active_fault, "copy.fault")
+            .llvm_ctx("read copy fault")?;
+        let absent = self
+            .builder
+            .build_is_null(fault.into_pointer_value(), "copy.no.fault")
+            .llvm_ctx("inspect copy fault")?;
+        let quota = self.ctx.append_basic_block(self.value, "copy.quota");
+        let cleanup = self.ctx.append_basic_block(self.value, "copy.cleanup");
+        self.builder
+            .build_conditional_branch(absent, quota, cleanup)
+            .llvm_ctx("preserve authored copy fault")?;
+        self.builder.position_at_end(quota);
+        self.initialize_active_fault(heap)?;
+        self.builder
+            .build_unconditional_branch(cleanup)
+            .llvm_ctx("enter copy cleanup")?;
+        self.builder.position_at_end(cleanup);
         Ok(())
     }
 

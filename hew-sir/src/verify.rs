@@ -952,6 +952,31 @@ pub fn check_module(module: &SemModule) -> Result<CheckedModule<'_>, Vec<SirDiag
     check_module_impl(module, &release_effects, diagnostics)
 }
 
+fn verify_clone_impls(
+    module: &SemModule,
+    callables: &CallableContext<'_>,
+    diagnostics: &mut Vec<SirDiagnostic>,
+) {
+    for (ty, &id) in &module.clone_impls {
+        let valid = callables.by_id.get(&id).is_some_and(|callee| {
+            let signature = &callee.signature;
+            callee.kind == SemCallableKind::HewDirect
+                && signature.return_ty == *ty
+                && matches!(signature.params.as_slice(), [receiver]
+                    if receiver.ty == *ty && receiver.passing == SemParamPassing::Borrow)
+        }) && module
+            .type_facts
+            .get(&hew_types::TypeInstanceKey(ty.clone()))
+            .is_some_and(|row| row.clone == hew_types::CloneKind::DeepCopy);
+        if !valid {
+            diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
+                callable: id,
+                reason: format!("invalid clone recipe for `{}`", ty.user_facing()),
+            }));
+        }
+    }
+}
+
 fn check_module_impl<'a>(
     module: &'a SemModule,
     release_effects: &BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
@@ -973,6 +998,7 @@ fn check_module_impl<'a>(
         }
     }
 
+    verify_clone_impls(module, &callables, &mut diagnostics);
     for ((ty, capability), plan) in &module.value_capabilities {
         if let Err(reason) =
             crate::capability::verify_value_capability(module, ty, *capability, plan)

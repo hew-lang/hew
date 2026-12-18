@@ -108,6 +108,7 @@ pub fn skeleton(params: Vec<ResolvedTy>, return_ty: ResolvedTy) -> sir::SemModul
         closures: vec![],
         callable_specializations: Vec::new(),
         vtables: vec![],
+        clone_impls: BTreeMap::new(),
         value_capabilities: BTreeMap::new(),
         callables: vec![callable],
         generic_templates: vec![],

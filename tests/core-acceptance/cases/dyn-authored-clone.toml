@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-authored-clone"
+intent = "Explicit clone runs the body. Only shared mutable and consuming dispatch clone the erased payload."
+source = "cases/dyn-authored-clone.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "clone source 40\nsource'\n80\nclone source 40\n40\n42\nclone source 40\n40\n40\n"
+exit = 0

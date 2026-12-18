@@ -110,6 +110,11 @@ pub struct DeclaredType {
 /// its own registry and `type_defs` without copying them, and a unit test can
 /// answer from a hand-built map.
 pub trait ClassDeclarations {
+    /// A user copy hook makes even an all-scalar payload observable on copy.
+    fn has_clone_override(&self, _ty: &ResolvedTy) -> bool {
+        false
+    }
+
     /// The declaration's facts, or `None` when this lookup does not carry it.
     ///
     /// `None` is a refusal: the class rule turns it into
@@ -1016,7 +1021,17 @@ fn classify_uncached(
                 // marker, whether or not its name happens to collide with a
                 // compiler builtin (`Location`, `Handle`).
                 DeclarationMarker::None if declared.is_opaque => bits,
-                DeclarationMarker::None => classify_declaration(head, args, decls, walk)?,
+                DeclarationMarker::None => {
+                    let facts = classify_declaration(head, args, decls, walk)?;
+                    if matches!(facts.0, ValueClass::BitCopy | ValueClass::CowValue)
+                        && facts.1 != CloneKind::None
+                        && decls.declarations.has_clone_override(ty)
+                    {
+                        (ValueClass::CowValue, CloneKind::DeepCopy)
+                    } else {
+                        facts
+                    }
+                }
             }
         }
     })

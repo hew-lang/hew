@@ -88,6 +88,7 @@ fn module(function: SemFunction) -> SemModule {
         closures: Vec::new(),
         callable_specializations: Vec::new(),
         vtables: Vec::new(),
+        clone_impls: BTreeMap::new(),
         value_capabilities: BTreeMap::new(),
         structural_display: BTreeMap::new(),
         callables: vec![callable_for(&function)],

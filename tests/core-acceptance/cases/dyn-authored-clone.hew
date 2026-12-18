@@ -1,0 +1,45 @@
+trait Counter {
+    fn read(self) -> i64;
+    fn bump(var self);
+    fn take(consume self) -> i64;
+}
+
+type Count {
+    n: i64;
+    label: string;
+}
+
+impl Clone for Count {
+    fn clone(self) -> Count {
+        println(f"clone {self.label} {self.n}");
+        Count { n: self.n, label: f"{self.label}'" }
+    }
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn bump(var self) {
+        self.n = self.n + 1;
+    }
+    fn take(consume self) -> i64 {
+        self.n
+    }
+}
+
+fn main() {
+    let concrete = Count { n: 40, label: "source" };
+    let copy = concrete.clone();
+    println(copy.label);
+    let original: dyn (Counter + Clone) = concrete;
+    var other = original;
+    println(original.read() + other.read());
+    other.bump();
+    other.bump();
+    println(original.read());
+    println(other.take());
+    let consumed = original.clone();
+    println(consumed.take());
+    println(original.read());
+}

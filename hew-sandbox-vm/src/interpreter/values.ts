@@ -182,6 +182,7 @@ export type VmValue =
   | { kind: "regex"; source: string; handle: CompiledRegex }
   | {
       kind: "record";
+      cloneImpl?: (value: VmValue) => VmValue;
       typeId: string;
       shape?: number;
       fields: VmValue[];
@@ -189,6 +190,7 @@ export type VmValue =
     }
   | {
       kind: "enum";
+      cloneImpl?: (value: VmValue) => VmValue;
       typeId: string;
       shape: number;
       tag: number;
@@ -232,6 +234,43 @@ export function compareUtf8(a: string, b: string): number {
 }
 
 const I64_LITERAL_DECIMAL = /^(?:0|-?[1-9]\d*)$/;
+
+/** Storing an already-evaluated trivial value only separates the VM's
+ * mutable field arrays. It must not invoke an authored Clone a second time. */
+export function storeBits(value: VmValue): VmValue {
+  if (value.kind === "record")
+    return { ...value, fields: value.fields.map(storeBits) };
+  if (value.kind === "enum")
+    return { ...value, payload: value.payload.map(storeBits) };
+  return cloneValue(value);
+}
+
+/** A copy can fail after earlier members have acquired owners. Keep
+ * those members with the fault until the executor can unwind them. */
+export class FailedCopy extends Error {
+  readonly partial: VmValue[] = [];
+}
+
+/** Publish a group of copies only once every member has succeeded. */
+export function cloneItems(
+  count: number,
+  copy: (index: number) => VmValue,
+  result: VmValue[] = [],
+): VmValue[] {
+  const start = result.length;
+  try {
+    for (let index = 0; index < count; index++) result.push(copy(index));
+  } catch (error) {
+    if (error instanceof FailedCopy)
+      error.partial.push({
+        kind: "record",
+        typeId: "",
+        fields: start ? result.splice(start) : result,
+      });
+    throw error;
+  }
+  return result;
+}
 
 export function cloneValue(value: VmValue): VmValue {
   switch (value.kind) {
@@ -288,20 +327,26 @@ export function cloneValue(value: VmValue): VmValue {
       // requests an independent handle through the regex bridge.
       return value;
     case "record":
+      if (value.cloneImpl) return value.cloneImpl(value);
       return {
         kind: "record",
         typeId: value.typeId,
         shape: value.shape,
         managedCaptures: value.managedCaptures,
-        fields: value.fields.map(cloneValue),
+        fields: cloneItems(value.fields.length, (i) =>
+          cloneValue(value.fields[i]!),
+        ),
       };
     case "enum":
+      if (value.cloneImpl) return value.cloneImpl(value);
       return {
         kind: "enum",
         typeId: value.typeId,
         shape: value.shape,
         tag: value.tag,
-        payload: value.payload.map(cloneValue),
+        payload: cloneItems(value.payload.length, (i) =>
+          cloneValue(value.payload[i]!),
+        ),
       };
     case "vector":
       return cloneVector(value);
@@ -445,7 +490,9 @@ export function mutableVector(
   if (changed || appended?.length)
     value.prepareMutation?.(capacity, detached, appended);
   if (detached) {
-    const items = vectorItems(value).map(cloneValue);
+    const items = cloneItems(vectorLength(value), (i) =>
+      cloneValue(vectorElement(value, i)!),
+    );
     storage.owners--;
     storage = { bytes: storage.bytes, items, capacity, owners: 1 };
     value.storage = storage;

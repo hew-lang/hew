@@ -176,6 +176,7 @@ pub(super) fn decode_module() -> SemModule {
         closures: Vec::new(),
         callable_specializations: Vec::new(),
         vtables: Vec::new(),
+        clone_impls: BTreeMap::new(),
         value_capabilities: BTreeMap::new(),
         callables: vec![SemCallable {
             id: CallableId(0),

@@ -688,9 +688,23 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "hew_dyn_shared_detach",
             self.ctx.i32_type().fn_type(&[pointer.into()], false),
         )?;
-        Ok(self
-            .runtime_call_value(detach, &[slot.into()], "dyn.detach")?
-            .into_int_value())
+        let emit = || {
+            Ok(self
+                .runtime_call_value(detach, &[slot.into()], "dyn.detach")?
+                .into_int_value())
+        };
+        let emitter = self.value_emitter();
+        if self.module.vtables.iter().any(|table| {
+            table.shared
+                && table
+                    .concrete
+                    .clone
+                    .is_some_and(|action| emitter.calls_clone(action))
+        }) {
+            emitter.emit_release_in_sink(emit)
+        } else {
+            emit()
+        }
     }
 
     fn prepare_dyn_receiver(
@@ -715,7 +729,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ok, ready, refused)
             .llvm_ctx("expose only a unique erased receiver")?;
         self.builder.position_at_end(refused);
-        self.initialize_active_fault(hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED)?;
+        self.initialize_acquisition_fault()?;
         // The unwind edge expects consumed operands to have left the caller.
         // A refused detach never enters the implementation, so release here.
         for transfer in std::iter::once(&receiver).chain(args).rev() {

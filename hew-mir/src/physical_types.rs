@@ -417,6 +417,8 @@ pub enum PhysicalConst {
 /// A clone selected once from an explicit SIR copy plus concrete type facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloneAction {
+    /// Run the selected non-suspending Clone implementation on a borrowed receiver.
+    User(CallableId),
     Encoding(EncodingFormat),
     Callable,
     Bitwise,

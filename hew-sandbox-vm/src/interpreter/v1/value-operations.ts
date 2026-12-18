@@ -13,6 +13,8 @@ import {
   vectorLength,
   vectorElement,
   cloneValue,
+  cloneItems,
+  FailedCopy,
   compareUtf8,
   type VmValue,
   type RcOwner,
@@ -288,6 +290,16 @@ export function* selectedValue(
   return boolean(ordering === "LessEqual" || ordering === "GreaterEqual");
 }
 
+function clonePair(key: VmValue, value: VmValue): [VmValue, VmValue] {
+  const copied = cloneValue(key);
+  try {
+    return [copied, cloneValue(value)];
+  } catch (error) {
+    if (error instanceof FailedCopy) error.partial.push(copied);
+    throw error;
+  }
+}
+
 function emptyTable(capacity: number): MapStorage {
   return { owners: 1, entries: new Map(), tombstones: new Set(), capacity };
 }
@@ -303,13 +315,17 @@ function publishTable(
   const detached = old.owners > 1;
   receiver.prepareMutation?.(staged, copiedKey);
   if (detached) {
-    const result = staged === old ? emptyTable(old.capacity) : staged;
-    if (staged === old) result.tombstones = new Set(old.tombstones);
-    for (const [slot, entry] of staged.entries) {
-      result.entries.set(slot, {
-        key: cloneValue(entry.key),
-        value: cloneValue(entry.value),
-      });
+    const result = emptyTable(staged.capacity);
+    result.tombstones = new Set(staged.tombstones);
+    try {
+      for (const [slot, entry] of staged.entries) {
+        const [key, value] = clonePair(entry.key, entry.value);
+        result.entries.set(slot, { key, value });
+      }
+    } catch (error) {
+      if (error instanceof FailedCopy)
+        error.partial.push({ kind: "map", storage: result });
+      throw error;
     }
     old.owners--;
     staged = result;
@@ -593,7 +609,7 @@ export function* collectionOperation(
         shape,
         family === "Set"
           ? tuple(next, cloneValue(key))
-          : tuple(next, cloneValue(key), cloneValue(value)),
+          : tuple(next, ...clonePair(key, value)),
       );
     }
     return option(pkg, shape);
@@ -631,13 +647,15 @@ export function* collectionOperation(
       elementType: "",
       items: [],
     };
-    const items = [...occupiedSlots(table)].map(({ key, value }) =>
-      operation === "Values"
+    const entries = [...occupiedSlots(table)];
+    const items = cloneItems(entries.length, (index) => {
+      const { key, value } = entries[index]!;
+      return operation === "Values"
         ? cloneValue(value)
         : operation === "Entries"
-          ? tuple(cloneValue(key), cloneValue(value))
-          : cloneValue(key),
-    );
+          ? tuple(...clonePair(key, value))
+          : cloneValue(key);
+    });
     // Native snapshots push into an initially empty Vec, retaining its normal
     // growth capacity.
     mutableVector(result, items.length);

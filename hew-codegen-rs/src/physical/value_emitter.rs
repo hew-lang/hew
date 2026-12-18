@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// Unpublished copies can abandon their partially initialized payload.
+#[derive(Clone, Copy)]
+pub(super) struct CloneFailure<'ctx> {
+    pub(super) fault: PointerValue<'ctx>,
+    pub(super) status: PointerValue<'ctx>,
+    pub(super) block: BasicBlock<'ctx>,
+}
+
 impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
     /// A zero-sized value has no memory to read, including in an enum payload.
     /// Materialize it directly so sanitizers never probe an empty slot.
@@ -675,13 +683,125 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         Ok(output)
     }
 
+    /// Both an explicit copy and a container or vtable callback use the
+    /// ordinary private ABI. Only the result acquires an ownership obligation.
+    fn emit_authored_clone(
+        &self,
+        value: BasicValueEnum<'ctx>,
+        layout: &PhysicalLayout,
+        id: CallableId,
+        failure: Option<CloneFailure<'ctx>>,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let callee = callable(self.module, id)?;
+        let function = self
+            .llvm
+            .get_function(&emitted_symbol(self.module, callee))
+            .ok_or_else(|| CodegenError::FailClosed("missing authored clone body".into()))?;
+        let ty = llvm_type(self.ctx, &layout.repr)?;
+        let receiver: BasicMetadataValueEnum<'ctx> = match callee.params[0].carrier {
+            ParamCarrier::Direct => value.into(),
+            ParamCarrier::Indirect => {
+                let slot = self.entry_scratch(ty, "clone.receiver")?;
+                self.store_value(slot, layout, value)?;
+                slot.into()
+            }
+        };
+        let result = self.entry_scratch(ty, "clone.result")?;
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let fault = self.entry_scratch(pointer.into(), "clone.fault")?;
+        self.builder
+            .build_store(fault, pointer.const_null())
+            .llvm_ctx("clear clone fault")?;
+        let status = self
+            .builder
+            .build_call(
+                function,
+                &[receiver, result.into(), fault.into()],
+                "clone.status",
+            )
+            .llvm_ctx("invoke authored clone")?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| CodegenError::FailClosed("authored clone returned no status".into()))?;
+        let success = self.ctx.append_basic_block(self.value, "clone.success");
+        let refused = self.ctx.append_basic_block(self.value, "clone.refused");
+        let status = status.into_int_value();
+        let ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                self.ctx.i32_type().const_zero(),
+                "clone.ok",
+            )
+            .llvm_ctx("check clone status")?;
+        self.builder
+            .build_conditional_branch(ok, success, refused)
+            .llvm_ctx("branch on clone status")?;
+        self.builder.position_at_end(refused);
+        let raised = self
+            .builder
+            .build_load(pointer, fault, "clone.raised")
+            .llvm_ctx("take clone fault")?;
+        if let Some(failure) = failure {
+            self.builder
+                .build_store(failure.fault, raised)
+                .llvm_ctx("transfer clone fault")?;
+            self.builder
+                .build_store(failure.status, status)
+                .llvm_ctx("transfer clone status")?;
+            self.builder
+                .build_unconditional_branch(failure.block)
+                .llvm_ctx("abandon failed clone")?;
+        } else {
+            let trap = get_or_declare_external(
+                self.llvm,
+                "hew_fault_trap",
+                self.ctx
+                    .void_type()
+                    .fn_type(&[self.ctx.i32_type().into(), pointer.into()], false),
+            )?;
+            self.builder
+                .build_call(trap, &[status.into(), raised.into()], "")
+                .llvm_ctx("raise clone fault")?;
+            self.builder
+                .build_unreachable()
+                .llvm_ctx("stop failed clone")?;
+        }
+        self.builder.position_at_end(success);
+        self.load_value(result, layout, "clone.value")
+    }
+
     pub(super) fn clone_loaded_value(
         &self,
         value: BasicValueEnum<'ctx>,
         layout: &PhysicalLayout,
         action: CloneAction,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        self.clone_with_failure(value, layout, action, None)
+    }
+
+    pub(super) fn calls_clone(&self, action: CloneAction) -> bool {
         match action {
+            CloneAction::User(_) => true,
+            CloneAction::Aggregate(id) => self.module.aggregate_glue[id.0 as usize]
+                .fields
+                .iter()
+                .filter_map(|field| field.clone)
+                .any(|action| self.calls_clone(action)),
+            _ => false,
+        }
+    }
+
+    pub(super) fn clone_with_failure(
+        &self,
+        value: BasicValueEnum<'ctx>,
+        layout: &PhysicalLayout,
+        action: CloneAction,
+        failure: Option<CloneFailure<'ctx>>,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        match action {
+            CloneAction::User(id) => self.emit_authored_clone(value, layout, id, failure),
             CloneAction::Encoding(format) => {
                 let function = external_unary_ptr(
                     self.ctx,
@@ -822,7 +942,44 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                             id.0
                         ))
                     })?;
-                    let value = self.clone_loaded_value(value, layout, action)?;
+                    let mut field_failure = failure;
+                    if let Some(exit) = failure.filter(|_| index != 0 && self.calls_clone(action)) {
+                        let rollback = self.ctx.append_basic_block(self.value, "clone.rollback");
+                        let resume = self
+                            .builder
+                            .get_insert_block()
+                            .expect("emitting aggregate clone");
+                        self.builder.position_at_end(rollback);
+                        for (previous, field) in
+                            glue.fields[..index as usize].iter().enumerate().rev()
+                        {
+                            if let Some(drop) = field.destroy {
+                                let child = self
+                                    .builder
+                                    .build_extract_value(
+                                        clone,
+                                        u32::try_from(previous)
+                                            .expect("previous field precedes a u32 index"),
+                                        "clone.rollback.field",
+                                    )
+                                    .llvm_ctx("take initialized field")?;
+                                self.destroy_loaded_value(
+                                    child,
+                                    target_layout(&self.module.target, &field.ty)?,
+                                    drop,
+                                )?;
+                            }
+                        }
+                        self.builder
+                            .build_unconditional_branch(exit.block)
+                            .llvm_ctx("finish clone rollback")?;
+                        self.builder.position_at_end(resume);
+                        field_failure = Some(CloneFailure {
+                            block: rollback,
+                            ..exit
+                        });
+                    }
+                    let value = self.clone_with_failure(value, layout, action, field_failure)?;
                     clone = match self
                         .builder
                         .build_insert_value(clone, value, index, "aggregate.clone")

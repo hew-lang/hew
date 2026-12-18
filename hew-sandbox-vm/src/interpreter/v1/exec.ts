@@ -40,6 +40,9 @@ import type {
 import {
   UNIT,
   cloneValue,
+  cloneItems,
+  FailedCopy,
+  storeBits,
   compareUtf8,
   dynamicValue,
   mutableDynamic,
@@ -211,6 +214,8 @@ interface FrameContext {
   rcOwner?: RcOwner | null;
   pollBudget?: { remaining: number };
   pollSuppression?: number;
+  /** Ready continuations inside one non-suspending Clone call. */
+  copySteps?: Array<() => void>;
   /// Constructs a replacement for a child whose supervisor already runs.
   restart?: boolean;
   /// The exact initial member whose evaluated keys this constructor saves.
@@ -665,6 +670,12 @@ interface Activation {
   /// A consuming invocation of a borrowed closure body owns this receiver
   /// until both the body and its capture cleanup have completed.
   consumedCallable?: Extract<VmValue, { kind: "closure" }>;
+}
+
+class CloneFailure extends FailedCopy {
+  constructor(readonly fault: Fault) {
+    super("concrete Clone failed");
+  }
 }
 
 /// Ends the run. The status is already recorded on the trace.
@@ -1149,6 +1160,11 @@ class ExecutorV1 {
     }
   }
 
+  private resumeContext(context: FrameContext, resume: () => void): void {
+    if (context.copySteps) context.copySteps.push(resume);
+    else this.scheduler.enqueue(context.id, resume);
+  }
+
   private runFrame(frame: Activation): void {
     this.current = frame;
     this.running = true;
@@ -1403,6 +1419,12 @@ class ExecutorV1 {
   ): void {
     const budget = actor?.budget;
     this.managed.stamp(value, type);
+    if (value.kind === "record" || value.kind === "enum") {
+      const implementation = this.managed.row(type).clone_impl;
+      if (implementation != null)
+        value.cloneImpl ??= (source) =>
+          this.cloneConcrete(implementation, source);
+    }
     if (this.host.observe.hot) {
       this.managed.produced({ value, type });
       if (
@@ -1910,7 +1932,7 @@ class ExecutorV1 {
   /// not reach the SSA value or another copy of it.
   private stored(act: Activation, id: number): VmValue {
     const value = this.read(act, id);
-    return act.trivial.has(id) ? cloneValue(value) : value;
+    return act.trivial.has(id) ? storeBits(value) : value;
   }
 
   /// Where a place currently lives. Only a `local` is a cell of its own; a
@@ -2222,9 +2244,9 @@ class ExecutorV1 {
         this.define(act, op.dst, {
           kind: "vector",
           elementType: "",
-          items: Array.from({ length: count }, (_, index) =>
-            index === 0 ? seed : cloneValue(seed),
-          ),
+          items: count
+            ? cloneItems(count - 1, () => cloneValue(seed), [seed])
+            : [],
         });
         this.invalidate(act, op.value);
         this.passOn(act, this.read(act, op.dst));
@@ -2611,17 +2633,11 @@ class ExecutorV1 {
           ("receiver" in op.callee && op.callee.receiver.decision === "move");
         const dynamic =
           op.op === "task.invoke" && "dyn" in op.callee ? op.callee : null;
-        const dynamicReceiver = dynamic
-          ? this.boundary(act, dynamic.receiver)
+        const prepared = dynamic
+          ? this.dynamicBoundary(act, dynamic.receiver, dynamic.dyn)
           : null;
-        if (dynamicReceiver && dynamicReceiver.kind !== "dyn")
-          throw new TypeError(
-            "prepared dynamic receiver is not a trait object",
-          );
-        const dynamicEntry =
-          dynamicReceiver?.kind === "dyn" && dynamic
-            ? this.dynamicEntry(dynamicReceiver, dynamic.dyn)
-            : null;
+        const dynamicReceiver = prepared?.owner;
+        const dynamicEntry = prepared?.entry;
         if (dynamic && dynamicEntry?.method !== dynamic.method)
           throw new Error(
             "prepared dynamic slot differs from its checked method",
@@ -2702,7 +2718,7 @@ class ExecutorV1 {
         const receiverRef = mutable
           ? this.refOf(act, mutable.receiver.value)
           : null;
-        if (dynamicReceiver?.kind === "dyn" && dynamicEntry && dynamic)
+        if (dynamicReceiver && dynamicEntry && dynamic)
           args.unshift(
             this.erasedReceiver(
               act,
@@ -2772,10 +2788,7 @@ class ExecutorV1 {
           requestDeadline: this.requestDeadline(act),
           returned: (value, released) => {
             releaseReturn = released;
-            if (
-              dynamicEntry?.receiver_handback &&
-              dynamicReceiver?.kind === "dyn"
-            ) {
+            if (dynamicEntry?.receiver_handback && dynamicReceiver) {
               if (value.kind !== "record" || value.fields.length !== 2)
                 throw new Error(
                   "prepared dynamic method omitted its dual result",
@@ -2791,10 +2804,7 @@ class ExecutorV1 {
               );
           },
           failed: (fault, value) => {
-            if (
-              dynamicEntry?.receiver_handback &&
-              dynamicReceiver?.kind === "dyn"
-            ) {
+            if (dynamicEntry?.receiver_handback && dynamicReceiver) {
               if (!value)
                 throw new Error(
                   "prepared dynamic method omitted its fault handback",
@@ -2818,7 +2828,7 @@ class ExecutorV1 {
         // across suspension. Its frame already owns the concrete fields.
         if (
           dynamicEntry?.receiver === "move" &&
-          dynamicReceiver?.kind === "dyn" &&
+          dynamicReceiver &&
           dynamicReceiver.storage.managedPayload != null
         ) {
           consumedBox = this.retainCleanup(frame, [
@@ -2928,7 +2938,18 @@ class ExecutorV1 {
           this.takeEdge(act, term.failure);
           return;
         }
-        this.execute(act, term.operation);
+        try {
+          this.execute(act, term.operation);
+        } catch (error) {
+          if (!(error instanceof CloneFailure)) throw error;
+          // Materialization refused before taking the inputs. The checked
+          // failure block normally constructs a heap fault; here the clone
+          // body already supplied its own fault for the same cleanup.
+          const failure = this.blockAt(act.fn, term.failure.to).term;
+          if (failure.op !== "checked_raise") throw error;
+          this.unwindClone(act, error, failure.cleanup);
+          return;
+        }
         this.takeEdge(act, term.normal);
         return;
       }
@@ -3031,13 +3052,15 @@ class ExecutorV1 {
           if (detached && !this.checkRuntimePayload(act, term, 0n, [detached]))
             return;
         }
-        const receiver = this.boundary(act, term.receiver);
-        if (receiver.kind !== "dyn") {
-          throw new TypeError(
-            `dyn.call expected a trait object, got ${receiver.kind}`,
-          );
+        let prepared;
+        try {
+          prepared = this.dynamicBoundary(act, term.receiver, term.slot);
+        } catch (error) {
+          if (!(error instanceof CloneFailure)) throw error;
+          this.failRuntimePayload(act, term, error.fault, error.partial);
+          return;
         }
-        const entry = this.dynamicEntry(receiver, term.slot);
+        const { owner: receiver, entry } = prepared;
         // The wrapped value is the method's receiver, ahead of the call's own
         // arguments, passed under the decision the slot records: the erasure
         // the concrete type was made under, not something read off the method.
@@ -3305,9 +3328,7 @@ class ExecutorV1 {
               (fault) => {
                 if (fault) this.raiseFault(act, fault, term.unwind);
                 else this.completeShim(act, term, UNIT);
-                this.scheduler.enqueue(act.context.id, () =>
-                  this.runFrame(act),
-                );
+                this.resumeContext(act.context, () => this.runFrame(act));
               },
               act.context.actor,
               act.rcOwner,
@@ -3769,35 +3790,42 @@ class ExecutorV1 {
       return true;
     } catch (error) {
       if (!(error instanceof HeapExceeded)) throw error;
-      const fault: Fault = { kind: "trap", trap: "heap_exceeded" };
-      if (this.keepsInputs(term)) {
-        // No new payload exists and none of the consuming inputs has moved.
-        this.raiseFault(act, fault, term.unwind);
-        return false;
-      }
-      const operands =
-        term.op === "dyn.call" ? [term.receiver, ...term.args] : term.args;
-      const consumed = operands
-        .filter((operand) => operand.decision === "move")
-        .map((operand) => this.boundary(act, operand));
-      this.running = false;
-      this.closeValueAsync(
-        { kind: "record", typeId: "", fields: consumed },
-        error.message,
-        (cleanupFault) => {
-          this.raiseFault(
-            act,
-            combineFaults(fault, cleanupFault)!,
-            term.unwind,
-          );
-          this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
-        },
-        act.context.actor,
-        act.rcOwner,
-        act,
-      );
+      this.failRuntimePayload(act, term, {
+        kind: "trap",
+        trap: "heap_exceeded",
+      });
       return false;
     }
+  }
+
+  private failRuntimePayload(
+    act: Activation,
+    term: Extract<TermV1, { op: "runtime.call" | "extern.call" | "dyn.call" }>,
+    fault: Fault,
+    partial: VmValue[] = [],
+  ): void {
+    if (this.keepsInputs(term)) {
+      // No new payload exists and none of the consuming inputs has moved.
+      this.raiseFault(act, fault, term.unwind);
+      return;
+    }
+    const operands =
+      term.op === "dyn.call" ? [term.receiver, ...term.args] : term.args;
+    const consumed = operands
+      .filter((operand) => operand.decision === "move")
+      .map((operand) => this.boundary(act, operand));
+    this.running = false;
+    this.closeValueAsync(
+      { kind: "record", typeId: "", fields: [...consumed, ...partial] },
+      this.faultText(fault),
+      (cleanupFault) => {
+        this.raiseFault(act, combineFaults(fault, cleanupFault)!, term.unwind);
+        this.resumeContext(act.context, () => this.runFrame(act));
+      },
+      act.context.actor,
+      act.rcOwner,
+      act,
+    );
   }
 
   /// Run a runtime or extern shim through its authored fault continuation.
@@ -3851,6 +3879,11 @@ class ExecutorV1 {
         aggregateId == null ? null : (this.pkg.aggregates[aggregateId] ?? null);
       value = shim(this.host, args, shape, aggregate);
     } catch (error) {
+      if (error instanceof CloneFailure) {
+        this.keepInputs(act, term, args);
+        this.unwindClone(act, error, term.unwind);
+        return;
+      }
       if (error instanceof ShimFault || error instanceof HeapExceeded) {
         this.keepInputs(act, term, args);
         this.raiseFault(
@@ -3900,7 +3933,7 @@ class ExecutorV1 {
     const resume = () => {
       act.context.cancel = undefined;
       if (initial) this.running = true;
-      else this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+      else this.resumeContext(act.context, () => this.runFrame(act));
     };
     const fail = (fault: Fault, extra: VmValue = UNIT) => {
       const kept = this.keepsInputs(term) ? ["move"] : [];
@@ -3939,6 +3972,14 @@ class ExecutorV1 {
         step = iterator.next(value);
         act.context.actor?.budget?.changed();
       } catch (error) {
+        if (error instanceof CloneFailure) {
+          fail(error.fault, {
+            kind: "record",
+            typeId: "",
+            fields: error.partial,
+          });
+          return;
+        }
         if (error instanceof ShimFault || error instanceof HeapExceeded) {
           // A heap refusal carries no message, as on native.
           fail(
@@ -4026,7 +4067,7 @@ class ExecutorV1 {
       const next = renderer.next();
       if (typeof next === "string") {
         this.completeShim(act, term, stringValue(next));
-        this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+        this.resumeContext(act.context, () => this.runFrame(act));
         return;
       }
       const callback = this.invokeFrame(
@@ -4039,7 +4080,7 @@ class ExecutorV1 {
         },
         (fault) => {
           this.raiseFault(act, fault, term.unwind);
-          this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+          this.resumeContext(act.context, () => this.runFrame(act));
         },
         act.context.actor?.rcOwner ?? null,
         false,
@@ -4187,7 +4228,7 @@ class ExecutorV1 {
       act.fault = combineFaults(act.fault, fault);
       done();
       const current = this.current;
-      this.scheduler.enqueue(current.context.id, () => this.runFrame(current));
+      this.resumeContext(current.context, () => this.runFrame(current));
     });
     return true;
   }
@@ -4265,6 +4306,58 @@ class ExecutorV1 {
     for (const lease of act.managedInputs.splice(0)) lease.release();
   }
 
+  private unwindClone(
+    act: Activation,
+    error: CloneFailure,
+    unwind: Edge | null,
+  ): void {
+    this.releaseForFrame(
+      act,
+      { kind: "record", typeId: "", fields: error.partial },
+      (cleanup) =>
+        this.raiseFault(act, combineFaults(error.fault, cleanup)!, unwind),
+    );
+  }
+
+  /** Clone is a non-suspending call. Run its checked body to completion
+   * before publishing any replacement storage, including when a collection
+   * invokes the recipe for one of its elements. */
+  private cloneConcrete(implementation: number, source: VmValue): VmValue {
+    const caller = this.current;
+    const running = this.running;
+    let result: VmValue | undefined;
+    let failure: Fault | undefined;
+    try {
+      const context = this.invokeFrame(
+        caller.context.actor,
+        implementation,
+        [source],
+        (value) => {
+          result = value;
+        },
+        (fault) => {
+          failure = fault;
+        },
+        caller.rcOwner,
+        true,
+        caller,
+      );
+      // A non-waiting body can still have ready continuations, for example
+      // after Hash or Eq callbacks or a scope with no outstanding children.
+      // Complete only this call's work before publishing the new owner.
+      const steps: Array<() => void> = [];
+      context.copySteps = steps;
+      this.runFrame(this.current);
+      while (steps.length) steps.shift()!();
+    } finally {
+      this.current = caller;
+      this.running = running;
+    }
+    if (failure) throw new CloneFailure(failure);
+    if (!result) throw new Error("a concrete Clone cannot suspend");
+    return result;
+  }
+
   private dynamicBox(
     act: Activation,
     op: Extract<OpV1, { op: "dyn.make" }>,
@@ -4309,9 +4402,47 @@ class ExecutorV1 {
     return entry;
   }
 
-  /** Both ordinary and prepared dispatch must establish uniqueness before
-   * exposing the concrete receiver. A consuming slot takes the unique payload
-   * and leaves no box to release it a second time. */
+  /** Establish uniqueness before moving the receiver or its arguments.
+   * A failed concrete clone leaves the original owners untouched. */
+  private dynamicBoundary(
+    act: Activation,
+    operand: BoundaryOperand,
+    slot: number,
+  ) {
+    const owner = this.read(act, operand.value);
+    if (owner.kind !== "dyn" || owner.closed)
+      throw new Error("missing dynamic receiver");
+    const entry = this.dynamicEntry(owner, slot);
+    if (
+      (entry.receiver === "borrow_mut" || entry.receiver === "move") &&
+      owner.storage.owners > 1
+    ) {
+      // Reserve the new slot while an authored clone constructs its own
+      // child graph. That graph may differ in size from the source.
+      const payload = owner.storage.managedPayload;
+      const reservation =
+        act.context.actor?.budget && payload != null
+          ? this.retainCleanup(act, [
+              { value: UNIT, type: payload, slots: true },
+            ])
+          : undefined;
+      try {
+        mutableDynamic(owner);
+      } finally {
+        reservation?.release();
+      }
+      act.context.actor?.budget?.changed();
+      if (this.host.observe.hot) {
+        const type = act.managedTypes.get(operand.value);
+        if (type != null) this.managed.produced({ value: owner, type });
+      }
+    }
+    const result = this.boundary(act, operand);
+    if (result.kind !== "dyn") throw new Error("missing dynamic receiver");
+    return { owner: result, entry };
+  }
+
+  /** A consuming slot takes the unique payload without destroying it. */
   private erasedReceiver(
     act: Activation,
     operand: BoundaryOperand,
@@ -4324,25 +4455,13 @@ class ExecutorV1 {
       case "snapshot":
         return cloneValue(owner.storage.value);
       case "borrow":
-        return owner.storage.value;
       case "borrow_mut":
-      case "move": {
-        const before = owner.storage;
-        const wrapped = mutableDynamic(owner);
-        if (owner.storage !== before) {
-          act.context.actor?.budget?.changed();
-          if (this.host.observe.hot) {
-            const type = act.managedTypes.get(operand.value);
-            if (type != null) this.managed.produced({ value: owner, type });
-          }
-        }
-        if (decision === "move") {
-          if (operand.decision !== "move") this.invalidate(act, operand.value);
-          releaseDynamic(owner);
-          this.passOn(act, wrapped);
-        }
-        return wrapped;
-      }
+        return owner.storage.value;
+      case "move":
+        if (operand.decision !== "move") this.invalidate(act, operand.value);
+        releaseDynamic(owner);
+        this.passOn(act, owner.storage.value);
+        return owner.storage.value;
     }
   }
 
@@ -4424,9 +4543,7 @@ class ExecutorV1 {
           if (value !== null && act.fault) this.resumeUnwind(act, null);
           else done();
           const current = this.current;
-          this.scheduler.enqueue(current.context.id, () =>
-            this.runFrame(current),
-          );
+          this.resumeContext(current.context, () => this.runFrame(current));
         };
         // A successful body result is not observable until receiver cleanup
         // succeeds. A cleanup fault must release that unpublished result.
@@ -5137,15 +5254,14 @@ class ExecutorV1 {
       if (!claim()) return;
       withdraw((closeFault) => {
         this.raiseFault(act, combineFaults(fault, closeFault)!, unwind);
-        if (unwind)
-          this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+        if (unwind) this.resumeContext(act.context, () => this.runFrame(act));
       });
     };
     this.deliverLatched(act);
     return (complete) => {
       if (!claim()) return;
       complete();
-      this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+      this.resumeContext(act.context, () => this.runFrame(act));
     };
   }
 
@@ -5377,7 +5493,7 @@ class ExecutorV1 {
         else finish();
       };
       if (continueTurn) deliver();
-      else this.scheduler.enqueue(act.context.id, deliver);
+      else this.resumeContext(act.context, deliver);
       return true;
     };
     act.context.cancel = (
@@ -5707,7 +5823,7 @@ class ExecutorV1 {
         completed = true;
         done(fault);
         if (!synchronous && act.context.turn!.state !== "ended")
-          this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+          this.resumeContext(act.context, () => this.runFrame(act));
       },
       act.context.actor,
       act.rcOwner,
@@ -6233,6 +6349,7 @@ class ExecutorV1 {
       id: actor?.id ?? "actor:root",
       actor,
       task: invoker?.context.task,
+      copySteps: invoker?.context.copySteps,
       retainsTransferableFrame:
         !!retainedBy?.context.generator ||
         retainedBy?.context.retainsTransferableFrame,
@@ -6271,7 +6388,7 @@ class ExecutorV1 {
       this.current = frame;
       this.running = true;
     } else {
-      this.scheduler.enqueue(frame.context.id, () => {
+      this.resumeContext(frame.context, () => {
         context.cancel = undefined;
         if (cancelled && frame.context === context) context.failed(cancelled);
         else this.runFrame(frame);
@@ -6695,9 +6812,7 @@ class ExecutorV1 {
                     combineFaults(retained, sweepFault)!,
                     term.unwind,
                   );
-                  this.scheduler.enqueue(act.context.id, () =>
-                    this.runFrame(act),
-                  );
+                  this.resumeContext(act.context, () => this.runFrame(act));
                 });
               },
               actor,
@@ -6810,7 +6925,7 @@ class ExecutorV1 {
             faultReport(refused),
             (fault) => {
               this.raiseFault(act, combineFaults(refused, fault)!, term.unwind);
-              this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+              this.resumeContext(act.context, () => this.runFrame(act));
             },
             actor,
             act.rcOwner,
@@ -6945,7 +7060,7 @@ class ExecutorV1 {
           if (wake) wake(complete);
           else {
             complete();
-            this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+            this.resumeContext(act.context, () => this.runFrame(act));
           }
         };
         const admit = () => {
@@ -7369,7 +7484,7 @@ class ExecutorV1 {
                 combineFaults(fault, closeFault)!,
                 term.unwind,
               );
-              this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+              this.resumeContext(act.context, () => this.runFrame(act));
             },
             act.context.actor,
             act.rcOwner,
@@ -7416,7 +7531,7 @@ class ExecutorV1 {
           owner.closed.push(() => {
             act.context.cancel = undefined;
             this.raiseFault(act, fault!, term.unwind);
-            this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+            this.resumeContext(act.context, () => this.runFrame(act));
           });
           if (owner.constructor)
             owner.constructor.pendingCancellation ??= cause;
@@ -7440,7 +7555,7 @@ class ExecutorV1 {
             // children's, as natively.
             owner.identity = ++this.actorIdentity;
             this.completeShim(act, term, { kind: "supervisor", id: owner.id });
-            this.scheduler.enqueue(act.context.id, () => this.runFrame(act));
+            this.resumeContext(act.context, () => this.runFrame(act));
             this.resumeConstruction(owner);
           }
         };

@@ -65,6 +65,17 @@ export function validatePackageGraph(pkg: PackageV1): void {
   };
   for (const row of managed) {
     width(row.slot_bytes);
+    if (row.clone_impl != null) {
+      const implementation = at(
+        pkg.functions,
+        row.clone_impl,
+        "Clone implementation",
+      );
+      require(implementation.params.length === 1 &&
+        implementation.params[0]!.managed_type === row.id &&
+        implementation.params[0]!.own !==
+          "owned", "a Clone implementation must borrow its concrete receiver");
+    }
     switch (row.kind) {
       case "scalar":
       case "handle":

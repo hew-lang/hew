@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-clone-fault"
+intent = "A failed user clone rolls back prior fields and leaves shared mutation and consumption recoverable."
+source = "cases/dyn-clone-fault.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "7\n"
+exit = 0

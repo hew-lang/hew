@@ -368,6 +368,10 @@ export type ManagedType = {
    * Canonical width of a slot holding this value, encoded without JS rounding.
    */
   slot_bytes: string;
+  /**
+   * Checked, non-suspending concrete Clone implementation, when authored.
+   */
+  clone_impl?: number;
 } & (
   | { kind: "scalar" }
   | { kind: "handle"; category: ManagedHandle }

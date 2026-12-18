@@ -217,6 +217,9 @@ export class ManagedLayouts {
   copy(value: VmValue, type: number): VmValue {
     const row = this.row(type);
     this.stamp(value, type);
+    // An authored clone can construct a different graph. Its instructions
+    // account for their own allocations when the copy actually runs.
+    if (row.clone_impl != null) return value;
     switch (row.kind) {
       case "scalar":
       case "handle":

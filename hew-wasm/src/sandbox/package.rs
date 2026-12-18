@@ -72,6 +72,10 @@ pub struct ManagedType {
     pub id: u32,
     /// Canonical width of a slot holding this value, encoded without JS rounding.
     pub slot_bytes: String,
+    /// Checked, non-suspending concrete Clone implementation, when authored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub clone_impl: Option<u32>,
     #[serde(flatten)]
     pub layout: ManagedLayout,
 }

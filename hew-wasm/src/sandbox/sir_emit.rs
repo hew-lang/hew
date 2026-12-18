@@ -341,6 +341,12 @@ impl<'m> Walker<'m> {
                 Ok(ManagedType {
                     id: child(ty)?,
                     slot_bytes: width.bytes.to_string(),
+                    clone_impl: self
+                        .module
+                        .clone_impls
+                        .get(ty)
+                        .map(|id| self.function_id(*id))
+                        .transpose()?,
                     layout,
                 })
             })

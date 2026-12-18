@@ -18,6 +18,45 @@ fn inspect(items: Vec<i64>) -> i64 {
     items.len()
 }
 
+trait Keep {
+    fn store(var self, v: Vec<i64>);
+    fn put(var self, v: Vec<i64>) -> i64 {
+        self.store(v);
+        self.count()
+    }
+    fn count(self) -> i64;
+}
+
+type Shelf {
+    rows: Vec<Vec<i64>>;
+}
+
+impl Keep for Shelf {
+    fn store(var self, v: Vec<i64>) {
+        self.rows.push(v);
+    }
+    fn count(self) -> i64 {
+        self.rows.len()
+    }
+}
+
+type Tally {
+    total: i64;
+}
+
+impl Keep for Tally {
+    fn store(var self, v: Vec<i64>) {
+        self.total += v.len();
+    }
+    fn count(self) -> i64 {
+        self.total
+    }
+}
+
+fn count<T: Keep>(shelf: T) -> i64 {
+    shelf.count()
+}
+
 trait Replace {
     fn replace(var self, value: string) -> string;
 }
@@ -40,6 +79,19 @@ fn fail() -> string {
 }
 
 fn main() {
+    var shelf = Shelf { rows: [] };
+    var row = [1, 2];
+    assert(shelf.put(row) == 1);
+    row[0] = 5;
+    assert(shelf.rows[0][0] == 1);
+    let size: fn(Shelf) -> i64 = count;
+    assert(size(shelf) == 1);
+    var erased: dyn Keep = shelf;
+    assert(erased.put(row) == 2);
+    assert(size(shelf) == 1);
+    var tally: dyn Keep = Tally { total: 0 };
+    assert(tally.put(row) == 2);
+    assert(tally.put(row) == 4);
     var box: dyn Replace = Boxed { value: "old" };
     assert(box.replace("first") == "old");
     assert(box.replace("second") == "first");

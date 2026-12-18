@@ -219,6 +219,35 @@ impl LowerCtx<'_> {
         }
     }
 
+    /// A default body can resolve a trait slot to a concrete sibling.
+    /// Its mutable call still has to write the returned receiver back.
+    fn lower_mutable_method(
+        &mut self,
+        receiver: &Spanned<Expr>,
+        args: &[hew_parser::ast::CallArg],
+        span: &Span,
+        ret_ty: ResolvedTy,
+        receiver_update: hew_types::ReceiverUpdate,
+        (call_target, target): (CallTarget, HirVarSelfMethodTarget),
+    ) -> (HirExprKind, ResolvedTy) {
+        let receiver = self.lower_expr(receiver, IntentKind::Consume);
+        let receiver_ty = receiver.ty.clone();
+        let args = self.lower_call_args(args, span);
+        (
+            HirExprKind::VarSelfMethodCall {
+                receiver_update,
+                receiver: Box::new(receiver),
+                call_target,
+                target,
+                args: args.args,
+                evaluation_order: args.evaluation_order,
+                ret_ty: ret_ty.clone(),
+                receiver_ty,
+            },
+            ret_ty,
+        )
+    }
+
     /// Lower `receiver.method(args)` from the checker's method-call side
     /// tables. A missing entry is a diagnostic; HIR never infers the target
     /// from the receiver type.
@@ -781,24 +810,16 @@ impl LowerCtx<'_> {
                     );
                 }
                 if requires_mutable_receiver {
-                    let lowered_receiver = self.lower_expr(receiver, IntentKind::Consume);
-                    let receiver_ty = lowered_receiver.ty.clone();
                     if matches!(target, CallTarget::ImplMethod(_)) {
                         self.record_call_type_args(&span, site);
                     }
-                    let lowered_args = self.lower_call_args(args, &span);
-                    return (
-                        HirExprKind::VarSelfMethodCall {
-                            receiver_update,
-                            receiver: Box::new(lowered_receiver),
-                            call_target: target,
-                            target: HirVarSelfMethodTarget::Direct,
-                            args: lowered_args.args,
-                            evaluation_order: lowered_args.evaluation_order,
-                            ret_ty: ret_ty.clone(),
-                            receiver_ty,
-                        },
+                    return self.lower_mutable_method(
+                        receiver,
+                        args,
+                        &span,
                         ret_ty,
+                        receiver_update,
+                        (target, HirVarSelfMethodTarget::Direct),
                     );
                 }
                 // A consuming handle release (`.close()`) moves the receiver,
@@ -1002,10 +1023,18 @@ impl LowerCtx<'_> {
                             if matches!(concrete_target, CallTarget::ImplMethod(_)) {
                                 self.record_call_type_args(&span, site);
                             }
-                            let receiver_intent = self.method_receiver_intent(
-                                &key,
-                                requires_mutable_receiver || consumes_receiver,
-                            );
+                            if requires_mutable_receiver {
+                                return self.lower_mutable_method(
+                                    receiver,
+                                    args,
+                                    &span,
+                                    ret_ty,
+                                    hew_types::ReceiverUpdate::Replace,
+                                    (concrete_target, HirVarSelfMethodTarget::Direct),
+                                );
+                            }
+                            let receiver_intent =
+                                self.method_receiver_intent(&key, consumes_receiver);
                             let lowered_receiver = self.lower_expr(receiver, receiver_intent);
                             let method_args = self.lower_call_args(args, &span);
                             let evaluation_order = method_args.order_after_receiver();
@@ -1067,24 +1096,19 @@ impl LowerCtx<'_> {
                 };
 
                 if requires_mutable_receiver {
-                    let lowered_receiver = self.lower_expr(receiver, IntentKind::Consume);
-                    let receiver_ty = lowered_receiver.ty.clone();
-                    let lowered_args = self.lower_call_args(args, &span);
-                    return (
-                        HirExprKind::VarSelfMethodCall {
-                            receiver_update: hew_types::ReceiverUpdate::Replace,
-                            receiver: Box::new(lowered_receiver),
-                            call_target: target,
-                            target: HirVarSelfMethodTarget::StaticTrait {
+                    return self.lower_mutable_method(
+                        receiver,
+                        args,
+                        &span,
+                        ret_ty,
+                        hew_types::ReceiverUpdate::Replace,
+                        (
+                            target,
+                            HirVarSelfMethodTarget::StaticTrait {
                                 receiver_type_param,
                                 trait_args,
                             },
-                            args: lowered_args.args,
-                            evaluation_order: lowered_args.evaluation_order,
-                            ret_ty: ret_ty.clone(),
-                            receiver_ty,
-                        },
-                        ret_ty,
+                        ),
                     );
                 }
                 // Static trait dispatch: emit `CallTraitMethodStatic` carrying

@@ -2350,6 +2350,9 @@ class ExecutorV1 {
         this.define(act, op.dst, {
           kind: "dyn",
           vtable: op.vtable,
+          // A trivial payload is copied by stored(). Its new identity
+          // cannot recover the source descriptor from the weak map.
+          managedPayload: act.managedTypes.get(op.value),
           value: this.stored(act, op.value),
         });
         this.invalidate(act, op.value);
@@ -3607,7 +3610,12 @@ class ExecutorV1 {
         };
         break;
       case "dyn.make":
-        value = { kind: "dyn", vtable: op.vtable, value: read(op.value) };
+        value = {
+          kind: "dyn",
+          vtable: op.vtable,
+          managedPayload: act.managedTypes.get(op.value),
+          value: read(op.value),
+        };
         break;
       case "generator.make": {
         const row = this.managed.row(type);

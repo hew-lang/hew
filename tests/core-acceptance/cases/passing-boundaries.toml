@@ -1,10 +1,13 @@
 [[case]]
 id = "passing-boundaries"
-intent = "Recursive forwarding, indirect calls, later arguments, deferred reads and string aliases preserve independent values."
+intent = "Direct, generic and erased calls preserve mutable receivers and independent values across recursion, later arguments, deferred reads and string append."
 source = "cases/passing-boundaries.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
 engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_OBSERVE = "hot"
 
 [case.expected]
 stdout = "5\nabab\nababé!\n4\n"

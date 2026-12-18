@@ -511,6 +511,9 @@ struct DispatchTurn<'a>(&'a HewActor);
 impl Drop for DispatchTurn<'_> {
     fn drop(&mut self) {
         if !crate::coro_exec::has_live_parked_cont(self.0) {
+            if let Some(native) = &self.0.native {
+                native.turn.delivery.set(None);
+            }
             self.0.turn().set_dispatch(DispatchKind::Idle);
         }
     }

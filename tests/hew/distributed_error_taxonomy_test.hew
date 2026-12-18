@@ -100,7 +100,7 @@ fn test_ask_error_taxonomy_variants() {
     // Rejected owns a sealed request supplied by runtime admission; it cannot
     // be fabricated for this transport-only envelope.
     assert(ask_error_id(ActorError.Trapped(CrashInfo {
-        kind: .Fault, trap: .None, message: "", site: .None, trace: .None,
+        kind: .Fault, trap: .None, message: "", site: .None, trace: .None, stage: .None,
     })) == 3);
     assert(ask_error_id(ActorError.Dead) == 4);
     assert(ask_error_id(ActorError.Restarting) == 13);

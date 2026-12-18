@@ -228,7 +228,12 @@ impl Checker {
             }
 
             let lifecycle_names: &[&str] = match owner {
-                "std.failure" => &["CrashNotification", "CrashKind", "DownTarget"],
+                "std.failure" => &[
+                    "CrashNotification",
+                    "CrashKind",
+                    "DeliveryStage",
+                    "DownTarget",
+                ],
                 "std.link_monitor" => {
                     &["MonitorId", "DownReason", "DownNotification", "MonitorRef"]
                 }
@@ -328,6 +333,7 @@ impl Checker {
                 "CrashAction",
                 "CrashNotification",
                 "CrashKind",
+                "DeliveryStage",
                 "DownTarget",
             ],
             "std.link_monitor" => &["MonitorId", "DownReason", "DownNotification", "MonitorRef"],

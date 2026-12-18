@@ -13,13 +13,27 @@ supervisor Jobs {
     children job: Job max: 1;
 }
 
+actor Starter {
+    let jobs: Jobs;
+
+    receive fn try_start() {
+        let attempt = spawn jobs.job { bad: true };
+        match attempt {
+            .Err(.Faulted(info)) => {
+                assert(info.stage == .None);
+                println("faulted");
+            }
+            _ => panic("expected init fault"),
+        }
+    }
+}
+
 fn main() {
     let jobs = spawn Jobs;
-    let attempt = spawn jobs.job { bad: true };
-    match attempt {
-        .Err(.Faulted(_)) => println("faulted"),
-        _ => panic("expected init fault"),
-    }
+    let starter = spawn Starter { jobs };
+    starter.try_start().expect("starter survived init");
+    stop(starter);
+    stopped(starter);
     println(jobs.job.len());
     let a = spawn jobs.job { bad: false }.expect("next start");
     println(a.ready().expect("ready"));

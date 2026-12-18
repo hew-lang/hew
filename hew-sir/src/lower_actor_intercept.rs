@@ -596,6 +596,20 @@ impl Builder<'_, '_> {
         self.intercept_record(ty, vec![response, failed, refused, stream])
     }
 
+    fn set_delivery_stage(&mut self, stage: crate::DeliveryStage) -> Result<(), SirLoweringError> {
+        let tag = self.emit_typed(
+            Provenance::Synthesized,
+            &ResolvedTy::U32,
+            SemOpKind::ConstInteger(i128::from(stage as u32)),
+        )?;
+        self.intercept_runtime(
+            hew_types::RuntimeCallFamily::ActorSetStage,
+            vec![tag],
+            &ResolvedTy::Unit,
+        )?;
+        Ok(())
+    }
+
     fn lower_intercept_handlers(
         &mut self,
         call: ValueId,
@@ -659,7 +673,9 @@ impl Builder<'_, '_> {
             // Keep the producer alive until every outer interceptor returns.
             // A refusal or fault then reaches the reader through normal cleanup.
             let stream = self.intercept_variant(&stream_ty, branch.variant, retained)?;
+            self.set_delivery_stage(crate::DeliveryStage::InHandler)?;
             let reply = self.intercept_invoke(handler.callable, arguments)?;
+            self.set_delivery_stage(crate::DeliveryStage::AfterHandler)?;
             let failed = if let Some(reply) = reply.filter(|_| handler.declared_failure) {
                 let result_shape = self.service.require_variant_shape(&handler.return_ty)?;
                 let tag = self.service.variant_shapes[result_shape.0 as usize]

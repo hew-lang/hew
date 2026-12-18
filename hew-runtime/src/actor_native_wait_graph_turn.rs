@@ -17,6 +17,7 @@ use std::sync::{Arc, OnceLock, PoisonError, Weak};
 /// One forked task's wait, retained by its executor and by its turn.
 #[derive(Debug, Default)]
 pub struct TaskWait {
+    pub(crate) delivery: super::Delivery,
     pub(crate) slot: WaitSlot,
     /// The turn owns its members. A late wake may retain this record past
     /// turn retirement, so the back reference must not keep the set alive.

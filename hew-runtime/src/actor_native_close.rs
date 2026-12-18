@@ -91,6 +91,9 @@ impl NativeActor {
         dispatch: usize,
     ) -> bool {
         let mut retained = self.fault.lock_or_recover();
+        // Read before publishing the request. A draining turn can leave the
+        // handler as soon as it observes the pending code.
+        let stage = self.turn.delivery.get();
         if pending
             .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -98,7 +101,8 @@ impl NativeActor {
             return false;
         }
         if code > 0 && retained.is_none() {
-            let fault = crate::fault::HewFault::external(code, actor_id, spawn_serial, dispatch);
+            let fault =
+                crate::fault::HewFault::external(code, actor_id, spawn_serial, dispatch, stage);
             // Publish before the common breakpoint and before any losing
             // requester can obtain the retained snapshot.
             fault.raise();
@@ -139,11 +143,27 @@ impl NativeActor {
         unsafe { fault.as_ref()?.snapshot() }
     }
 
-    pub(crate) fn fault_message(&self) -> Option<String> {
-        self.fault
-            .lock_or_recover()
-            .as_ref()
-            .map(|fault| fault.message().to_owned())
+    /// A marker may have no captured stack. Even in that case use the
+    /// originating diagnostic, never the stage of the crash hook itself.
+    pub(crate) fn crash_snapshot(
+        &self,
+        code: i32,
+    ) -> Arc<crate::failure_snapshot::FailureSnapshot> {
+        self.fault_snapshot().unwrap_or_else(|| {
+            let retained = self.fault.lock_or_recover();
+            let (message, stage) = retained.as_ref().map_or_else(
+                || {
+                    (
+                        crate::internal::types::ExitReason::from_error_code(code).trap_kind_name(),
+                        None,
+                    )
+                },
+                |fault| (fault.message(), fault.stage()),
+            );
+            Arc::new(crate::failure_snapshot::FailureSnapshot::without_detail(
+                code, message, stage,
+            ))
+        })
     }
 
     /// Retain a fault raised by terminal hooks or state release separately

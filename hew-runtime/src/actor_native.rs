@@ -1426,6 +1426,12 @@ mod tests {
         // SAFETY: the fixture lends this exact scalar record until hook drain.
         let state = unsafe { &mut *context.state.cast::<ExternalTrapHooks>() };
         assert_eq!(context.kind, crate::internal::types::CrashKind::Crashed);
+        assert_eq!(crate::actor_caller::current_stage(), None);
+        assert_eq!(
+            // SAFETY: the hook retains its origin snapshot throughout the call.
+            unsafe { crate::failure_snapshot::hew_failure_snapshot_stage(context.failure) },
+            1
+        );
         assert_eq!(state.calls, 0);
         assert_eq!(state.drops, 0);
         // SAFETY: the context retains its failure through the hook.
@@ -1498,6 +1504,13 @@ mod tests {
             let mailbox = crate::mailbox::hew_mailbox_new();
             actor.mailbox = mailbox.cast();
 
+            actor
+                .native
+                .as_ref()
+                .unwrap()
+                .turn
+                .delivery
+                .set(Some(crate::actor_caller::DeliveryStage::In));
             crate::actor::hew_actor_trap(&raw mut actor, 91);
             assert_eq!(
                 actor.actor_state.load(Ordering::Acquire),

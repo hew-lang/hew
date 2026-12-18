@@ -4,6 +4,10 @@ export type ActorHandler = {
   name: string;
   message_id: number;
   every_ns?: number | null;
+  /**
+   * Initial `DeliveryStage` tag, absent on packages predating delivery stages.
+   */
+  stage?: number | null;
   callable: number;
   params: number;
   streams: boolean;
@@ -782,6 +786,7 @@ export type RuntimeCallFamily =
   | "ActorMonitor"
   | "ActorCaller"
   | "ActorRefusalLog"
+  | "ActorSetStage"
   | "ActorUnlink"
   | "AutoMutexAlloc"
   | "AutoMutexFree"

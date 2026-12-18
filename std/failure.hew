@@ -8,6 +8,16 @@
 //! A crash hook or failed actor call receives owned diagnostic facts, including
 //! an optional source site and optional captured trace.
 
+/// Where a delivery trapped relative to its receive handler.
+pub enum DeliveryStage {
+    /// An interceptor or refusal cleanup ran before the handler started.
+    BeforeHandler;
+    /// The receive handler started and had not returned.
+    InHandler;
+    /// The handler returned to its interceptors.
+    AfterHandler;
+}
+
 /// Diagnostic payload passed to `#[on(crash)]` hooks.
 ///
 /// Match `kind` to choose a recovery action. `trap` identifies a known
@@ -20,6 +30,8 @@ pub type CrashInfo {
     message: string;
     site: Option<SourceLocation>;
     trace: Option<Vec<StackFrame>>;
+    /// Absent for lifecycle hooks and system work.
+    stage: Option<DeliveryStage>;
 }
 
 /// A captured Hew frame and its source declaration, when known.

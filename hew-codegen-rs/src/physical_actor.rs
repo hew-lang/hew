@@ -1584,6 +1584,23 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .llvm_ctx("complete invalid protocol dispatch")?;
         for (handler, block) in handlers {
             builder.position_at_end(block);
+            let stage = callable(self.module, handler.callable)?
+                .instance
+                .initial_delivery_stage();
+            let set_stage = get_or_declare_external(
+                &self.llvm,
+                "hew_call_set_stage",
+                self.ctx
+                    .void_type()
+                    .fn_type(&[self.ctx.i32_type().into()], false),
+            )?;
+            builder
+                .build_call(
+                    set_stage,
+                    &[self.ctx.i32_type().const_int(stage as u64, false).into()],
+                    "",
+                )
+                .llvm_ctx("begin receive delivery")?;
             let ramp = self.emit_actor_handler_ramp(actor, handler)?;
             let handle = call_value(
                 &builder,

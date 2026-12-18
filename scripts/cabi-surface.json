@@ -3293,6 +3293,21 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_call_set_stage( u32)",
+        "wasm32-wasip1": "fn hew_call_set_stage( u32)"
+      },
+      "symbol": "hew_call_set_stage"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": {
@@ -7049,6 +7064,21 @@
         "wasm32-wasip1": "fn hew_failure_snapshot_site_line( *const c_void) -> i64"
       },
       "symbol": "hew_failure_snapshot_site_line"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_failure_snapshot_stage( *const c_void) -> i32",
+        "wasm32-wasip1": "fn hew_failure_snapshot_stage( *const c_void) -> i32"
+      },
+      "symbol": "hew_failure_snapshot_stage"
     },
     {
       "availability": [

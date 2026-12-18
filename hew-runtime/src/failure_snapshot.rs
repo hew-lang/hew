@@ -5,6 +5,7 @@
 //! the actor's allocation budget. Failed text or frame allocation leaves optional detail
 //! unavailable rather than raising another Hew failure.
 
+use crate::actor_caller::DeliveryStage;
 use crate::failure_record::{FailureRecord, MAX_FRAMES};
 use std::ffi::c_void;
 use std::ffi::{c_char, CStr};
@@ -34,6 +35,9 @@ pub(crate) struct Frame {
 #[serde(deny_unknown_fields)]
 pub(crate) struct FailureSnapshot {
     pub code: i32,
+    /// The field is mandatory on the wire, including explicit absence.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub stage: Option<DeliveryStage>,
     /// Absent if the diagnostic could not be copied.
     pub message: Option<String>,
     pub site: Option<Location>,
@@ -44,9 +48,10 @@ pub(crate) struct FailureSnapshot {
 }
 
 impl FailureSnapshot {
-    pub(crate) fn without_detail(code: i32, message: &str) -> Self {
+    pub(crate) fn without_detail(code: i32, message: &str, stage: Option<DeliveryStage>) -> Self {
         Self {
             code,
+            stage,
             message: copy_message(message),
             site: None,
             frames: None,
@@ -118,6 +123,8 @@ struct WireFailure {
 
 #[cfg(not(target_arch = "wasm32"))]
 const WIRE_LIMIT: usize = 512 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const DIAGNOSTIC_VERSION: u8 = 2;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl FailureSnapshot {
@@ -151,7 +158,7 @@ impl FailureSnapshot {
         let mut bytes = Vec::new();
         ciborium::into_writer(
             &WireFailure {
-                version: 1,
+                version: DIAGNOSTIC_VERSION,
                 failure: self.clone(),
             },
             &mut bytes,
@@ -166,8 +173,10 @@ impl FailureSnapshot {
         }
         let mut input = std::io::Cursor::new(bytes);
         let wire: WireFailure = ciborium::from_reader(&mut input).ok()?;
-        (wire.version == 1 && input.position() == bytes.len() as u64 && wire.failure.valid_wire())
-            .then_some(wire.failure)
+        (wire.version == DIAGNOSTIC_VERSION
+            && input.position() == bytes.len() as u64
+            && wire.failure.valid_wire())
+        .then_some(wire.failure)
     }
 }
 
@@ -215,6 +224,7 @@ unsafe fn copy_c_text(text: *const c_char) -> Option<String> {
 pub(crate) unsafe fn capture(
     record: &FailureRecord,
     message: &str,
+    stage: Option<DeliveryStage>,
     include_frames: bool,
 ) -> FailureSnapshot {
     let site = if record.site.line == 0 {
@@ -261,6 +271,7 @@ pub(crate) unsafe fn capture(
     };
     FailureSnapshot {
         code: record.code,
+        stage,
         message: copy_message(message),
         site,
         frames,
@@ -292,6 +303,17 @@ pub unsafe extern "C" fn hew_failure_snapshot_kind(value: *const c_void) -> i32 
     // SAFETY: the caller retains the null or live snapshot throughout this borrow.
     let code = unsafe { snapshot(value) }.map_or(0, |snapshot| snapshot.code);
     crate::internal::types::ExitReason::from_error_code(code).to_crash_kind() as i32
+}
+
+/// Return the delivery stage at the failure origin, or -1 outside delivery.
+/// # Safety
+/// `value` is null or a live borrowed failure snapshot.
+#[no_mangle]
+pub unsafe extern "C" fn hew_failure_snapshot_stage(value: *const c_void) -> i32 {
+    // SAFETY: the caller retains the null or live snapshot throughout this borrow.
+    unsafe { snapshot(value) }
+        .and_then(|snapshot| snapshot.stage)
+        .map_or(-1, |stage| i32::from(u8::from(stage)))
 }
 
 /// Return the public trap tag, or -1 when no known trap was recorded.
@@ -549,9 +571,10 @@ mod tests {
         };
         record.frame_count = 1;
         // SAFETY: both source strings remain live through this call.
-        let snapshot = unsafe { capture(&record, "broken", true) };
+        let snapshot = unsafe { capture(&record, "broken", Some(DeliveryStage::In), true) };
         drop(file);
         drop(function);
+        assert_eq!(snapshot.stage, Some(DeliveryStage::In));
         assert_eq!(snapshot.message.as_deref(), Some("broken"));
         assert_eq!(snapshot.site.as_ref().unwrap().file, "app.hew");
         let frame = &snapshot.frames.as_ref().unwrap()[0];
@@ -559,9 +582,29 @@ mod tests {
         assert_eq!(frame.site.as_ref().unwrap().line, 3);
         assert_eq!(frame.repeat, 2);
         // SAFETY: an empty record has no source pointers to retain.
-        let no_detail = unsafe { capture(&FailureRecord::new(202), "", true) };
+        let no_detail = unsafe { capture(&FailureRecord::new(202), "", None, true) };
         assert_eq!(no_detail.site, None);
         assert_eq!(no_detail.frames, None);
+    }
+
+    #[test]
+    fn detail_shedding_keeps_the_delivery_stage() {
+        for (stage, tag) in [
+            (None, -1),
+            (Some(DeliveryStage::Before), 0),
+            (Some(DeliveryStage::In), 1),
+            (Some(DeliveryStage::After), 2),
+        ] {
+            let failure = FailureSnapshot::without_detail(212, "", stage);
+            // SAFETY: this stack snapshot outlives the accessor call.
+            let actual = unsafe { hew_failure_snapshot_stage((&raw const failure).cast()) };
+            assert_eq!(actual, tag);
+            #[cfg(not(target_arch = "wasm32"))]
+            assert_eq!(
+                FailureSnapshot::decode_wire(&failure.encode_wire().unwrap()),
+                Some(failure)
+            );
+        }
     }
 
     #[test]
@@ -587,6 +630,7 @@ mod tests {
         };
         let snapshot = FailureSnapshot {
             code: 212,
+            stage: Some(DeliveryStage::After),
             message: Some("broken".into()),
             site: Some(Location {
                 file: "worker.hew".into(),
@@ -599,13 +643,26 @@ mod tests {
         let bytes = snapshot.encode_wire().unwrap();
         assert_eq!(FailureSnapshot::decode_wire(&bytes), Some(snapshot.clone()));
         assert!(FailureSnapshot::decode_wire(&bytes[..bytes.len() - 1]).is_none());
+        let mut wire = serde_json::to_value(WireFailure {
+            version: DIAGNOSTIC_VERSION,
+            failure: snapshot.clone(),
+        })
+        .unwrap();
+        wire["failure"]["stage"] = 3.into();
+        let mut invalid_stage = Vec::new();
+        ciborium::into_writer(&wire, &mut invalid_stage).unwrap();
+        assert!(FailureSnapshot::decode_wire(&invalid_stage).is_none());
+        wire["failure"].as_object_mut().unwrap().remove("stage");
+        let mut missing_stage = Vec::new();
+        ciborium::into_writer(&wire, &mut missing_stage).unwrap();
+        assert!(FailureSnapshot::decode_wire(&missing_stage).is_none());
         let mut trailing = bytes;
         trailing.push(0);
         assert!(FailureSnapshot::decode_wire(&trailing).is_none());
         let mut bad_version = Vec::new();
         ciborium::into_writer(
             &WireFailure {
-                version: 2,
+                version: 1,
                 failure: snapshot.clone(),
             },
             &mut bad_version,
@@ -618,7 +675,7 @@ mod tests {
         let mut invalid = Vec::new();
         ciborium::into_writer(
             &WireFailure {
-                version: 1,
+                version: DIAGNOSTIC_VERSION,
                 failure: too_many,
             },
             &mut invalid,

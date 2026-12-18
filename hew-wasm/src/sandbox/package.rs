@@ -347,6 +347,9 @@ pub struct ActorHandler {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "number | null")]
     pub every_ns: Option<i64>,
+    /// Initial `DeliveryStage` tag, absent on packages predating delivery stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<u32>,
     pub callable: u32,
     pub params: u32,
     pub streams: bool,

@@ -508,6 +508,19 @@ function checkAdmission(
     if (
       actor.handlers.some(
         (handler) =>
+          handler.stage != null && handler.stage !== 0 && handler.stage !== 1,
+      )
+    )
+      return {
+        category: "invalid_package",
+        code: "sandbox.package.invalid_delivery_stage",
+        capability: null,
+        message: "a delivery must start before or in its handler",
+        span: null,
+      };
+    if (
+      actor.handlers.some(
+        (handler) =>
           handler.every_ns != null &&
           (!Number.isInteger(handler.every_ns) ||
             handler.every_ns <= 0 ||

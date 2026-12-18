@@ -1,5 +1,10 @@
 import std.failure;
 
+gen fn failing_items() -> i64 {
+    yield 2;
+    panic("inside handler");
+}
+
 actor Worker {
     var handled: i64 = 0;
 
@@ -20,6 +25,11 @@ actor Worker {
         handled = handled + 1;
         text
     }
+    receive fn inside() {
+        for item in failing_items() {
+            handled = item;
+        }
+    }
     receive fn after(text: string) -> string {
         handled = handled + 1;
         text
@@ -31,13 +41,19 @@ actor Worker {
     #[on(crash)]
     fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
         assert(info.kind == CrashKind.Fault);
+        let expected = match handled {
+            0 => DeliveryStage.BeforeHandler,
+            2 => DeliveryStage.InHandler,
+            _ => DeliveryStage.AfterHandler,
+        };
+        assert(info.stage == .Some(expected));
         println(handled);
         failure.CrashAction.Restart
     }
 }
 
 supervisor Group {
-    intensity: 2 within 60s;
+    intensity: 3 within 60s;
     child worker: Worker;
 }
 
@@ -45,12 +61,17 @@ fn main() {
     let group = spawn Group;
     let role = group.worker;
     match role.before("owned request") {
-        .Err(.Trapped(_)) => {}
+        .Err(.Trapped(info)) => assert(info.stage == .Some(DeliveryStage.BeforeHandler)),
         _ => panic("before must trap"),
     }
     restarted(role);
+    match role.inside() {
+        .Err(.Trapped(info)) => assert(info.stage == .Some(DeliveryStage.InHandler)),
+        _ => panic("handler must trap"),
+    }
+    restarted(role);
     match role.after("owned reply") {
-        .Err(.Trapped(_)) => {}
+        .Err(.Trapped(info)) => assert(info.stage == .Some(DeliveryStage.AfterHandler)),
         _ => panic("after must trap"),
     }
     restarted(role);

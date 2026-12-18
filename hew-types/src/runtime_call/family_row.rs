@@ -151,6 +151,22 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::VariantResult,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::ActorSetStage => RuntimeOpRow {
+                authority: RuntimeAuthority::Service,
+                symbol: "hew_call_set_stage",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[RuntimeArgumentContract {
+                        ty: K::U32,
+                        effect: E::Copy,
+                    }],
+                    result: R::Unit,
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::ActorRefusalLog => RuntimeOpRow {
                 authority: RuntimeAuthority::Service,
                 symbol: "hew_call_refusal_log",

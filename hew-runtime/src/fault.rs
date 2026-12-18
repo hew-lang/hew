@@ -14,6 +14,7 @@ use crate::util::MutexExt;
 
 use hew_cabi::string::{string_as_str, HewString};
 
+use crate::actor_caller::DeliveryStage;
 use crate::failure_record::{Backtrace, FailureRecord};
 use crate::internal::types::HEW_TRAP_USER_PANIC;
 use crate::lifetime::live_actors::ActorIncarnation;
@@ -62,6 +63,7 @@ enum FaultOrigin {
 #[derive(Debug)]
 struct FaultDiagnostic {
     origin: FaultOrigin,
+    stage: Option<DeliveryStage>,
     code: i32,
     message: Option<Box<str>>,
     assertion: Option<AssertionOperands>,
@@ -198,8 +200,14 @@ impl HewFault {
     /// originating Hew stack or source location to attribute to the actor.
     /// `dispatch` is the actor's registered dispatch address, which names its
     /// type in the report.
-    pub(crate) fn external(code: i32, actor_id: u64, spawn_serial: u64, dispatch: usize) -> Self {
-        let fault = Self::build(code, None, None, FaultOrigin::External);
+    pub(crate) fn external(
+        code: i32,
+        actor_id: u64,
+        spawn_serial: u64,
+        dispatch: usize,
+        stage: Option<DeliveryStage>,
+    ) -> Self {
+        let fault = Self::build(code, None, None, FaultOrigin::External, stage);
         if let Some(record) = &fault.primary.record {
             let mut record = record.lock_or_recover();
             record.actor.id = actor_id;
@@ -219,7 +227,13 @@ impl HewFault {
         message: Option<Box<str>>,
         assertion: Option<AssertionOperands>,
     ) -> Self {
-        Self::build(code, message, assertion, FaultOrigin::Checked)
+        Self::build(
+            code,
+            message,
+            assertion,
+            FaultOrigin::Checked,
+            crate::actor_caller::current_stage(),
+        )
     }
 
     fn build(
@@ -227,6 +241,7 @@ impl HewFault {
         message: Option<Box<str>>,
         assertion: Option<AssertionOperands>,
         origin: FaultOrigin,
+        stage: Option<DeliveryStage>,
     ) -> Self {
         let capture = !matches!(origin, FaultOrigin::External);
         let record = is_failure(code).then(|| {
@@ -243,6 +258,7 @@ impl HewFault {
         Self {
             primary: Arc::new(FaultDiagnostic {
                 origin,
+                stage,
                 code,
                 message,
                 assertion,
@@ -294,6 +310,7 @@ impl HewFault {
                     crate::failure_snapshot::capture(
                         &record,
                         message,
+                        self.stage(),
                         crate::failure_record::Backtrace::current()
                             != crate::failure_record::Backtrace::Off,
                     )
@@ -338,9 +355,12 @@ impl HewFault {
     /// Recovery still owns its text, but propagation must not print it again.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn from_remote(code: i32, message: String) -> Self {
-        let fault = Self::new(
+        let fault = Self::build(
             code,
             (!message.is_empty()).then(|| message.into_boxed_str()),
+            None,
+            FaultOrigin::Checked,
+            None,
         );
         *fault.primary.reported.lock_or_recover() = true;
         // The origin node raised it; this node only carries it on.
@@ -382,6 +402,10 @@ impl HewFault {
             }
         }
         message
+    }
+
+    pub(crate) fn stage(&self) -> Option<DeliveryStage> {
+        self.primary.stage
     }
 
     pub(crate) fn code(&self) -> i32 {
@@ -439,7 +463,11 @@ impl HewFault {
             },
             _ => FaultOrigin::Checked,
         };
-        Self::build(code, None, None, origin)
+        let stage = match &origin {
+            FaultOrigin::Drain(request) => request.stage,
+            _ => crate::actor_caller::current_stage(),
+        };
+        Self::build(code, None, None, origin, stage)
     }
 
     pub(crate) fn append(&mut self, secondary: Self) {
@@ -1288,10 +1316,31 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// A trap that unwinds through a native dispatch has no checked return slot.
+/// Retain the same origin for the reply and hook before unwinding can run
+/// cleanup or retire the turn. The scheduler consumes the report as usual.
+fn retain_dispatch_trap(make: impl FnOnce() -> HewFault) -> bool {
+    if !crate::execution_context::current_context_can_unwind() {
+        return false;
+    }
+    // SAFETY: this dispatch pins its actor through recovery.
+    let Some(actor) = (unsafe { crate::actor::hew_actor_self().as_ref() }) else {
+        return false;
+    };
+    let Some(native) = &actor.native else {
+        return false;
+    };
+    native.record_fault(make());
+    true
+}
+
 /// Raise a failure that a raw trap reports by code alone (the trap bridge).
 /// The record is built here, at the origin, and kept for the report or the
 /// actor crash that follows on this thread.
 pub(crate) fn raise_trap(code: i32) {
+    if retain_dispatch_trap(|| HewFault::new(code, None)) {
+        return;
+    }
     let record = origin_record(code);
     let mut named = record;
     crate::failure_record::name_frames(&mut named);
@@ -1412,10 +1461,12 @@ pub unsafe extern "C-unwind" fn hew_fault_trap(code: i32, fault: *mut HewFault) 
     if crate::actor::hew_actor_self().is_null() {
         note_terminal(&fault);
     }
-    let _ = write_report(
-        &fault,
-        &mut crate::output::Report::new(crate::output::Stream::Err),
-    );
+    if !retain_dispatch_trap(|| fault.clone()) {
+        let _ = write_report(
+            &fault,
+            &mut crate::output::Report::new(crate::output::Stream::Err),
+        );
+    }
     drop(fault);
     // SAFETY: the bridge accepts any context; the typed line is already out.
     unsafe { crate::trap_code::fault_trap_bridge(code, true) };
@@ -1679,12 +1730,19 @@ mod tests {
             1,
             1,
             dispatch,
+            None,
         );
         let mut report = Vec::new();
         write_unreported(&fault, &mut report).unwrap();
         let report = String::from_utf8(report).unwrap();
         assert!(report.contains("hew:   in actor Small#"), "{report}");
-        let unnamed = HewFault::external(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED, 1, 1, 0);
+        let unnamed = HewFault::external(
+            crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
+            1,
+            1,
+            0,
+            None,
+        );
         let mut report = Vec::new();
         write_unreported(&unnamed, &mut report).unwrap();
         let report = String::from_utf8(report).unwrap();
@@ -1693,7 +1751,7 @@ mod tests {
 
     #[test]
     fn external_drain_keeps_the_checked_site_and_independent_cleanup_faults() {
-        let mut request = HewFault::external(200, 1, 1, 0);
+        let mut request = HewFault::external(200, 1, 1, 0, Some(DeliveryStage::Before));
         let observer = request.clone();
         let mut drain = HewFault::cancellation(200, Some(&request));
         // SAFETY: the unique checked owner is live and has no image pointers.
@@ -1701,6 +1759,7 @@ mod tests {
         drain.append(HewFault::with_message(200, "close failed".into()));
         request.append(drain);
         assert_eq!(request.primary.report_record().site.offset, 77);
+        assert_eq!(request.primary.stage, Some(DeliveryStage::Before));
         assert_eq!(request.diagnostics().count(), 2);
         assert!(request.recovery_message().contains("close failed"));
         let mut output = Vec::new();
@@ -1709,7 +1768,7 @@ mod tests {
         write_unreported(&observer, &mut output).unwrap();
         assert_eq!(output, printed);
 
-        let other_request = HewFault::external(200, 2, 2, 0);
+        let other_request = HewFault::external(200, 2, 2, 0, None);
         request.append(HewFault::cancellation(200, Some(&other_request)));
         request.append(HewFault::cancellation(214, Some(&observer)));
         request.append(HewFault::new(200, None));

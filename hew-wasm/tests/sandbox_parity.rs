@@ -2806,13 +2806,18 @@ fn main() {
     );
 }
 
-/// The sandbox refuses the programs native refuses in the reject cases for
-/// late-settled range bounds, lexical refusals and operator refusals, with the
+/// The sandbox refuses the programs native refuses with the
 /// same number of errors and no bytecode, rather than reaching SIR
 /// verification or printing a wrong answer.
 #[test]
-fn sandbox_refuses_late_range_bounds_lexical_mistakes_and_operators() {
+fn sandbox_refuses_invalid_programs_before_bytecode_emission() {
     for (source, source_text, kind, count) in [
+        (
+            "check-interceptor-waits.hew",
+            include_str!("../../tests/core-acceptance/cases/check-interceptor-waits.hew"),
+            "E_INTERCEPT_WAIT",
+            10,
+        ),
         (
             "range-bound-settled-late.hew",
             include_str!("../../tests/core-acceptance/cases/range-bound-settled-late.hew"),

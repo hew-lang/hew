@@ -100,7 +100,7 @@ impl Checker {
             super::SpanKey::in_module(span, self.current_module_idx),
             ActorDeliveryCall::Intercept(operation),
         );
-        self.record_submission_suspension(span, operation.consumes());
+        self.record_submission_suspension(span, operation == Op::Proceed);
         Some(result)
     }
 

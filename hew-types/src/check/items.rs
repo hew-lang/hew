@@ -1711,7 +1711,7 @@ impl Checker {
         self.check_actor_field_defaults(ad);
         for field in &ad.fields {
             let ty = self.resolve_type_expr(&field.ty);
-            self.record_owned_cleanup_effect(&ty);
+            self.record_owned_cleanup_effect(&ty, &field.name_span);
         }
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = previous_function;

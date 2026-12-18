@@ -23,6 +23,7 @@ pub struct CleanupValue {
 #[derive(Debug, Clone)]
 pub struct CleanupEffect {
     pub owner: EffectBody,
+    pub(super) site: Option<SpanKey>,
     value: CleanupValue,
     pub witness: String,
     pub captured: bool,
@@ -102,10 +103,11 @@ impl Checker {
                 .all(|candidate| matches!(candidate, super::CallableCandidate::Declaration(_)))
     }
 
-    fn record_cleanup(&mut self, value: CleanupValue) {
+    fn record_cleanup(&mut self, value: CleanupValue, span: Option<&Span>) {
         if let Some(owner) = self.effect_graph.current_body.clone() {
             self.effect_graph.releases.push(CleanupEffect {
                 owner,
+                site: span.map(|span| SpanKey::in_module(span, self.current_module_idx)),
                 witness: format!("implicit release of {}", value.ty.user_facing()),
                 value,
                 captured: false,
@@ -116,7 +118,7 @@ impl Checker {
     pub(super) fn record_join_cleanup_effects(&mut self, bindings: &[Binding]) {
         for binding in bindings {
             if let Some(value) = self.binding_cleanup(binding) {
-                self.record_cleanup(value);
+                self.record_cleanup(value, binding.def_span.as_ref());
             }
         }
     }
@@ -126,10 +128,10 @@ impl Checker {
             .env
             .current_scope_bindings()
             .filter_map(|(_, id)| self.env.binding_by_id(id))
-            .filter_map(|binding| self.binding_cleanup(binding))
+            .filter_map(|binding| Some((self.binding_cleanup(binding)?, binding.def_span.clone())))
             .collect();
-        for value in values {
-            self.record_cleanup(value);
+        for (value, span) in values {
+            self.record_cleanup(value, span.as_ref());
         }
     }
 
@@ -150,30 +152,38 @@ impl Checker {
                         | BindingOrigin::ReceiverParameter
                 )
             })
-            .filter_map(|binding| self.binding_cleanup(binding))
+            .filter_map(|binding| Some((self.binding_cleanup(binding)?, binding.def_span.clone())))
             .collect();
-        for value in values {
-            self.record_cleanup(value);
+        for (value, span) in values {
+            self.record_cleanup(value, span.as_ref());
         }
     }
 
     pub(super) fn record_expression_cleanup_effect(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
-        self.record_temporary_cleanup(ty, self.callable_candidates_for_expr(expr, span));
+        self.record_temporary_cleanup(ty, self.callable_candidates_for_expr(expr, span), span);
     }
 
-    pub(super) fn record_owned_cleanup_effect(&mut self, ty: &Ty) {
-        self.record_temporary_cleanup(ty, super::IndirectCallCandidates::unknown());
+    pub(super) fn record_owned_cleanup_effect(&mut self, ty: &Ty, span: &Span) {
+        self.record_temporary_cleanup(ty, super::IndirectCallCandidates::unknown(), span);
     }
 
-    fn record_temporary_cleanup(&mut self, ty: &Ty, candidates: super::IndirectCallCandidates) {
-        self.record_cleanup(CleanupValue {
-            ty: ty.clone(),
-            absent: Vec::new(),
-            owned: None,
-            own_close: false,
-            static_callable: false,
-            candidates,
-        });
+    fn record_temporary_cleanup(
+        &mut self,
+        ty: &Ty,
+        candidates: super::IndirectCallCandidates,
+        span: &Span,
+    ) {
+        self.record_cleanup(
+            CleanupValue {
+                ty: ty.clone(),
+                absent: Vec::new(),
+                owned: None,
+                own_close: false,
+                static_callable: false,
+                candidates,
+            },
+            Some(span),
+        );
     }
 
     pub(super) fn record_assignment_cleanup_effect(&mut self, target: &Spanned<Expr>, ty: &Ty) {
@@ -201,14 +211,17 @@ impl Checker {
                         Self::static_callable_candidates(&binding.value_candidates)
                     })
             });
-        self.record_cleanup(CleanupValue {
-            ty: ty.clone(),
-            absent: Vec::new(),
-            owned: None,
-            own_close: false,
-            static_callable,
-            candidates: self.callable_candidates_for_expr(&target.0, &target.1),
-        });
+        self.record_cleanup(
+            CleanupValue {
+                ty: ty.clone(),
+                absent: Vec::new(),
+                owned: None,
+                own_close: false,
+                static_callable,
+                candidates: self.callable_candidates_for_expr(&target.0, &target.1),
+            },
+            Some(&target.1),
+        );
     }
 
     pub(super) fn record_once_capture_cleanup(
@@ -239,6 +252,7 @@ impl Checker {
             for value in values {
                 effects.push(CleanupEffect {
                     owner: owner.clone(),
+                    site: None,
                     value: value.clone(),
                     witness: "release of captured values".to_string(),
                     captured: true,

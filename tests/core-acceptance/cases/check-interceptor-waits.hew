@@ -1,0 +1,31 @@
+fn helper() { sleep(1ms); }
+fn apply(f: fn[suspends]()) { f(); }
+fn ready() -> i64 { 42 }
+actor Other { mailbox 1 overflow block; receive fn run() {} }
+actor Worker {
+    let target: Other;
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        sleep(0ns);
+        helper();
+        apply(helper);
+        let _ = select { n from ready() => n, after 0ms => 0 };
+        let child = fork { 1 };
+        let _ = await child;
+        let _ = target.run();
+        let _ = policy(target, on_full: .Reject).run();
+        let _ = mailbox(target).run();
+        let _ = mailbox(target, on_full: .Reject).run();
+        call.proceed()
+    }
+    receive fn run() { sleep(0ns); }
+}
+supervisor Group {
+    #[intercept]
+    fn guard<A>(call: Call<A>) -> Outcome<A> {
+        sleep(2ms);
+        call.proceed()
+    }
+    child other: Other;
+}
+fn main() {}

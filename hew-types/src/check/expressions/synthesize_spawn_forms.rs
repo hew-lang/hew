@@ -2553,7 +2553,7 @@ impl Checker {
         self.check_spawn_constructor_args(head.id, &supplied, labels, Some(&substitution), &wired);
         self.bind_spawn_arguments(head.id, &supplied, arguments, &substitution, span);
         self.record_struct_init_field_resolutions(args, labels, member);
-        self.mark_body_suspends("supervised member start");
+        self.mark_body_suspends("supervised member start", span);
         Ty::start_result(member.clone())
     }
 
@@ -2587,7 +2587,7 @@ impl Checker {
             let owner_kind = if kind == TypeDefKind::Supervisor {
                 // Initial construction may await child callbacks and rollback,
                 // independently of any particular child's inferred effects.
-                self.mark_body_suspends("supervisor construction");
+                self.mark_body_suspends("supervisor construction", span);
                 self.record_call_edge(&name);
                 "supervisor"
             } else {

@@ -256,6 +256,7 @@ impl HewActorCall {
                             Ok(SendOutcome::Failed) => AskError::MailboxFull,
                             Ok(SendOutcome::Closed) => AskError::ActorStopped,
                             Ok(SendOutcome::ShuttingDown) => AskError::LocalShutdown,
+                            Ok(SendOutcome::Oom) => AskError::Backpressure,
                             _ => AskError::SendFailed,
                         };
                         self.state = CallState::Ready(RequestOutcome::Refused(error));

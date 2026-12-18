@@ -1,46 +1,38 @@
-actor Audit {
-    receive fn record(id: i64) {
-        sleep(1ms);
-        println(f"closed {id}");
-    }
-}
-
 #[resource]
 type Ticket {
-    audit: Audit;
     id: i64;
 }
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.record(self.id).expect("close task result");
+        println(f"closed {self.id}");
     }
 }
 
-fn create(audit: Audit, id: i64) -> Ticket {
-    Ticket { audit: audit, id: id }
+fn create(id: i64) -> Ticket {
+    Ticket { id: id }
 }
 
-fn delayed(audit: Audit) -> Ticket {
+fn delayed() -> Ticket {
     sleep(1h);
-    create(audit, 4)
+    create(4)
 }
 
 actor Worker {
-    receive fn run(audit: Audit) {
+    receive fn run() {
         scope {
-            let _unclaimed = fork create(audit, 1);
+            let _unclaimed = fork create(1);
         };
         println("unclaimed done");
         scope {
-            let task = fork create(audit, 2);
+            let task = fork create(2);
             await task;
         };
         println("unused await done");
         {
             let winner = await race [
-                create(audit, 3),
-                delayed(audit),
+                create(3),
+                delayed(),
             ];
             assert(winner.id == 3);
         };
@@ -49,11 +41,8 @@ actor Worker {
 }
 
 fn main() {
-    let audit = spawn Audit;
     let worker = spawn Worker;
-    worker.run(audit).expect("task result cleanup");
+    worker.run().expect("task result cleanup");
     stop(worker);
     stopped(worker);
-    stop(audit);
-    stopped(audit);
 }

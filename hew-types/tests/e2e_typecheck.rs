@@ -1464,7 +1464,7 @@ fn lambda_actor_capture_must_be_send() {
                 println(rc.strong_count());
                 println(x);
             };
-            _ = worker.send(1);
+            _ = worker(1);
         }
         ",
     );
@@ -1730,32 +1730,25 @@ fn ordinary_closure_cannot_capture_an_outer_actor_receiver() {
     );
 }
 
-/// Lambda actor handles are `Duplex<Msg, Reply>` under the hood.  Now that
-/// `Duplex::send()` is a wired method, calling `.send()` on a lambda actor
-/// handle routes through the duplex-method dispatcher and typechecks cleanly
-/// (the payload satisfies the Send bound; `i64` is Copy + Send).
-///
-/// Call-syntax (`worker(1)`) remains the idiomatic surface, but `.send()`
-/// is no longer an error: both surfaces resolve to the same runtime symbol
-/// and the type system cannot distinguish a lambda-actor Duplex from a
-/// raw-duplex Duplex at the method-call site.
 #[test]
-fn lambda_actor_dot_send_now_accepted_via_duplex_method() {
+fn lambda_actor_dot_send_requires_a_direct_call() {
     let output = typecheck_inline(
         r"
         fn main() {
-            let worker = actor |msg: i64| {
-                println(msg);
-            };
-            _ = worker.send(1);
+            let worker = actor |msg: i64| { println(msg); };
+            let echo = actor |msg: i64| -> i64 { msg };
+            let _ = worker.send(1);
+            let _ = echo.send(2);
         }
         ",
     );
-    assert!(
-        output.errors.is_empty(),
-        "`.send()` on a lambda actor handle should typecheck via Duplex::send; got: {:#?}",
-        output.errors
-    );
+    assert_eq!(output.errors.len(), 2, "{:#?}", output.errors);
+    for error in &output.errors {
+        assert_eq!(error.kind, TypeErrorKind::LambdaActorSend);
+        assert!(error.message.contains("`handle(msg)`"));
+    }
+    assert!(output.errors[0].message.contains("`mailbox(handle)(msg)`"));
+    assert!(!output.errors[1].message.contains("mailbox"));
 }
 
 /// Accept path for tell-shaped lambda actor: `actor |s: string| { ... }` + `log("x")`.

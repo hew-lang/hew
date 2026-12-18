@@ -1,33 +1,25 @@
 import std.stream;
 
-actor Audit {
-    receive fn record() {
-        sleep(1ms);
-        println("child closed");
-    }
-}
-
 #[resource]
 type Ticket {
-    audit: Audit;
 }
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.record().expect("close child");
+        println("child closed");
     }
 }
 
-fn child(audit: Audit, started: Sink<i64>) {
-    let ticket = Ticket { audit: audit };
+fn child(started: Sink<i64>) {
+    let ticket = Ticket {};
     started.send(1).expect("child started");
     sleep(1h);
     println("unreachable child");
 }
 
-fn branch(audit: Audit, consume started: Sink<i64>) {
+fn branch(consume started: Sink<i64>) {
     scope {
-        let task = fork child(audit, started);
+        let task = fork child(started);
         await task;
     } handle failure {
         println("unreachable inherited recovery");
@@ -35,10 +27,9 @@ fn branch(audit: Audit, consume started: Sink<i64>) {
 }
 
 fn main() {
-    let audit = spawn Audit;
     let (output, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
     scope within 100ms {
-        let task = fork branch(audit, output);
+        let task = fork branch(output);
         input.recv().expect("started");
         await task;
     } handle failure {
@@ -47,6 +38,4 @@ fn main() {
             .Fault { message } => panic(message),
         }
     };
-    stop(audit);
-    stopped(audit);
 }

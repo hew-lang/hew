@@ -437,7 +437,7 @@ impl Error for Never {}
 /// `Restarting` also guarantees the handler did not run, so callers may await
 /// `restarted(role)` and repeat the call (or use `policy(role, on_full: .Reject)`
 /// to receive `Rejected` with `SendError.Restarting` and retry the sealed
-/// request). `outcome()` says, for every variant, whether the handler ran:
+/// request). `outcome()` says, for every variant, whether delivery code ran:
 /// repeating a call whose outcome is `Ran` or `Unknown` may duplicate work.
 pub enum ActorError<E, Req> {
     /// Nothing was accepted. `failure.reason` explains why;
@@ -502,16 +502,13 @@ impl<E: Display, Req> Display for ActorError<E, Req> {
 
 impl<E: Error, Req> Error for ActorError<E, Req> {}
 
-/// Whether the handler of a failed call ran.
+/// Whether any interceptor or the handler ran for a failed call.
 pub enum CallOutcome {
-    /// The handler did not run: the call was refused before admission, or
-    /// was queued on an incarnation that ended before running it. Repeating
-    /// the call cannot duplicate its effect.
+    /// No interceptor or handler ran. Repeating the call cannot duplicate its effect.
     NotRun;
-    /// The handler ran and returned its error or faulted. Its effects up to
-    /// that point happened.
+    /// An interceptor or the handler ran and may have had effects.
     Ran;
-    /// The caller cannot know whether the handler ran: the reply did not
+    /// The caller cannot know whether delivery code ran: the reply did not
     /// arrive in time, the connection or route failed while the call was in
     /// flight, the destination ended while the call was outstanding, or a
     /// payload failed to encode, decode or fit on one of the two legs.
@@ -519,13 +516,13 @@ pub enum CallOutcome {
 }
 
 impl<E, Req> ActorError<E, Req> {
-    /// Whether the handler of the failed call ran.
+    /// Whether any interceptor or the handler ran for this call.
     pub fn outcome(self) -> CallOutcome {
         match self {
             ActorError.Rejected(_) => CallOutcome.NotRun,
-            ActorError.Refused => CallOutcome.NotRun,
             ActorError.Restarting => CallOutcome.NotRun,
             ActorError.NodeNotRunning => CallOutcome.NotRun,
+            ActorError.Refused => CallOutcome.Ran,
             ActorError.Failed(_) => CallOutcome.Ran,
             ActorError.Trapped(_) => CallOutcome.Ran,
             ActorError.Dead => CallOutcome.Unknown,

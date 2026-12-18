@@ -8,7 +8,7 @@ fn main() {
     let doubler = actor |x: i64| {
         println(x * 2);
     };
-    match doubler.send(21) {
+    match doubler(21) {
         .Ok(_) => {}
         .Err(_) => panic("doubler actor rejected its input"),
     }
@@ -26,19 +26,19 @@ fn main() {
         println(f"Plus 10: {x + 10}");
     };
     // Send to all concurrently
-    match printer.send(100) {
+    match printer(100) {
         .Ok(_) => {}
         .Err(_) => panic("printer actor rejected its first input"),
     }
-    match multiplier.send(7) {
+    match multiplier(7) {
         .Ok(_) => {}
         .Err(_) => panic("multiplier actor rejected its input"),
     }
-    match adder.send(5) {
+    match adder(5) {
         .Ok(_) => {}
         .Err(_) => panic("adder actor rejected its input"),
     }
-    match printer.send(200) {
+    match printer(200) {
         .Ok(_) => {}
         .Err(_) => panic("printer actor rejected its second input"),
     }
@@ -54,7 +54,7 @@ fn main() {
         let scoped_actor = actor |msg: i64| {
             println(f"Scoped: {msg}");
         };
-        match scoped_actor.send(42) {
+        match scoped_actor(42) {
             .Ok(_) => {}
             .Err(_) => panic("scoped actor rejected its input"),
         }
@@ -65,15 +65,15 @@ fn main() {
     let counter = actor |x: i64| {
         println(f"Count: {x}");
     };
-    match counter.send(1) {
+    match counter(1) {
         .Ok(_) => {}
         .Err(_) => panic("counter actor rejected its first input"),
     }
-    match counter.send(2) {
+    match counter(2) {
         .Ok(_) => {}
         .Err(_) => panic("counter actor rejected its second input"),
     }
-    match counter.send(3) {
+    match counter(3) {
         .Ok(_) => {}
         .Err(_) => panic("counter actor rejected its third input"),
     }
@@ -90,11 +90,11 @@ fn main() {
         let result = n * 2 + 1;
         println(f"Formula result: {result}");
     };
-    match complex_actor.send(5) {
+    match complex_actor(5) {
         .Ok(_) => {}
         .Err(_) => panic("complex actor rejected its first input"),
     }
-    match complex_actor.send(15) {
+    match complex_actor(15) {
         .Ok(_) => {}
         .Err(_) => panic("complex actor rejected its second input"),
     }
@@ -111,7 +111,7 @@ fn run_multiplier_actor(factor: i64, value: i64) {
     let worker = actor |x: i64| {
         println(f"Multiplied by {factor}: {x * factor}");
     };
-    match worker.send(value) {
+    match worker(value) {
         .Ok(_) => {}
         .Err(_) => panic("multiplier actor rejected its input"),
     }

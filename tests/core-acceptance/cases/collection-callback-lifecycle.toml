@@ -1,6 +1,6 @@
 [[case]]
 id = "collection-callback-lifecycle"
-intent = "Cancellation during query Hash, collision Eq and rehash releases callback locals, retained map/set entries and incoming affine owners once; a suspended rehash fault remains primary."
+intent = "Cancellation during query Hash, collision Eq and rehash releases callback locals, retained map/set entries and incoming affine owners once. A rehash fault remains primary."
 source = "cases/collection-callback-lifecycle.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

@@ -1,6 +1,6 @@
 [[case]]
 id = "resource-close-erased-owners"
-intent = "Outer resource fields, trait objects and unused or shared callable captures close through peer actor calls on one worker."
+intent = "Outer resource fields, trait objects and unused or shared callable captures close on the owning actor."
 source = "cases/resource-close-erased-owners.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

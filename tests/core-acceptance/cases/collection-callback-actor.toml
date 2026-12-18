@@ -1,6 +1,6 @@
 [[case]]
 id = "collection-callback-actor"
-intent = "Hash and Eq ask a peer actor on one worker through collision-heavy map/set operations and vector, map and set equality, while pure callbacks remain usable in synchronous start hooks."
+intent = "An actor obtains a collision bucket from its peer before map, set and vector operations. Custom Hash and Eq handle replacement and structural equality on one worker."
 source = "cases/collection-callback-actor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

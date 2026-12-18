@@ -4,37 +4,21 @@ import std.encoding.json;
 
 import std.encoding.yaml;
 
-actor Oracle {
-    receive fn hash() -> i64 {
-        7
-    }
-    receive fn equal(left: i64, right: i64) -> bool {
-        left == right
-    }
-}
-
 #[wire]
 type Key {
     id: i64 @1;
 }
 
+// Force collisions and make distinct wire values equal as keys.
 impl Hash for Key {
     fn hash(self) -> i64 {
-        let oracle = spawn Oracle;
-        let hash = oracle.hash().expect("hash reply");
-        stop(oracle);
-        stopped(oracle);
-        hash
+        self.id % 2
     }
 }
 
 impl Eq for Key {
     fn eq(self, other: Key) -> bool {
-        let oracle = spawn Oracle;
-        let equal = oracle.equal(self.id, other.id).expect("equality reply");
-        stop(oracle);
-        stopped(oracle);
-        equal
+        self.id % 8 == other.id % 8
     }
 }
 
@@ -58,10 +42,10 @@ actor Decoder {
         let json_text = json.decode<Registry>(json.encode(source)).expect("JSON decode");
         let yaml_text = yaml.decode<Registry>(yaml.encode(source)).expect("YAML decode");
         for result in [binary, json_text, yaml_text] {
-            assert(result.groups[0].get(Key { id: 7 }).expect("decoded value")[0] == "item 7");
-            assert(result.keys.contains(Key { id: 3 }));
+            assert(result.groups[0].get(Key { id: 15 }).expect("decoded value")[0] == "item 7");
+            assert(result.keys.contains(Key { id: 11 }));
         }
-        let duplicate = "{\"groups\":[[[{\"id\":1},[\"first\"]],[{\"id\":1},[\"duplicate\"]]]],\"keys\":[]}";
+        let duplicate = "{\"groups\":[[[{\"id\":1},[\"first\"]],[{\"id\":9},[\"duplicate\"]]]],\"keys\":[]}";
         assert(json.decode<Registry>(duplicate).is_err());
         "wire callbacks complete"
     }

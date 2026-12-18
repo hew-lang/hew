@@ -1,19 +1,11 @@
-actor Audit {
-    receive fn record(id: i64) {
-        sleep(1ms);
-        println(f"closed {id}");
-    }
-}
-
 #[resource]
 type Ticket {
-    audit: Audit;
     id: i64;
 }
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.record(self.id).expect("close ticket");
+        println(f"closed {self.id}");
     }
 }
 
@@ -39,21 +31,21 @@ impl Identified for Ticket {
 }
 
 actor Worker {
-    receive fn run(audit: Audit) {
+    receive fn run() {
         {
-            let _parcel = Parcel { ticket: Ticket { audit: audit, id: 1 } };
+            let _parcel = Parcel { ticket: Ticket { id: 1 } };
         };
         {
-            let erased: dyn Identified = Ticket { audit: audit, id: 2 };
+            let erased: dyn Identified = Ticket { id: 2 };
             println(f"erased {erased.id()}");
         };
         {
-            let ticket = Ticket { audit: audit, id: 3 };
+            let ticket = Ticket { id: 3 };
             let _unused: fn[once, suspends]() -> i64 = move || ticket.id;
         };
         {
             let callback = {
-                let ticket = Rc.new(Ticket { audit: audit, id: 4 });
+                let ticket = Rc.new(Ticket { id: 4 });
                 move || ticket.strong_count()
             };
             assert(callback() > 0);
@@ -63,11 +55,8 @@ actor Worker {
 }
 
 fn main() {
-    let audit = spawn Audit;
     let worker = spawn Worker;
-    worker.run(audit).expect("run erased owners");
+    worker.run().expect("run erased owners");
     stop(worker);
     stopped(worker);
-    stop(audit);
-    stopped(audit);
 }

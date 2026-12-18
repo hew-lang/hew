@@ -1,6 +1,3 @@
-// A terminated child (`stop: 0s`) whose #[resource] close takes six
-// seconds, between two siblings. Nothing has a default time limit: the close
-// finishes, then the remaining sibling stops with its hook.
 #[resource]
 type Lease {
     name: string;
@@ -8,7 +5,11 @@ type Lease {
 
 impl Lease {
     fn close(consume self) {
-        sleep(6s);
+        var count = 0;
+        for _ in 0..40000 {
+            count += 1;
+        }
+        assert(count == 40000);
         println(f"{self.name} lease closed");
     }
 }

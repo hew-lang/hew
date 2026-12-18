@@ -1,55 +1,38 @@
+import std.semaphore;
 import std.stream;
-
-actor Audit {
-    var closed: i64 = 0;
-    var last: i64 = 0;
-    receive fn record(id: i64) {
-        sleep(1ms);
-        closed += 1;
-        last = id;
-    }
-    // Every ticket the worker created must have closed before the worker
-    // accepted its next message.
-    receive fn receipt(created: i64) -> i64 {
-        assert(created == closed);
-        closed
-    }
-    receive fn last_closed() -> i64 {
-        last
-    }
-}
 
 #[resource]
 type Ticket {
-    audit: Audit;
+    audit: semaphore.Semaphore;
     id: i64;
 }
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.record(self.id).expect("audit");
+        assert(self.id == 9);
+        self.audit.release();
     }
 }
 
-// Count construction in the worker: a queued audit notification would inherit
-// the caller deadline and could expire before the audit actor dispatches it.
 actor Worker {
+    let closed: semaphore.Semaphore;
     var created: i64 = 0;
     // Constructs the ticket after the caller releases the gate, which it does
     // only after its own deadline has passed.
-    receive fn create(audit: Audit, gate: stream.Stream<i64>) -> Ticket {
+    receive fn create(gate: stream.Stream<i64>) -> Ticket {
         gate.recv();
         created += 1;
-        Ticket { audit: audit, id: 9 }
+        Ticket { audit: closed.clone(), id: 9 }
     }
     receive fn ready() -> i64 {
+        // Check the release in this turn, before returning to the caller.
+        assert(closed.count() == created);
         created
     }
 }
 
 fn main() {
-    let audit = spawn Audit;
-    let worker = spawn Worker;
+    let worker = spawn Worker { closed: semaphore.new(0).expect("audit") };
     // A deadline withdraws a request the worker has not dispatched yet, so no
     // ticket exists on that leg. Repeat until the worker dispatched the request
     // and the caller's deadline left the late reply with the handler; a
@@ -61,7 +44,7 @@ fn main() {
         var timed_out = false;
         let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
         scope within 2ms {
-            let ticket = worker.create(audit, gate).expect("created");
+            let ticket = worker.create(gate).expect("created");
             assert(ticket.id == 9);
         } handle failure {
             match failure {
@@ -74,18 +57,14 @@ fn main() {
         // A withdrawn request took its gate with it, so the release may find
         // no reader.
         let _ = release.send(1);
-        let created = worker.ready().expect("ready");
-        let closed = audit.receipt(created).expect("receipt");
+        let closed = worker.ready().expect("ready");
         late = timed_out && closed > closed_before;
         closed_before = closed;
     }
     println("deadline");
-    let last = audit.last_closed().expect("last");
-    assert(last == 9);
-    println(f"closed {last}");
+    assert(closed_before == 1);
+    println(f"closed {closed_before}");
     println("ready");
     stop(worker);
     stopped(worker);
-    stop(audit);
-    stopped(audit);
 }

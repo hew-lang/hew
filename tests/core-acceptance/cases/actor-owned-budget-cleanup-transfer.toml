@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-owned-budget-cleanup-transfer"
-intent = "A suspended authored close transfers its live child invocation and cleanup payloads to the receiving actor."
+intent = "The receiving actor charges cleanup of the resources held by a transferred child task against its own heap budget."
 source = "cases/actor-owned-budget-cleanup-transfer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

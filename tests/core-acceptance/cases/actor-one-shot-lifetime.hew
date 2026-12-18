@@ -18,7 +18,7 @@ type Ticket {
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.closed().expect("closed");
+        mailbox(self.audit, on_full: .Reject).closed().expect("closed");
     }
 }
 

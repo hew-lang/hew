@@ -16,10 +16,7 @@ pub type Router {
 }
 
 impl Router {
-    fn close(consume self) {
-        stop(self.child);
-        stopped(self.child);
-    }
+    fn close(consume self) {}
 }
 
 pub fn create(_accepted: u64) -> Router {
@@ -30,7 +27,10 @@ pub fn snapshot(_router: Router) -> u64 {
     0
 }
 
-pub fn dispose(consume router: Router) {}
+pub fn dispose(consume router: Router) {
+    stop(router.child);
+    stopped(router.child);
+}
 
 pub fn route(router: Router, source: string, _body: string) -> bool {
     if source == "small" {

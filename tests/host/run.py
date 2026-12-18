@@ -223,6 +223,10 @@ def asynchronous_clients(args, root, directory, opt, env):
             opt,
             "--export-c",
             "open_marker=async_open_marker",
+            "--export-c",
+            "observe=async_observe",
+            "--export-c",
+            "releases=async_releases",
             *[
                 argument
                 for name, alias in [
@@ -493,11 +497,11 @@ def main():
             )
             if (
                 supplied / "output/receipt.csv"
-            ).read_text() != "receipt:order-41" or marker.read_text() != "closed once":
+            ).read_text() != "receipt:order-41" or not marker.is_file():
                 raise RuntimeError("host component copy/release result differs")
             if (
                 result.stdout.replace(b"\r\n", b"\n")
-                != b"host client: compiled Hew, independent values and owned errors OK\n"
+                != b"faulting owner closed\nfaulting owner closed\nhost client: compiled Hew, independent values and owned errors OK\n"
                 or result.stderr
             ):
                 raise RuntimeError(

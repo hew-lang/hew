@@ -240,27 +240,35 @@ async fn plain_state_retires_into_a_resource_that_closes_once() {
         let source = format!(
             r"import router_services;
 {state}
-pub fn create(accepted: u64) -> Router {{ Router {{ initial: accepted }} }}
 pub fn snapshot(router: Router) -> u64 {{ router.initial }}
 pub fn route(router: Router, _source: string, _body: string) -> bool {{ router.initial == 17 }}
-pub fn dispose(consume router: Router) {{
-    sleep(1ms);
-    assert(router.initial == 17);
-}}
 "
         );
         std::fs::write(&path, source).unwrap();
         host.prepare(&build(&path, &tools).unwrap()).unwrap()
     };
-    let plain = prepare("pub type Router { initial: u64; }");
+    let plain = prepare(
+        r"pub type Router { initial: u64; }
+pub fn create(accepted: u64) -> Router { Router { initial: accepted } }
+pub fn dispose(consume router: Router) { assert(router.initial == 17); }",
+    );
     let resource = prepare(
-        r#"#[resource]
-pub type Router { initial: u64; }
+        r#"import std.semaphore;
+#[resource]
+pub type Router { initial: u64; audit: semaphore.Semaphore; }
 impl Router {
-    fn close(consume self) {
-        sleep(1ms);
-        router_services.emit(router_services.Delivery { destination: "audit", body: "closed" }).expect("close");
-    }
+    fn close(consume self) { self.audit.release(); }
+}
+pub fn create(accepted: u64) -> Router {
+    Router { initial: accepted, audit: semaphore.new(0).expect("audit") }
+}
+fn retire(consume router: Router) {}
+pub fn dispose(consume router: Router) {
+    assert(router.initial == 17);
+    let audit = router.audit.clone();
+    retire(router);
+    assert(audit.count() == 1);
+    router_services.emit(router_services.Delivery { destination: "audit", body: "closed" }).expect("close");
 }"#,
     );
     let deployment = host

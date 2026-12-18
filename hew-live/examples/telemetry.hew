@@ -42,10 +42,7 @@ pub type Monitor {
 }
 
 impl Monitor {
-    fn close(consume self) {
-        stop(self.window);
-        stopped(self.window);
-    }
+    fn close(consume self) {}
 }
 
 pub fn create(accepted: u64, previous: u32, last: u32) -> Monitor {
@@ -69,7 +66,10 @@ pub fn snapshot(monitor: Monitor) -> Snapshot {
     monitor.window.snapshot().expect("snapshot vibration")
 }
 
-pub fn dispose(consume monitor: Monitor) {}
+pub fn dispose(consume monitor: Monitor) {
+    stop(monitor.window);
+    stopped(monitor.window);
+}
 
 // The component adapter reads typed fields from the checked host's value owners.
 pub fn baseline(observation: Observation) -> u32 {

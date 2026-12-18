@@ -1,6 +1,6 @@
 [[case]]
 id = "lambda_send_result_ok"
-intent = "Accept: value-context `.send` on a lambda-actor handle materializes `Result<(), ActorError<Never, Never>>` AND still delivers the message."
+intent = "A direct call to a unit-returning lambda delivers its message and returns a completion result."
 source = "../vertical-slice/accept/lambda_send_result_ok.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

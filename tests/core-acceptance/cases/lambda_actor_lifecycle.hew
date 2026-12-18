@@ -4,7 +4,7 @@ fn main() {
     let out = actor |line: i64| {
         println(line);
     };
-    let _ = out.send(42);
+    let _ = out(42);
     let factor = 7;
     let scale = actor |n: i64| -> i64 {
         n * factor
@@ -12,10 +12,10 @@ fn main() {
     let a = scale(3);
     match a {
         .Ok(v) => {
-            let _ = out.send(v);
+            let _ = out(v);
         }
         .Err(_) => {
-            let _ = out.send(-1);
+            let _ = out(-1);
         }
     }
 }

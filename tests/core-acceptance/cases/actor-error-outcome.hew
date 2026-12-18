@@ -1,6 +1,4 @@
-// `ActorError.outcome()` says whether a failed call's handler ran: a declared
-// error and a trap ran, a call to a restarting role did not, and a call to a
-// direct handle whose actor ended cannot tell.
+// Delivery includes interceptors, even when one refuses to run the handler.
 import std.restart;
 
 actor Worker {
@@ -38,6 +36,8 @@ fn report<E, Req>(label: string, result: Result<i64, ActorError<E, Req>>) {
 }
 
 fn main() {
+    let refused: ActorError<Never, Never> = ActorError.Refused;
+    println(f"refused: {outcome(refused)}");
     let direct = spawn Worker;
     report("declared error", direct.fail());
     report("trap", direct.boom());

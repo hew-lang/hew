@@ -1494,7 +1494,7 @@ fn probe() {
             r"actor Holder {
     let printer: actor(i64);
     receive fn go(n: i64) {
-        let _ = printer.send(n);
+        let _ = printer(n);
     }
 }
 

@@ -1,10 +1,3 @@
-// `main` stops a supervisor and waits for it, but one child's #[resource]
-// close waits on a pipe nothing feeds. The stall is reported once and cancels
-// `main`; the teardown leaves the child behind and stops its earlier sibling,
-// and the stop order then stops the rest. The run exits 1.
-//
-// Negative control: resuming `main` after the teardown leaves a child behind
-// prints "main after stop", as though the stop had ended.
 import std.stream;
 
 #[resource]
@@ -14,11 +7,15 @@ type Lease {
 }
 
 impl Lease {
-    fn close(consume self) {
-        println("lease close begins");
+    fn finish(self) {
+        println("lease finish begins");
         if let .Some(value) = self.input.recv() {
             println(f"late {value}");
         }
+        println("lease finish ends");
+    }
+
+    fn close(consume self) {
         println("lease closed");
     }
 }
@@ -34,6 +31,7 @@ actor Holder {
     #[on(stop)]
     fn finish() {
         println("holder stop");
+        lease.finish();
     }
 }
 

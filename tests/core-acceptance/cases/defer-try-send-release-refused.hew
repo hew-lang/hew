@@ -1,14 +1,9 @@
 import std.stream;
 
-#[resource]
+// A stream endpoint can require suspending cleanup, even in a record.
 type Waiter {
-    index: i64;
-}
-
-impl Waiter {
-    fn close(consume self) {
-        sleep(1ms);
-    }
+    id: i64;
+    endpoint: Option<stream.Sink<i64>>;
 }
 
 fn put<T>(output: Sink<T>, consume value: T) {
@@ -19,5 +14,5 @@ fn put<T>(output: Sink<T>, consume value: T) {
 
 fn main() {
     let (output, _input): (Sink<Waiter>, Stream<Waiter>) = stream.pipe(2).expect("pipe");
-    put(output, Waiter { index: 1 });
+    put(output, Waiter { id: 1, endpoint: .None });
 }

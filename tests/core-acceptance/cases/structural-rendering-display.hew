@@ -5,7 +5,6 @@ type Reading {
 
 impl Display for Reading {
     fn fmt(self) -> string {
-        sleep(1ms);
         f"{self.station}={self.temperature}C"
     }
 }

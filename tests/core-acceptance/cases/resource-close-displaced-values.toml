@@ -1,6 +1,6 @@
 [[case]]
 id = "resource-close-displaced-values"
-intent = "Vec, Rc, map, set and rejected pipe mutations consume every displaced resource through a peer actor on one worker."
+intent = "Vec, Rc, map, set and rejected pipe mutations consume every displaced resource on one worker."
 source = "cases/resource-close-displaced-values.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

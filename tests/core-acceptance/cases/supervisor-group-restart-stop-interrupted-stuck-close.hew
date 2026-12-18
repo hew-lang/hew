@@ -1,8 +1,3 @@
-// A stop that meets a group restart waits for it to settle (spec 5.3). When
-// the sibling the restart is stopping has a resource close that waits on
-// something that cannot arrive, the restart cannot finish: the stall is
-// reported once, naming the pending restart, the sibling is left behind, and
-// the supervisor still stops the children the restart had not reached.
 import std.stream;
 
 #[resource]
@@ -12,11 +7,15 @@ type Lease {
 }
 
 impl Lease {
-    fn close(consume self) {
-        println("lease close begins");
+    fn finish(self) {
+        println("lease finish begins");
         if let .Some(value) = self.input.recv() {
             println(f"late {value}");
         }
+        println("lease finish ends");
+    }
+
+    fn close(consume self) {
         println("lease closed");
     }
 }
@@ -51,6 +50,7 @@ actor Holder {
     #[on(stop)]
     fn finish() {
         println("holder: stop hook");
+        lease.finish();
     }
 }
 

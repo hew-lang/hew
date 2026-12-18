@@ -57,9 +57,14 @@ impl LowerCtx<'_> {
                     IntentKind::Read,
                     span.clone(),
                 ),
-                // `handle.send(msg)` addresses the handle itself, so the
-                // receiver is already the delivery target.
-                _ => lowered_receiver,
+                _ => {
+                    return (
+                        HirExprKind::Unsupported(
+                            "lambda actor method call has no handle field".into(),
+                        ),
+                        ResolvedTy::Unit,
+                    )
+                }
             }
         } else {
             lowered_receiver

@@ -11,7 +11,7 @@
 //! - `actor.send(msg)` (user `receive fn send` → ask) compiles clean.
 //! - Bare `actor.send(msg)` for user `receive fn send` returning non-unit is
 //!   rejected at type-check (ask requires `await`).
-//! - Lambda-actor `.send()` (`Duplex<Msg, Reply>`) compiles clean.
+//! - A direct lambda actor call lowers without a named handler.
 
 use hew_types::{module_registry::ModuleRegistry, Checker};
 
@@ -232,22 +232,20 @@ fn unawaited_send_non_unit_handler_rejected() {
 }
 
 #[test]
-fn actor_send_unknown_handler_skipped() {
-    // Lambda-actor handles surface as `Duplex<Msg, Reply>` — not a named actor
-    // handle.  The type-checker accepts lambda-actor `.send()` cleanly.
+fn lambda_actor_call_lowers_without_a_named_handler() {
     let output = lower_clean(
         r"
         fn main() {
             let printer = actor |x: i64| {
                 println(x);
             };
-            _ = printer.send(42);
+            _ = printer(42);
         }
         ",
     );
     assert!(
         output.diagnostics.is_empty(),
-        "lambda-actor `.send()` must lower cleanly; got: {:#?}",
+        "lambda actor call must lower cleanly; got: {:#?}",
         output.diagnostics
     );
 }

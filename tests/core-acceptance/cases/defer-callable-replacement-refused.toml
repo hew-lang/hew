@@ -1,6 +1,6 @@
 [[case]]
 id = "defer-callable-replacement-refused"
-intent = "A factory called by defer cannot replace a closure whose displaced capture has a suspending close."
+intent = "A factory called by defer cannot replace a closure whose displaced capture owns a stream endpoint."
 source = "cases/defer-callable-replacement-refused.hew"
 kind = "check"
 suites = ["acceptance"]
@@ -9,11 +9,11 @@ timeout_seconds = 30
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_DEFER_SUSPENDS"
-line = 36
+line = 32
 column = 18
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_DEFER_SUSPENDS"
-line = 37
+line = 33
 column = 23

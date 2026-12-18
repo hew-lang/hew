@@ -18,10 +18,12 @@ pub type Session {
 }
 
 impl Session {
-    fn close(consume self) {
-        stop(self.counter);
-        stopped(self.counter);
-    }
+    fn close(consume self) {}
+}
+
+pub fn finish(value: Session) {
+    stop(value.counter);
+    stopped(value.counter);
 }
 
 pub fn create() -> Session {

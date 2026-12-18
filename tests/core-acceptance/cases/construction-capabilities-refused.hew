@@ -2,7 +2,7 @@ import std.fs;
 import std.stream;
 
 fn acquire() {
-    let _ = fs.open_read("ungranted.txt");
+    let _ = fs.open_read_dir("ungranted");
 }
 
 #[confined]

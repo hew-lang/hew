@@ -1,6 +1,6 @@
 [[case]]
 id = "resource-close-actor-composition"
-intent = "Consuming resource close asks a peer actor through tuples, variants, vectors, shared owners and maps on one worker."
+intent = "Tuples, variants, vectors, shared owners and maps release resources before the actor completes its turn."
 source = "cases/resource-close-actor-composition.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

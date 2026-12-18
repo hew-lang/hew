@@ -27,13 +27,35 @@ async def check(library_file, directory):
         "async_open_marker", c.c_int32, Pointer, c.c_uint8, OwnerSlot, OwnerSlot
     )
 
+    observe = library.function(
+        "async_observe", c.c_int32, Pointer, OwnerSlot, OwnerSlot
+    )
+    releases = library.function(
+        "async_releases", c.c_int32, Pointer, c.POINTER(c.c_int64), OwnerSlot
+    )
+    release_counter = library.function(
+        "HewOwned_std_24msemaphore_24mSemaphore_release",
+        c.c_int32,
+        OwnerSlot,
+        OwnerSlot,
+    )
+
+    def check_releases(counter, expected):
+        count, error = c.c_int64(), Pointer()
+        library.check(releases(counter, c.byref(count), c.byref(error)), error)
+        assert count.value == expected
+        if expected:
+            library.check(release_counter(c.byref(counter), c.byref(error)), error)
+
     def marker(path, fail):
         owner, error = Pointer(), Pointer()
         with library.text(str(path)) as text:
             library.check(
                 open_marker(text, fail, c.byref(owner), c.byref(error)), error
             )
-        return owner
+        counter = Pointer()
+        library.check(observe(owner, c.byref(counter), c.byref(error)), error)
+        return owner, counter
 
     try:
         value = await consumer.Call(
@@ -53,7 +75,7 @@ async def check(library_file, directory):
             await discard_text(value)
         for fail_close in (False, True):
             path = directory / f"cancel-{fail_close}"
-            owner = marker(path, fail_close)
+            owner, counter = marker(path, fail_close)
             if not fail_close:
                 runtime, library.runtime = library.runtime, None
                 try:
@@ -106,7 +128,7 @@ async def check(library_file, directory):
                 raise AssertionError("pending owner was released")
             except consumer.HewFailure as refusal:
                 assert refusal.status == 7 and call.owner.value == previous
-            assert path.read_bytes() == b""
+            check_releases(counter, 0)
             task.cancel()
             task.cancel()
             try:
@@ -115,9 +137,9 @@ async def check(library_file, directory):
             except asyncio.CancelledError as cancellation:
                 if fail_close:
                     assert "host cleanup failed" in str(cancellation.__cause__)
-            assert path.read_bytes() == b"closed once"
+            check_releases(counter, 1)
         path = directory / "combined-fault"
-        owner = marker(path, True)
+        owner, counter = marker(path, True)
         try:
             await consumer.Call(
                 library,
@@ -131,7 +153,8 @@ async def check(library_file, directory):
         except consumer.HewFailure as failure:
             assert "host body failed" in str(failure)
             assert "host cleanup failed" in str(failure)
-        assert not owner.value and path.read_bytes() == b"closed once"
+        assert not owner.value
+        check_releases(counter, 1)
     finally:
         library.close()
     assert not consumer._contexts

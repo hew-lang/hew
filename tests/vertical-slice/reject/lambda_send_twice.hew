@@ -1,6 +1,6 @@
 actor Relay {
     receive fn go(h: actor(i64)) {
-        h.send(7);
+        h(7);
     }
 }
 
@@ -11,5 +11,5 @@ fn main() {
     let r = spawn Relay;
     let _ = r.go(w);
     let _ = r.go(w);
-    let _ = w.send(1);
+    let _ = w(1);
 }

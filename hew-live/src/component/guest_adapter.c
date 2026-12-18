@@ -358,7 +358,7 @@ WIT(_callback_code_t) HANDLER(_dispose)(void) {
         // owning value must transfer to the asynchronous disposal call.
 #ifdef hew_borrows_arg0_guest_dispose
         _Static_assert(!hew_borrows_arg0_guest_dispose,
-                       "dispose must consume owning state so its cleanup can suspend");
+                       "dispose must consume owning state");
         const GuestState *argument = state;
 #else
         GuestState **argument = &state;

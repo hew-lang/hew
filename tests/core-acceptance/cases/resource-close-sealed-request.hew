@@ -1,21 +1,13 @@
 import std.stream;
 
-actor Audit {
-    receive fn record(id: i64) {
-        sleep(1ms);
-        println(f"closed {id}");
-    }
-}
-
 #[resource]
 type Ticket {
-    audit: Audit;
     id: i64;
 }
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.record(self.id).expect("audit close");
+        println(f"closed {self.id}");
     }
 }
 
@@ -34,14 +26,14 @@ actor Gate {
 }
 
 actor Runner {
-    receive fn run(audit: Audit) {
+    receive fn run() {
         let gate = spawn Gate;
         let (output, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
         mailbox(gate).hold(output).expect("start hold");
         input.recv().expect("hold running");
-        mailbox(gate).keep(Ticket { audit: audit, id: 1 }).expect("queued");
+        mailbox(gate).keep(Ticket { id: 1 }).expect("queued");
         {
-            let rejected = policy(gate, on_full: .Reject).echo(Ticket { audit: audit, id: 2 });
+            let rejected = policy(gate, on_full: .Reject).echo(Ticket { id: 2 });
             let _request = match rejected {
                 .Err(ActorError.Rejected(failure)) => failure.message,
                 _ => panic("full mailbox accepted request"),
@@ -55,11 +47,8 @@ actor Runner {
 }
 
 fn main() {
-    let audit = spawn Audit;
     let runner = spawn Runner;
-    runner.run(audit).expect("request cleanup");
+    runner.run().expect("request cleanup");
     stop(runner);
     stopped(runner);
-    stop(audit);
-    stopped(audit);
 }

@@ -2,25 +2,22 @@ actor Oracle {
     receive fn hash() -> i64 {
         7
     }
-    receive fn equal(left: i64, right: i64) -> bool {
-        left == right
-    }
 }
 
 type Key {
-    oracle: Oracle;
+    bucket: i64;
     id: i64;
 }
 
 impl Hash for Key {
     fn hash(self) -> i64 {
-        self.oracle.hash().expect("hash reply")
+        self.bucket
     }
 }
 
 impl Eq for Key {
     fn eq(self, other: Key) -> bool {
-        self.oracle.equal(self.id, other.id).expect("equality reply")
+        self.bucket == other.bucket && self.id % 24 == other.id % 24
     }
 }
 
@@ -33,14 +30,17 @@ actor Store {
     }
 
     receive fn exercise(oracle: Oracle) -> string {
+        // Fetch a common bucket before the collection invokes either hook.
+        let bucket = oracle.hash().expect("hash reply");
         var values: HashMap<Key, string> = HashMap.new();
         var keys: HashSet<Key> = HashSet.new();
         for id in 0 .. 24 {
-            let key = Key { oracle: oracle, id: id };
+            let key = Key { bucket, id: id };
             values.insert(key, f"item {id}");
             keys.insert(key);
         }
-        let key = Key { oracle: oracle, id: 13 };
+        // A distinct spelling of key 13 must replace its value.
+        let key = Key { bucket, id: 37 };
         values.insert(key, "replacement");
         assert(!keys.insert(key));
         assert(values.contains_key(key));
@@ -58,21 +58,21 @@ actor Store {
         for step in 0 .. 24 {
             let id = 23 - step;
             if id != 13 {
-                mirror.insert(Key { oracle: oracle, id: id }, f"item {id}");
-                mirrored.insert(Key { oracle: oracle, id: id });
+                mirror.insert(Key { bucket, id: id }, f"item {id}");
+                mirrored.insert(Key { bucket, id: id });
             }
         }
         assert(values == mirror);
         assert(keys == mirrored);
-        mirror.insert(Key { oracle: oracle, id: 0 }, "changed");
-        mirrored.remove(Key { oracle: oracle, id: 0 });
+        mirror.insert(Key { bucket, id: 0 }, "changed");
+        mirrored.remove(Key { bucket, id: 0 });
         assert(values != mirror);
         assert(keys != mirrored);
-        let samples = [Key { oracle: oracle, id: 1 }, Key { oracle: oracle, id: 2 }];
-        assert(samples.contains(Key { oracle: oracle, id: 2 }));
+        let samples = [Key { bucket, id: 1 }, Key { bucket, id: 2 }];
+        assert(samples.contains(Key { bucket, id: 2 }));
         assert(!samples.contains(key));
-        assert(samples == [Key { oracle: oracle, id: 1 }, Key { oracle: oracle, id: 2 }]);
-        assert(samples != [Key { oracle: oracle, id: 1 }, key]);
+        assert(samples == [Key { bucket, id: 1 }, Key { bucket, id: 2 }]);
+        assert(samples != [Key { bucket, id: 1 }, key]);
         let empty: Vec<Key> = [];
         assert(!empty.contains(key));
         "collection callbacks complete"

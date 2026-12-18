@@ -57,9 +57,7 @@ type Ticket {
 
 impl Ticket {
     fn close(consume self) {
-        // Resource retirement itself suspends and resumes through the scheduler.
-        sleep(1ms);
-        self.audit.closed(self.id, self.owner).expect("record retirement");
+        mailbox(self.audit, on_full: .Reject).closed(self.id, self.owner).expect("record retirement");
     }
 }
 

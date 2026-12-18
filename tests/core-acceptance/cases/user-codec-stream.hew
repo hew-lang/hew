@@ -10,13 +10,12 @@ type TaggedCodec {
 
 impl TaggedCodec {
     fn close(consume self) {
-        self.closed.send(1).expect("codec closes once");
+        self.closed.try_send(1).expect("codec closes once");
     }
 }
 
 impl stream.Codec<string> for TaggedCodec {
     fn decode(self, buf: bytes) -> Result<stream.Decoded<string>, stream.CodecError> {
-        sleep(1ms);
         if buf.is_empty() {
             return .Ok(stream.Decoded.Incomplete(buf));
         }
@@ -55,7 +54,7 @@ type FrameItem {
 
 impl FrameItem {
     fn close(consume self) {
-        self.closed.send(1).expect("item closes once");
+        self.closed.try_send(1).expect("item closes once");
     }
 }
 
@@ -80,7 +79,7 @@ type ComputingCodec {
 
 impl ComputingCodec {
     fn close(consume self) {
-        self.closed.send(2).expect("computing codec closes once");
+        self.closed.try_send(2).expect("computing codec closes once");
     }
 }
 

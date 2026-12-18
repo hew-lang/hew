@@ -1,6 +1,6 @@
 [[case]]
 id = "callable-once-suspending-close-fault"
-intent = "A weakened once callable resumes through both capture and abandoned-result close faults, releasing each owner once."
+intent = "A weakened once callable releases each owner once across both capture and abandoned-result close faults."
 source = "cases/callable-once-suspending-close-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

@@ -3309,11 +3309,12 @@ impl Checker {
             // resolved type keeps the receiver's identity (a source `Option<T>`
             // is never rebuilt as the builtin).
             let self_ty = self.resolve_impl_target(id);
-            if let Some(tb) = &id.trait_bound {
-                let trait_id = self.resolve_trait_path(&tb.path);
-                if let Some(trait_id) = trait_id {
-                    self.require_supertrait_impls(type_name, &self_ty, trait_id, span);
-                }
+            let trait_id = id
+                .trait_bound
+                .as_ref()
+                .and_then(|tb| self.resolve_trait_path(&tb.path));
+            if let Some(trait_id) = trait_id {
+                self.require_supertrait_impls(type_name, &self_ty, trait_id, span);
             }
 
             // Bind impl-level type params (e.g. T in `impl<T> Wrapper<T>`)
@@ -3340,6 +3341,18 @@ impl Checker {
                 let declaration = self
                     .impl_method_declaration_id(type_name, method, id.trait_bound.as_ref())
                     .filter(|declaration| self.fn_sigs.contains_key(declaration));
+                if let Some(declaration) = declaration {
+                    self.check_cleanup_contract(declaration, method);
+                    if trait_id
+                        .is_some_and(|id| self.is_runtime_hook(id, method.name.name.as_str()))
+                    {
+                        self.require_non_suspending_method(
+                            declaration,
+                            &method.decl_span,
+                            super::effects::MethodContract::RuntimeHook,
+                        );
+                    }
+                }
                 let previous_declaration =
                     std::mem::replace(&mut self.checking_declaration, declaration);
                 let qualified = format!("{type_name}::{}", method.name);
@@ -3360,6 +3373,34 @@ impl Checker {
 }
 
 impl Checker {
+    fn check_cleanup_contract(&mut self, declaration: crate::DefId, method: &FnDecl) {
+        let Some(origin) = self.fn_sigs[&declaration].impl_method.as_ref() else {
+            return;
+        };
+        let Some(receiver) = origin.receiver.map(crate::NominalId::of_declaration) else {
+            return;
+        };
+        let is_close = method.name.name.as_str() == "close"
+            && (self.registry.is_resource(receiver)
+                || self.registry.is_linear(receiver)
+                || self.opaque_type_ids.contains(&receiver));
+        if is_close || self.linear_abandon.get(&receiver) == Some(&declaration) {
+            if origin.is_inherent {
+                self.require_non_suspending_method(
+                    declaration,
+                    &method.decl_span,
+                    super::effects::MethodContract::ResourceClose,
+                );
+            } else {
+                self.report_error(
+                    TypeErrorKind::ResourceTraitClose,
+                    &method.decl_span,
+                    "a trait impl cannot supply `close` on a `#[resource]`, `#[opaque]` or `#[linear]` type. Declare `close` in an inherent impl".into(),
+                );
+            }
+        }
+    }
+
     fn resolve_param_binding_ty(&mut self, index: usize, param: &Param) -> (Ty, bool) {
         let is_receiver = index == 0 && param.is_receiver;
         let ty = self.resolve_type_expr(&param.ty);

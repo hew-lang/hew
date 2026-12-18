@@ -6,18 +6,16 @@ use crate::check::effects::SuspensionEffect;
 #[test]
 fn method_cleanup_uses_its_own_type_arguments_after_the_receiver() {
     let source = r"
-        #[resource]
-        type Waiter { index: i64; }
-        impl Waiter { fn close(consume self) { sleep(1ms); } }
+        type Waiter { output: Option<Sink<i64>>; }
         type Shelf<T> { sample: T; }
         impl<T> Shelf<T> {
             fn discard<U>(self, consume value: U) {}
         }
         fn main() {
-            let slow = Shelf { sample: Waiter { index: 0 } };
+            let slow = Shelf { sample: Waiter { output: .None } };
             let fast = Shelf { sample: 7 };
             defer slow.discard(3);
-            defer fast.discard(Waiter { index: 1 });
+            defer fast.discard(Waiter { output: .None });
         }
     ";
     let output = check_source(source);
@@ -25,7 +23,7 @@ fn method_cleanup_uses_its_own_type_arguments_after_the_receiver() {
     for (call, effect) in [
         ("slow.discard(3)", SuspensionEffect::Never),
         (
-            "fast.discard(Waiter { index: 1 })",
+            "fast.discard(Waiter { output: .None })",
             SuspensionEffect::MaySuspend,
         ),
     ] {
@@ -102,10 +100,13 @@ fn swap<A, B>(consume first: A, consume second: B, n: i64) {
 fn main() { swap(1, "second", 2); }
 "#;
     assert_call_effect(source, "swap(1, \"second\", 2)", SuspensionEffect::Never);
-    let resource = source.replace("fn main() { swap(1, \"second\", 2); }", "#[resource] type Ticket {} impl Ticket { fn close(consume self) { sleep(1ms); } } fn main() { swap(Ticket {}, 7, 2); }");
+    let resource = source.replace(
+        "fn main() { swap(1, \"second\", 2); }",
+        "fn pass(consume output: Sink<i64>) { swap(output, 7, 2); } fn main() {}",
+    );
     assert_call_effect(
         &resource,
-        "swap(Ticket {}, 7, 2)",
+        "swap(output, 7, 2)",
         SuspensionEffect::MaySuspend,
     );
 }
@@ -749,8 +750,7 @@ fn effect_graph_ignores_opaque_data_origins_in_shared_cleanup_calls() {
 #[test]
 fn effect_origins_follow_callables_extracted_from_linear_values() {
     let source = r"
-#[resource] type Ticket { id: i64; }
-impl Ticket { fn close(consume self) { sleep(1ms); } }
+type Ticket { id: i64; output: Option<Sink<i64>>; }
 #[linear] type Pack<T> { callback: T; }
 impl<T> Pack<T> {
     fn take(consume self) -> T { let Pack { callback } = self; callback }
@@ -761,7 +761,7 @@ fn discard(consume pack: Pack<fn() -> i64>) { let callback = pack.take(); }
 fn pure() -> i64 { 1 }
 fn synchronous() { discard(Pack { callback: pure }); }
 fn main() {
-    let ticket = Ticket { id: 1 };
+    let ticket = Ticket { id: 1, output: .None };
     let capturing = move || ticket.id;
     synchronous();
     discard(Pack { callback: capturing });
@@ -782,8 +782,7 @@ fn main() {
 #[test]
 fn nested_record_and_tuple_cleanup_retains_callable_origins() {
     let source = r"
-#[resource] type Ticket { id: i64; }
-impl Ticket { fn close(consume self) { sleep(1ms); } }
+type Ticket { id: i64; output: Option<Sink<i64>>; }
 type Callback { invoke: fn() -> i64; }
 type Bundle { entries: (i64, Callback); }
 fn discard(consume bundle: Bundle) {}
@@ -791,7 +790,7 @@ fn pure() -> i64 { 1 }
 fn main() {
     let plain = Bundle { entries: (0, Callback { invoke: pure }) };
     discard(plain);
-    let ticket = Ticket { id: 1 };
+    let ticket = Ticket { id: 1, output: .None };
     let callback = move || ticket.id;
     let captured = Bundle { entries: (0, Callback { invoke: callback }) };
     discard(captured);
@@ -830,15 +829,11 @@ fn main() { recurse<i64>(1); }
 #[test]
 fn effect_graph_recursive_cleanup_reaches_every_member() {
     let source = r"
-#[resource]
-type Ticket { id: i64; }
-impl Ticket {
-    fn close(consume self) { sleep(1ms); }
-}
+type Ticket { id: i64; output: Option<Sink<i64>>; }
 fn discard<T>(consume value: T) {}
 fn first(n: i64) {
     if n > 0 { second(n - 1); }
-    else { discard(Ticket { id: n }); }
+    else { discard(Ticket { id: n, output: .None }); }
 }
 fn second(n: i64) { third(n); }
 fn third(n: i64) { first(n); }
@@ -858,29 +853,25 @@ fn main() { first(2); second(2); third(2); }
             .iter()
             .all(|effect| *effect == SuspensionEffect::MaySuspend));
     }
-    let plain = source.replace("sleep(1ms);", "");
+    let plain = source.replace("Sink<i64>", "i64");
     assert_call_effect(&plain, "first(2)", SuspensionEffect::Never);
 }
 
 #[test]
 fn effect_graph_generic_cleanup_keeps_concrete_close_arguments() {
     let declarations = r"
-#[resource]
-type Ticket { id: i64; }
-impl Ticket {
-    fn close(consume self) { sleep(1ms); }
-}
+type Ticket { id: i64; output: Option<Sink<i64>>; }
 #[resource]
 type Wrapper<T> { value: T; }
 impl<T> Wrapper<T> {
-    fn close(consume self) { discard(self.value); }
+    fn close(consume self) { let Wrapper { value } = self; discard(value); }
 }
 fn discard<T>(consume value: T) {}
 fn forward<T>(consume value: T) { discard(value); }
 ";
     for calls in [
-        "forward(7); forward(Wrapper { value: 8 }); forward(Wrapper { value: Ticket { id: 1 } }); forward(9);",
-        "forward(Wrapper { value: Ticket { id: 1 } }); forward(Wrapper { value: 8 }); forward(7); forward(9);",
+        "forward(7); forward(Wrapper { value: 8 }); forward(Wrapper { value: Ticket { id: 1, output: .None } }); forward(9);",
+        "forward(Wrapper { value: Ticket { id: 1, output: .None } }); forward(Wrapper { value: 8 }); forward(7); forward(9);",
     ] {
         let source = format!("{declarations}\nfn main() {{ {calls} }}");
         let output = check_source(&source);
@@ -895,7 +886,7 @@ fn forward<T>(consume value: T) { discard(value); }
             call_effects(
                 &output,
                 &source,
-                "forward(Wrapper { value: Ticket { id: 1 } })"
+                "forward(Wrapper { value: Ticket { id: 1, output: .None } })"
             ),
             vec![SuspensionEffect::MaySuspend]
         );
@@ -905,20 +896,15 @@ fn forward<T>(consume value: T) { discard(value); }
 #[test]
 fn effect_graph_reusable_calls_do_not_release_once_captures() {
     let source = r"
-#[resource]
-type Ticket { id: i64; }
-impl Ticket {
-    fn close(consume self) { sleep(1ms); }
-}
+type Ticket { id: i64; output: Option<Sink<i64>>; }
 fn main() {
-    let retained = Ticket { id: 1 };
+    let retained = Ticket { id: 1, output: .None };
     let reusable = move || retained.id;
     let _ = reusable();
     let _ = reusable();
-    let ticket = Ticket { id: 2 };
+    let ticket = Ticket { id: 2, output: .None };
     let once: fn[once,suspends]() -> Ticket = move || ticket;
-    let result = once();
-    result.close();
+    let _result = once();
 }
 ";
     let output = check_source(source);
@@ -1328,9 +1314,7 @@ impl<T> Finish for Parcel<T> {
 }
 fn discard<T>(consume value: T) {}
 fn erase<U>(consume value: Parcel<U>) -> dyn Finish { value }
-#[resource]
-type Ticket {}
-impl Ticket { fn close(consume self) { sleep(1ms); } }
+type Ticket { output: Option<Sink<i64>>; }
 ";
 
 #[test]
@@ -1357,8 +1341,8 @@ fn pure_dyn_filler_does_not_erase_generic_cleanup_effect() {
 #[test]
 fn dyn_filler_keeps_suspending_cleanup_in_a_generic_erasure() {
     for calls in [
-        "let plain = erase(Parcel { value: 7 }); let slow = erase(Parcel { value: Ticket {} });",
-        "let slow = erase(Parcel { value: Ticket {} }); let plain = erase(Parcel { value: 7 });",
+        "let plain = erase(Parcel { value: 7 }); let slow = erase(Parcel { value: Ticket { output: .None } });",
+        "let slow = erase(Parcel { value: Ticket { output: .None } }); let plain = erase(Parcel { value: 7 });",
     ] {
         let source = format!("{DYN_GENERIC_CLEANUP}\nfn main() {{ {calls} }}");
         let output = check_source(&source);
@@ -1366,7 +1350,7 @@ fn dyn_filler_keeps_suspending_cleanup_in_a_generic_erasure() {
         let error = &output.errors[0];
         assert!(error.message.contains("E_DYN_SLOT_SUSPENDS"), "{error:?}");
         let rejected = &source[error.span.clone()];
-        assert!(rejected.contains("Ticket {}"), "{rejected}: {error:?}");
+        assert!(rejected.contains("Ticket { output: .None }"), "{rejected}: {error:?}");
     }
 }
 
@@ -1488,17 +1472,14 @@ fn the_trait_object_layout_publishes_closure_slots_and_effects() {
 #[test]
 fn cleanup_restores_inline_siblings_after_a_heap_member() {
     let source = r"
-#[resource]
-type Ticket { id: i64; }
-impl Ticket { fn close(consume self) { sleep(1ms); } }
 fn discard<T>(consume value: T) {}
-fn process(consume batch: (Option<Ticket>, Vec<Option<i64>>)) {
+fn process(consume batch: (Option<Sink<i64>>, Vec<Option<i64>>)) {
     discard(batch);
 }
 fn main() {}
 ";
     assert_call_effect(source, "discard(batch)", SuspensionEffect::MaySuspend);
-    let plain = source.replace("sleep(1ms);", "");
+    let plain = source.replace("Sink<i64>", "i64");
     assert_call_effect(&plain, "discard(batch)", SuspensionEffect::Never);
 }
 
@@ -1701,5 +1682,49 @@ fn irrelevant_growing_generic_with_callable_keeps_finite_origin_environment() {
                       let g: fn() -> i64 = || recurse<i64>(1, || 42);\n\
                   }\n";
     let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}
+
+#[test]
+fn runtime_hooks_reject_waits_without_a_caller() {
+    let source = r#"
+        type Key { id: i64; }
+        impl Hash for Key { fn hash(self) -> i64 { drain(); self.id } }
+        impl Eq for Key { fn eq(self, other: Key) -> bool { drain(); self.id == other.id } }
+        impl Clone for Key { fn clone(self) -> Key { drain(); self } }
+        impl Display for Key { fn fmt(self) -> string { drain(); "key" } }
+        impl Ord for Key {
+            fn lt(self, other: Key) -> bool { drain(); self.id < other.id }
+            fn le(self, other: Key) -> bool { drain(); self.id <= other.id }
+            fn gt(self, other: Key) -> bool { drain(); self.id > other.id }
+            fn ge(self, other: Key) -> bool { drain(); self.id >= other.id }
+        }
+        fn drain() { sleep(1ms); }
+        fn main() {}
+    "#;
+    for program in [
+        source.to_owned(),
+        source.replace("impl Ord", "impl PartialOrd"),
+    ] {
+        let output = check_source(&program);
+        assert_eq!(output.errors.len(), 8, "{:#?}", output.errors);
+        for error in &output.errors {
+            assert_eq!(error.kind, crate::error::TypeErrorKind::RuntimeHookSuspends);
+            assert!(error.message.contains("drain(...)"), "{error:?}");
+        }
+    }
+}
+
+#[test]
+fn user_trait_names_do_not_acquire_runtime_hook_contracts() {
+    let output = check_source(
+        r"
+        trait Clone { fn clone(self); }
+        trait Codec { fn encode(self); }
+        type Value {}
+        impl Clone for Value { fn clone(self) { sleep(1ms); } }
+        impl Codec for Value { fn encode(self) { sleep(1ms); } }
+        fn main() {}",
+    );
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }

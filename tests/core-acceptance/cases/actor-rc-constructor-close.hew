@@ -17,7 +17,6 @@ type Temporary {
 
 impl Temporary {
     fn close(consume self) {
-        sleep(1ms);
         let empty: Option<Link> = .None;
         let cycle = Rc.new(empty);
         let linked: Option<Link> = .Some(Link { id: self.id, edge: cycle.clone() });

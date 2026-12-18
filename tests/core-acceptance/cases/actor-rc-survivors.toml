@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-rc-survivors"
-intent = "Actor-owned strong Rc cycles close exactly once after state cleanup, including allocations made by a suspending survivor close; failed construction drains its own cycles and an external creator's owners stay live."
+intent = "Actor-owned strong Rc cycles close exactly once after state cleanup, including allocations made by a survivor close. Failed construction drains its own cycles and an external creator’s owners stay live."
 source = "cases/actor-rc-survivors.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 120

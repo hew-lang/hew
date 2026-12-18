@@ -1,13 +1,9 @@
-#[resource]
+import std.stream;
+
+// A stream endpoint can require suspending cleanup, even in a record.
 type Token {
     id: i64;
-}
-
-impl Token {
-    fn close(consume self) {
-        sleep(1ms);
-        println(self.id);
-    }
+    endpoint: Option<stream.Sink<i64>>;
 }
 
 fn release<T>(consume _value: T) {}
@@ -17,5 +13,5 @@ fn cleanup<T>(consume value: T) {
 }
 
 fn main() {
-    cleanup(Token { id: 1 });
+    cleanup(Token { id: 1, endpoint: .None });
 }

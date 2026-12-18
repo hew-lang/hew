@@ -91,7 +91,7 @@ fn main() {
     let book = spawn ReceiptBook;
     let copier = spawn Copier { service: MemoryService { book: book }, codec: TextCodec {  } };
     assert(copier.copy().expect("copy") == 42);
-    assert(book.all().expect("receipts") == ["receipt:42", "callback", "receipt:42", "receipt:42", "receipt:42", "dynamic", "receipt:42", "receipt:42"]);
+    assert(book.all().expect("receipts") == ["receipt:42", "callback", "receipt:42", "dynamic", "receipt:42"]);
     stop(copier);
     stopped(copier);
     stop(book);

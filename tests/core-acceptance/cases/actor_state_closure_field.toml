@@ -1,6 +1,6 @@
 [[case]]
 id = "actor_state_closure_field"
-intent = "Actor state initializes and replaces a closure, then drains its captured resource through a peer actor before closing."
+intent = "Actor state initializes and replaces a closure, then drains its captured resource before closing."
 source = "cases/actor_state_closure_field.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

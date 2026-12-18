@@ -20,7 +20,7 @@ type Ticket {
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.closed(self.id).expect("audit");
+        mailbox(self.audit, on_full: .Reject).closed(self.id).expect("audit");
         if self.id < 0 {
             panic("displaced close failed");
         }
@@ -90,7 +90,9 @@ fn check_receiver_fault(audit: Audit) {
     }
     assert(intake.update("bad", Ticket { audit: audit, id: 5 }).expect("replace") == Delivery.Accepted);
     let _ = release.send(1);
-    let _ = worker.sum();
+    // The one-way replacement can return before its cleanup fault is pending.
+    // Observe the original incarnation's end before awaiting its replacement.
+    stopped(worker);
     restarted(worker);
     assert(worker.sum().expect("fresh receiver") == 0);
     stop(group);

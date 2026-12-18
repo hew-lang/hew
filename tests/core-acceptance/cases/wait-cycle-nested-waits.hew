@@ -1,14 +1,13 @@
 // One real wait cycle through each wait a turn can park on besides a plain
-// call: a producer it iterates, a resource it closes, an actor's termination
+// call: a producer it iterates, a lease it finishes, an actor's termination
 // and a full mailbox. None of them may leave a deadlock behind.
-#[resource]
 type Lease {
     b: B;
     a: A;
 }
 
 impl Lease {
-    fn close(consume self) {
+    fn finish(consume self) {
         match self.b.call_back(self.a) {
             .Ok(v) => println(f"closed {v}"),
             .Err(_) => println("closed after b failed"),
@@ -34,7 +33,8 @@ actor A {
     }
 
     receive fn closed(b: B) -> i64 {
-        let _lease = Lease { b: b, a: self };
+        let lease = Lease { b: b, a: self };
+        lease.finish();
         2
     }
 

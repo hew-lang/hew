@@ -1,11 +1,3 @@
-// A child whose #[resource] close waits on a pipe nothing feeds sits in a
-// nested supervisor, and every member of a pool beside it does the same. The
-// stall is reported once and each stuck actor is left behind. The nested
-// trees go on stopping, and so does the outer supervisor: its earlier child
-// still stops. The run exits 1.
-//
-// Negative control: waiting for a nested tree that left a child behind holds
-// the outer supervisor at that tree, and `outer first` never stops.
 import std.stream;
 
 #[resource]
@@ -15,11 +7,15 @@ type Lease {
 }
 
 impl Lease {
-    fn close(consume self) {
-        println("lease close begins");
+    fn finish(self) {
+        println("lease finish begins");
         if let .Some(value) = self.input.recv() {
             println(f"late {value}");
         }
+        println("lease finish ends");
+    }
+
+    fn close(consume self) {
         println("lease closed");
     }
 }
@@ -35,11 +31,17 @@ actor Holder {
     #[on(stop)]
     fn finish() {
         println("holder stop");
+        lease.finish();
     }
 }
 
 actor Member {
     var lease: Lease;
+
+    #[on(stop)]
+    fn finish() {
+        lease.finish();
+    }
 }
 
 actor Svc {

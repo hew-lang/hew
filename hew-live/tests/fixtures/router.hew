@@ -39,12 +39,7 @@ pub type Router {
 }
 
 impl Router {
-    fn close(consume self) {
-        stop(self.counter);
-        stopped(self.counter);
-        stop(self.background);
-        stopped(self.background);
-    }
+    fn close(consume self) {}
 }
 
 pub fn create(accepted: u64) -> Router {
@@ -64,7 +59,12 @@ pub fn snapshot(router: Router) -> u64 {
     router.counter.snapshot().expect("counter snapshot")
 }
 
-pub fn dispose(consume router: Router) {}
+pub fn dispose(consume router: Router) {
+    stop(router.counter);
+    stopped(router.counter);
+    stop(router.background);
+    stopped(router.background);
+}
 
 pub fn route(router: Router, source: string, body: string) -> bool {
     let ticks = router.background.worker.count().expect("background running");

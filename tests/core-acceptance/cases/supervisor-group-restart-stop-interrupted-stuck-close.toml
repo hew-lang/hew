@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-group-restart-stop-interrupted-stuck-close"
-intent = "A stop held behind a group restart whose taken sibling's resource close never returns: the stall is reported once with the pending restart, the sibling is left behind and the remaining children still stop."
+intent = "A stop waits for a group restart. A stalled sibling stop hook is cancelled, releases its lease and lets the supervisor stop the remaining children."
 source = "cases/supervisor-group-restart-stop-interrupted-stuck-close.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -8,6 +8,6 @@ engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2, 8]
 
 [case.expected]
-stdout = "holder: the held turn finishes\nholder: stop hook\nlease close begins\nfirst: stop hook\n"
+stdout = "holder: the held turn finishes\nholder: stop hook\nlease finish begins\nlease closed\nfirst: stop hook\n"
 exit = 1
 reports = "hew: program cannot finish: 2 actors wait on work that cannot arrive\nhew:   main: suspended\nhew:   Holder#3: waiting on a stream\nhew:   Tree#4/trigger: restart pending\n"

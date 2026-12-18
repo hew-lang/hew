@@ -34,7 +34,6 @@ impl TerminalLease {
             total += 1;
         }
         assert(total == 10000);
-        sleep(1ms);
         println("terminal state released");
     }
 }

@@ -648,8 +648,8 @@ fn looping(limit: i64) -> i64 {
 }
 #[resource]
 type Ticket { value: i64; }
-impl Ticket { fn close(consume self) { sleep(1ms); } }
-fn suspending_close() -> i64 {
+impl Ticket { fn close(consume self) { let _ = looping(self.value); } }
+fn looping_close() -> i64 {
     let ticket = Ticket { value: 1 };
     ticket.close();
     7
@@ -659,7 +659,7 @@ fn main() {
     assert(recursive(2) == 3);
     assert(looping(2) == 2);
     deferred_loop();
-    assert(suspending_close() == 7);
+    assert(looping_close() == 7);
 }
 ",
     );
@@ -672,7 +672,7 @@ fn main() {
         ("recursive", false, true, true),
         ("looping", false, true, true),
         ("deferred_loop", false, true, true),
-        ("suspending_close", false, true, false),
+        ("looping_close", false, true, true),
     ];
     for stackful in [true, false] {
         let target = if stackful {

@@ -1,11 +1,3 @@
-// A supervised child's #[resource] close waits on a pipe nothing feeds, so its
-// stop can never end. The stall is reported once, the child is left behind,
-// and the teardown goes on: its earlier sibling still stops, and so does the
-// earlier supervisor. A #[background] actor beside them ends quietly. The run
-// exits 1.
-//
-// Negative control: waiting for the stuck child holds the program open for
-// good, and neither later hook runs.
 import std.stream;
 
 #[resource]
@@ -15,11 +7,15 @@ type Lease {
 }
 
 impl Lease {
-    fn close(consume self) {
-        println("lease close begins");
+    fn finish(self) {
+        println("lease finish begins");
         if let .Some(value) = self.input.recv() {
             println(f"late {value}");
         }
+        println("lease finish ends");
+    }
+
+    fn close(consume self) {
         println("lease closed");
     }
 }
@@ -35,6 +31,7 @@ actor Holder {
     #[on(stop)]
     fn finish() {
         println("holder stop");
+        lease.finish();
     }
 }
 

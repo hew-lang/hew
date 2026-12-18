@@ -1,15 +1,14 @@
-// An abandonment action that calls an actor and waits for its reply, run by
-// `abandon` and by a fault.
-// Rule: unmodelled: abandonment action awaiting an actor
+// An explicit consuming call can await an actor. A fault runs the
+// non-suspending abandonment action instead.
+// Rule: unmodelled: consuming method awaiting an actor
 // Exit: 0
 //> new 1
-//> rollback 1
 //> ticked 1
+//> commit 1
 //> new 2
 //> new 3
 //> rollback 3
 //> rollback 2
-//> ticked 1
 //> recovered
 //> result 1
 
@@ -48,14 +47,14 @@ type Remote {
 
 impl Remote {
     fn commit(consume self) {
+        let n = self.clock.tick().expect("tick");
+        println(f"ticked {n}");
         println(f"commit {self.id}");
     }
 
     #[on(abandon)]
     fn rollback(consume self) {
-        let n = self.clock.tick().expect("tick");
         println(f"rollback {self.id}");
-        println(f"ticked {n}");
     }
 }
 
@@ -73,7 +72,7 @@ fn fail_now(n: i64) -> i64 {
 
 fn main() {
     let clock = spawn Clock;
-    abandon(remote(1, clock));
+    remote(1, clock).commit();
     let result = scope {
         let r = remote(2, clock);
         let t = open(3);

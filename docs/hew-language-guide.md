@@ -2019,7 +2019,7 @@ submission: completion calls and stream starts wait for a slot, and queued
 requests of either kind are never evicted. The destination owns cleanup of
 every payload its declaration displaces.
 
-`policy(target)` is the other view: its calls still complete — the handler result wrapped in `Result<R, ActorError<E, Req>>`, with `Req` inferred for rejected requests — and the policy chooses only what happens when the destination mailbox is full. A bare handle waits for room; `policy(target, on_full: .Reject)` refuses instead of parking and reports `ActorError.Rejected(failure)`. Read `failure.reason` for the refusal reason. The owned request remains in `failure.message`: `.retry()` consumes it and resubmits to the original actor; `.to(other)` consumes it and resubmits to a compatible handler. Both wait for completion. Dropping the request releases its payload. Only a rejection returns the request to retry. For any other error, `error.outcome()` says whether the delivery ran, counting the actor's interceptors as well as the handler: `CallOutcome.NotRun` means nothing ran and a repeated call cannot run it twice, while `Ran` and `Unknown` mean it may already have taken effect. `policy` completes, `mailbox` submits.
+`policy(target)` is the other view: its calls still complete — the handler result wrapped in `Result<R, ActorError<E, Req>>`, with `Req` inferred for rejected requests — and the policy chooses only what happens when the destination mailbox is full. A bare handle waits for room; `policy(target, on_full: .Reject)` refuses instead of parking and reports `ActorError.Rejected(failure)`. Read `failure.reason` for the refusal reason. The owned request remains in `failure.message`: `.retry()` consumes it and resubmits to the original actor; `.to(other)` consumes it and resubmits to a compatible handler. Both wait for completion. Dropping the request releases its payload. Only a rejection returns the request to retry. For any other error, `error.outcome()` says whether the delivery ran, counting the actor's interceptors as well as the handler: `CallOutcome.NotRun` means nothing ran and a repeated call cannot run it twice, while `Ran` and `Unknown` mean it may already have taken effect. For example, `ActorError.Refused` gives `Ran` because the refusing interceptor ran even though the handler did not. `policy` completes, `mailbox` submits.
 
 Use a mailbox view when submission must not wait for handler completion.
 Admission may still wait when the destination declares `block`. A callback into an actor whose handler
@@ -4459,6 +4459,13 @@ fn main() {
 The spelling does not grant automatic cloning or sending capabilities.
 Protected prelude declarations such as `Display` cannot be redeclared.
 
+The runtime can call `Hash`, `Eq`, `Ord`, `PartialOrd`, `Display` and `Clone`
+during operations such as lookup, comparison, interpolation and copying.
+These hooks and both `std.stream.Codec` methods (`encode` and `decode`) must
+return without suspending. The checker reports a wait at the impl even
+when the program never calls it. Fetch any data you need before constructing
+the value.
+
 ### Lexical callable names
 
 A local callable shadows a module function. A module function can also shadow
@@ -5504,8 +5511,10 @@ A `#[resource]` type auto-closes through `close(consume self)` returning unit
 unless closed early; a `#[linear]` type has **no** implicit drop on a normal exit —
 leaving one unconsumed there is a compile error. Its one `#[on(abandon)]` method
 runs instead when a fault, a cancellation or an undelivered message releases a
-live value, and `abandon(value)` runs it explicitly. Neither supports a
-user-defined `impl Drop`.
+live value, and `abandon(value)` runs it explicitly. This action cannot
+suspend. If releasing a value requires a wait, put the wait in a separate
+consuming method such as `finish`. Neither type supports a user-defined
+`impl Drop`.
 
 The `close` method (for `#[resource]`) and any `consume self` method (for
 `#[linear]`) must be declared in a sibling `impl` block, never inline in the
@@ -5513,6 +5522,13 @@ type body — an inline declaration is rejected at parse time. A factory
 function that constructs and returns a `#[resource]` or `#[linear]` value
 works the same whether it lives in the current module or an imported one —
 close/consume discipline is enforced on the value, not on where it was built.
+
+On a `#[resource]`, `#[opaque]` or `#[linear]` type, only an inherent impl may
+supply `close`. A trait impl cannot define a second `close`, even when
+its signature differs. The inherent `close` cannot suspend.
+The checker names the call that can wait, even if a helper makes the wait.
+Put work that waits in an explicit operation such as `finish` and call it
+before releasing the value.
 
 A `close` body can fail. When it panics, its owner still finishes releasing
 everything else it holds — the rest of the scope's locals, the other elements

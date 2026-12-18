@@ -1,6 +1,6 @@
 #[resource]
 type Tok { id: i64; }
-impl Tok { fn close(consume self) { sleep(1ms); println(f"close {self.id}"); } }
+impl Tok { fn close(consume self) { println(f"close {self.id}"); } }
 
 fn make() -> Generator<i64, ()> {
     let t = Tok { id: 7 };

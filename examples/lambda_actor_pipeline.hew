@@ -16,7 +16,7 @@ fn main() {
         print("Doubled: ");
         print(doubled);
         print(" -> ");
-        match printer.send(doubled) {
+        match printer(doubled) {
             .Ok(_) => {}
             .Err(_) => panic("doubler could not send to printer"),
         }
@@ -27,14 +27,14 @@ fn main() {
         print("Added 5: ");
         print(added);
         print(" -> ");
-        match doubler.send(added) {
+        match doubler(added) {
             .Ok(_) => {}
             .Err(_) => panic("adder could not send to doubler"),
         }
     };
     // Start the pipeline
     println("Starting pipeline with input: 10");
-    match adder.send(10) {
+    match adder(10) {
         .Ok(_) => {}
         .Err(_) => panic("pipeline rejected input 10"),
     }
@@ -42,7 +42,7 @@ fn main() {
 
     // Another pipeline run
     println("Starting pipeline with input: 3");
-    match adder.send(3) {
+    match adder(3) {
         .Ok(_) => {}
         .Err(_) => panic("pipeline rejected input 3"),
     }
@@ -54,23 +54,23 @@ fn main() {
     };
     let squarer = actor move |x: i32| {
         let squared = x * x;
-        match formatter.send(squared) {
+        match formatter(squared) {
             .Ok(_) => {}
             .Err(_) => panic("squarer could not send to formatter"),
         }
     };
     let incrementer = actor move |x: i32| {
-        match squarer.send(x + 1) {
+        match squarer(x + 1) {
             .Ok(_) => {}
             .Err(_) => panic("incrementer could not send to squarer"),
         }
     };
     println("Complex pipeline: increment -> square -> format");
-    match incrementer.send(4) { // 4+1=5, 5*5=25, format 25
+    match incrementer(4) { // 4+1=5, 5*5=25, format 25
         .Ok(_) => {}
         .Err(_) => panic("complex pipeline rejected input 4"),
     }
-    match incrementer.send(9) { // 9+1=10, 10*10=100, format 100
+    match incrementer(9) { // 9+1=10, 10*10=100, format 100
         .Ok(_) => {}
         .Err(_) => panic("complex pipeline rejected input 9"),
     }

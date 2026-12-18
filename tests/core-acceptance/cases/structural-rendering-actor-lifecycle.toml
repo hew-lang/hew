@@ -1,6 +1,6 @@
 [[case]]
 id = "structural-rendering-actor-lifecycle"
-intent = "A nested Display can ask a peer actor with one scheduler worker; formatter fault and actor close release suspended locals and partial traversal, while pure formatting remains usable in start hooks."
+intent = "A renderer reads its label from a peer before invoking Display. Formatter faults and actor termination release locals and partial traversal, and a start hook formats a vector."
 source = "cases/structural-rendering-actor-lifecycle.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15

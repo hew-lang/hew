@@ -122,7 +122,7 @@ impl Editor {
 
 fn peer(compiler: &Path, directory: &Path, name: &str) -> String {
     let public = run(Command::new(compiler)
-        .args(["node", "identity", "--json", "--key"])
+        .args(["node", "identity", "--format", "json", "--key"])
         .arg(directory.join(format!("{name}.key"))));
     let record: Value = serde_json::from_str(&public).unwrap();
     run(Command::new(compiler)

@@ -14,20 +14,19 @@ fn finish_work() {
 type Ticket {
     label: string;
     ready: stream.Sink<i64>;
-    peer_started: stream.Stream<i64>;
 }
 impl Ticket {
     fn close(consume self) {
-        self.peer_started.recv().expect("peer started");
-        self.ready.send(1).expect("ready");
+        self.ready.try_send(1).expect("ready");
         finish_work();
         println("closed " + self.label);
     }
 }
 
 fn held(consume ready: stream.Sink<i64>, consume peer_started: stream.Stream<i64>) -> i64 {
+    peer_started.recv().expect("peer started");
     var tickets: Vec<Ticket> = [];
-    tickets.push(Ticket { label: "in a vector", ready: ready, peer_started: peer_started });
+    tickets.push(Ticket { label: "in a vector", ready: ready });
     1
 }
 

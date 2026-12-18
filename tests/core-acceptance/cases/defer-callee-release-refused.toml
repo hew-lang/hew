@@ -1,6 +1,6 @@
 [[case]]
 id = "defer-callee-release-refused"
-intent = "The demanded generic defer calls a body whose scope cleanup invokes a suspending resource close. Check attributes the refusal to the call in the deferred action."
+intent = "A generic defer cannot call a body whose scope cleanup may wait for a stream endpoint to close."
 source = "cases/defer-callee-release-refused.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "E_DEFER_SUSPENDS"
-line = 16
+line = 12
 column = 13

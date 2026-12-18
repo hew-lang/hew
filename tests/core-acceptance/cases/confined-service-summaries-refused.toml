@@ -15,7 +15,7 @@ column = 20
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_CONFINED_AUTHORITY"
-line = 10
+line = 21
 column = 20
 
 [[case.expected.diagnostics]]

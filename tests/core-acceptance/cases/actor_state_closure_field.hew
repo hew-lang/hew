@@ -1,19 +1,11 @@
-actor Audit {
-    receive fn record(id: i64) {
-        sleep(1ms);
-        println(f"closed {id}");
-    }
-}
-
 #[resource]
 type Ticket {
-    audit: Audit;
     id: i64;
 }
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.record(self.id).expect("audit close");
+        println(f"closed {self.id}");
     }
 }
 
@@ -22,8 +14,8 @@ actor Worker {
     receive fn apply(value: i64) -> i64 {
         callback(value)
     }
-    receive fn configure(audit: Audit) {
-        let held = Rc.new(Ticket { audit: audit, id: 5 });
+    receive fn configure() {
+        let held = Rc.new(Ticket { id: 5 });
         callback = move |value: i64| {
             assert(held.strong_count() > 0);
             value + 40
@@ -32,14 +24,11 @@ actor Worker {
 }
 
 fn main() {
-    let audit = spawn Audit;
     let worker = spawn Worker;
     println(worker.apply(1).expect("default closure"));
-    worker.configure(audit).expect("configure closure");
+    worker.configure().expect("configure closure");
     println(worker.apply(2).expect("capturing closure"));
     stop(worker);
     stopped(worker);
     println("barrier");
-    stop(audit);
-    stopped(audit);
 }

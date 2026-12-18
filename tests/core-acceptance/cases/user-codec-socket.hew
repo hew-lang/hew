@@ -9,7 +9,7 @@ type SocketCodec {
 
 impl SocketCodec {
     fn close(consume self) {
-        self.closed.send(1).expect("socket codec closes once");
+        self.closed.try_send(1).expect("socket codec closes once");
     }
 }
 

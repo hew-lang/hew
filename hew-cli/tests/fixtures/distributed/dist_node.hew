@@ -732,7 +732,7 @@ actor InboundResults {
     }
 }
 
-// Hold terminal cleanup until the observer has registered on the authenticated
+// Hold the failing turn until the observer has registered on the authenticated
 // connection. This makes the first stopped call live and the next one late.
 #[resource]
 type RemoteCloseState {
@@ -742,8 +742,6 @@ type RemoteCloseState {
 
 impl RemoteCloseState {
     fn close(consume self) {
-        publish_atomic(self.directory, "close.entered", "1");
-        assert(wait_for_file(f"{self.directory}/close.release") == "1");
         if self.fail_close {
             panic("remote secondary cleanup fault");
         }
@@ -755,6 +753,8 @@ actor RemoteClosingActor {
 
     #[wire]
     receive fn crash() {
+        publish_atomic(state.directory, "close.entered", "1");
+        assert(wait_for_file(f"{state.directory}/close.release") == "1");
         panic("remote original handler fault");
     }
 }

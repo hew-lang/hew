@@ -675,16 +675,17 @@ mod session_completion_tests {
     #[test]
     fn deferred_suspension_counts_releases_in_each_demanded_instance() {
         let declarations = r"
-            #[resource]
-            type Ticket { id: i64; }
-            impl Ticket { fn close(consume self) { sleep(1ms); } }
+            type Ticket { output: Option<Sink<i64>>; }
             fn release<T>(consume _value: T) {}
             fn cleanup<T>(consume value: T) { defer { release(value); } }
         ";
         for (main, refused) in [
             ("fn main() {}", false),
             ("fn main() { cleanup(1); }", false),
-            ("fn main() { cleanup(1); cleanup(Ticket { id: 2 }); }", true),
+            (
+                "fn main() { cleanup(1); cleanup(Ticket { output: .None }); }",
+                true,
+            ),
         ] {
             let source = format!("{declarations}{main}");
             let program = parse_source(&source, "defer-instance.hew").unwrap();
@@ -715,7 +716,7 @@ mod session_completion_tests {
         for (body, step) in [
             ("sleep(1ms);", "sleep(1ms)"),
             ("for item in delayed() { println(item); }", "delayed()"),
-            ("make().close();", "make().close()"),
+            ("make().finish();", "make().finish()"),
             ("make();", "make()"),
             ("scope { let _child = fork { 1 }; };", "fork { 1 }"),
             (
@@ -725,9 +726,9 @@ mod session_completion_tests {
         ] {
             let source = format!(
                 "gen fn delayed() -> i64 {{ yield 1; }}
-                 #[resource] type Ticket {{ id: i64; }}
-                 impl Ticket {{ fn close(consume self) {{ sleep(1ms); }} }}
-                 fn make() -> Ticket {{ Ticket {{ id: 1 }} }}
+                 type Ticket {{ output: Option<Sink<i64>>; }}
+                 impl Ticket {{ fn finish(consume self) {{ sleep(1ms); }} }}
+                 fn make() -> Ticket {{ Ticket {{ output: .None }} }}
                  fn unused() {{ defer {{ {body} }} }}
                  fn main() {{}}"
             );

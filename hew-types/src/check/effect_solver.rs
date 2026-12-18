@@ -362,12 +362,22 @@ fn body_order(body: &EffectBody) -> (u8, u32, usize, usize) {
     }
 }
 
+/// An authored method ends before the runtime releases its remaining fields.
+/// Check what its calls can do independently of the conservative effects
+/// used to schedule destruction of streams, tasks and generic payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum EffectScope {
+    Full,
+    Calls,
+    Captures,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Instance {
     body: EffectBody,
     arguments: Vec<(ParamHead, Ty)>,
     unknown: bool,
-    captures: bool,
+    scope: EffectScope,
     values: usize,
 }
 
@@ -403,7 +413,7 @@ pub(super) struct EffectProgress {
     parameters: HashMap<EffectBody, Parameters>,
     value_parameters: HashSet<EffectBody>,
     identities: HashMap<Instance, usize>,
-    body_instances: HashSet<(EffectBody, bool, bool)>,
+    body_instances: HashSet<(EffectBody, bool, EffectScope)>,
     instances: Vec<Instance>,
     nodes: Vec<Node>,
     values: OriginEnvironments,
@@ -434,7 +444,7 @@ pub(super) struct EffectSolver<'a> {
     parameters: HashMap<EffectBody, Parameters>,
     value_parameters: HashSet<EffectBody>,
     identities: HashMap<Instance, usize>,
-    body_instances: HashSet<(EffectBody, bool, bool)>,
+    body_instances: HashSet<(EffectBody, bool, EffectScope)>,
     instances: Vec<Instance>,
     nodes: Vec<Node>,
     expanded: usize,
@@ -569,20 +579,30 @@ impl<'a> EffectSolver<'a> {
         bodies.sort_by_key(|body| body_order(body));
         for body in bodies {
             for unknown in [false, true] {
-                solver.intern(Self::instance(body, &Actuals::new(), unknown, false));
+                solver.intern(Self::instance(
+                    body,
+                    &Actuals::new(),
+                    unknown,
+                    EffectScope::Full,
+                ));
             }
         }
         solver
     }
 
-    fn instance(body: &EffectBody, actuals: &Actuals, unknown: bool, captures: bool) -> Instance {
+    fn instance(
+        body: &EffectBody,
+        actuals: &Actuals,
+        unknown: bool,
+        scope: EffectScope,
+    ) -> Instance {
         let mut arguments: Vec<_> = actuals.iter().map(|(key, ty)| (*key, ty.clone())).collect();
         arguments.sort_by_key(|(key, _)| key.id);
         Instance {
             body: body.clone(),
             arguments,
             unknown,
-            captures,
+            scope,
             values: 0,
         }
     }
@@ -624,11 +644,10 @@ impl<'a> EffectSolver<'a> {
         if let Some(id) = self.identities.get(&instance) {
             return *id;
         }
-        let repeated = !self.body_instances.insert((
-            instance.body.clone(),
-            instance.unknown,
-            instance.captures,
-        ));
+        let repeated =
+            !self
+                .body_instances
+                .insert((instance.body.clone(), instance.unknown, instance.scope));
         let mut ancestor = if repeated && (!instance.arguments.is_empty() || instance.values != 0) {
             parent
         } else {
@@ -639,7 +658,7 @@ impl<'a> EffectSolver<'a> {
             let previous = &self.instances[id];
             if previous.body == instance.body
                 && previous.unknown == instance.unknown
-                && previous.captures == instance.captures
+                && previous.scope == instance.scope
                 && self
                     .values
                     .borrow()
@@ -650,7 +669,7 @@ impl<'a> EffectSolver<'a> {
             }
             if previous.body == instance.body
                 && previous.unknown == instance.unknown
-                && previous.captures == instance.captures
+                && previous.scope == instance.scope
                 && previous.arguments.len() == instance.arguments.len()
                 && previous.arguments != instance.arguments
                 && previous.arguments.iter().zip(&instance.arguments).all(
@@ -704,7 +723,13 @@ impl<'a> EffectSolver<'a> {
                 self.mark(id, witness);
                 continue;
             }
-            for (dependency, witness) in dependencies.bodies {
+            for (mut dependency, witness) in dependencies.bodies {
+                if instance.scope == EffectScope::Calls {
+                    if dependency.scope == EffectScope::Captures {
+                        continue;
+                    }
+                    dependency.scope = EffectScope::Calls;
+                }
                 let dependency = self.intern_dependency(dependency, Some(id));
                 self.nodes[dependency].users.push((id, witness.clone()));
                 if self.nodes[dependency].witness.is_some() {
@@ -720,7 +745,12 @@ impl<'a> EffectSolver<'a> {
     }
 
     pub(super) fn body(&mut self, body: &EffectBody, unknown: bool) -> Option<String> {
-        let id = self.intern(Self::instance(body, &Actuals::new(), unknown, false));
+        let id = self.intern(Self::instance(
+            body,
+            &Actuals::new(),
+            unknown,
+            EffectScope::Full,
+        ));
         self.solve();
         self.nodes[id].witness.clone()
     }
@@ -772,7 +802,11 @@ impl<'a> EffectSolver<'a> {
                 self.checker
                     .complete_associated_schema_substitutions(&mut actuals);
             }
-            let mut instance = Self::instance(&obligation.body, &actuals, true, false);
+            let scope = match obligation.slot {
+                super::ObligationSlot::Method(_) => EffectScope::Calls,
+                _ => EffectScope::Full,
+            };
+            let mut instance = Self::instance(&obligation.body, &actuals, true, scope);
             let value_types = self.body_value_types(&obligation.body, &actuals);
             if !value_types.is_empty() && self.value_parameters.contains(&obligation.body) {
                 instance.values = super::super::Checker::origin_type_environment(
@@ -783,7 +817,8 @@ impl<'a> EffectSolver<'a> {
             }
             let body = self.intern(instance);
             let captures = obligation.once.then(|| {
-                let mut instance = Self::instance(&obligation.body, &actuals, true, true);
+                let mut instance =
+                    Self::instance(&obligation.body, &actuals, true, EffectScope::Captures);
                 if !value_types.is_empty() && self.value_parameters.contains(&obligation.body) {
                     instance.values = super::super::Checker::origin_type_environment(
                         &value_types,
@@ -814,7 +849,7 @@ impl<'a> EffectSolver<'a> {
     fn dependencies(&self, instance: &Instance) -> Dependencies {
         let mut result = Dependencies::default();
         let actuals = instance.arguments.iter().cloned().collect();
-        if instance.captures {
+        if instance.scope == EffectScope::Captures {
             for target in self.checker.once_cleanup_targets(
                 &instance.body,
                 self.graph,
@@ -848,7 +883,11 @@ impl<'a> EffectSolver<'a> {
                     .map_or("an unchecked body", String::as_str),
             );
         }
-        if let Some(releases) = self.releases.get(&instance.body) {
+        if let Some(releases) = self
+            .releases
+            .get(&instance.body)
+            .filter(|_| instance.scope == EffectScope::Full)
+        {
             for release in releases {
                 for target in
                     self.checker
@@ -869,6 +908,12 @@ impl<'a> EffectSolver<'a> {
         }
         if let Some(calls) = self.calls.get(&instance.body) {
             for (site, invocation) in calls {
+                // try_send never waits. Its element may need cleanup on refusal.
+                if instance.scope == EffectScope::Calls
+                    && try_send_element(&self.checker, site, invocation).is_some()
+                {
+                    continue;
+                }
                 self.invocation_dependencies(
                     site,
                     invocation,
@@ -935,7 +980,7 @@ impl<'a> EffectSolver<'a> {
         };
         let mut applied = application.types.clone();
         applied.extend(actuals);
-        let mut instance = Self::instance(body, &applied, application.unknown, false);
+        let mut instance = Self::instance(body, &applied, application.unknown, EffectScope::Full);
         let value_types = self.body_value_types(body, &applied);
         instance.values = self.checker.callable_environment(
             body,
@@ -974,7 +1019,8 @@ impl<'a> EffectSolver<'a> {
             }
             CleanupTarget::Callable { ty, candidates } => {
                 if let Ty::Closure { identity, .. } = ty.callable_body() {
-                    let mut instance = Self::instance(identity, enclosing, true, true);
+                    let mut instance =
+                        Self::instance(identity, enclosing, true, EffectScope::Captures);
                     instance.values = values;
                     result.body(instance, witness);
                     return;
@@ -1031,8 +1077,12 @@ impl<'a> EffectSolver<'a> {
                             active.remove(&key);
                         }
                         CallableCandidate::Closure(site) if !erased => {
-                            let mut instance =
-                                Self::instance(&EffectBody::Closure(site), enclosing, true, true);
+                            let mut instance = Self::instance(
+                                &EffectBody::Closure(site),
+                                enclosing,
+                                true,
+                                EffectScope::Captures,
+                            );
                             instance.values = origin.actuals;
                             result.body(instance, witness);
                         }
@@ -1076,7 +1126,7 @@ impl<'a> EffectSolver<'a> {
                 capabilities,
                 ..
             }) => {
-                let mut instance = Self::instance(&identity, actuals, unknown, false);
+                let mut instance = Self::instance(&identity, actuals, unknown, EffectScope::Full);
                 let value_types = self.body_value_types(&identity, actuals);
                 instance.values = self.checker.callable_environment(
                     &identity,
@@ -1087,7 +1137,8 @@ impl<'a> EffectSolver<'a> {
                 );
                 result.body(instance, &invocation.name);
                 if capabilities.call == crate::CallableCallMode::Once {
-                    let mut instance = Self::instance(&identity, actuals, unknown, true);
+                    let mut instance =
+                        Self::instance(&identity, actuals, unknown, EffectScope::Captures);
                     instance.values = values;
                     result.body(instance, &invocation.name);
                 }
@@ -1111,7 +1162,7 @@ impl<'a> EffectSolver<'a> {
             return;
         };
         let body = EffectBody::Declaration(id);
-        let mut instance = Self::instance(&body, &applied, application.unknown, false);
+        let mut instance = Self::instance(&body, &applied, application.unknown, EffectScope::Full);
         let value_types = self.body_value_types(&body, &applied);
         instance.values = self.checker.callable_environment(
             &body,
@@ -1152,6 +1203,14 @@ impl<'a> EffectSolver<'a> {
             Some(target) if self.graph.builtin_suspensions.contains(target) => {
                 result.suspends(&invocation.name);
             }
+            // Every impl is checked at its declaration, even when a generic
+            // caller has no concrete receiver yet (e.g. Sink.framed).
+            Some(CallTarget::StaticTraitMethod {
+                declaring_trait,
+                method,
+            }) if self
+                .checker
+                .is_runtime_hook(*declaring_trait, self.checker.defs.name(*method).as_str()) => {}
             Some(CallTarget::IndirectFunctionValue) => {
                 self.callee_dependencies(site, invocation, application, result);
             }

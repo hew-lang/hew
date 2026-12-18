@@ -6,5 +6,5 @@ fn main() {
     let w = spawn (x: i64) => {
         println(x);
     };
-    w.send(1);
+    w(1);
 }

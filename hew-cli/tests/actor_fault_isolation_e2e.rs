@@ -212,7 +212,6 @@ type HookCleanup {}
 
 impl HookCleanup {
     fn close(consume self) {
-        sleep(1ms);
         println("HOOK_CLEANUP");
     }
 }
@@ -221,6 +220,7 @@ actor Worker {
     #[on(crash)]
     fn on_crash(info: CrashInfo) -> CrashAction {
         let cleanup = HookCleanup {};
+        sleep(1ms);
         panic("crash hook itself failed")
     }
 

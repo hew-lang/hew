@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-owned-budget-cleanup"
-intent = "Authored suspended cleanup retains displaced payload charges until actual disposal."
+intent = "Authored cleanup retains displaced payload charges until actual disposal."
 source = "cases/actor-owned-budget-cleanup.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

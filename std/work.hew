@@ -386,7 +386,6 @@ impl<J: Send + Clone + Serializable, R: Send + Serializable> Helper<J, R> {
         let Helper { member: _, registration: _, lane, id: _, export } = self;
         export.close();
         stop(lane);
-        stopped(lane);
     }
 }
 
@@ -453,7 +452,10 @@ fn attach<J: Send + Clone + Serializable, R: Send + Serializable>(backlog: Backl
 /// Withdraw a helper's lane and put back whatever it held.
 fn retire<J: Send + Clone + Serializable, R: Send + Serializable>(backlog: Backlog<J, R>, consume helper: Helper<J, R>) {
     let id = helper.id;
+    let lane = helper.lane;
     helper.close();
+    // Drain accepted jobs before returning unfinished ones to the queue.
+    stopped(lane);
     let _ = backlog.release(id);
 }
 

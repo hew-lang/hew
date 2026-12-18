@@ -1,6 +1,6 @@
 [[case]]
 id = "duplex-send"
-intent = "A lambda actor's `.send(msg)` is the same completion call as `handle(msg)` and its `.close()` the same terminal release as `close(handle)`: both spellings deliver through the actor path, an owned message transfers, and a reply-shaped lambda answers its caller."
+intent = "Direct lambda calls wait for completion, transfer owned arguments and return replies."
 source = "cases/duplex-send.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

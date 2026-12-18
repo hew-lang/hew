@@ -7,10 +7,26 @@ use std::process::Command;
 
 use support::{describe_output, hew_binary, repo_root, require_codegen};
 
-fn hew_string_literal(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
+fn assert_one_close(source: &Path) {
+    let output = Command::new(hew_binary())
+        .args(["test", "--format", "json", "--show-output"])
+        .arg(source)
+        .current_dir(repo_root())
+        .env("MallocScribble", "1")
+        .env("MallocPreScribble", "1")
+        .env("MallocGuardEdges", "1")
+        .output()
+        .expect("run Hew test");
+    assert!(output.status.success(), "{}", describe_output(&output));
+    let finished = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("test event"))
+        .find(|event| event["event"] == "test_finished")
+        .expect("test_finished event");
+    assert_eq!(
+        finished["output"], "closed\n",
+        "actor teardown must call the resource close exactly once: {finished}"
+    );
 }
 
 fn run_teardown_close_oracle(name: &str, actor_decl: &str, spawn_expr: &str) {
@@ -20,23 +36,16 @@ fn run_teardown_close_oracle(name: &str, actor_decl: &str, spawn_expr: &str) {
         .prefix(&format!("actor-resource-state-{name}-"))
         .tempdir()
         .expect("tempdir");
-    let marker = dir.path().join("closed.txt");
     let source_path = dir.path().join(format!("{name}.hew"));
-    let marker_literal = hew_string_literal(&marker);
     let source = format!(
-        r#"import std.fs;
-
-#[resource]
+        r#"#[resource]
 #[opaque]
 type Dq {{}}
 
 impl Dq {{
     fn close(consume self) {{
         unsafe {{ hew_deque_free(self) }};
-        match fs.append("{marker_literal}", "closed\n") {{
-            .Ok(_) => {{}}
-            .Err(_) => panic("append close marker"),
-        }}
+        println("closed");
     }}
 }}
 
@@ -64,31 +73,7 @@ fn actor_resource_state_closes_once() {{
     );
     std::fs::write(&source_path, source).expect("write Hew source");
 
-    let output = Command::new(hew_binary())
-        .args([
-            "test",
-            "--color",
-            "never",
-            source_path.to_str().expect("source path utf-8"),
-        ])
-        .current_dir(repo_root())
-        .env("MallocScribble", "1")
-        .env("MallocPreScribble", "1")
-        .env("MallocGuardEdges", "1")
-        .output()
-        .expect("run Hew test");
-    assert!(
-        output.status.success(),
-        "{name}: actor resource-state Hew test must compile and run cleanly;\n{}",
-        describe_output(&output)
-    );
-
-    let closes = std::fs::read_to_string(&marker)
-        .unwrap_or_else(|error| panic!("{name}: close marker was not written: {error}"));
-    assert_eq!(
-        closes, "closed\n",
-        "{name}: actor teardown must call the resource close exactly once",
-    );
+    assert_one_close(&source_path);
 }
 
 fn run_builtin_name_collision_teardown_oracle(type_name: &str) {
@@ -98,23 +83,16 @@ fn run_builtin_name_collision_teardown_oracle(type_name: &str) {
         .prefix(&format!("actor-resource-state-collision-{type_name}-"))
         .tempdir()
         .expect("tempdir");
-    let marker = dir.path().join("closed.txt");
     let source_path = dir.path().join(format!("{type_name}.hew"));
-    let marker_literal = hew_string_literal(&marker);
     let source = format!(
-        r#"import std.fs;
-
-#[resource]
+        r#"#[resource]
 #[opaque]
 type {type_name} {{}}
 
 impl {type_name} {{
     fn close(consume self) {{
         unsafe {{ hew_deque_free(self) }};
-        match fs.append("{marker_literal}", "closed\n") {{
-            .Ok(_) => {{}}
-            .Err(_) => panic("append close marker"),
-        }}
+        println("closed");
     }}
 }}
 
@@ -141,31 +119,7 @@ fn colliding_resource_closes_once() {{
     );
     std::fs::write(&source_path, source).expect("write Hew source");
 
-    let output = Command::new(hew_binary())
-        .args([
-            "test",
-            "--color",
-            "never",
-            source_path.to_str().expect("source path utf-8"),
-        ])
-        .current_dir(repo_root())
-        .env("MallocScribble", "1")
-        .env("MallocPreScribble", "1")
-        .env("MallocGuardEdges", "1")
-        .output()
-        .expect("run Hew test");
-    assert!(
-        output.status.success(),
-        "{type_name}: builtin-named user resource must compile and run as a user close;\n{}",
-        describe_output(&output)
-    );
-
-    let closes = std::fs::read_to_string(&marker)
-        .unwrap_or_else(|error| panic!("{type_name}: close marker was not written: {error}"));
-    assert_eq!(
-        closes, "closed\n",
-        "{type_name}: actor teardown must call the user close exactly once",
-    );
+    assert_one_close(&source_path);
 }
 
 fn run_imported_receiver_collision_teardown_oracle(package_import: bool) {
@@ -176,36 +130,27 @@ fn run_imported_receiver_collision_teardown_oracle(package_import: bool) {
         .prefix(&format!("actor-resource-imported-receiver-{mode}-"))
         .tempdir()
         .expect("tempdir");
-    let marker = dir.path().join("closed.txt");
-    let marker_literal = hew_string_literal(&marker);
-    let module_source = format!(
-        r#"import std.fs;
-
-#[resource]
+    let module_source = r#"#[resource]
 #[opaque]
-pub type UserReceiver {{}}
+pub type UserReceiver {}
 
-impl UserReceiver {{
-    fn close(consume self) {{
-        unsafe {{ hew_deque_free(self) }};
-        match fs.append("{marker_literal}", "closed\n") {{
-            .Ok(_) => {{}}
-            .Err(_) => panic("append close marker"),
-        }}
-    }}
-}}
+impl UserReceiver {
+    fn close(consume self) {
+        unsafe { hew_deque_free(self) };
+        println("closed");
+    }
+}
 
-pub actor Keeper {{
-    let handle: UserReceiver = unsafe {{ hew_deque_new() }};
-    receive fn ping() -> i64 {{ 1 }}
-}}
+pub actor Keeper {
+    let handle: UserReceiver = unsafe { hew_deque_new() };
+    receive fn ping() -> i64 { 1 }
+}
 
-extern "C" {{
+extern "C" {
     fn hew_deque_new() -> UserReceiver;
     fn hew_deque_free(consume handle: UserReceiver);
-}}
-"#
-    );
+}
+"#;
     let (import, actor) = if package_import {
         let pkg = dir.path().join("hew/foo");
         std::fs::create_dir_all(&pkg).expect("create package");
@@ -246,8 +191,7 @@ fn main() {{
         describe_output(&output)
     );
     assert_eq!(
-        std::fs::read_to_string(&marker).expect("close marker"),
-        "closed\n",
+        output.stdout, b"closed\n",
         "{mode}-imported UserReceiver must close exactly once"
     );
 }

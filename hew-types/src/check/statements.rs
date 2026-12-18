@@ -803,19 +803,18 @@ impl Checker {
     fn check_compound_operator(
         &mut self,
         op: hew_parser::ast::CompoundAssignOp,
-        target_ty: &Ty,
+        target: &Ty,
         span: &Span,
     ) {
         use hew_parser::ast::CompoundAssignOp as Op;
-        let resolved = self.normalize_for_use(target_ty);
         let arithmetic = matches!(
             op,
             Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::Modulo
         );
-        if !arithmetic && matches!(resolved, Ty::IntLiteral { .. }) {
-            self.require_integer_class(target_ty, span);
+        if !arithmetic && matches!(target, Ty::IntLiteral { .. }) {
+            self.require_integer_class(target, span);
         }
-        let admitted = match &resolved {
+        let admitted = match target {
             Ty::Var(_) | Ty::Error => true,
             Ty::Bool => matches!(op, Op::BitAnd | Op::BitOr | Op::BitXor),
             Ty::String | Ty::Bytes => op == Op::Add,
@@ -834,7 +833,7 @@ impl Checker {
             format!(
                 "cannot apply `{}=` to `{}`",
                 op.binary(),
-                resolved.user_facing()
+                target.user_facing()
             ),
         );
     }
@@ -2063,12 +2062,12 @@ impl Checker {
                         self.mark_binding_written(name, span);
                     }
                 }
-                let resolved_target = self.subst.resolve(&target_ty);
-                let time_target = resolved_target.is_duration()
-                    || resolved_target.is_instant()
-                    || resolved_target.is_timestamp();
                 if let Some(op) = *op {
-                    if time_target {
+                    let resolved_target = self.normalize_for_use(&target_ty);
+                    if resolved_target.is_duration()
+                        || resolved_target.is_instant()
+                        || resolved_target.is_timestamp()
+                    {
                         self.check_time_compound(op, &resolved_target, value, span);
                     } else if matches!(resolved_target, Ty::Named { .. } | Ty::AssocType { .. })
                         && !self.is_numeric_parameter(&resolved_target)
@@ -2097,7 +2096,7 @@ impl Checker {
                             );
                         }
                     } else {
-                        self.check_compound_operator(op, &target_ty, span);
+                        self.check_compound_operator(op, &resolved_target, span);
                         if resolved_target.is_numeric() && !resolved_target.is_numeric_literal() {
                             self.check_compound_value(value, &resolved_target);
                         } else {

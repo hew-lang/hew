@@ -208,6 +208,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   the destination's overflow declaration, or call the handle directly to
   wait for completion. `on_full: .Reject` refuses a capacity wait. To
   discard on Full, write `shed(mailbox(target, on_full: .Reject).work(v))`.
+- A plain `dyn Trait` has one owner. Assignment and owning calls transfer
+  it, and copying one is `E_NOT_CLONEABLE`. Borrow elements of a
+  `Vec<dyn Trait>` with `get` or a plain `for` loop, or take them with
+  `into_iter()`. For copies, snapshots or copying pipelines, box a cloneable
+  implementor as `dyn (Trait + Clone)`. A user trait named `Clone` supplies
+  only its own methods and does not make an object shared.
 
 ### Behaviour changes
 
@@ -451,6 +457,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   regenerate sandbox packages. Wire version 15 gives tag 2 to declared
   submission, keeps tag 3 for rejection and retires tag 4; older peers are
   refused during the handshake, so upgrade communicating nodes together.
+- Shared trait objects carry a count beside the payload, and dynamic calls
+  carry the receiver's access mode. Rebuild code that uses them against the
+  matching runtime and sandbox VM.
 
 ## Hew 0.14.0
 

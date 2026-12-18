@@ -587,12 +587,62 @@ struct DefaultReceiver {
     checker: Ty,
 }
 
+/// Lazy adapter over the checker's immutable [`hew_types::TypeFactContext`].
+///
+/// Programs without `Display` dispatch read [`Self::context`] directly without
+/// cloning `TypeFactContext` into a [`hew_types::TypeFactService`].
+#[derive(Debug)]
+struct LazyDisplayFacts<'checked> {
+    context: &'checked hew_types::TypeFactContext,
+    service: std::cell::OnceCell<hew_types::TypeFactService>,
+}
+
+impl<'checked> LazyDisplayFacts<'checked> {
+    fn new(context: &'checked hew_types::TypeFactContext) -> Self {
+        Self {
+            context,
+            service: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn context(&self) -> &'checked hew_types::TypeFactContext {
+        self.context
+    }
+
+    fn service(&self) -> &hew_types::TypeFactService {
+        self.service.get_or_init(|| {
+            hew_types::TypeFactService::new(self.context.clone(), std::collections::BTreeMap::new())
+        })
+    }
+
+    fn has_explicit_display_impl(&self, source: &ResolvedTy) -> bool {
+        self.service().has_explicit_display_impl(source)
+    }
+
+    fn builtin_display_plan(
+        &self,
+        source: &ResolvedTy,
+    ) -> Option<hew_types::type_facts::BuiltinDisplayPlan> {
+        self.service().builtin_display_plan(source)
+    }
+
+    fn display_method_for_checked_type(
+        &self,
+        value: &ResolvedTy,
+        source: &ResolvedTy,
+    ) -> Result<Option<(hew_types::DefId, Vec<ResolvedTy>)>, hew_types::value_class::ClassError>
+    {
+        self.service()
+            .display_method_for_checked_type(value, source)
+    }
+}
+
 #[derive(Debug)]
 struct LowerCtx<'checked> {
     /// Receiver binders active while materializing trait default bodies.
     default_receivers: Vec<DefaultReceiver>,
-    compile_time_values: HashMap<SpanKey, hew_types::compile_time::ConstantValue>,
-    typed_constants: HashMap<hew_types::DefId, hew_types::compile_time::TypedConstant>,
+    compile_time_values: &'checked HashMap<SpanKey, hew_types::compile_time::ConstantValue>,
+    typed_constants: &'checked HashMap<hew_types::DefId, hew_types::compile_time::TypedConstant>,
     ids: IdGen,
     checked_sites: HashMap<SiteId, SpanKey>,
     /// Binding metadata for capture analysis; keyed by the HIR binding id.
@@ -601,7 +651,7 @@ struct LowerCtx<'checked> {
     checked_scopes: Vec<HashMap<TypeBindingId, ScopeBinding>>,
     /// Stable actor field identities mapped to this handler's physical state seats.
     checked_field_scopes: Vec<HashMap<(hew_types::NominalId, u32), ScopeBinding>>,
-    checked_actor_fields: HashMap<TypeBindingId, (hew_types::NominalId, u32)>,
+    checked_actor_fields: &'checked HashMap<TypeBindingId, (hew_types::NominalId, u32)>,
     /// Exact source-site resolutions; synthetic expressions have no row.
     resolutions: &'checked HashMap<SpanKey, Resolution>,
     current_actor_nominal: Option<hew_types::NominalId>,
@@ -625,7 +675,7 @@ struct LowerCtx<'checked> {
     type_classes: crate::value_class::TypeClassTable,
     /// Checker-derived closeable-opaque candidates awaiting resolved HIR
     /// close-body admission.
-    opaque_resource_candidates: hew_types::OpaqueResourceCandidateGraph,
+    opaque_resource_candidates: &'checked hew_types::OpaqueResourceCandidateGraph,
     /// Checker-validated `#[resource]` close authority (`NominalId -> DefId`).
     resource_close: &'checked HashMap<hew_types::NominalId, hew_types::DefId>,
     /// Checker-validated `#[linear]` abandonment authority (`NominalId -> DefId`).
@@ -641,11 +691,12 @@ struct LowerCtx<'checked> {
     /// Checker-owned impl-method declaration identities.  Keys are linker
     /// presentation strings retained only to locate the already-allocated ID;
     /// HIR never constructs an ID from a method spelling.
-    impl_method_declaration_ids: HashMap<String, hew_types::DefId>,
-    imported_impl_body_facts: HashMap<hew_types::DefId, hew_types::check::ImportedImplBodyFact>,
+    impl_method_declaration_ids: &'checked HashMap<String, hew_types::DefId>,
+    imported_impl_body_facts:
+        &'checked HashMap<hew_types::DefId, hew_types::check::ImportedImplBodyFact>,
     /// Checker declarations whose legacy physical method spelling collides.
     impl_method_symbol_collisions: HashSet<hew_types::DefId>,
-    consuming_methods: HashSet<hew_types::DefId>,
+    consuming_methods: &'checked HashSet<hew_types::DefId>,
     /// The symbol each emitted impl body actually got. Separate from
     /// `impl_method_declaration_ids`, which keeps aliases for skipped methods.
     impl_method_body_symbols: HashMap<hew_types::DefId, String>,
@@ -653,48 +704,50 @@ struct LowerCtx<'checked> {
     /// `fn_registry`, this excludes imported methods rejected by the shared
     /// body/signature eligibility analysis.
     impl_body_plan: ImplBodyPlan,
-    method_call_rewrites: HashMap<SpanKey, MethodCallRewrite>,
+    method_call_rewrites: &'checked HashMap<SpanKey, MethodCallRewrite>,
     /// Checker-proven affine close calls. Their receiver release obligation is
     /// discharged, but their closed handle storage remains readable.
-    method_call_discharges_receiver: HashSet<SpanKey>,
+    method_call_discharges_receiver: &'checked HashSet<SpanKey>,
     /// Check before method rewrites so width conversions lower to casts.
-    width_cast_lowerings: HashMap<SpanKey, hew_types::WidthCastLowering>,
+    width_cast_lowerings: &'checked HashMap<SpanKey, hew_types::WidthCastLowering>,
     /// Checker-owned exact numeric conversion decisions keyed by method-call
     /// expression span. HIR emits `TryWidthCast` directly from this table.
-    try_width_cast_lowerings: HashMap<SpanKey, hew_types::TryWidthCastLowering>,
+    try_width_cast_lowerings: &'checked HashMap<SpanKey, hew_types::TryWidthCastLowering>,
     /// Checker-owned actor receive dispatch decisions keyed by method-call span.
     /// HIR consumes these to choose `ActorSend` / `ActorAsk` without reclassifying
     /// receiver types.
-    actor_method_dispatch: HashMap<SpanKey, ActorMethodKind>,
-    actor_delivery_calls: HashMap<SpanKey, hew_types::actor_delivery::ActorDeliveryCall>,
+    actor_method_dispatch: &'checked HashMap<SpanKey, ActorMethodKind>,
+    actor_delivery_calls: &'checked HashMap<SpanKey, hew_types::actor_delivery::ActorDeliveryCall>,
     /// Function tails of `Result`-returning functions whose value is the `Ok`
     /// payload; lowering wraps them in `Ok(..)`.
-    tail_ok_coercions: std::collections::HashSet<SpanKey>,
+    tail_ok_coercions: &'checked std::collections::HashSet<SpanKey>,
     /// See `TypeCheckOutput::yield_ok_coercions`.
-    yield_ok_coercions: std::collections::HashSet<SpanKey>,
+    yield_ok_coercions: &'checked std::collections::HashSet<SpanKey>,
     /// See `TypeCheckOutput::failing_generators`.
-    failing_generators: std::collections::HashSet<SpanKey>,
+    failing_generators: &'checked std::collections::HashSet<SpanKey>,
     /// The item type, `Result<Y, E>`, of the failing generator whose body is
     /// being lowered; `None` in any other body, nested callables included.
     failing_generator_item: Option<ResolvedTy>,
-    result_return_coercions: HashMap<SpanKey, hew_types::ResultReturnKind>,
-    recovery_kinds: HashMap<SpanKey, hew_types::check::RecoveryKind>,
+    result_return_coercions: &'checked HashMap<SpanKey, hew_types::ResultReturnKind>,
+    recovery_kinds: &'checked HashMap<SpanKey, hew_types::check::RecoveryKind>,
     chain_values: Vec<HirExpr>,
     /// Checker-bound parameter slot of each source argument, for calls whose
     /// named arguments bind out of source order.
-    call_argument_slots: HashMap<SpanKey, Vec<usize>>,
-    call_default_arguments: HashMap<SpanKey, Vec<hew_types::check::CheckedDefaultArgument>>,
+    call_argument_slots: &'checked HashMap<SpanKey, Vec<usize>>,
+    call_default_arguments:
+        &'checked HashMap<SpanKey, Vec<hew_types::check::CheckedDefaultArgument>>,
     /// Checker-bound slots of each spawn and supervisor child.
-    spawn_argument_slots: HashMap<SpanKey, Vec<hew_types::check::SpawnSlot>>,
-    supervisor_wiring: HashMap<SpanKey, Vec<(String, usize)>>,
-    supervisor_startup_order: HashMap<SpanKey, Vec<usize>>,
-    supervisor_restart_budgets: HashMap<hew_types::DefId, hew_types::SupervisorRestartBudget>,
-    checked_call_effects: HashMap<SpanKey, hew_types::check::effects::SuspensionEffect>,
-    select_sources: HashMap<SpanKey, Vec<hew_types::check::CheckedSelectSource>>,
-    race_operands: HashMap<SpanKey, Vec<hew_types::check::RaceOperandKind>>,
-    task_scope_results: HashSet<SpanKey>,
-    task_result_lifetimes: HashSet<SpanKey>,
-    checked_fork_transfers: HashMap<SpanKey, hew_types::check::effects::ForkTransferFact>,
+    spawn_argument_slots: &'checked HashMap<SpanKey, Vec<hew_types::check::SpawnSlot>>,
+    supervisor_wiring: &'checked HashMap<SpanKey, Vec<(String, usize)>>,
+    supervisor_startup_order: &'checked HashMap<SpanKey, Vec<usize>>,
+    supervisor_restart_budgets:
+        &'checked HashMap<hew_types::DefId, hew_types::SupervisorRestartBudget>,
+    checked_call_effects: &'checked HashMap<SpanKey, hew_types::check::effects::SuspensionEffect>,
+    select_sources: &'checked HashMap<SpanKey, Vec<hew_types::check::CheckedSelectSource>>,
+    race_operands: &'checked HashMap<SpanKey, Vec<hew_types::check::RaceOperandKind>>,
+    task_scope_results: &'checked HashSet<SpanKey>,
+    task_result_lifetimes: &'checked HashSet<SpanKey>,
+    checked_fork_transfers: &'checked HashMap<SpanKey, hew_types::check::effects::ForkTransferFact>,
     fork_call_inputs: Option<fork::ForkCallInputs>,
     /// Index operands of a re-read place source, evaluated once into temps by
     /// `hoist_place_operands`. Keyed by the operand's span while the place's
@@ -703,14 +756,14 @@ struct LowerCtx<'checked> {
     /// Checker-owned method-call receiver classifications. These facts prevent
     /// HIR from reclassifying a lexical spelling as a module and fail closed
     /// when a classified module or actor call lacks its dispatch fact.
-    method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
+    method_call_receiver_kinds: &'checked HashMap<SpanKey, MethodCallReceiverKind>,
     /// Any expression whose span is here is wrapped in `CoerceToDynTrait`.
-    dyn_trait_coercions: HashMap<SpanKey, hew_types::DynCoercion>,
+    dyn_trait_coercions: &'checked HashMap<SpanKey, hew_types::DynCoercion>,
     /// Checker-selected conversion at each failure edge (`?`, `return
     /// error`), keyed by the edge's span.
-    error_conversions: HashMap<SpanKey, hew_types::ErrorConversion>,
+    error_conversions: &'checked HashMap<SpanKey, hew_types::ErrorConversion>,
     /// Consulted before `method_call_rewrites`.
-    dyn_trait_method_calls: HashMap<SpanKey, hew_types::DynMethodCall>,
+    dyn_trait_method_calls: &'checked HashMap<SpanKey, hew_types::DynMethodCall>,
     /// The checker's trait-object layouts; Display over a trait object
     /// dispatches through the closure's `fmt` slot read here.
     trait_object_layouts:
@@ -722,16 +775,17 @@ struct LowerCtx<'checked> {
     /// Checker-authoritative closed ownership classification for each concrete
     /// type instance. HIR projects this fact but does not derive a second
     /// ownership answer from type shape.
-    type_facts: std::collections::BTreeMap<hew_types::TypeInstanceKey, hew_types::TypeFacts>,
+    type_facts:
+        &'checked std::collections::BTreeMap<hew_types::TypeInstanceKey, hew_types::TypeFacts>,
     /// Checked declaration metadata supplies representation facts that the
     /// source annotation and `Ty::Named` expression spelling cannot carry.
     type_declarations:
         std::collections::BTreeMap<hew_types::NominalId, hew_types::value_class::DeclaredType>,
-    display_facts: hew_types::TypeFactService,
-    interpolation_display_types: HashMap<SpanKey, Ty>,
-    unrendered_assertion_operands: HashSet<SpanKey>,
+    display_facts: LazyDisplayFacts<'checked>,
+    interpolation_display_types: &'checked HashMap<SpanKey, Ty>,
+    unrendered_assertion_operands: &'checked HashSet<SpanKey>,
     /// The `stop: none` words the checker read as no limit.
-    unbounded_stops: HashSet<SpanKey>,
+    unbounded_stops: &'checked HashSet<SpanKey>,
     /// Depth of `defer` bodies being lowered. A deferred body runs on every
     /// exit and may not call anything whose faults propagate, so an assertion
     /// there reports its condition without rendering operands.
@@ -739,9 +793,9 @@ struct LowerCtx<'checked> {
     /// `==`/`!=`/`<`/`<=`/`>`/`>=` binary expressions dispatching to a user
     /// trait impl instead of the structural default (D340). Consulted at
     /// `Expr::Binary` lowering; see [`UserComparisonDispatch`].
-    user_comparison_dispatch: HashMap<SpanKey, UserComparisonDispatch>,
-    arithmetic_dispatch: HashMap<SpanKey, hew_types::ArithmeticDispatch>,
-    numeric_operand_coercions: HashMap<SpanKey, Ty>,
+    user_comparison_dispatch: &'checked HashMap<SpanKey, UserComparisonDispatch>,
+    arithmetic_dispatch: &'checked HashMap<SpanKey, hew_types::ArithmeticDispatch>,
+    numeric_operand_coercions: &'checked HashMap<SpanKey, Ty>,
     /// `#[extern_symbol]` method signatures, each emitted as an
     /// `HirItem::ExternFn` like an `extern` block function.
     extern_method_signatures:
@@ -749,24 +803,26 @@ struct LowerCtx<'checked> {
     /// Checker-resolved expression types, borrowed for the lowering transaction.
     /// Queries apply the current trait-default receiver without rewriting facts.
     resolved_expr_types: &'checked HashMap<SpanKey, ResolvedTy>,
-    declaration_type_parameters:
-        HashMap<hew_types::DefId, (hew_types::ModuleId, Vec<Span>, Vec<hew_types::ParamHead>)>,
+    declaration_type_parameters: &'checked HashMap<
+        hew_types::DefId,
+        (hew_types::ModuleId, Vec<Span>, Vec<hew_types::ParamHead>),
+    >,
     resolved_annotation_types: &'checked HashMap<SpanKey, ResolvedTy>,
-    associated_type_schemas: hew_types::AssociatedTypeSchemas,
+    associated_type_schemas: &'checked hew_types::AssociatedTypeSchemas,
     /// Checker-authoritative RHS spans for accepted `lhs is TypeName`
     /// patterns. When present, the RHS identifier is a type pattern, not a
     /// value expression to lower through lexical bindings.
-    is_type_patterns: HashMap<SpanKey, Ty>,
+    is_type_patterns: &'checked HashMap<SpanKey, Ty>,
     /// Checker-authoritative general-closure capture facts keyed by closure
     /// literal span. HIR consumes this ledger fail-closed when materializing
     /// `HirExprKind::Closure`; it does not infer capture legality from syntax.
-    closure_capture_facts: HashMap<SpanKey, Vec<ClosureCaptureFact>>,
+    closure_capture_facts: &'checked HashMap<SpanKey, Vec<ClosureCaptureFact>>,
     /// Checker-authoritative escape classification keyed by closure literal
     /// span (the checker's `closure_escape_facts`). HIR threads this fact into
     /// `HirExprKind::Closure::escape_kind`.
-    closure_escape_facts: HashMap<SpanKey, ClosureEscapeFact>,
-    generator_capture_facts: HashMap<hew_types::ty::EffectBody, Vec<ClosureCaptureFact>>,
-    resolved_binding_types: HashMap<TypeBindingId, ResolvedTy>,
+    closure_escape_facts: &'checked HashMap<SpanKey, ClosureEscapeFact>,
+    generator_capture_facts: &'checked HashMap<hew_types::ty::EffectBody, Vec<ClosureCaptureFact>>,
+    resolved_binding_types: &'checked HashMap<TypeBindingId, ResolvedTy>,
     /// Stack of checker-inferred generator Yield parameters while lowering
     /// nested `gen {}` bodies. `Expr::Yield` consumes the innermost entry.
     generator_yield_tys: Vec<ResolvedTy>,
@@ -783,31 +839,32 @@ struct LowerCtx<'checked> {
     current_actor_self: Option<(BindingId, String)>,
     /// `self.field` projections the checker resolved to the enclosing actor's
     /// own state.
-    actor_self_state_fields: HashSet<SpanKey>,
+    actor_self_state_fields: &'checked HashSet<SpanKey>,
     /// Type-annotation spans of state fields that `init` initializes (D447).
-    actor_deferred_field_decls: HashSet<SpanKey>,
+    actor_deferred_field_decls: &'checked HashSet<SpanKey>,
     /// Assignment target spans that are a deferred field's first store (D447).
-    first_stores: HashSet<SpanKey>,
-    for_loop_plans: HashMap<SpanKey, hew_types::CheckedForLoop>,
+    first_stores: &'checked HashSet<SpanKey>,
+    for_loop_plans: &'checked HashMap<SpanKey, hew_types::CheckedForLoop>,
     /// `xs[i]` spans the checker admitted as a borrowed element read (D432).
-    borrowed_element_index_reads: HashSet<SpanKey>,
+    borrowed_element_index_reads: &'checked HashSet<SpanKey>,
     /// `get` sites whose element has no semantic clone: `Some` carries a loan
     /// of the slot the collection still owns.
-    borrowed_element_option_reads: HashSet<SpanKey>,
+    borrowed_element_option_reads: &'checked HashSet<SpanKey>,
     /// Inferred type arguments of generic calls.
-    call_type_args: HashMap<SpanKey, Vec<Ty>>,
-    callable_value_specializations: HashMap<SpanKey, Vec<ResolvedTy>>,
-    assign_target_kinds: HashMap<SpanKey, AssignTargetKind>,
-    checked_indexed_place_operations: HashMap<SpanKey, hew_types::WritableIndex>,
+    call_type_args: &'checked HashMap<SpanKey, Vec<Ty>>,
+    callable_value_specializations: &'checked HashMap<SpanKey, Vec<ResolvedTy>>,
+    assign_target_kinds: &'checked HashMap<SpanKey, AssignTargetKind>,
+    checked_indexed_place_operations: &'checked HashMap<SpanKey, hew_types::WritableIndex>,
     indexed_place_operations: HashMap<SiteId, hew_types::WritableIndex>,
     /// Checker-owned actor receive-handler guard policy keyed by receive span.
-    actor_handler_state_guards: HashMap<SpanKey, ActorStateGuard>,
-    cycle_capable_actors: HashSet<String>,
+    actor_handler_state_guards: &'checked HashMap<SpanKey, ActorStateGuard>,
+    cycle_capable_actors: &'checked HashSet<String>,
     /// Every accepted actor has one; a missing one fails the HIR boundary.
     actor_protocol_descriptors: HashMap<String, hew_types::ActorProtocolDescriptor>,
     /// Resolver-minted identities for each `actor |msg| { .. }` expression,
     /// keyed by its span. See `TypeCheckOutput::lambda_actor_declarations`.
-    lambda_actor_declarations: HashMap<SpanKey, hew_types::actor_protocol::LambdaActorIdentity>,
+    lambda_actor_declarations:
+        &'checked HashMap<SpanKey, hew_types::actor_protocol::LambdaActorIdentity>,
     /// Actor declarations synthesized from lambda actors during body
     /// lowering, appended to the module's items once lowering finishes.
     pending_lambda_actors: Vec<HirActorDecl>,
@@ -826,10 +883,10 @@ struct LowerCtx<'checked> {
     enum_type_params: HashMap<String, Vec<hew_types::ParamHead>>,
     /// `#[intrinsic("key")]` functions by qualified name; their bodies are
     /// placeholders and are not lowered.
-    intrinsic_declarations: HashMap<String, String>,
-    supervisor_child_slots_checker: HashMap<SpanKey, ChildSlot>,
+    intrinsic_declarations: &'checked HashMap<String, String>,
+    supervisor_child_slots_checker: &'checked HashMap<SpanKey, ChildSlot>,
     supervisor_child_slots: HashMap<SiteId, ChildSlot>,
-    children_sites_checker: HashMap<SpanKey, hew_types::ChildrenOp>,
+    children_sites_checker: &'checked HashMap<SpanKey, hew_types::ChildrenOp>,
     /// See [`HirModule::regex_literals`].
     regex_literals: Vec<HirRegexLiteral>,
     /// Deduplication index for `regex_literals`: maps pattern string to its
@@ -850,13 +907,13 @@ struct LowerCtx<'checked> {
     /// Variants per enum in declaration order, indexed by
     /// `machine_ctor_registry`'s `variant_idx`.
     enum_variants_by_name: HashMap<String, Vec<HirVariant>>,
-    pattern_resolutions: HashMap<SpanKey, hew_types::ArmResolution>,
+    pattern_resolutions: &'checked HashMap<SpanKey, hew_types::ArmResolution>,
     /// Checker-authored canonical record-pattern plans keyed by pattern span.
-    pattern_plans: HashMap<SpanKey, hew_types::PatternPlan>,
-    variant_constructor_plans: HashMap<SpanKey, hew_types::VariantConstructorPlan>,
+    pattern_plans: &'checked HashMap<SpanKey, hew_types::PatternPlan>,
+    variant_constructor_plans: &'checked HashMap<SpanKey, hew_types::VariantConstructorPlan>,
     /// F-string lowering finds the `Display` method here rather than
     /// assuming `fmt`.
-    lang_items: hew_types::LangItemRegistry,
+    lang_items: &'checked hew_types::LangItemRegistry,
     /// Target architecture for compilation. Used by target gates to reject
     /// constructs that would panic at runtime on unsupported targets
     /// (P0.1-P0.4 fail-closed gates per slepp A222).
@@ -868,7 +925,7 @@ struct LowerCtx<'checked> {
     /// is how lowering tells an abstract parameter from a type.
     current_fn_type_params: HashSet<hew_types::ParamHead>,
     /// Checker-selected trait bindings and default source bodies.
-    trait_defaults: HashMap<hew_types::DefId, Vec<hew_types::ResolvedTraitDefault>>,
+    trait_defaults: &'checked HashMap<hew_types::DefId, Vec<hew_types::ResolvedTraitDefault>>,
     /// Source-declared type names visible in the root namespace, including
     /// declarations flattened from file imports. These identities must be
     /// considered before the compiler-only `Task`, `Unit`, and
@@ -885,8 +942,8 @@ struct LowerCtx<'checked> {
     /// leaf module and type spelling.
     canonical_std_source_type_identities: HashSet<String>,
     /// Exact nominal definitions accepted by the checker, keyed by their
-    /// declaration identity.
-    checked_type_defs: HashMap<hew_types::DefId, hew_types::check::TypeDef>,
+    /// nominal identity.
+    checked_type_defs: &'checked HashMap<hew_types::NominalId, hew_types::check::TypeDef>,
     /// Mirrors `Checker::current_module_idx` so `mk_key` agrees with the
     /// checker's module-scoped span keys; otherwise equal byte offsets in
     /// different files collide.
@@ -928,7 +985,7 @@ struct LowerCtx<'checked> {
     /// is how a bare `LIB_K` in that file resolves to `lib.LIB_K` under the
     /// same scope the checker admitted it in.
     published_bare_const_owners:
-        HashMap<(Option<String>, u32, String), std::collections::BTreeSet<String>>,
+        &'checked HashMap<(Option<String>, u32, String), std::collections::BTreeSet<String>>,
 }
 
 #[cfg(test)]

@@ -2049,3 +2049,94 @@ fn incomplete_origin_propagates_across_element_and_field_reads_to_fail_closed() 
     let pure_output = check_source(&pure_source);
     assert!(pure_output.errors.is_empty(), "{:#?}", pure_output.errors);
 }
+
+#[test]
+fn generic_callable_alias_hole_resolves_after_single_pass_finalization() {
+    let source = r"
+type Hole = _;
+
+fn foo(f: fn<T>(T) -> Hole) {
+    let _ = f;
+}
+
+fn main() {
+    let _n: Hole = true;
+}
+";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    let foo_sig = output
+        .sigs()
+        .test_entry("foo")
+        .expect("foo signature must survive validation");
+    let param_ty = &foo_sig.params[0].ty;
+    assert!(
+        matches!(
+            param_ty,
+            Ty::GenericCallable { callable, .. }
+                if matches!(callable.as_ref(), Ty::Function { ret, .. } if ret.as_ref() == &Ty::Bool)
+        ),
+        "generic callable return must settle through alias expansion to bool, got: {param_ty:?}"
+    );
+}
+
+#[test]
+fn alias_hole_validation_prunes_unresolved_signature_and_type_def() {
+    let source = r"
+type Hole = _;
+type Holder { x: Hole; }
+fn foo(a: Hole) -> Hole { a }
+fn main() { let _ = Holder { x: foo(1) }; }
+";
+    let output = check_source(source);
+    assert!(
+        output.sigs().test_entry("foo").is_none(),
+        "signature whose alias expands to an inference var at contract validation must be pruned"
+    );
+    assert!(
+        output
+            .type_defs
+            .keys()
+            .all(|id| output.defs.path(id.declaration()) != "Holder"),
+        "type def whose alias expands to an inference var at contract validation must be pruned"
+    );
+}
+
+#[test]
+fn rejected_program_skips_codegen_only_handoff_maps_while_preserving_editor_tables() {
+    let source = r#"
+enum Flag { On; Off; }
+fn main() {
+    let xs: Vec<i64> = Vec.new();
+    for x in xs {
+        let _ = x.to_i32();
+    }
+    let bad: i64 = "not an integer";
+    let f = Flag.On;
+    match f {
+        Flag.On => println(f"{bad}"),
+        Flag.Off => {},
+    }
+}
+"#;
+    let output = check_source(source);
+    assert!(
+        !output.errors.is_empty(),
+        "fixture must contain a type error"
+    );
+    // Strictly codegen-only handoff maps are skipped on rejected programs.
+    assert!(output.source_function_targets.is_empty());
+    assert!(output.width_cast_lowerings.is_empty());
+    assert!(output.try_width_cast_lowerings.is_empty());
+    assert!(output.interpolation_display_types.is_empty());
+    assert!(output.variant_constructor_plans.is_empty());
+    assert!(output.pattern_plans.is_empty());
+    assert!(output.generator_capture_facts.is_empty());
+    assert!(output.imported_impl_body_facts.is_empty());
+    // Editor/LSP tables remain populated on rejected programs.
+    assert!(!output.expr_types.is_empty());
+    assert!(!output.for_loop_plans.is_empty());
+    assert!(!output.resolved_annotation_types.is_empty());
+    assert!(!output.resolved_binding_types.is_empty());
+    assert!(!output.pattern_resolutions.is_empty());
+}

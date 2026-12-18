@@ -732,7 +732,11 @@ const UNIT_FAMILIES = {
     stream.remaining = bigMin(count, stream.remaining ?? count);
     return stream;
   },
-  StringConcat: (_host, args) => indexed(args, 0).concat(indexed(args, 1)),
+  StringConcat: (host, args) => {
+    const result = indexed(args, 0).concat(indexed(args, 1));
+    host.observe.stringCopied(result.byteLength);
+    return result;
+  },
   StringClone: (_host, args) => cloneValue(arg(args, 0)),
   StringEquals: (_host, args) => bool(text(args, 0) === text(args, 1)),
   StringCompare: compareStrings,
@@ -792,7 +796,8 @@ const UNIT_FAMILIES = {
       ? host.enumValue(shape, "OptionNone", [])
       : host.enumValue(shape, "OptionSome", [int(BigInt(found))]);
   },
-  StringAppend: (_host, args) => indexed(args, 0).append(indexed(args, 1)),
+  StringAppend: (host, args) =>
+    indexed(args, 0).append(indexed(args, 1), host.observe),
   StringPush: (_host, args) => indexed(args, 0).append(indexed(args, 1)),
   StringAppendI64: (_host, args) => appendRendered(args),
   StringAppendU64: (_host, args) => appendRendered(args),

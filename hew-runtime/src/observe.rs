@@ -45,6 +45,7 @@ struct HeapCounters {
     frees: AtomicU64,
     collection_retains: AtomicU64,
     collection_detaches: AtomicU64,
+    string_copied_bytes: AtomicU64,
     collection_copied_elements: AtomicU64,
     collection_copied_bytes: AtomicU64,
     collection_traversed_slots: AtomicU64,
@@ -59,6 +60,7 @@ impl HeapCounters {
             frees: AtomicU64::new(0),
             collection_retains: AtomicU64::new(0),
             collection_detaches: AtomicU64::new(0),
+            string_copied_bytes: AtomicU64::new(0),
             collection_copied_elements: AtomicU64::new(0),
             collection_copied_bytes: AtomicU64::new(0),
             collection_traversed_slots: AtomicU64::new(0),
@@ -103,6 +105,7 @@ pub struct HotCounterSnapshot {
     pub heap_frees_total: u64,
     pub collection_retains_total: u64,
     pub collection_detaches_total: u64,
+    pub string_copied_bytes_total: u64,
     pub collection_copied_elements_total: u64,
     pub collection_copied_bytes_total: u64,
     pub collection_traversed_slots_total: u64,
@@ -198,6 +201,16 @@ pub(crate) fn record_heap_free(size: u64) {
     if observe_hot_tier_enabled() {
         record_heap_free_slow(size);
     }
+}
+
+/// UTF-8 bytes written by concatenation and append, including the old
+/// prefix whenever storage has to grow or detach. Charge a growing
+/// allocation even if the allocator happens to extend it in place.
+#[inline]
+pub(crate) fn record_string_copy(bytes: usize) {
+    HEAP_COUNTERS[current_shard()]
+        .string_copied_bytes
+        .fetch_add(bytes as u64, Ordering::Relaxed);
 }
 
 /// Count backing interests independently of allocator activity.
@@ -576,6 +589,7 @@ pub fn hot_counters_snapshot() -> HotCounterSnapshot {
         snapshot.heap_frees_total += counters.frees.load(Ordering::Relaxed);
         snapshot.collection_retains_total += counters.collection_retains.load(Ordering::Relaxed);
         snapshot.collection_detaches_total += counters.collection_detaches.load(Ordering::Relaxed);
+        snapshot.string_copied_bytes_total += counters.string_copied_bytes.load(Ordering::Relaxed);
         snapshot.collection_copied_elements_total +=
             counters.collection_copied_elements.load(Ordering::Relaxed);
         snapshot.collection_copied_bytes_total +=
@@ -774,6 +788,10 @@ fn read_u64_collected(name: &str, snapshot: Option<&ScrapeSnapshot>) -> Option<u
             || heap_counter_sum(|counters| &counters.allocations),
             |h| h.heap_allocations_total,
         )),
+        "string.copied_bytes_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
+            || heap_counter_sum(|counters| &counters.string_copied_bytes),
+            |h| h.string_copied_bytes_total,
+        )),
         "collection.detaches_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
             || heap_counter_sum(|counters| &counters.collection_detaches),
             |h| h.collection_detaches_total,
@@ -853,6 +871,7 @@ fn observe_series() -> &'static [(&'static str, &'static str, Collection)] {
         ("heap.allocated_total", "counter", Collection::HotTier),
         ("heap.freed_total", "counter", Collection::HotTier),
         ("heap.allocations_total", "counter", Collection::HotTier),
+        ("string.copied_bytes_total", "counter", Collection::HotTier),
         ("collection.detaches_total", "counter", Collection::HotTier),
         ("heap.frees_total", "counter", Collection::HotTier),
         ("scheduler.workers", "gauge", Collection::Always),
@@ -1598,6 +1617,7 @@ mod native {
             counters.frees.store(0, Ordering::Relaxed);
             counters.collection_retains.store(0, Ordering::Relaxed);
             counters.collection_detaches.store(0, Ordering::Relaxed);
+            counters.string_copied_bytes.store(0, Ordering::Relaxed);
             counters
                 .collection_copied_elements
                 .store(0, Ordering::Relaxed);
@@ -1682,11 +1702,13 @@ mod tests {
         let _guard = crate::runtime_test_guard();
         set_hot_tier_enabled(false);
         assert_eq!(read_u64("heap.allocated_total"), None);
+        assert_eq!(read_u64("string.copied_bytes_total"), None);
         assert_eq!(read_u64("actors.turns_total"), None);
         assert_eq!(read_u64("observe.hot_enabled"), Some(0));
         assert!(read_u64("heap.live_bytes").is_some());
         let hot_families = [
             "heap_allocated_total",
+            "string_copied_bytes_total",
             ATTRIBUTED_TURN_SERIES_NAMES[0],
             "mailbox_dropped_on_stop_by_type_total",
         ];
@@ -1703,6 +1725,30 @@ mod tests {
         }
         set_hot_tier_enabled(false);
         reset_all();
+    }
+
+    #[test]
+    fn string_copy_scrape_keeps_the_sample_taken_before_rendering() {
+        let _guard = crate::runtime_test_guard();
+        reset_all();
+        set_hot_tier_enabled(true);
+        set_current_worker_shard(0);
+        record_string_copy(3);
+        set_current_worker_shard(1);
+        record_string_copy(5);
+        let (snapshot, _) = ScrapeSnapshot::collect_for_scrape();
+        record_string_copy(7);
+        assert_eq!(
+            read_u64_collected("string.copied_bytes_total", Some(&snapshot)),
+            Some(8)
+        );
+        assert_eq!(read_u64("string.copied_bytes_total"), Some(15));
+        assert!(scrape_text()
+            .contains("# TYPE string_copied_bytes_total counter\nstring_copied_bytes_total 15\n"));
+        set_current_worker_shard(0);
+        reset_all();
+        assert_eq!(read_u64("string.copied_bytes_total"), Some(0));
+        set_hot_tier_enabled(false);
     }
 
     #[test]

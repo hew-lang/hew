@@ -231,7 +231,14 @@ pub unsafe extern "C" fn hew_string_concat(
     b: *const HewString,
 ) -> *mut HewString {
     // SAFETY: both arguments satisfy the managed-handle contract.
-    unsafe { hew_cabi::string::string_concat(a, b) }
+    let result = unsafe { hew_cabi::string::string_concat(a, b) };
+    if crate::observe::observe_hot_tier_enabled() {
+        // SAFETY: the fresh result is live, including the null empty string.
+        crate::observe::record_string_copy(
+            unsafe { hew_cabi::string::string_as_bytes(result) }.len(),
+        );
+    }
+    result
 }
 
 /// Find the first occurrence of `substr` in `s`. Returns its codepoint offset or -1.
@@ -822,6 +829,17 @@ pub unsafe extern "C" fn hew_string_append_checked(
                 return core::ptr::null_mut();
             }
         };
+        if added != 0 && crate::observe::observe_hot_tier_enabled() {
+            let (capacity, unique) = hew_cabi::string::string_append_plan(value, added)
+                .unwrap_or_else(|| std::process::abort());
+            let prefix = if !unique || capacity != hew_cabi::string::string_payload_capacity(value)
+            {
+                hew_cabi::string::string_as_bytes(value).len()
+            } else {
+                0
+            };
+            crate::observe::record_string_copy(prefix + added);
+        }
         let result = string_append(value, suffix);
         if let Some(permit) = permit {
             permit.commit(result as usize);

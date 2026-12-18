@@ -22,6 +22,7 @@ const counters = [
   "heap.allocated_total",
   "heap.freed_total",
   "collection.detaches_total",
+  "string.copied_bytes_total",
 ];
 const gauges = [
   "observe.hot_enabled",
@@ -38,6 +39,7 @@ export class RuntimeObservation {
   readonly hot: boolean;
   private turns = 0n;
   private detaches = 0n;
+  private stringBytes = 0n;
   private readonly counts = new WeakMap<Mailbox, Map<Loss, bigint>>();
   private readonly retired = new Map<Mailbox["layout"], bigint>();
 
@@ -56,6 +58,10 @@ export class RuntimeObservation {
 
   completedTurn(): void {
     if (this.hot) this.turns++;
+  }
+
+  stringCopied(bytes: number): void {
+    if (this.hot) this.stringBytes += BigInt(bytes);
   }
 
   collectionDetached(): void {
@@ -91,6 +97,7 @@ export class RuntimeObservation {
     if (name === "heap.live_bytes") return this.measure().live;
     if (this.hot) {
       if (name === "actors.turns_total") return this.turns;
+      if (name === "string.copied_bytes_total") return this.stringBytes;
       if (name === "collection.detaches_total") return this.detaches;
       if (name === "heap.allocated_total") return this.measure().allocated;
       if (name === "heap.freed_total") return this.measure().freed;

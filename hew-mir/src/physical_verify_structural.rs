@@ -1054,33 +1054,28 @@ pub(crate) fn verify_destroy_action(
     own: OwnKind,
     action: DestroyAction,
 ) -> Result<(), PhysicalError> {
-    let own_from_facts = OwnKind::of_class(semantic_type_facts(module, ty)?.class);
-    let valid = own == own_from_facts
+    let class = semantic_type_facts(module, ty)?.class;
+    let valid = own == OwnKind::Owned
+        && own == OwnKind::of_class(class)
         && match action {
-            DestroyAction::Resource(id) => {
-                own == OwnKind::Owned
-                    && module
-                        .resources
-                        .get(id.0 as usize)
-                        .is_some_and(|resource| resource.ty == *ty)
-            }
-            DestroyAction::Encoding(format) => {
-                own == OwnKind::Owned && encoding_format(ty) == Some(format)
-            }
+            DestroyAction::Resource(id) => module
+                .resources
+                .get(id.0 as usize)
+                .is_some_and(|resource| resource.ty == *ty),
+            DestroyAction::Encoding(format) => encoding_format(ty) == Some(format),
             DestroyAction::Callable => {
-                own == OwnKind::Owned
-                    && matches!(
-                        ty.callable_body(),
-                        ResolvedTy::Function { .. } | ResolvedTy::Closure { .. }
-                    )
+                matches!(
+                    ty.callable_body(),
+                    ResolvedTy::Function { .. } | ResolvedTy::Closure { .. }
+                )
             }
             DestroyAction::TraitObject => {
-                own == OwnKind::Owned && matches!(ty, ResolvedTy::TraitObject { .. })
+                matches!(ty, ResolvedTy::TraitObject { .. })
             }
-            DestroyAction::StringRelease => ty == &ResolvedTy::String && own == OwnKind::Owned,
-            DestroyAction::BytesRelease => ty == &ResolvedTy::Bytes && own == OwnKind::Owned,
+            DestroyAction::StringRelease => ty == &ResolvedTy::String,
+            DestroyAction::BytesRelease => ty == &ResolvedTy::Bytes,
             DestroyAction::EndHandle => {
-                semantic_type_facts(module, ty)?.class == hew_types::ValueClass::AffineHandle
+                class == hew_types::ValueClass::AffineHandle
                     && matches!(
                         ty,
                         ResolvedTy::Named {
@@ -1090,33 +1085,26 @@ pub(crate) fn verify_destroy_action(
                     )
             }
             DestroyAction::ActorRelease => {
-                (matches!(
+                matches!(
                     ty,
                     ResolvedTy::Named {
                         head: hew_types::TypeHead::Actor(_),
                         ..
                     }
-                ) || ty.is_builtin(BuiltinType::ActorFn))
-                    && own == OwnKind::Owned
+                ) || ty.is_builtin(BuiltinType::ActorFn)
             }
-            DestroyAction::StartKeysRelease => {
-                ty.is_builtin(BuiltinType::StartKeys) && own == OwnKind::Owned
-            }
-            DestroyAction::ChildrenRelease => {
-                ty.is_builtin(BuiltinType::Children) && own == OwnKind::Owned
-            }
+            DestroyAction::StartKeysRelease => ty.is_builtin(BuiltinType::StartKeys),
+            DestroyAction::ChildrenRelease => ty.is_builtin(BuiltinType::Children),
             DestroyAction::RcRelease(id) => {
                 let glue = shared_glue(module, id)?;
                 glue.ty == *ty
-                    && own == OwnKind::Owned
                     && glue.payload.destroy.is_some() == (glue.payload.own == OwnKind::Owned)
             }
-            DestroyAction::WeakRelease => ty.is_builtin(BuiltinType::Weak) && own == OwnKind::Owned,
+            DestroyAction::WeakRelease => ty.is_builtin(BuiltinType::Weak),
             DestroyAction::Aggregate(id) => {
                 let glue = aggregate_glue(module, id)?;
                 glue.ty == *ty
                     && glue.own == OwnKind::Owned
-                    && own == OwnKind::Owned
                     && glue
                         .fields
                         .iter()
@@ -1126,13 +1114,11 @@ pub(crate) fn verify_destroy_action(
                 let glue = vector_glue(module, id)?;
                 matches!(ty, ResolvedTy::Array(_, _)) == matches!(action, DestroyAction::Array(_))
                     && glue.ty == *ty
-                    && own == OwnKind::Owned
                     && (glue.element.own != OwnKind::Owned || glue.element.destroy.is_some())
             }
             DestroyAction::Map(id) => {
                 let glue = map_glue(module, id)?;
                 glue.ty == *ty
-                    && own == OwnKind::Owned
                     && [&glue.key, &glue.value]
                         .iter()
                         .all(|recipe| recipe.own != OwnKind::Owned || recipe.destroy.is_some())
@@ -1140,14 +1126,12 @@ pub(crate) fn verify_destroy_action(
             DestroyAction::Set(id) => {
                 let glue = set_glue(module, id)?;
                 glue.ty == *ty
-                    && own == OwnKind::Owned
                     && (glue.element.own != OwnKind::Owned || glue.element.destroy.is_some())
             }
             DestroyAction::Variant(id) => {
                 let glue = variant_glue(module, id)?;
                 glue.ty == *ty
                     && glue.own == OwnKind::Owned
-                    && own == OwnKind::Owned
                     && glue
                         .variants
                         .iter()

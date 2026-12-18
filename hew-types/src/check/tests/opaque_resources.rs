@@ -1206,12 +1206,12 @@ fn opaque_handles_do_not_satisfy_copy_or_clone_bounds() {
     for marker in ["Copy", "Clone"] {
         for value in ["h", "Boxed { value: h }"] {
             let source = format!(
-                r#"
+                r"
                 #[opaque] type Handle {{}}
                 type Boxed<T> {{ value: T; }}
                 fn duplicate<T: {marker}>(value: T) {{}}
                 fn test(consume h: Handle) {{ duplicate({value}); }}
-            "#
+            "
             );
             let output = check_source(&source);
             assert!(

@@ -1,0 +1,13 @@
+[[case]]
+id = "mailbox-resize"
+intent = "Keep queued messages through a capacity decrease, refuse at zero waiters and retry after growth."
+source = "cases/mailbox-resize.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "1\n2\n3\n"
+exit = 0

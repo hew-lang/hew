@@ -1,0 +1,51 @@
+import std.stream;
+
+actor Target {
+    mailbox 1;
+
+    receive fn occupy(consume gate: stream.Stream<i64>, consume entry: stream.Sink<i64>) {
+        entry.send(1).expect("entry");
+        entry.close();
+        let _ = gate.recv();
+        gate.close();
+    }
+
+    receive fn fill() {}
+
+    receive fn echo(text: string) -> string {
+        text
+    }
+}
+
+fn main() {
+    let target = spawn Target;
+    let spare = spawn Target;
+    let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let (entry, ready): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("entry");
+    let _ = mailbox(target).occupy(gate, entry).expect("occupy");
+    let _ = ready.recv().expect("entered");
+    ready.close();
+    let _ = mailbox(target).fill().expect("fill");
+
+    // Starting the second arm proves the first has already parked. Losing
+    // selection returns that credit before the next pair of calls starts.
+    for i in 0..3 {
+        select {
+            first from target.echo("first") => panic("first caller did not park"),
+            second from target.echo(f"second {i}") => match second {
+                .Err(ActorError.Rejected(failure)) => {
+                    assert(failure.reason == SendError.Full);
+                    println(failure.message.to(spare).expect("redirect"));
+                }
+                _ => panic("second caller did not exhaust the waiter bound"),
+            }
+        };
+    }
+    release.send(1).expect("release");
+    release.close();
+    println(target.echo("drained").expect("echo"));
+    stop(spare);
+    stopped(spare);
+    stop(target);
+    stopped(target);
+}

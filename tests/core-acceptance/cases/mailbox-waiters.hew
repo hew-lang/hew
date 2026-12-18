@@ -1,0 +1,78 @@
+import std.stream;
+
+actor Queue {
+    mailbox 1 waiters 2;
+    receive fn hold(entered: Sink<i64>, gate: Stream<i64>) {
+        entered.send(1).expect("entered");
+        gate.recv().expect("lower");
+        mailbox.set_waiters(0);
+        entered.send(2).expect("lowered");
+        gate.recv().expect("raise");
+        mailbox.set_waiters(2);
+        entered.send(3).expect("raised");
+        gate.recv().expect("release");
+    }
+    receive fn record(value: i64) {
+        println(value);
+    }
+}
+
+// This arm starts only after the call in the first arm has registered.
+fn acknowledge(ready: Sink<i64>, gate: Stream<i64>) {
+    ready.send(1).expect("registered");
+    gate.recv();
+}
+
+actor Caller {
+    receive fn submit(worker: Queue, value: i64, ready: Sink<i64>, gate: Stream<i64>) {
+        select {
+            result from worker.record(value) => result.expect("admission"),
+            _ from acknowledge(ready, gate) => panic("caller gate opened"),
+        };
+    }
+    receive fn done() {}
+}
+
+fn main() {
+    let worker = spawn Queue;
+    let inbox = mailbox(worker);
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    inbox.hold(ready, gate).expect("hold");
+    started.recv();
+    inbox.record(1).expect("queued");
+    let a = spawn Caller;
+    let b = spawn Caller;
+    let (first, first_ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("first");
+    let (keep_a, gate_a): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate a");
+    mailbox(a).submit(worker, 2, first, gate_a).expect("submit a");
+    first_ready.recv().expect("registered a");
+
+    // A still owns its place while the bound is below occupancy. Raising
+    // the bound opens one more place without moving A to the back.
+    release.send(1).expect("lower");
+    assert(started.recv().expect("lowered") == 2);
+    assert(shed(inbox.record(9)).expect("probe") == Delivery.Discarded);
+    release.send(2).expect("raise");
+    assert(started.recv().expect("raised") == 3);
+    let (second, second_ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("second");
+    let (keep_b, gate_b): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate b");
+    mailbox(b).submit(worker, 3, second, gate_b).expect("submit b");
+    second_ready.recv().expect("registered b");
+    match inbox.record(4) {
+        .Err(ActorError.Rejected(failure)) => {
+            assert(failure.reason == SendError.Full);
+            release.send(3).expect("release");
+            a.done().expect("a completed");
+            b.done().expect("b completed");
+            failure.message.retry().expect("retry");
+        }
+        _ => panic("third waiter must be refused"),
+    }
+    keep_a.close();
+    keep_b.close();
+    stop(a);
+    stop(b);
+    stop(worker);
+    stopped(worker);
+}

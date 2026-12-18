@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-shared-budget"
+intent = "A retained box costs one payload until mutation. Exactly two payloads fit at 16 bytes and detach fails at 15."
+source = "cases/dyn-shared-budget.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "shared admission\n"
+exit = 0

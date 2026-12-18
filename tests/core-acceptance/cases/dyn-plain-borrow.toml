@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-plain-borrow"
+intent = "Borrow a single-owner resource through get and iteration. Pop transfers the only owner."
+source = "cases/dyn-plain-borrow.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "42\nclosed 42\n"
+exit = 0

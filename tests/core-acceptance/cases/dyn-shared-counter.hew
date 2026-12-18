@@ -1,0 +1,41 @@
+trait Counter {
+    fn read(self) -> i64;
+    fn increment(var self);
+}
+
+type Count {
+    n: i64;
+    witness: Rc<i64>;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn increment(var self) {
+        self.n = self.n + 1;
+    }
+}
+
+fn exercise(n: i64) {
+    let witness = Rc.new(0);
+    let first: dyn (Counter + Clone) = Count { n: 40, witness: witness.clone() };
+    var second = first;
+    for _ in 0..n {
+        assert(first.read() == 40);
+        assert(second.read() == 40);
+        assert(witness.strong_count() == 2);
+    }
+    second.increment();
+    assert(witness.strong_count() == 3);
+    second.increment();
+    assert(witness.strong_count() == 3);
+    assert(second.read() == 42);
+    assert(first.read() == 40);
+}
+
+fn main() {
+    exercise(16);
+    exercise(64);
+    println("independent");
+}

@@ -2,8 +2,11 @@
 
 An element was copied out of a collection whose element type cannot be copied.
 
-Methods such as `get` return a copy of the element and leave the original in
-the collection, and `append` copies each element of its argument. A resource type has exactly one owner, so it has no copy.
+`append` copies each element of its argument. A resource type has exactly
+one owner, so it has no copy. A plain trait object also has one owner.
+For `Vec<dyn Counter>`, use `get` or a plain `for` loop to borrow an
+element. For a copying snapshot such as `.iter()`, use
+`Vec<dyn (Counter + Clone)>` and supply cloneable values.
 
 ## Example
 

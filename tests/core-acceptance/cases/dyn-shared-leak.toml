@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-shared-leak"
+intent = "Mutable and consuming calls release each shared box and nested string exactly once."
+source = "cases/dyn-shared-leak.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "released\n"
+exit = 0

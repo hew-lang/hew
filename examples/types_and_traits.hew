@@ -75,5 +75,18 @@ fn main() {
     let r = Rectangle { width: 3, height: 4 };
     print_shape(c);
     print_shape(r);
+
+    // A snapshot of shared boxes can outlive the source vector.
+    var shapes: Vec<dyn (Describe + Clone)> = Vec.new();
+    shapes.push(c);
+    shapes.push(r);
+    let snapshot = shapes.iter();
+    shapes.clear();
+    var seen = 0;
+    for shape in snapshot {
+        assert(shape.describe() != "");
+        seen += 1;
+    }
+    assert(seen == 2);
     println("=== Done ===");
 }

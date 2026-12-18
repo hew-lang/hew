@@ -24,6 +24,12 @@ fn main() {
 
 ## How to fix
 
+For a plain trait object such as `dyn Counter`, borrow it for reads or move
+it to its next owner. To keep both owners, declare the object as
+`dyn (Counter + Clone)` when boxing the concrete value. The concrete type
+must support `Clone`. Copies share the value until a mutable or consuming
+method needs its own copy.
+
 Clone only the parts that can be copied, or build a new value instead of
 cloning the old one.
 

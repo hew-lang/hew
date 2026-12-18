@@ -29,8 +29,7 @@ fn main() {
     crowd.push(Person { label: "lin" });
     println(f"count={crowd.len()}");
     var seen = 0;
-    // A trait object has no semantic clone, so the consuming iterator moves
-    // each one out of the vector it owns.
+    // Move each plain object out of the vector the iterator owns.
     for member in crowd.into_iter() {
         seen = seen + 1;
         println(member.name());

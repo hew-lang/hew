@@ -60,12 +60,12 @@
 //! `Iterator<Item = T>`. Longer constraints can follow the signature in a
 //! `where` clause.
 //!
-//! `dyn Trait` is a runtime trait object. It preserves the methods and ownership
-//! capabilities declared by the trait; it is not implicitly cloneable or
-//! sendable unless the trait contract establishes those properties.
+//! `dyn Trait` owns one box. Reads borrow the value and assignments transfer
+//! the box. Use `dyn (Trait + Clone)` to share a cloneable value between
+//! owners. A write makes a private copy when another owner shares the box.
 //!
 //! Type aliases use `type Name = ExistingType;`. They give another spelling to
 //! the same type rather than creating a new nominal type.
 //!
-//! For the ownership behavior of records, enums, trait objects, and generic
+//! For the ownership behaviour of records, enums, trait objects, and generic
 //! members, see [ownership and sending](language.ownership.html).

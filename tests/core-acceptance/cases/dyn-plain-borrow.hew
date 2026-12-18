@@ -1,0 +1,31 @@
+trait Counter {
+    fn read(self) -> i64;
+}
+
+#[resource]
+type Count {
+    n: i64;
+}
+
+impl Count {
+    fn close(consume self) {
+        println(f"closed {self.n}");
+    }
+    fn read(self) -> i64 {
+        self.n
+    }
+}
+
+fn main() {
+    var values: Vec<dyn Counter> = Vec.new();
+    values.push(Count { n: 42 });
+    match values.get(0) {
+        .Some(item) => assert(item.read() == 42),
+        .None => panic("missing value"),
+    }
+    for item in values {
+        assert(item.read() == 42);
+    }
+    let moved = values.pop();
+    println(moved.read());
+}

@@ -1,4 +1,4 @@
-//! Trait-object Vec elements are independent HeapBoxed owners. Push transfers
+//! Plain trait objects in a Vec have one owner each. Push transfers
 //! an owner into the descriptor slot; pop/remove and consuming iteration move
 //! it back out; teardown drops every slot that remains live.
 

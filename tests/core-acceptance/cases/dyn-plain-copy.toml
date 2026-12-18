@@ -1,0 +1,12 @@
+[[case]]
+id = "dyn-plain-copy"
+intent = "Copying a plain trait object requires an explicit Clone bound."
+source = "cases/dyn-plain-copy.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_CLONEABLE"
+line = 17
+column = 16

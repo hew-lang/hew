@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-shared-iter"
+intent = "Snapshot iteration retains shared trait objects and preserves the source."
+source = "cases/dyn-shared-iter.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "2\n"
+exit = 0

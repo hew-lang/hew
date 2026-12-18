@@ -965,8 +965,9 @@ fn inspect(value: Choice) -> i64 {
 
 fn main() -> i64 {
     let original = Choice.Text("hello");
+    let copied = original;
     let first = inspect(original);
-    let second = inspect(original);
+    let second = inspect(copied);
     if first == 1 && second == 1 {
         0
     } else {

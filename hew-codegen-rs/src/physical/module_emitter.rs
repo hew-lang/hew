@@ -598,7 +598,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         name: &str,
         recipe: &PhysicalValueRecipe,
     ) -> CodegenResult<()> {
-        let value = self.value_descriptor(name, recipe)?;
+        let value =
+            value_descriptor_value(self.ctx, self.target_data, &self.llvm, self.module, recipe)?;
         let global = self
             .llvm
             .get_global(name)
@@ -612,155 +613,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     /// All container slots use the same copy/drop ABI and value emitter.
     pub(super) fn value_descriptor(
         &self,
-        name: &str,
+        _name: &str,
         recipe: &PhysicalValueRecipe,
     ) -> CodegenResult<inkwell::values::StructValue<'ctx>> {
-        let target = self.target_data;
-        let size_ty = self.ctx.ptr_sized_int_type(target, None);
-        let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let descriptor_ty = value_descriptor_type(self.ctx, target);
-        let layout =
-            self.module.target.layout(&recipe.ty).ok_or_else(|| {
-                CodegenError::FailClosed("value recipe has no target layout".into())
-            })?;
-        let clone = match recipe.clone {
-            Some(CloneAction::Bitwise) | None => pointer.const_null(),
-            Some(action) => {
-                self.emit_value_clone_callback(&format!("{name}_clone"), layout, action)?
-            }
-        };
-        let drop = match recipe.destroy {
-            None => pointer.const_null(),
-            Some(action) => {
-                self.emit_value_drop_callback(&format!("{name}_drop"), layout, action)?
-            }
-        };
-        let ownership = if recipe.own == OwnKind::None {
-            HewTypeOwnershipKind::Plain
-        } else if recipe.ty == ResolvedTy::String {
-            HewTypeOwnershipKind::String
-        } else if recipe.ty == ResolvedTy::Bytes {
-            HewTypeOwnershipKind::Bytes
-        } else {
-            HewTypeOwnershipKind::LayoutManaged
-        };
-        Ok(runtime_abi::value_layout::RECORD.constant(
-            descriptor_ty,
-            &[
-                (
-                    runtime_abi::value_layout::SIZE,
-                    size_ty.const_int(layout.size, false).into(),
-                ),
-                (
-                    runtime_abi::value_layout::ALIGN,
-                    size_ty.const_int(u64::from(layout.align), false).into(),
-                ),
-                (
-                    runtime_abi::value_layout::OWNERSHIP_KIND,
-                    self.ctx.i8_type().const_int(ownership as u64, false).into(),
-                ),
-                (runtime_abi::value_layout::CLONE_FN, clone.into()),
-                (runtime_abi::value_layout::DROP_FN, drop.into()),
-                (
-                    runtime_abi::value_layout::RELEASE_START,
-                    match recipe.destroy {
-                        Some(action) if self.module.releases.suspends(action) => release::callback(
-                            self.ctx,
-                            self.target_data,
-                            &self.llvm,
-                            self.module,
-                            layout,
-                            action,
-                        )?
-                        .as_global_value()
-                        .as_pointer_value(),
-                        _ => pointer.const_null(),
-                    }
-                    .into(),
-                ),
-                (
-                    runtime_abi::value_layout::CODE_OWNER,
-                    self.code_owner().into(),
-                ),
-                (
-                    runtime_abi::value_layout::MANAGED,
-                    self.managed_descriptor(&recipe.ty)?.into(),
-                ),
-            ],
-        ))
-    }
-
-    pub(super) fn emit_value_clone_callback(
-        &self,
-        name: &str,
-        layout: &PhysicalLayout,
-        action: CloneAction,
-    ) -> CodegenResult<PointerValue<'ctx>> {
-        let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let function = self.llvm.add_function(
-            name,
-            self.ctx
-                .i32_type()
-                .fn_type(&[pointer.into(), pointer.into()], false),
-            Some(Linkage::Internal),
-        );
-        let builder = self.ctx.create_builder();
-        let entry = self.ctx.append_basic_block(function, "entry");
-        let body = self.ctx.append_basic_block(function, "body");
-        builder.position_at_end(entry);
-        builder
-            .build_unconditional_branch(body)
-            .llvm_ctx("enter element clone")?;
-        builder.position_at_end(body);
-        let emitter = ValueEmitter {
-            module: self.module,
-            target_data: self.target_data,
-            ctx: self.ctx,
-            llvm: &self.llvm,
-            builder: &builder,
-            value: function,
-            fault_sink: None,
-        };
-        let source = function
-            .get_nth_param(0)
-            .ok_or_else(|| CodegenError::FailClosed("element clone lacks source parameter".into()))?
-            .into_pointer_value();
-        let destination = function
-            .get_nth_param(1)
-            .ok_or_else(|| {
-                CodegenError::FailClosed("element clone lacks destination parameter".into())
-            })?
-            .into_pointer_value();
-        if action == CloneAction::Callable {
-            let clone = callable::callable_clone_function(self.ctx, &self.llvm)?;
-            let status = builder
-                .build_call(
-                    clone,
-                    &[source.into(), destination.into()],
-                    "callable.clone.status",
-                )
-                .llvm_ctx("copy nested callable environment")?
-                .try_as_basic_value()
-                .basic()
-                .ok_or_else(|| {
-                    CodegenError::FailClosed("callable clone returned no status".into())
-                })?;
-            builder
-                .build_return(Some(&status))
-                .llvm_ctx("forward callable value clone status")?;
-            return Ok(function.as_global_value().as_pointer_value());
-        }
-        let original = builder
-            .build_load(llvm_type(self.ctx, &layout.repr)?, source, "element.source")
-            .llvm_ctx("load borrowed value")?;
-        let cloned = emitter.clone_loaded_value(original, layout, action)?;
-        builder
-            .build_store(destination, cloned)
-            .llvm_ctx("initialize copied value")?;
-        builder
-            .build_return(Some(&self.ctx.i32_type().const_zero()))
-            .llvm_ctx("finish element clone")?;
-        Ok(function.as_global_value().as_pointer_value())
+        value_descriptor_value(self.ctx, self.target_data, &self.llvm, self.module, recipe)
     }
 
     pub(super) fn emit_value_drop_callback(
@@ -769,44 +625,506 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         layout: &PhysicalLayout,
         action: DestroyAction,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let function = self.llvm.add_function(
+        Ok(emit_value_drop_function(
+            self.ctx,
+            self.target_data,
+            &self.llvm,
+            self.module,
             name,
-            self.ctx.void_type().fn_type(&[pointer.into()], false),
-            Some(Linkage::Internal),
-        );
-        let builder = self.ctx.create_builder();
-        let entry = self.ctx.append_basic_block(function, "entry");
-        let body = self.ctx.append_basic_block(function, "body");
-        builder.position_at_end(entry);
-        builder
-            .build_unconditional_branch(body)
-            .llvm_ctx("enter element destruction")?;
-        builder.position_at_end(body);
-        let emitter = ValueEmitter {
-            module: self.module,
-            target_data: self.target_data,
-            ctx: self.ctx,
-            llvm: &self.llvm,
-            builder: &builder,
-            value: function,
-            fault_sink: None,
-        };
-        let source = function
-            .get_nth_param(0)
-            .ok_or_else(|| CodegenError::FailClosed("element drop lacks source parameter".into()))?
-            .into_pointer_value();
-        let value = builder
-            .build_load(llvm_type(self.ctx, &layout.repr)?, source, "element.owner")
-            .llvm_ctx("load owned value")?;
-        emitter.destroy_loaded_value(value, layout, action)?;
-        // Destruction releases the value's children. The caller owns the slot.
-        builder
-            .build_return(None)
-            .llvm_ctx("finish element destruction")?;
-        Ok(function.as_global_value().as_pointer_value())
+            layout,
+            action,
+        )?
+        .as_global_value()
+        .as_pointer_value())
     }
+}
 
+/// Build the constant `HewValueLayout` struct for `recipe`, deduplicating its
+/// `_clone` and `_drop` callback bodies across all descriptor sites.
+pub(super) fn value_descriptor_value<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+    llvm: &Module<'ctx>,
+    module: &PhysicalModule,
+    recipe: &PhysicalValueRecipe,
+) -> CodegenResult<inkwell::values::StructValue<'ctx>> {
+    let size_ty = ctx.ptr_sized_int_type(target_data, None);
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    let descriptor_ty = value_descriptor_type(ctx, target_data);
+    let layout = module
+        .target
+        .layout(&recipe.ty)
+        .ok_or_else(|| CodegenError::FailClosed("value recipe has no target layout".into()))?;
+    let clone = match recipe.clone {
+        Some(CloneAction::Bitwise) | None => pointer.const_null(),
+        Some(action) => {
+            ensure_value_clone_callback(ctx, target_data, llvm, module, layout, action)?
+                .as_global_value()
+                .as_pointer_value()
+        }
+    };
+    let drop = match recipe.destroy {
+        None => pointer.const_null(),
+        Some(action) => ensure_value_drop_callback(ctx, target_data, llvm, module, layout, action)?
+            .as_global_value()
+            .as_pointer_value(),
+    };
+    let ownership = if recipe.own == OwnKind::None {
+        HewTypeOwnershipKind::Plain
+    } else if recipe.ty == ResolvedTy::String {
+        HewTypeOwnershipKind::String
+    } else if recipe.ty == ResolvedTy::Bytes {
+        HewTypeOwnershipKind::Bytes
+    } else {
+        HewTypeOwnershipKind::LayoutManaged
+    };
+    Ok(runtime_abi::value_layout::RECORD.constant(
+        descriptor_ty,
+        &[
+            (
+                runtime_abi::value_layout::SIZE,
+                size_ty.const_int(layout.size, false).into(),
+            ),
+            (
+                runtime_abi::value_layout::ALIGN,
+                size_ty.const_int(u64::from(layout.align), false).into(),
+            ),
+            (
+                runtime_abi::value_layout::OWNERSHIP_KIND,
+                ctx.i8_type().const_int(ownership as u64, false).into(),
+            ),
+            (runtime_abi::value_layout::CLONE_FN, clone.into()),
+            (runtime_abi::value_layout::DROP_FN, drop.into()),
+            (
+                runtime_abi::value_layout::RELEASE_START,
+                match recipe.destroy {
+                    Some(action) if module.releases.suspends(action) => {
+                        release::callback(ctx, target_data, llvm, module, layout, action)?
+                            .as_global_value()
+                            .as_pointer_value()
+                    }
+                    _ => pointer.const_null(),
+                }
+                .into(),
+            ),
+            (
+                runtime_abi::value_layout::CODE_OWNER,
+                code_owner_slot(ctx, llvm).into(),
+            ),
+            (
+                runtime_abi::value_layout::MANAGED,
+                managed::managed_descriptor_for(module, llvm, &recipe.ty)?.into(),
+            ),
+        ],
+    ))
+}
+
+fn append_layout_key(out: &mut String, layout: &PhysicalLayout) {
+    use std::fmt::Write as _;
+
+    let _ = write!(out, ".{}.{}", layout.size, layout.align);
+    match &layout.repr {
+        PhysicalRepr::Unit => out.push_str(".u"),
+        PhysicalRepr::Integer { bits } => {
+            let _ = write!(out, ".i{bits}");
+        }
+        PhysicalRepr::Float { bits } => {
+            let _ = write!(out, ".f{bits}");
+        }
+        PhysicalRepr::Pointer => out.push_str(".p"),
+        PhysicalRepr::Array { element, len } => {
+            let _ = write!(out, ".a{len}");
+            append_layout_key(out, element);
+        }
+        PhysicalRepr::Vector { element, len } => {
+            let _ = write!(out, ".v{len}");
+            append_layout_key(out, element);
+        }
+        PhysicalRepr::Struct(fields) => {
+            let _ = write!(out, ".s{}", fields.len());
+            for field in fields {
+                append_layout_key(out, field);
+            }
+        }
+    }
+}
+
+fn require_matching_glue_layout(
+    module: &PhysicalModule,
+    ty: &ResolvedTy,
+    layout: &PhysicalLayout,
+    kind: &str,
+) -> CodegenResult<()> {
+    let expected = module
+        .target
+        .layout(ty)
+        .ok_or_else(|| CodegenError::FailClosed(format!("{kind} glue lacks target layout")))?;
+    if expected != layout {
+        return Err(CodegenError::FailClosed(format!(
+            "{kind} callback layout disagrees with target layout"
+        )));
+    }
+    Ok(())
+}
+
+fn value_clone_symbol(
+    module: &PhysicalModule,
+    layout: &PhysicalLayout,
+    action: CloneAction,
+) -> CodegenResult<String> {
+    let mut symbol = match action {
+        CloneAction::Encoding(hew_mir::physical::EncodingFormat::Json) => {
+            "hew.val.clone.json".to_string()
+        }
+        CloneAction::Encoding(hew_mir::physical::EncodingFormat::Yaml) => {
+            "hew.val.clone.yaml".to_string()
+        }
+        CloneAction::Encoding(hew_mir::physical::EncodingFormat::Toml) => {
+            "hew.val.clone.toml".to_string()
+        }
+        CloneAction::Callable => "hew.val.clone.callable".to_string(),
+        CloneAction::Bitwise => {
+            return Err(CodegenError::FailClosed(
+                "bitwise clone has no value clone callback".into(),
+            ));
+        }
+        CloneAction::StringRetain => "hew.val.clone.string".to_string(),
+        CloneAction::BytesRetain => "hew.val.clone.bytes".to_string(),
+        CloneAction::ActorRetain => "hew.val.clone.actor".to_string(),
+        CloneAction::ChildrenRetain => "hew.val.clone.children".to_string(),
+        CloneAction::RcRetain => "hew.val.clone.rc".to_string(),
+        CloneAction::WeakRetain => "hew.val.clone.weak".to_string(),
+        CloneAction::Aggregate(id) => {
+            let glue = module
+                .aggregate_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| {
+                    CodegenError::FailClosed("unknown physical aggregate glue".into())
+                })?;
+            require_matching_glue_layout(module, &glue.ty, layout, "aggregate")?;
+            return Ok(format!("hew.val.clone.agg.{}", id.0));
+        }
+        CloneAction::Variant(id) => {
+            let glue = module
+                .variant_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical variant glue".into()))?;
+            require_matching_glue_layout(module, &glue.ty, layout, "variant")?;
+            return Ok(format!("hew.val.clone.var.{}", id.0));
+        }
+        CloneAction::Vector(id) => {
+            module
+                .vector_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical vector glue".into()))?;
+            "hew.val.clone.vec".to_string()
+        }
+        CloneAction::Array(id) => {
+            module
+                .vector_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical vector glue".into()))?;
+            "hew.val.clone.arr".to_string()
+        }
+        CloneAction::Map(id) => {
+            module
+                .map_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical map glue".into()))?;
+            "hew.val.clone.map".to_string()
+        }
+        CloneAction::Set(id) => {
+            module
+                .set_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical set glue".into()))?;
+            "hew.val.clone.set".to_string()
+        }
+    };
+    append_layout_key(&mut symbol, layout);
+    Ok(symbol)
+}
+
+fn value_drop_symbol(
+    module: &PhysicalModule,
+    layout: &PhysicalLayout,
+    action: DestroyAction,
+) -> CodegenResult<String> {
+    let mut symbol = match action {
+        DestroyAction::Resource(id) => {
+            let resource = module.resources.get(id.0 as usize).ok_or_else(|| {
+                CodegenError::FailClosed("resource drop lacks its verified contract".into())
+            })?;
+            require_matching_glue_layout(module, &resource.ty, layout, "resource")?;
+            return Ok(format!("hew.val.drop.res.{}", id.0));
+        }
+        DestroyAction::TraitObject => "hew.val.drop.dyn".to_string(),
+        DestroyAction::Encoding(hew_mir::physical::EncodingFormat::Json) => {
+            "hew.val.drop.json".to_string()
+        }
+        DestroyAction::Encoding(hew_mir::physical::EncodingFormat::Yaml) => {
+            "hew.val.drop.yaml".to_string()
+        }
+        DestroyAction::Encoding(hew_mir::physical::EncodingFormat::Toml) => {
+            "hew.val.drop.toml".to_string()
+        }
+        DestroyAction::Callable => "hew.val.drop.callable".to_string(),
+        DestroyAction::StringRelease => "hew.val.drop.string".to_string(),
+        DestroyAction::BytesRelease => "hew.val.drop.bytes".to_string(),
+        DestroyAction::ActorRelease => "hew.val.drop.actor".to_string(),
+        DestroyAction::ChildrenRelease => "hew.val.drop.children".to_string(),
+        DestroyAction::StartKeysRelease => "hew.val.drop.start_keys".to_string(),
+        DestroyAction::RcRelease(id) => {
+            module
+                .shared_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical shared glue".into()))?;
+            "hew.val.drop.rc".to_string()
+        }
+        DestroyAction::WeakRelease => "hew.val.drop.weak".to_string(),
+        DestroyAction::Aggregate(id) => {
+            let glue = module
+                .aggregate_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| {
+                    CodegenError::FailClosed("unknown physical aggregate glue".into())
+                })?;
+            require_matching_glue_layout(module, &glue.ty, layout, "aggregate")?;
+            return Ok(format!("hew.val.drop.agg.{}", id.0));
+        }
+        DestroyAction::Variant(id) => {
+            let glue = module
+                .variant_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical variant glue".into()))?;
+            require_matching_glue_layout(module, &glue.ty, layout, "variant")?;
+            return Ok(format!("hew.val.drop.var.{}", id.0));
+        }
+        DestroyAction::Vector(id) => {
+            module
+                .vector_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical vector glue".into()))?;
+            if module.releases.runs_user_code(action) {
+                "hew.val.drop.vec".to_string()
+            } else {
+                "hew.val.drop.vec.walk".to_string()
+            }
+        }
+        DestroyAction::Array(id) => {
+            module
+                .vector_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical vector glue".into()))?;
+            if module.releases.runs_user_code(action) {
+                "hew.val.drop.arr".to_string()
+            } else {
+                "hew.val.drop.arr.walk".to_string()
+            }
+        }
+        DestroyAction::Map(id) => {
+            module
+                .map_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical map glue".into()))?;
+            if module.releases.runs_user_code(action) {
+                "hew.val.drop.map".to_string()
+            } else {
+                "hew.val.drop.map.walk".to_string()
+            }
+        }
+        DestroyAction::Set(id) => {
+            module
+                .set_glue
+                .get(id.0 as usize)
+                .filter(|glue| glue.id == id)
+                .ok_or_else(|| CodegenError::FailClosed("unknown physical set glue".into()))?;
+            if module.releases.runs_user_code(action) {
+                "hew.val.drop.set".to_string()
+            } else {
+                "hew.val.drop.set.walk".to_string()
+            }
+        }
+    };
+    append_layout_key(&mut symbol, layout);
+    Ok(symbol)
+}
+
+fn require_internal_callback<'ctx>(
+    function: FunctionValue<'ctx>,
+    symbol: &str,
+) -> CodegenResult<FunctionValue<'ctx>> {
+    if function.get_linkage() != Linkage::Internal || function.count_basic_blocks() == 0 {
+        return Err(CodegenError::FailClosed(format!(
+            "internal value callback `{symbol}` collides with a non-internal declaration"
+        )));
+    }
+    Ok(function)
+}
+
+pub(super) fn ensure_value_clone_callback<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+    llvm: &Module<'ctx>,
+    module: &PhysicalModule,
+    layout: &PhysicalLayout,
+    action: CloneAction,
+) -> CodegenResult<FunctionValue<'ctx>> {
+    let symbol = value_clone_symbol(module, layout, action)?;
+    if let Some(function) = llvm.get_function(&symbol) {
+        return require_internal_callback(function, &symbol);
+    }
+    emit_value_clone_function(ctx, target_data, llvm, module, &symbol, layout, action)
+}
+
+pub(super) fn ensure_value_drop_callback<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+    llvm: &Module<'ctx>,
+    module: &PhysicalModule,
+    layout: &PhysicalLayout,
+    action: DestroyAction,
+) -> CodegenResult<FunctionValue<'ctx>> {
+    let symbol = value_drop_symbol(module, layout, action)?;
+    if let Some(function) = llvm.get_function(&symbol) {
+        return require_internal_callback(function, &symbol);
+    }
+    emit_value_drop_function(ctx, target_data, llvm, module, &symbol, layout, action)
+}
+
+fn emit_value_clone_function<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+    llvm: &Module<'ctx>,
+    module: &PhysicalModule,
+    name: &str,
+    layout: &PhysicalLayout,
+    action: CloneAction,
+) -> CodegenResult<FunctionValue<'ctx>> {
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    let function = llvm.add_function(
+        name,
+        ctx.i32_type()
+            .fn_type(&[pointer.into(), pointer.into()], false),
+        Some(Linkage::Internal),
+    );
+    let builder = ctx.create_builder();
+    let entry = ctx.append_basic_block(function, "entry");
+    let body = ctx.append_basic_block(function, "body");
+    builder.position_at_end(entry);
+    builder
+        .build_unconditional_branch(body)
+        .llvm_ctx("enter element clone")?;
+    builder.position_at_end(body);
+    let emitter = ValueEmitter {
+        module,
+        target_data,
+        ctx,
+        llvm,
+        builder: &builder,
+        value: function,
+        fault_sink: None,
+    };
+    let source = function
+        .get_nth_param(0)
+        .ok_or_else(|| CodegenError::FailClosed("element clone lacks source parameter".into()))?
+        .into_pointer_value();
+    let destination = function
+        .get_nth_param(1)
+        .ok_or_else(|| {
+            CodegenError::FailClosed("element clone lacks destination parameter".into())
+        })?
+        .into_pointer_value();
+    if action == CloneAction::Callable {
+        let clone = callable::callable_clone_function(ctx, llvm)?;
+        let status = builder
+            .build_call(
+                clone,
+                &[source.into(), destination.into()],
+                "callable.clone.status",
+            )
+            .llvm_ctx("copy nested callable environment")?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| CodegenError::FailClosed("callable clone returned no status".into()))?;
+        builder
+            .build_return(Some(&status))
+            .llvm_ctx("forward callable value clone status")?;
+        return Ok(function);
+    }
+    let original = builder
+        .build_load(llvm_type(ctx, &layout.repr)?, source, "element.source")
+        .llvm_ctx("load borrowed value")?;
+    let cloned = emitter.clone_loaded_value(original, layout, action)?;
+    builder
+        .build_store(destination, cloned)
+        .llvm_ctx("initialize copied value")?;
+    builder
+        .build_return(Some(&ctx.i32_type().const_zero()))
+        .llvm_ctx("finish element clone")?;
+    Ok(function)
+}
+
+fn emit_value_drop_function<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+    llvm: &Module<'ctx>,
+    module: &PhysicalModule,
+    name: &str,
+    layout: &PhysicalLayout,
+    action: DestroyAction,
+) -> CodegenResult<FunctionValue<'ctx>> {
+    let pointer = ctx.ptr_type(AddressSpace::default());
+    let function = llvm.add_function(
+        name,
+        ctx.void_type().fn_type(&[pointer.into()], false),
+        Some(Linkage::Internal),
+    );
+    let builder = ctx.create_builder();
+    let entry = ctx.append_basic_block(function, "entry");
+    let body = ctx.append_basic_block(function, "body");
+    builder.position_at_end(entry);
+    builder
+        .build_unconditional_branch(body)
+        .llvm_ctx("enter element destruction")?;
+    builder.position_at_end(body);
+    let emitter = ValueEmitter {
+        module,
+        target_data,
+        ctx,
+        llvm,
+        builder: &builder,
+        value: function,
+        fault_sink: None,
+    };
+    let source = function
+        .get_nth_param(0)
+        .ok_or_else(|| CodegenError::FailClosed("element drop lacks source parameter".into()))?
+        .into_pointer_value();
+    let value = builder
+        .build_load(llvm_type(ctx, &layout.repr)?, source, "element.owner")
+        .llvm_ctx("load owned value")?;
+    emitter.destroy_loaded_value(value, layout, action)?;
+    // Destruction releases the value's children. The caller owns the slot.
+    builder
+        .build_return(None)
+        .llvm_ctx("finish element destruction")?;
+    Ok(function)
+}
+
+impl<'ctx> ModuleEmitter<'ctx, '_> {
     pub(super) fn declare_functions(&mut self, whole_program: bool) -> CodegenResult<()> {
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         for callable in &self.module.callables {

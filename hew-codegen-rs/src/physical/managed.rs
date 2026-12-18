@@ -26,16 +26,13 @@ pub(super) fn bind_frame_roots<'ctx>(
                 )
         })
         .map(|(id, flag)| {
-            let layout = module
-                .llvm
-                .get_global(&value_layout_symbol(
-                    module.module,
-                    &function.storage[id.0 as usize].ty,
-                )?)
-                .ok_or_else(|| {
-                    CodegenError::FailClosed("frame root lacks its typed layout".into())
-                })?
-                .as_pointer_value();
+            let layout = ensure_value_layout(
+                module.ctx,
+                module.target_data,
+                &module.llvm,
+                module.module,
+                &function.storage[id.0 as usize].ty,
+            )?;
             Ok((layout, slots[id.0 as usize], *flag))
         })
         .collect::<CodegenResult<Vec<_>>>()?;
@@ -220,14 +217,91 @@ pub(super) fn flat_backing_layout<'ctx>(
     operation_layout(ctx, target_data, llvm, &name)
 }
 
-pub(super) fn value_layout_symbol(
+pub(super) fn managed_descriptor_for<'ctx>(
+    module: &PhysicalModule,
+    llvm: &Module<'ctx>,
+    ty: &ResolvedTy,
+) -> CodegenResult<PointerValue<'ctx>> {
+    let row = module.managed_types.get(ty).ok_or_else(|| {
+        CodegenError::FailClosed(format!("managed type has no owning descriptor: {ty:?}"))
+    })?;
+    let name = format!("__hew_managed_type_{}", row.id.0);
+    llvm.get_global(&name)
+        .map(inkwell::values::GlobalValue::as_pointer_value)
+        .ok_or_else(|| CodegenError::FailClosed("managed descriptor declaration is missing".into()))
+}
+
+fn runtime_managed_visit(shape: &Shape) -> Option<&'static str> {
+    match shape {
+        Shape::String => Some("hew_managed_visit_string"),
+        Shape::Bytes => Some("hew_managed_visit_bytes"),
+        Shape::Vector { .. } | Shape::Array { .. } | Shape::Slice { .. } => {
+            Some("hew_managed_visit_vector")
+        }
+        Shape::Map { .. } => Some("hew_managed_visit_map"),
+        Shape::Set { .. } => Some("hew_managed_visit_set"),
+        Shape::Callable { .. } => Some("hew_managed_visit_callable"),
+        Shape::Shared { weak: false, .. } => Some("hew_managed_visit_shared"),
+        Shape::Dynamic => Some("hew_managed_visit_dynamic"),
+        Shape::Generator { .. } => Some("hew_managed_visit_generator"),
+        Shape::Provider {
+            kind: Provider::Task,
+            ..
+        } => Some("hew_managed_visit_task"),
+        Shape::ActorCall { .. } => Some("hew_managed_visit_actor_call"),
+        Shape::Provider {
+            kind: Provider::Stream,
+            ..
+        } => Some("hew_managed_visit_stream"),
+        Shape::Provider {
+            kind: Provider::Sink,
+            ..
+        } => Some("hew_managed_visit_sink"),
+        Shape::Provider {
+            kind: Provider::Encoding(hew_types::BuiltinType::JsonValue),
+            ..
+        } => Some("hew_managed_visit_json"),
+        Shape::Provider {
+            kind: Provider::Encoding(hew_types::BuiltinType::YamlValue),
+            ..
+        } => Some("hew_managed_visit_yaml"),
+        Shape::Provider {
+            kind: Provider::Encoding(hew_types::BuiltinType::TomlValue),
+            ..
+        } => Some("hew_managed_visit_toml"),
+        Shape::Provider {
+            kind: Provider::Opaque,
+            ..
+        } => Some("hew_managed_visit_opaque"),
+        _ => None,
+    }
+}
+
+/// Emit `__hew_budget_value_{index}` lazily on first reference.
+pub(super) fn ensure_value_layout<'ctx>(
+    ctx: &'ctx Context,
+    target_data: &TargetData,
+    llvm: &Module<'ctx>,
     module: &PhysicalModule,
     ty: &ResolvedTy,
-) -> CodegenResult<String> {
+) -> CodegenResult<PointerValue<'ctx>> {
     let row = module.managed_types.get(ty).ok_or_else(|| {
         CodegenError::FailClosed(format!("managed value has no owning type row: {ty:?}"))
     })?;
-    Ok(format!("__hew_budget_value_{}", row.id.0))
+    let name = format!("__hew_budget_value_{}", row.id.0);
+    if let Some(global) = llvm.get_global(&name) {
+        return Ok(global.as_pointer_value());
+    }
+    // Pre-declare before building the descriptor value so recursive suspending
+    // release callbacks can refer back to this layout without recursing or
+    // leaving an undefined symbol.
+    let descriptor_ty = value_descriptor_type(ctx, target_data);
+    let global = llvm.add_global(descriptor_ty, None, &name);
+    global.set_linkage(Linkage::Internal);
+    global.set_constant(true);
+    let value = value_descriptor_value(ctx, target_data, llvm, module, &row.recipe)?;
+    global.set_initializer(&value);
+    Ok(global.as_pointer_value())
 }
 
 impl<'ctx> FunctionEmitter<'_, 'ctx> {
@@ -235,10 +309,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         &self,
         ty: &ResolvedTy,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        self.llvm
-            .get_global(&value_layout_symbol(self.module, ty)?)
-            .map(|global| global.as_pointer_value())
-            .ok_or_else(|| CodegenError::FailClosed("managed value layout is not emitted".into()))
+        ensure_value_layout(self.ctx, self.target_data, self.llvm, self.module, ty)
     }
 }
 
@@ -442,30 +513,28 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         Ok(descriptor.as_pointer_value())
     }
 
-    fn managed_index(&self, ty: &ResolvedTy) -> CodegenResult<u32> {
-        self.module
-            .managed_types
-            .get(ty)
-            .map(|row| row.id.0)
-            .ok_or_else(|| {
-                CodegenError::FailClosed(format!("managed type has no owning descriptor: {ty:?}"))
-            })
-    }
-
-    pub(super) fn managed_descriptor(&self, ty: &ResolvedTy) -> CodegenResult<PointerValue<'ctx>> {
-        let name = format!("__hew_managed_type_{}", self.managed_index(ty)?);
-        self.llvm
-            .get_global(&name)
-            .map(|global| global.as_pointer_value())
-            .ok_or_else(|| {
-                CodegenError::FailClosed("managed descriptor declaration is missing".into())
-            })
-    }
-
     fn managed_visit(&self, ty: &ResolvedTy) -> CodegenResult<Option<FunctionValue<'ctx>>> {
-        Ok(self
+        let row = self.module.managed_types.get(ty).ok_or_else(|| {
+            CodegenError::FailClosed(format!("managed type has no owning descriptor: {ty:?}"))
+        })?;
+        if !row.shape.has_managed_children() {
+            return Ok(None);
+        }
+        if let Some(runtime) = runtime_managed_visit(&row.shape) {
+            let function = self.llvm.get_function(runtime).ok_or_else(|| {
+                CodegenError::FailClosed(format!(
+                    "managed runtime visit declaration `{runtime}` is missing"
+                ))
+            })?;
+            return Ok(Some(function));
+        }
+        let function = self
             .llvm
-            .get_function(&format!("__hew_managed_visit_{}", self.managed_index(ty)?)))
+            .get_function(&format!("__hew_managed_visit_{}", row.id.0))
+            .ok_or_else(|| {
+                CodegenError::FailClosed("managed visit declaration is missing".into())
+            })?;
+        Ok(Some(function))
     }
 
     pub(super) fn emit_managed_descriptors(&self) -> CodegenResult<()> {
@@ -554,11 +623,17 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         present.set_initializer(&self.ctx.i8_type().const_int(1, false));
         // All declarations precede bodies: recursive values reference the same
         // typed rows rather than reconstructing their descendants in codegen.
+        // Runtime-visited shapes place their `hew_managed_visit_*` symbol
+        // directly in `.visit` (identical `i32 (ptr, ptr)` C ABI on native and
+        // wasm32) instead of emitting a forwarding trampoline.
         for row in self.module.managed_types.values() {
             let index = row.id.0;
-            let leaf = !row.shape.has_managed_children();
-            let visit = if leaf {
+            let visit = if !row.shape.has_managed_children() {
                 pointer.const_null()
+            } else if let Some(runtime) = runtime_managed_visit(&row.shape) {
+                get_or_declare_external(&self.llvm, runtime, callback)?
+                    .as_global_value()
+                    .as_pointer_value()
             } else {
                 self.llvm
                     .add_function(
@@ -586,9 +661,17 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             ));
         }
         for (ty, row) in &self.module.managed_types {
-            let Some(function) = self.managed_visit(ty)? else {
+            if !row.shape.has_managed_children() || runtime_managed_visit(&row.shape).is_some() {
                 continue;
-            };
+            }
+            let function = self
+                .llvm
+                .get_function(&format!("__hew_managed_visit_{}", row.id.0))
+                .ok_or_else(|| {
+                    CodegenError::FailClosed(
+                        "managed compound type lacks its visit declaration".into(),
+                    )
+                })?;
             let builder = self.ctx.create_builder();
             builder.position_at_end(self.ctx.append_basic_block(function, "entry"));
             let slot = function.get_nth_param(0).unwrap().into_pointer_value();
@@ -602,62 +685,6 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 value: function,
                 fault_sink: None,
             };
-            let runtime = match &row.shape {
-                Shape::String => Some("hew_managed_visit_string"),
-                Shape::Bytes => Some("hew_managed_visit_bytes"),
-                Shape::Vector { .. } | Shape::Array { .. } | Shape::Slice { .. } => {
-                    Some("hew_managed_visit_vector")
-                }
-                Shape::Map { .. } => Some("hew_managed_visit_map"),
-                Shape::Set { .. } => Some("hew_managed_visit_set"),
-                Shape::Callable { .. } => Some("hew_managed_visit_callable"),
-                Shape::Shared { weak: false, .. } => Some("hew_managed_visit_shared"),
-                Shape::Dynamic => Some("hew_managed_visit_dynamic"),
-                Shape::Generator { .. } => Some("hew_managed_visit_generator"),
-                Shape::Provider {
-                    kind: Provider::Task,
-                    ..
-                } => Some("hew_managed_visit_task"),
-                Shape::ActorCall { .. } => Some("hew_managed_visit_actor_call"),
-                Shape::Provider {
-                    kind: Provider::Stream,
-                    ..
-                } => Some("hew_managed_visit_stream"),
-                Shape::Provider {
-                    kind: Provider::Sink,
-                    ..
-                } => Some("hew_managed_visit_sink"),
-                Shape::Provider {
-                    kind: Provider::Encoding(hew_types::BuiltinType::JsonValue),
-                    ..
-                } => Some("hew_managed_visit_json"),
-                Shape::Provider {
-                    kind: Provider::Encoding(hew_types::BuiltinType::YamlValue),
-                    ..
-                } => Some("hew_managed_visit_yaml"),
-                Shape::Provider {
-                    kind: Provider::Encoding(hew_types::BuiltinType::TomlValue),
-                    ..
-                } => Some("hew_managed_visit_toml"),
-                Shape::Provider {
-                    kind: Provider::Opaque,
-                    ..
-                } => Some("hew_managed_visit_opaque"),
-                _ => None,
-            };
-            if let Some(runtime) = runtime {
-                let runtime = get_or_declare_external(&self.llvm, runtime, callback)?;
-                let status = suspend::call_value(
-                    &builder,
-                    runtime,
-                    &[slot.into(), visitor.into()],
-                    "managed.status",
-                )?;
-                builder
-                    .build_return(Some(&status))
-                    .llvm_ctx("return managed runtime visit")?;
-                continue;
-            }
             match &row.shape {
                 Shape::Aggregate { fields } => {
                     let layout = self.module.target.layout(ty).ok_or_else(|| {
@@ -729,10 +756,6 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder
                 .build_return(Some(&self.ctx.i32_type().const_zero()))
                 .llvm_ctx("finish managed visit")?;
-        }
-        for row in self.module.managed_types.values() {
-            let index = row.id.0;
-            self.emit_value_descriptor(&format!("__hew_budget_value_{index}"), &row.recipe)?;
         }
         Ok(())
     }
@@ -954,6 +977,7 @@ mod abi_tests {
     use super::super::{c_mirror_mismatch, field_size};
     use super::*;
     use hew_cabi::managed::HewManagedValueDescriptor;
+    use inkwell::values::AnyValue;
     use std::mem::{align_of, offset_of, size_of};
 
     #[test]
@@ -993,5 +1017,417 @@ mod abi_tests {
             align_of::<HewManagedValueDescriptor>(),
         )
         .is_some());
+    }
+
+    fn lower_source(source: &str) -> hew_sir::SemModule {
+        let mut parsed = hew_parser::parse(source);
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors: {:#?}",
+            parsed.errors
+        );
+        hew_compile::attach_prelude_std_modules(&mut parsed.program);
+        let mut checker =
+            hew_types::Checker::new(hew_types::module_registry::ModuleRegistry::new(Vec::new()));
+        let facts = checker.check_program(&parsed.program);
+        assert!(facts.errors.is_empty(), "type errors: {:#?}", facts.errors);
+        let hir =
+            hew_hir::lower_program_host_target(&parsed.program, &facts, &hew_hir::ResolutionCtx);
+        assert!(
+            hir.diagnostics.is_empty(),
+            "HIR errors: {:#?}",
+            hir.diagnostics
+        );
+        let lowered = hew_sir::lower_module(&hir.module, &facts);
+        assert!(
+            hew_sir::verify_module(&lowered.module).is_empty(),
+            "source must produce verified SIR: {:#?}",
+            hew_sir::verify_module(&lowered.module)
+        );
+        lowered.module
+    }
+
+    fn emit_ir_for_triple(source: &str, triple: &str, opt_level: OptLevel) -> String {
+        let semantic = lower_source(source);
+        let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+        let target = physical_target_for_inventory(triple, &inventory)
+            .expect("target layout")
+            .with_stackless_polls();
+        let verified =
+            hew_mir::lower_physical_module(&semantic, target).expect("physical lowering");
+        let dir = tempfile::tempdir().expect("IR output directory");
+        let artefacts = emit_physical_object(
+            &verified,
+            &PhysicalEmitOptions {
+                module_name: "managed_dedup_test",
+                out_dir: dir.path(),
+                target_triple: Some(triple),
+                opt_level,
+                emit_llvm: true,
+                address_sanitizer: false,
+                debug_source: None,
+                link_freestanding_wasm: false,
+                build_info: None,
+                debug_script_dir: None,
+            },
+        )
+        .expect("emit module");
+        std::fs::read_to_string(artefacts.ll_path.expect("retained LLVM IR"))
+            .expect("read LLVM IR")
+            .replace("\r\n", "\n")
+    }
+
+    #[test]
+    fn unused_managed_types_do_not_emit_eager_budget_value_descriptors() {
+        let source = r#"
+type Pair {
+    first: string;
+    second: string;
+}
+
+fn make_pair() -> Pair {
+    Pair { first: "a", second: "b" }
+}
+
+fn main() -> i64 {
+    let p = make_pair();
+    p.first.len() + p.second.len()
+}
+"#;
+        let triple = native_emission_triple();
+        let semantic = lower_source(source);
+        let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+        let target = physical_target_for_inventory(&triple, &inventory).expect("target layout");
+        let verified =
+            hew_mir::lower_physical_module(&semantic, target).expect("physical lowering");
+        assert!(
+            verified.module().managed_types.len() >= 3,
+            "expected several managed type rows in inventory"
+        );
+        let ctx = Context::create();
+        let machine =
+            crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
+        let llvm = build_module(&ctx, verified.module(), "lazy_budget", &machine).unwrap();
+        llvm.verify().unwrap();
+        let budget_globals: Vec<String> = llvm
+            .get_globals()
+            .filter_map(|global| {
+                let name = global.get_name().to_string_lossy().into_owned();
+                name.starts_with("__hew_budget_value_").then_some(name)
+            })
+            .collect();
+        assert!(
+            budget_globals.is_empty(),
+            "non-suspending program without budget-layout references should not emit eager __hew_budget_value_* globals: {budget_globals:?}"
+        );
+    }
+
+    #[test]
+    fn identical_types_across_descriptors_reuse_single_clone_and_drop_callbacks() {
+        let source = r#"
+type Pair {
+    left: string;
+    right: string;
+}
+
+actor Echo {
+    receive fn echo(s: string) -> string {
+        s
+    }
+}
+
+fn main() -> i64 {
+    var xs: Vec<string> = Vec.new();
+    xs.push("hello");
+    var ys: HashMap<i64, string> = HashMap.new();
+    ys.insert(1, "world");
+    var ps: Vec<Pair> = Vec.new();
+    ps.push(Pair { left: "a", right: "b" });
+    var pm: HashMap<i64, Pair> = HashMap.new();
+    pm.insert(2, Pair { left: "c", right: "d" });
+    let e = spawn Echo;
+    let reply = match e.echo("ping") {
+        .Ok(s) => s.len(),
+        .Err(_) => 0,
+    };
+    xs.len() + ys.len() + ps.len() + pm.len() + reply
+}
+"#;
+        let triple = native_emission_triple();
+        let semantic = lower_source(source);
+        let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+        let target = physical_target_for_inventory(&triple, &inventory).expect("target layout");
+        let verified =
+            hew_mir::lower_physical_module(&semantic, target).expect("physical lowering");
+        let ctx = Context::create();
+        let machine =
+            crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
+        let llvm = build_module(&ctx, verified.module(), "dedup_callbacks", &machine).unwrap();
+        llvm.verify().unwrap();
+
+        let ir = llvm.print_to_string().to_string();
+        let string_layout = verified
+            .module()
+            .target
+            .layout(&ResolvedTy::String)
+            .expect("string layout");
+        let string_clone_sym = format!(
+            "@hew.val.clone.string.{}.{}.p",
+            string_layout.size, string_layout.align
+        );
+        let string_drop_sym = format!(
+            "@hew.val.drop.string.{}.{}.p",
+            string_layout.size, string_layout.align
+        );
+        let string_clone_defs = ir
+            .matches(&format!("define internal i32 {string_clone_sym}("))
+            .count();
+        let string_drop_defs = ir
+            .matches(&format!("define internal void {string_drop_sym}("))
+            .count();
+        assert_eq!(
+            string_clone_defs, 1,
+            "all string descriptors must share one clone callback"
+        );
+        assert_eq!(
+            string_drop_defs, 1,
+            "all string descriptors must share one drop callback"
+        );
+
+        // No per-descriptor `_layout_clone` / `_layout_drop` duplicate bodies remain.
+        assert!(
+            !ir.contains("_layout_clone("),
+            "unexpected per-descriptor clone callback in IR"
+        );
+        assert!(
+            !ir.contains("_layout_drop("),
+            "unexpected per-descriptor drop callback in IR"
+        );
+
+        // Pair is referenced from both Vec<Pair> and HashMap<i64, Pair> and shares one clone + drop.
+        let pair_agg_id = verified
+            .module()
+            .aggregate_glue
+            .iter()
+            .find(|glue| glue.ty.user_facing().to_string().contains("Pair"))
+            .expect("Pair aggregate glue")
+            .id
+            .0;
+        let pair_clone_sym = format!("@hew.val.clone.agg.{pair_agg_id}");
+        let pair_drop_sym = format!("@hew.val.drop.agg.{pair_agg_id}");
+        assert_eq!(
+            ir.matches(&format!("define internal i32 {pair_clone_sym}("))
+                .count(),
+            1,
+            "Pair across Vec and HashMap must share one aggregate clone callback"
+        );
+        assert_eq!(
+            ir.matches(&format!("define internal void {pair_drop_sym}("))
+                .count(),
+            1,
+            "Pair across Vec and HashMap must share one aggregate drop callback"
+        );
+        assert!(
+            ir.matches(&pair_clone_sym).count() >= 3,
+            "expected Vec<Pair> and HashMap<i64, Pair> descriptors to reference {pair_clone_sym}"
+        );
+        assert!(
+            ir.matches(&pair_drop_sym).count() >= 3,
+            "expected Vec<Pair> and HashMap<i64, Pair> descriptors to reference {pair_drop_sym}"
+        );
+
+        // Verify multiple descriptor globals reference the shared string callbacks.
+        let string_clone_refs = ir.matches(&string_clone_sym).count();
+        let string_drop_refs = ir.matches(&string_drop_sym).count();
+        assert!(
+            string_clone_refs >= 4,
+            "expected Vec, HashMap, and actor reply descriptors to reference {string_clone_sym} (got {string_clone_refs})"
+        );
+        assert!(
+            string_drop_refs >= 4,
+            "expected Vec, HashMap, and actor reply descriptors to reference {string_drop_sym} (got {string_drop_refs})"
+        );
+    }
+
+    #[test]
+    fn value_callback_dedup_isolates_distinct_layouts_and_rejects_bad_glue_ids() {
+        let source = "fn main() -> i64 { 0 }\n";
+        let triple = native_emission_triple();
+        let semantic = lower_source(source);
+        let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+        let target = physical_target_for_inventory(&triple, &inventory).expect("target layout");
+        let verified =
+            hew_mir::lower_physical_module(&semantic, target).expect("physical lowering");
+        let ctx = Context::create();
+        let target_data = host_target_data();
+        let llvm = ctx.create_module("dedup_guards");
+
+        // Distinct PhysicalLayouts with the same DestroyAction must never alias.
+        let layout_a = PhysicalLayout {
+            size: 16,
+            align: 8,
+            repr: PhysicalRepr::Struct(vec![
+                PhysicalLayout {
+                    size: 8,
+                    align: 8,
+                    repr: PhysicalRepr::Pointer,
+                },
+                PhysicalLayout {
+                    size: 8,
+                    align: 8,
+                    repr: PhysicalRepr::Pointer,
+                },
+            ]),
+        };
+        let layout_b = PhysicalLayout {
+            size: 4,
+            align: 4,
+            repr: PhysicalRepr::Integer { bits: 32 },
+        };
+        let fn_a = ensure_value_drop_callback(
+            &ctx,
+            &target_data,
+            &llvm,
+            verified.module(),
+            &layout_a,
+            DestroyAction::Callable,
+        )
+        .expect("emit callable drop for layout A");
+        let fn_b = ensure_value_drop_callback(
+            &ctx,
+            &target_data,
+            &llvm,
+            verified.module(),
+            &layout_b,
+            DestroyAction::Callable,
+        )
+        .expect("emit callable drop for layout B");
+        assert_ne!(
+            fn_a.get_name(),
+            fn_b.get_name(),
+            "distinct layouts must not share a callback symbol"
+        );
+
+        // Out-of-bounds glue IDs must fail closed rather than panicking.
+        let bad_vec = ensure_value_drop_callback(
+            &ctx,
+            &target_data,
+            &llvm,
+            verified.module(),
+            &PhysicalLayout {
+                size: 8,
+                align: 8,
+                repr: PhysicalRepr::Pointer,
+            },
+            DestroyAction::Vector(PhysicalVectorId(999)),
+        );
+        assert!(bad_vec.is_err(), "unknown vector glue ID must fail closed");
+
+        // A pre-existing non-internal function colliding on the dotted name must fail closed.
+        let pointer = ctx.ptr_type(AddressSpace::default());
+        let collision = "hew.val.drop.string.8.8.p";
+        llvm.add_function(
+            collision,
+            ctx.void_type().fn_type(&[pointer.into()], false),
+            None,
+        );
+        let err = ensure_value_drop_callback(
+            &ctx,
+            &target_data,
+            &llvm,
+            verified.module(),
+            &PhysicalLayout {
+                size: 8,
+                align: 8,
+                repr: PhysicalRepr::Pointer,
+            },
+            DestroyAction::StringRelease,
+        );
+        assert!(
+            err.is_err(),
+            "colliding external declaration must fail closed"
+        );
+    }
+
+    #[test]
+    fn runtime_managed_visit_uses_direct_function_pointers_on_native_and_wasm32() {
+        let source = r#"
+type Holder {
+    name: string;
+    items: Vec<string>;
+}
+
+fn main() -> i64 {
+    var xs: Vec<string> = Vec.new();
+    xs.push("alpha");
+    var m: HashMap<i64, string> = HashMap.new();
+    m.insert(1, "beta");
+    let h = Holder { name: "gamma", items: xs };
+    h.name.len() + h.items.len() + m.len()
+}
+"#;
+        let native = native_emission_triple();
+        for triple in [native.as_str(), "wasm32-wasip1"] {
+            let semantic = lower_source(source);
+            let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+            let target = physical_target_for_inventory(triple, &inventory).expect("target layout");
+            let verified =
+                hew_mir::lower_physical_module(&semantic, target).expect("physical lowering");
+            let ctx = Context::create();
+            let machine =
+                crate::llvm::target_machine_for_triple_with_opt_level(triple, OptLevel::O0)
+                    .unwrap();
+            let llvm = build_module(&ctx, verified.module(), "direct_visit", &machine).unwrap();
+            llvm.verify().unwrap();
+
+            for (ty, row) in &verified.module().managed_types {
+                let global_name = format!("__hew_managed_type_{}", row.id.0);
+                let global = llvm
+                    .get_global(&global_name)
+                    .unwrap_or_else(|| panic!("missing {global_name} on {triple}"));
+                let global_ir = global.print_to_string().to_string();
+                if let Some(runtime) = runtime_managed_visit(&row.shape) {
+                    assert!(
+                        llvm.get_function(&format!("__hew_managed_visit_{}", row.id.0))
+                            .is_none(),
+                        "runtime-visited type {ty:?} on {triple} must not emit a forwarding trampoline"
+                    );
+                    assert!(
+                        global_ir.contains(&format!("@{runtime}")),
+                        "{global_name} on {triple} must reference @{runtime} directly: {global_ir}"
+                    );
+                }
+            }
+
+            // Holder's compound visit callback should call hew_managed_visit_string and
+            // hew_managed_visit_vector directly (not through a trampoline).
+            let holder_visit_ir: String = llvm
+                .get_functions()
+                .filter(|function| {
+                    function
+                        .get_name()
+                        .to_string_lossy()
+                        .starts_with("__hew_managed_visit_")
+                })
+                .map(|function| function.print_to_string().to_string())
+                .collect();
+            assert!(
+                holder_visit_ir.contains("@hew_managed_visit_string("),
+                "compound visit on {triple} must call @hew_managed_visit_string directly:\n{holder_visit_ir}"
+            );
+            assert!(
+                holder_visit_ir.contains("@hew_managed_visit_vector("),
+                "compound visit on {triple} must call @hew_managed_visit_vector directly:\n{holder_visit_ir}"
+            );
+
+            // Verify full emission pipeline succeeds cleanly at both O0 and O2.
+            for opt_level in [OptLevel::O0, OptLevel::O2] {
+                let ir = emit_ir_for_triple(source, triple, opt_level);
+                assert!(
+                    !ir.contains("declare external global") && !ir.contains("= external global"),
+                    "lazy budget descriptors must not leave undefined external globals on {triple} at {opt_level:?}"
+                );
+            }
+        }
     }
 }

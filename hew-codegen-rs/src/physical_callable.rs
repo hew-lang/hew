@@ -366,22 +366,18 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 let field_layout = self.module.target.layout(&field.ty).ok_or_else(|| {
                     CodegenError::FailClosed("capture clone lacks its value layout".into())
                 })?;
-                let callback = self.emit_value_clone_callback(
-                    &format!("{name}_field_{index}"),
+                let callback = ensure_value_clone_callback(
+                    self.ctx,
+                    self.target_data,
+                    &self.llvm,
+                    self.module,
                     field_layout,
                     action,
                 )?;
                 let src = environment_field(self.ctx, &builder, layout, source, index)?;
                 let dst = environment_field(self.ctx, &builder, layout, destination, index)?;
                 let status = builder
-                    .build_indirect_call(
-                        self.ctx
-                            .i32_type()
-                            .fn_type(&[pointer.into(), pointer.into()], false),
-                        callback,
-                        &[src.into(), dst.into()],
-                        "capture.clone.status",
-                    )
+                    .build_call(callback, &[src.into(), dst.into()], "capture.clone.status")
                     .llvm_ctx("clone environment capture")?
                     .try_as_basic_value()
                     .basic()

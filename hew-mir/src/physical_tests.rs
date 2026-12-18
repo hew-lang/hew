@@ -4022,3 +4022,258 @@ fn call_result_storage_cannot_overlap_an_argument() {
         "{error}"
     );
 }
+
+#[test]
+fn borrow_dependents_detects_direct_transitive_sibling_and_cyclic_loans() {
+    let storage = |id: u32, own: OwnKind, borrow_parent: Option<StorageId>| PhysicalStorage {
+        id: StorageId(id),
+        ty: ResolvedTy::I64,
+        own,
+        origin: StorageOrigin::Value(ValueId(id)),
+        borrow_parent,
+    };
+    let make_state = |len: usize, live: &[u32]| {
+        let mut slots = vec![InitState::Uninitialized; len];
+        for &idx in live {
+            slots[idx as usize] = InitState::Initialized;
+        }
+        FlowState {
+            slots,
+            active: vec![InitState::Initialized; len],
+            fault: FaultState::None,
+            exit: defer::ORDINARY,
+            defers: defer::State::default(),
+        }
+    };
+    let make_function = |slots: Vec<PhysicalStorage>| PhysicalFunction {
+        callable: CallableId(0),
+        parameters: Vec::new(),
+        storage: slots,
+        place_storage: BTreeMap::new(),
+        frame_roots: PhysicalFrameRootPlan::default(),
+        entry: BlockId(0),
+        blocks: Vec::new(),
+    };
+
+    // 0-child root and 1-child leaf loan fast paths.
+    let single = make_function(vec![
+        storage(0, OwnKind::Owned, None),
+        storage(1, OwnKind::Guaranteed, Some(StorageId(0))),
+        storage(2, OwnKind::Owned, None),
+    ]);
+    let borrows = BorrowDependents::of(&single);
+    assert!(!borrows.any_live_loan(&single, &make_state(3, &[]), StorageId(2)));
+    assert!(!borrows.any_live_loan(&single, &make_state(3, &[0]), StorageId(0)));
+    assert!(borrows.any_live_loan(&single, &make_state(3, &[1]), StorageId(0)));
+
+    // Transitive borrow chain: root (0) -> mid (1, uninit) -> leaf (2, live).
+    let chain = make_function(vec![
+        storage(0, OwnKind::Owned, None),
+        storage(1, OwnKind::Guaranteed, Some(StorageId(0))),
+        storage(2, OwnKind::Guaranteed, Some(StorageId(1))),
+    ]);
+    let chain_borrows = BorrowDependents::of(&chain);
+    assert!(!chain_borrows.any_live_loan(&chain, &make_state(3, &[0]), StorageId(0)));
+    assert!(chain_borrows.any_live_loan(&chain, &make_state(3, &[2]), StorageId(0)));
+
+    // Self-cycle (0 -> 0) and 2-node cycle (0 -> 1 -> 0) must terminate and report live.
+    let self_cycle = make_function(vec![storage(0, OwnKind::Guaranteed, Some(StorageId(0)))]);
+    let self_borrows = BorrowDependents::of(&self_cycle);
+    assert!(self_borrows.any_live_loan(&self_cycle, &make_state(1, &[]), StorageId(0)));
+
+    let two_cycle = make_function(vec![
+        storage(0, OwnKind::Guaranteed, Some(StorageId(1))),
+        storage(1, OwnKind::Guaranteed, Some(StorageId(0))),
+    ]);
+    let two_borrows = BorrowDependents::of(&two_cycle);
+    assert!(two_borrows.any_live_loan(&two_cycle, &make_state(2, &[]), StorageId(0)));
+}
+
+#[test]
+fn apply_edge_preserves_leaf_transfers_and_empty_leaf_transfer_edges() {
+    let function = PhysicalFunction {
+        callable: CallableId(0),
+        parameters: Vec::new(),
+        storage: vec![
+            PhysicalStorage {
+                id: StorageId(0),
+                ty: ResolvedTy::String,
+                own: OwnKind::Owned,
+                origin: StorageOrigin::Value(ValueId(0)),
+                borrow_parent: None,
+            },
+            PhysicalStorage {
+                id: StorageId(1),
+                ty: ResolvedTy::String,
+                own: OwnKind::Owned,
+                origin: StorageOrigin::Value(ValueId(1)),
+                borrow_parent: None,
+            },
+            PhysicalStorage {
+                id: StorageId(2),
+                ty: ResolvedTy::String,
+                own: OwnKind::Owned,
+                origin: StorageOrigin::Value(ValueId(2)),
+                borrow_parent: None,
+            },
+            PhysicalStorage {
+                id: StorageId(3),
+                ty: ResolvedTy::String,
+                own: OwnKind::Owned,
+                origin: StorageOrigin::Value(ValueId(3)),
+                borrow_parent: None,
+            },
+        ],
+        place_storage: BTreeMap::new(),
+        frame_roots: PhysicalFrameRootPlan::default(),
+        entry: BlockId(0),
+        blocks: Vec::new(),
+    };
+    let borrows = BorrowDependents::of(&function);
+    let initial = FlowState {
+        slots: vec![
+            InitState::Initialized,
+            InitState::Uninitialized,
+            InitState::MaybeInitialized,
+            InitState::Uninitialized,
+        ],
+        active: vec![InitState::Initialized; 4],
+        fault: FaultState::None,
+        exit: defer::ORDINARY,
+        defers: defer::State::default(),
+    };
+
+    // Empty leaf_transfers fast path (no slot-vector snapshot clone).
+    let plain_edge = PhysicalEdge {
+        target: BlockId(1),
+        transfers: vec![(StorageId(0), StorageId(1))],
+        leaf_transfers: Vec::new(),
+    };
+    let (target, after_plain) = apply_edge(
+        &function,
+        &borrows,
+        &plain_edge,
+        initial.clone(),
+        BlockId(0),
+    )
+    .unwrap();
+    assert_eq!(target, BlockId(1));
+    assert_eq!(after_plain.slots[0], InitState::Uninitialized);
+    assert_eq!(after_plain.slots[1], InitState::Initialized);
+    assert_eq!(after_plain.slots[2], InitState::MaybeInitialized);
+    assert_eq!(after_plain.slots[3], InitState::Uninitialized);
+
+    // Non-empty leaf_transfers must observe pre-transfer slot state even when
+    // `transfers` invalidates the leaf_transfer source first.
+    let leaf_edge = PhysicalEdge {
+        target: BlockId(2),
+        transfers: vec![(StorageId(0), StorageId(1))],
+        leaf_transfers: vec![(StorageId(0), StorageId(3)), (StorageId(2), StorageId(0))],
+    };
+    let (target, after_leaf) =
+        apply_edge(&function, &borrows, &leaf_edge, initial, BlockId(0)).unwrap();
+    assert_eq!(target, BlockId(2));
+    assert_eq!(after_leaf.slots[0], InitState::MaybeInitialized);
+    assert_eq!(after_leaf.slots[1], InitState::Initialized);
+    assert_eq!(after_leaf.slots[3], InitState::Initialized);
+}
+
+#[test]
+fn call_successors_with_handback_handles_normal_only_and_unwind_edges() {
+    let function = PhysicalFunction {
+        callable: CallableId(0),
+        parameters: Vec::new(),
+        storage: vec![
+            PhysicalStorage {
+                id: StorageId(0),
+                ty: ResolvedTy::String,
+                own: OwnKind::Owned,
+                origin: StorageOrigin::Value(ValueId(0)),
+                borrow_parent: None,
+            },
+            PhysicalStorage {
+                id: StorageId(1),
+                ty: ResolvedTy::I64,
+                own: OwnKind::None,
+                origin: StorageOrigin::Value(ValueId(1)),
+                borrow_parent: None,
+            },
+            PhysicalStorage {
+                id: StorageId(2),
+                ty: ResolvedTy::String,
+                own: OwnKind::Owned,
+                origin: StorageOrigin::Value(ValueId(2)),
+                borrow_parent: None,
+            },
+        ],
+        place_storage: BTreeMap::new(),
+        frame_roots: PhysicalFrameRootPlan::default(),
+        entry: BlockId(0),
+        blocks: Vec::new(),
+    };
+    let borrows = BorrowDependents::of(&function);
+    let initial = FlowState {
+        slots: vec![
+            InitState::Initialized,
+            InitState::Uninitialized,
+            InitState::Uninitialized,
+        ],
+        active: vec![InitState::Initialized; 3],
+        fault: FaultState::None,
+        exit: defer::ORDINARY,
+        defers: defer::State::default(),
+    };
+    let normal_edge = PhysicalEdge {
+        target: BlockId(1),
+        transfers: Vec::new(),
+        leaf_transfers: Vec::new(),
+    };
+    let unwind_edge = PhysicalEdge {
+        target: BlockId(2),
+        transfers: Vec::new(),
+        leaf_transfers: Vec::new(),
+    };
+
+    // Normal-only call moves `state` without cloning.
+    let normal_only = call_successors_with_handback(
+        &function,
+        &borrows,
+        &[ArgumentTransfer::Move(StorageId(0))],
+        Some(StorageId(1)),
+        None,
+        Some(&normal_edge),
+        None,
+        initial.clone(),
+        BlockId(0),
+    )
+    .unwrap();
+    assert_eq!(normal_only.len(), 1);
+    assert_eq!(normal_only[0].0, BlockId(1));
+    assert_eq!(normal_only[0].1.slots[0], InitState::Uninitialized);
+    assert_eq!(normal_only[0].1.slots[1], InitState::Initialized);
+    assert_eq!(normal_only[0].1.fault, FaultState::None);
+
+    // Normal + unwind with receiver handback preserves independent successor states.
+    let both = call_successors_with_handback(
+        &function,
+        &borrows,
+        &[ArgumentTransfer::Move(StorageId(0))],
+        Some(StorageId(1)),
+        Some(StorageId(2)),
+        Some(&normal_edge),
+        Some(&unwind_edge),
+        initial,
+        BlockId(0),
+    )
+    .unwrap();
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[0].0, BlockId(1));
+    assert_eq!(both[0].1.slots[1], InitState::Initialized);
+    assert_eq!(both[0].1.slots[2], InitState::Uninitialized);
+    assert_eq!(both[0].1.fault, FaultState::None);
+    assert_eq!(both[1].0, BlockId(2));
+    assert_eq!(both[1].1.slots[1], InitState::Uninitialized);
+    assert_eq!(both[1].1.slots[2], InitState::Initialized);
+    assert_eq!(both[1].1.fault, FaultState::Active);
+    assert_eq!(both[1].1.exit, defer::TRAP);
+}

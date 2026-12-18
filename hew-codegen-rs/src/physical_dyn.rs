@@ -17,10 +17,6 @@ pub(super) fn vtable_symbol(id: PhysicalVtableId) -> String {
     format!("__hew_vtable_{}", id.0)
 }
 
-fn vtable_drop_symbol(id: PhysicalVtableId) -> String {
-    format!("__hew_vtable_{}_drop", id.0)
-}
-
 fn vtable_slot_symbol(id: PhysicalVtableId, slot: u32) -> String {
     format!("__hew_vtable_{}_slot_{slot}", id.0)
 }
@@ -325,12 +321,21 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
 
     /// Slot 0: run the boxed value's destructor without freeing its storage.
     fn emit_vtable_drop(&self, table: &PhysicalVtable) -> CodegenResult<PointerValue<'ctx>> {
-        let name = vtable_drop_symbol(table.id);
         let Some(action) = table.concrete.destroy else {
             // A concrete type with no obligation still needs a callable slot:
             // an empty body keeps every table's shape identical.
+            let name = "hew.val.drop.noop";
+            if let Some(function) = self.llvm.get_function(name) {
+                if function.get_linkage() != Linkage::Internal || function.count_basic_blocks() == 0
+                {
+                    return Err(CodegenError::FailClosed(format!(
+                        "internal value callback `{name}` collides with a non-internal declaration"
+                    )));
+                }
+                return Ok(function.as_global_value().as_pointer_value());
+            }
             let function = self.llvm.add_function(
-                &name,
+                name,
                 self.ctx
                     .void_type()
                     .fn_type(&[self.ctx.ptr_type(AddressSpace::default()).into()], false),
@@ -344,7 +349,16 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .llvm_ctx("finish empty trait-object drop")?;
             return Ok(function.as_global_value().as_pointer_value());
         };
-        self.emit_value_drop_callback(&name, self.layout(&table.concrete_ty)?, action)
+        Ok(ensure_value_drop_callback(
+            self.ctx,
+            self.target_data,
+            &self.llvm,
+            self.module,
+            self.layout(&table.concrete_ty)?,
+            action,
+        )?
+        .as_global_value()
+        .as_pointer_value())
     }
 
     #[allow(

@@ -457,15 +457,13 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         )?;
         self.failure_trace(&info.fields[4].ty, field(4, "failure.trace")?, snapshot)?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let descriptor = self
-            .llvm
-            .get_global(&super::super::managed::value_layout_symbol(
-                self.module,
-                ty,
-            )?)
-            .ok_or_else(|| {
-                CodegenError::FailClosed("CrashInfo lacks its managed descriptor".into())
-            })?;
+        let descriptor = super::super::managed::ensure_value_layout(
+            self.ctx,
+            self.target_data,
+            self.llvm,
+            self.module,
+            ty,
+        )?;
         let adopt = get_or_declare_external(
             self.llvm,
             "hew_failure_try_adopt",
@@ -474,7 +472,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         let accepted = call_value(
             self.builder,
             adopt,
-            &[descriptor.as_pointer_value().into(), destination.into()],
+            &[descriptor.into(), destination.into()],
             "failure.adopted",
         )?
         .into_int_value();
@@ -501,30 +499,21 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         )?;
         let (trace, _, trace_none) = self.failure_option(&info.fields[4].ty)?;
         let trace_slot = field(4, "failure.refused.trace")?;
-        let trace_descriptor = self
-            .llvm
-            .get_global(&super::super::managed::value_layout_symbol(
-                self.module,
-                &info.fields[4].ty,
-            )?)
-            .ok_or_else(|| {
-                CodegenError::FailClosed("failure trace lacks its managed descriptor".into())
-            })?;
+        let trace_descriptor = super::super::managed::ensure_value_layout(
+            self.ctx,
+            self.target_data,
+            self.llvm,
+            self.module,
+            &info.fields[4].ty,
+        )?;
         self.builder
-            .build_call(
-                drop,
-                &[
-                    trace_descriptor.as_pointer_value().into(),
-                    trace_slot.into(),
-                ],
-                "",
-            )
+            .build_call(drop, &[trace_descriptor.into(), trace_slot.into()], "")
             .llvm_ctx("discard unaccounted trace")?;
         self.write_variant_value(trace_slot, trace_none, &[], trace.id)?;
         let accepted = call_value(
             self.builder,
             adopt,
-            &[descriptor.as_pointer_value().into(), destination.into()],
+            &[descriptor.into(), destination.into()],
             "failure.base.adopted",
         )?
         .into_int_value();
@@ -534,27 +523,21 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         self.builder.position_at_end(site_refused);
         let (site, _, site_none) = self.failure_option(&info.fields[3].ty)?;
         let site_slot = field(3, "failure.refused.site")?;
-        let site_descriptor = self
-            .llvm
-            .get_global(&super::super::managed::value_layout_symbol(
-                self.module,
-                &info.fields[3].ty,
-            )?)
-            .ok_or_else(|| {
-                CodegenError::FailClosed("failure site lacks its managed descriptor".into())
-            })?;
+        let site_descriptor = super::super::managed::ensure_value_layout(
+            self.ctx,
+            self.target_data,
+            self.llvm,
+            self.module,
+            &info.fields[3].ty,
+        )?;
         self.builder
-            .build_call(
-                drop,
-                &[site_descriptor.as_pointer_value().into(), site_slot.into()],
-                "",
-            )
+            .build_call(drop, &[site_descriptor.into(), site_slot.into()], "")
             .llvm_ctx("discard unaccounted source site")?;
         self.write_variant_value(site_slot, site_none, &[], site.id)?;
         let accepted = call_value(
             self.builder,
             adopt,
-            &[descriptor.as_pointer_value().into(), destination.into()],
+            &[descriptor.into(), destination.into()],
             "failure.message.adopted",
         )?
         .into_int_value();

@@ -818,17 +818,13 @@ fn fields<'ctx>(
             .builder
             .build_struct_gep(object, source, index as u32, "release.field")
             .llvm_ctx("address owned release field")?;
-        let name = managed::value_layout_symbol(values.module, &recipe.ty)?;
-        let target = values.target_data;
-        let descriptor = values
-            .llvm
-            .get_global(&name)
-            .unwrap_or_else(|| {
-                values
-                    .llvm
-                    .add_global(value_descriptor_type(values.ctx, target), None, &name)
-            })
-            .as_pointer_value();
+        let descriptor = managed::ensure_value_layout(
+            values.ctx,
+            values.target_data,
+            values.llvm,
+            values.module,
+            &recipe.ty,
+        )?;
         let initialized = scratch(
             values,
             frame,

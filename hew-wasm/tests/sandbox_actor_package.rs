@@ -2544,36 +2544,27 @@ fn main() {
     assert_eq!(stdout(&trace), "main done\nidle stop\nticker stop\n");
     assert_eq!(exit_code(&trace), 0);
     assert_eq!(virtual_ms(&trace), 0);
-    // While other work remains, periodic handlers keep ticking.
-    let trace = execute(
-        r#"
-actor Flusher {
-    var ticks: i64 = 0;
-    #[every(50ms)]
-    receive fn flush() {
-        ticks += 1;
-    }
-    #[on(stop)]
-    fn done() {
-        println(f"flushed {ticks} times");
-    }
-}
-
-actor Worker {
-    receive fn work() {
-        sleep(1s);
-        println("work done");
-    }
-}
-
-fn main() {
-    let _flusher = spawn Flusher;
-    let worker = spawn Worker;
-    let _ = mailbox(worker).work();
-}
-"#,
-    );
-    assert_eq!(stdout(&trace), "work done\nflushed 20 times\n");
+    // The twentieth tick is due on schedule, but the worker finishes
+    // before it is claimed. Only claimed callbacks are live work (§2.1.2).
+    let trace = execute(include_str!(
+        "../../tests/core-acceptance/cases/program-end-periodic-unclaimed-tick.hew"
+    ));
+    let flush_events = |kind: &str| {
+        trace["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["message"] == kind)
+            .filter(|event| {
+                let payload: serde_json::Value =
+                    serde_json::from_str(event["text"].as_str().unwrap()).unwrap();
+                payload["handler"] == "flush"
+            })
+            .count()
+    };
+    assert_eq!(flush_events("actor.send"), 20);
+    assert_eq!(flush_events("actor.receive"), 19);
+    assert_eq!(stdout(&trace), "work done\nflushed 19 times\n");
     assert_eq!(exit_code(&trace), 0);
     assert_eq!(virtual_ms(&trace), 1_000);
 }

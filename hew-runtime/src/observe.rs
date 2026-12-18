@@ -7,7 +7,7 @@
 use crate::profiler::actor_registry as actors;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -165,7 +165,7 @@ pub(crate) fn configure_from_env() {
 /// One past the highest shard any thread has been pinned to; shards at or
 /// above it have never been written, so readers can stop summing there.
 pub(crate) fn shards_in_use() -> usize {
-    SHARDS_IN_USE.load(Ordering::Relaxed)
+    SHARDS_IN_USE.load(Ordering::Acquire).min(SHARD_COUNT)
 }
 
 #[cold]
@@ -248,17 +248,17 @@ pub(crate) fn record_actor_turn(duration_ns: u64) {
     }
 }
 
-/// Turns recorded across every shard.
+/// Turns recorded across every active shard.
 fn turns_total() -> u64 {
-    DISPATCH_SHARDS
+    DISPATCH_SHARDS[..shards_in_use()]
         .iter()
         .map(|record| record.turns.load(Ordering::Relaxed))
         .sum()
 }
 
-/// Turn duration recorded across every shard.
+/// Turn duration recorded across every active shard.
 fn turn_duration_ns_total() -> u64 {
-    DISPATCH_SHARDS
+    DISPATCH_SHARDS[..shards_in_use()]
         .iter()
         .map(|record| record.turn_duration_ns.load(Ordering::Relaxed))
         .sum()
@@ -333,6 +333,12 @@ pub extern "C" fn hew_observe_barrier() -> i64 {
     crate::platform::host_io::observe_barrier()
 }
 
+/// High bit of `DispatchShard::closed_state`: set while out-of-order closes
+/// are pending or draining under `pending_closes`, forcing concurrent closes
+/// onto the slow path so no completion can be stranded.
+const CLOSED_PENDING_BIT: u64 = 1u64 << 63;
+const CLOSED_SEQ_MASK: u64 = !CLOSED_PENDING_BIT;
+
 /// One shard's dispatch in progress, its dispatch counts and its hot-tier
 /// turn attribution.
 ///
@@ -350,10 +356,16 @@ struct DispatchShard {
     /// The message type being dispatched, for failure records and the hang
     /// snapshot. Zero between turns.
     msg_type: std::sync::atomic::AtomicI32,
-    /// Dispatches begun on this shard.
+    /// Monotonic 1-based dispatch sequence count begun on this shard.
     begun: AtomicU64,
-    /// Dispatches that reached attribution or were abandoned on this shard.
-    closed: AtomicU64,
+    /// Contiguous completion watermark (`0..=watermark` have all closed), with
+    /// [`CLOSED_PENDING_BIT`] set whenever out-of-order closes are buffered in
+    /// `pending_closes`.
+    closed_state: AtomicU64,
+    /// Buffered coalesced inclusive ranges (`start -> end`, disjoint and
+    /// non-adjacent) for dispatches that closed ahead of an earlier parked or
+    /// concurrent dispatch on the same shard.
+    pending_closes: PoisonSafe<Option<BTreeMap<u64, u64>>>,
     /// Hot tier: turns run on this shard and their total duration.
     turns: AtomicU64,
     turn_duration_ns: AtomicU64,
@@ -368,7 +380,8 @@ impl DispatchShard {
             dispatch: AtomicU64::new(0),
             msg_type: std::sync::atomic::AtomicI32::new(0),
             begun: AtomicU64::new(0),
-            closed: AtomicU64::new(0),
+            closed_state: AtomicU64::new(0),
+            pending_closes: PoisonSafe::new(None),
             turns: AtomicU64::new(0),
             turn_duration_ns: AtomicU64::new(0),
             attributed: PoisonSafe::new(None),
@@ -393,11 +406,12 @@ struct DispatchBarrier {
     cond: Condvar,
 }
 
-/// An open dispatch, closed on the shard it began on.
+/// An open dispatch, closed against the shard and sequence number it began on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub(crate) struct ObserveDispatchTicket {
     shard: usize,
+    seq: u64,
 }
 
 fn dispatch_barrier_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -421,18 +435,92 @@ pub(crate) fn observe_dispatch_begin(
     record.actor.store(actor_id, Ordering::Relaxed);
     record.dispatch.store(dispatch as u64, Ordering::Relaxed);
     record.msg_type.store(msg_type, Ordering::Relaxed);
-    record.begun.fetch_add(1, Ordering::Relaxed);
-    ObserveDispatchTicket { shard }
+    let seq = record.begun.fetch_add(1, Ordering::Relaxed) + 1;
+    ObserveDispatchTicket { shard, seq }
+}
+
+/// Insert `seq` into the disjoint, non-adjacent inclusive range map, merging
+/// with any immediately preceding and/or following range so long runs of
+/// consecutive closes behind a parked ticket stay O(1) in memory.
+fn insert_pending_close(pending: &mut BTreeMap<u64, u64>, seq: u64) {
+    let merge_prev = pending.range(..=seq).next_back().map(|(&s, &e)| (s, e));
+    if let Some((_, prev_end)) = merge_prev {
+        if seq <= prev_end {
+            return;
+        }
+    }
+    let merged_end = seq
+        .checked_add(1)
+        .and_then(|next| pending.remove(&next))
+        .unwrap_or(seq);
+    if let Some((prev_start, prev_end)) = merge_prev {
+        if prev_end.checked_add(1) == Some(seq) {
+            pending.insert(prev_start, merged_end);
+            return;
+        }
+    }
+    pending.insert(seq, merged_end);
+}
+
+#[cold]
+#[inline(never)]
+fn observe_dispatch_close_slow(record: &DispatchShard, seq: u64) {
+    record.pending_closes.access(|slot| {
+        // Setting `CLOSED_PENDING_BIT` under the shard lock forces concurrent
+        // fast-path CAS updates onto this path until we publish the watermark.
+        let state = record
+            .closed_state
+            .fetch_or(CLOSED_PENDING_BIT, Ordering::AcqRel);
+        let mut watermark = state & CLOSED_SEQ_MASK;
+        let has_pending = if seq == watermark + 1 {
+            watermark = seq;
+            if let Some(pending) = slot.as_mut() {
+                while let Some(end) = pending.remove(&(watermark + 1)) {
+                    watermark = end;
+                }
+                !pending.is_empty()
+            } else {
+                false
+            }
+        } else if seq > watermark {
+            let pending = slot.get_or_insert_with(BTreeMap::new);
+            insert_pending_close(pending, seq);
+            true
+        } else {
+            slot.as_ref().is_some_and(|pending| !pending.is_empty())
+        };
+        let next_state = if has_pending {
+            watermark | CLOSED_PENDING_BIT
+        } else {
+            watermark
+        };
+        // Releases attribution writes and satisfies Dekker store-load ordering
+        // with `DISPATCH_BARRIER_WAITERS` on both x86_64 and ARM64.
+        record.closed_state.store(next_state, Ordering::SeqCst);
+    });
 }
 
 fn observe_dispatch_close(ticket: ObserveDispatchTicket) {
     let record = &DISPATCH_SHARDS[ticket.shard];
     record.actor.store(0, Ordering::Relaxed);
     record.msg_type.store(0, Ordering::Relaxed);
-    // Releases the attribution writes to the barrier; SeqCst pairs with the
-    // barrier's waiter registration, so either it sees this close or this
-    // sees its registration and notifies.
-    record.closed.fetch_add(1, Ordering::SeqCst);
+    // Fast path: in-order close with no pending out-of-order tickets. Because
+    // `ticket.seq - 1` has `CLOSED_PENDING_BIT` clear, this `SeqCst` CAS
+    // atomically verifies no out-of-order closes are buffered, releases
+    // attribution writes and satisfies Dekker store-load ordering with
+    // `DISPATCH_BARRIER_WAITERS` on both x86_64 and ARM64.
+    if record
+        .closed_state
+        .compare_exchange(
+            ticket.seq - 1,
+            ticket.seq,
+            Ordering::SeqCst,
+            Ordering::Relaxed,
+        )
+        .is_err()
+    {
+        observe_dispatch_close_slow(record, ticket.seq);
+    }
 
     if DISPATCH_BARRIER_WAITERS.load(Ordering::SeqCst) > 0 {
         let _guard = dispatch_barrier_lock();
@@ -475,12 +563,13 @@ pub extern "C" fn hew_observe_probe_suspend(dispatch_ptr: *const c_void) {
 
 #[must_use]
 pub fn hot_counters_snapshot() -> HotCounterSnapshot {
-    let mut snapshot = HotCounterSnapshot {
-        actor_turns_total: turns_total(),
-        actor_turn_duration_ns_total: turn_duration_ns_total(),
-        ..HotCounterSnapshot::default()
-    };
-    for counters in &HEAP_COUNTERS {
+    let n = shards_in_use();
+    let mut snapshot = HotCounterSnapshot::default();
+    for record in &DISPATCH_SHARDS[..n] {
+        snapshot.actor_turns_total += record.turns.load(Ordering::Relaxed);
+        snapshot.actor_turn_duration_ns_total += record.turn_duration_ns.load(Ordering::Relaxed);
+    }
+    for counters in &HEAP_COUNTERS[..n] {
         snapshot.heap_allocated_total += counters.allocated.load(Ordering::Relaxed);
         snapshot.heap_freed_total += counters.freed.load(Ordering::Relaxed);
         snapshot.heap_allocations_total += counters.allocations.load(Ordering::Relaxed);
@@ -530,7 +619,7 @@ impl AttributedTurn {
 #[must_use]
 pub fn attributed_turns_snapshot() -> Vec<((usize, i32), AttributedTurn)> {
     let mut merged = HashMap::<(usize, i32), AttributedTurn>::new();
-    for record in &DISPATCH_SHARDS {
+    for record in &DISPATCH_SHARDS[..shards_in_use()] {
         record.attributed.access(|slot| {
             for (key, turn) in slot.iter().flatten() {
                 merged.entry(*key).or_default().add(turn);
@@ -543,7 +632,7 @@ pub fn attributed_turns_snapshot() -> Vec<((usize, i32), AttributedTurn)> {
 #[must_use]
 fn attributed_turns_totals() -> AttributedTurn {
     let mut totals = AttributedTurn::default();
-    for record in &DISPATCH_SHARDS {
+    for record in &DISPATCH_SHARDS[..shards_in_use()] {
         record.attributed.access(|slot| {
             for turn in slot.iter().flat_map(HashMap::values) {
                 totals.add(turn);
@@ -568,10 +657,67 @@ pub fn runtime_hook_snapshot() -> RuntimeHookSnapshot {
 }
 
 fn heap_counter_sum(field: impl Fn(&HeapCounters) -> &AtomicU64) -> u64 {
-    HEAP_COUNTERS
+    HEAP_COUNTERS[..shards_in_use()]
         .iter()
         .map(|counters| field(counters).load(Ordering::Relaxed))
         .sum()
+}
+
+/// Pre-aggregated read-once values shared across a full scrape so each shard
+/// lock and live-actor walk runs at most once per scrape.
+///
+/// Heap counters (`heap_live_bytes` and `hot_counters`) are always sampled
+/// before any scrape-internal `HashMap`/`Vec`/`String` allocation so scraping
+/// does not perturb its own heap metrics.
+struct ScrapeSnapshot {
+    hot_enabled: bool,
+    heap_live_bytes: u64,
+    hot_counters: Option<HotCounterSnapshot>,
+    attributed_totals: Option<AttributedTurn>,
+    mailbox: actors::MailboxAggregate,
+}
+
+type AttributedTurnEntry = ((usize, i32), AttributedTurn);
+
+impl ScrapeSnapshot {
+    fn collect_for_scrape() -> (Self, Option<Vec<AttributedTurnEntry>>) {
+        // Sample all zero-allocation heap and hot counters first so scrape
+        // allocations (merged attribution map/vec, mailbox depths, output text)
+        // never inflate reported heap metrics.
+        let hot_enabled = observe_hot_tier_enabled();
+        let heap_live_bytes = crate::profiler::allocator::hew_memory_bytes_live();
+        let hot_counters = hot_enabled.then(hot_counters_snapshot);
+        let attributed_turns = hot_enabled.then(attributed_turns_snapshot);
+        let attributed_totals = attributed_turns.as_ref().map(|turns| {
+            let mut totals = AttributedTurn::default();
+            for (_, turn) in turns {
+                totals.add(turn);
+            }
+            totals
+        });
+        let snapshot = Self {
+            hot_enabled,
+            heap_live_bytes,
+            hot_counters,
+            attributed_totals,
+            mailbox: actors::mailbox_aggregate(),
+        };
+        (snapshot, attributed_turns)
+    }
+
+    #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
+    fn collect_for_scalars() -> Self {
+        let hot_enabled = observe_hot_tier_enabled();
+        let heap_live_bytes = crate::profiler::allocator::hew_memory_bytes_live();
+        let hot_counters = hot_enabled.then(hot_counters_snapshot);
+        Self {
+            hot_enabled,
+            heap_live_bytes,
+            hot_counters,
+            attributed_totals: hot_enabled.then(attributed_turns_totals),
+            mailbox: actors::mailbox_aggregate(),
+        }
+    }
 }
 
 /// Read one scalar series, or `None` when the name is unknown or the series is
@@ -584,32 +730,82 @@ pub fn read_u64(name: &str) -> Option<u64> {
     if uncollected {
         return None;
     }
+    read_u64_collected(name, None)
+}
+
+fn read_u64_collected(name: &str, snapshot: Option<&ScrapeSnapshot>) -> Option<u64> {
     match name {
         "actors.live" => Some(crate::lifetime::live_actors::actor_count() as u64),
         "scheduler.runnable_actors" => Some(actors::state_count(
             crate::internal::types::HewActorState::Runnable as i32,
         )),
         "scheduler.runnable_coroutines" => Some(actors::runnable_coroutine_count()),
-        "mailbox.depth" => Some(actors::mailbox_aggregate().sum_depth),
-        "mailbox.depth_max" => Some(actors::mailbox_aggregate().max_depth),
-        "mailbox.depth_p99" => Some(actors::mailbox_aggregate().p99_depth),
-        "heap.live_bytes" => Some(crate::profiler::allocator::hew_memory_bytes_live()),
-        "observe.hot_enabled" => Some(u64::from(observe_hot_tier_enabled())),
-        "heap.allocated_total" => Some(heap_counter_sum(|counters| &counters.allocated)),
-        "heap.freed_total" => Some(heap_counter_sum(|counters| &counters.freed)),
-        "heap.allocations_total" => Some(heap_counter_sum(|counters| &counters.allocations)),
-        "collection.detaches_total" => {
-            Some(heap_counter_sum(|counters| &counters.collection_detaches))
-        }
-        "heap.frees_total" => Some(heap_counter_sum(|counters| &counters.frees)),
+        "mailbox.depth" => Some(
+            snapshot
+                .map_or_else(actors::mailbox_aggregate, |s| s.mailbox)
+                .sum_depth,
+        ),
+        "mailbox.depth_max" => Some(
+            snapshot
+                .map_or_else(actors::mailbox_aggregate, |s| s.mailbox)
+                .max_depth,
+        ),
+        "mailbox.depth_p99" => Some(
+            snapshot
+                .map_or_else(actors::mailbox_aggregate, |s| s.mailbox)
+                .p99_depth,
+        ),
+        "heap.live_bytes" => Some(snapshot.map_or_else(
+            || crate::profiler::allocator::hew_memory_bytes_live(),
+            |s| s.heap_live_bytes,
+        )),
+        "observe.hot_enabled" => Some(u64::from(
+            snapshot.map_or_else(observe_hot_tier_enabled, |s| s.hot_enabled),
+        )),
+        "heap.allocated_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
+            || heap_counter_sum(|counters| &counters.allocated),
+            |h| h.heap_allocated_total,
+        )),
+        "heap.freed_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
+            || heap_counter_sum(|counters| &counters.freed),
+            |h| h.heap_freed_total,
+        )),
+        "heap.allocations_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
+            || heap_counter_sum(|counters| &counters.allocations),
+            |h| h.heap_allocations_total,
+        )),
+        "collection.detaches_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
+            || heap_counter_sum(|counters| &counters.collection_detaches),
+            |h| h.collection_detaches_total,
+        )),
+        "heap.frees_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
+            || heap_counter_sum(|counters| &counters.frees),
+            |h| h.heap_frees_total,
+        )),
         "scheduler.parks_total" => Some(crate::observe::scheduler_parks_total()),
         "scheduler.unparks_total" => Some(crate::observe::scheduler_unparks_total()),
-        "actors.turns_total" => Some(turns_total()),
-        "actors.turn_duration_ns_total" => Some(turn_duration_ns_total()),
-        "actors.attributed_turns_total" => Some(attributed_turns_totals().turns_total),
-        "actors.attributed_turn_duration_ns_total" => {
-            Some(attributed_turns_totals().duration_ns_total)
-        }
+        "actors.turns_total" => Some(
+            snapshot
+                .and_then(|s| s.hot_counters)
+                .map_or_else(turns_total, |h| h.actor_turns_total),
+        ),
+        "actors.turn_duration_ns_total" => Some(
+            snapshot
+                .and_then(|s| s.hot_counters)
+                .map_or_else(turn_duration_ns_total, |h| h.actor_turn_duration_ns_total),
+        ),
+        "actors.attributed_turns_total" => Some(
+            snapshot
+                .and_then(|s| s.attributed_totals)
+                .unwrap_or_else(attributed_turns_totals)
+                .turns_total,
+        ),
+        "actors.attributed_turn_duration_ns_total" => Some(
+            snapshot
+                .and_then(|s| s.attributed_totals)
+                .unwrap_or_else(attributed_turns_totals)
+                .duration_ns_total,
+        ),
         "actors.crashes_total" => Some(ACTORS_CRASHES_TOTAL.load(Ordering::Relaxed)),
         "actors.restarts_total" => Some(ACTORS_RESTARTS_TOTAL.load(Ordering::Relaxed)),
         "supervisor.giveups_total" => Some(SUPERVISOR_GIVEUPS_TOTAL.load(Ordering::Relaxed)),
@@ -641,19 +837,13 @@ impl Collection {
     /// uncollected series is absent: `read` answers `None` and the scrape
     /// leaves it out, rather than reporting a count nothing recorded.
     fn collected(self) -> bool {
-        self == Self::Always || observe_hot_tier_enabled()
+        self.collected_when(observe_hot_tier_enabled())
+    }
+
+    fn collected_when(self, hot_enabled: bool) -> bool {
+        self == Self::Always || hot_enabled
     }
 }
-
-/// A labelled series family: its renderer and when it is collected.
-type LabelledFamily = (fn(&mut String), Collection);
-
-/// The labelled series families the scrape renders after the scalar series.
-const LABELLED_FAMILIES: [LabelledFamily; 3] = [
-    (push_attributed_turn_series, Collection::HotTier),
-    (push_restarts_by_child_series, Collection::Always),
-    (push_mailbox_loss_series, Collection::HotTier),
-];
 
 /// The canonical scalar series: name, scrape kind and when it is collected.
 fn observe_series() -> &'static [(&'static str, &'static str, Collection)] {
@@ -846,8 +1036,7 @@ fn prometheus_label_value(value: &str) -> String {
     escaped
 }
 
-fn push_attributed_turn_series(out: &mut String) {
-    let mut turns = attributed_turns_snapshot();
+fn push_attributed_turn_series(out: &mut String, mut turns: Vec<AttributedTurnEntry>) {
     turns.sort_by_key(|((dispatch_ptr, msg_type), _)| (*dispatch_ptr, *msg_type));
     if turns.is_empty() {
         return;
@@ -1047,9 +1236,14 @@ fn push_mailbox_loss_series(out: &mut String) {
 
 #[must_use]
 pub fn scrape_text() -> String {
+    let (snapshot, attributed_turns) = ScrapeSnapshot::collect_for_scrape();
+    let hot_enabled = snapshot.hot_enabled;
     let mut out = String::new();
-    for (name, kind, _) in observe_series() {
-        if let Some(value) = read_u64(name) {
+    for (name, kind, collection) in observe_series() {
+        if !collection.collected_when(hot_enabled) {
+            continue;
+        }
+        if let Some(value) = read_u64_collected(name, Some(&snapshot)) {
             let prometheus_name = render_prometheus_name(name);
             if prometheus_name == crate::failure_kinds::CRASH_SERIES {
                 push_crash_series(&mut out);
@@ -1066,10 +1260,12 @@ pub fn scrape_text() -> String {
             out.push('\n');
         }
     }
-    for (push, collection) in LABELLED_FAMILIES {
-        if collection.collected() {
-            push(&mut out);
-        }
+    if let Some(turns) = attributed_turns {
+        push_attributed_turn_series(&mut out, turns);
+    }
+    push_restarts_by_child_series(&mut out);
+    if hot_enabled {
+        push_mailbox_loss_series(&mut out);
     }
     push_user_metric_series(&mut out);
     out
@@ -1151,16 +1347,17 @@ pub extern "C" fn hew_observe_series() -> *mut HewString {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::{
-        dispatch_barrier_lock, Ordering, ACTORS_CRASHES_TOTAL, ACTORS_RESTARTS_TOTAL,
-        COROUTINES_FRAME_BYTES_LIVE, COROUTINES_LIVE, COROUTINES_RESUMES_TOTAL,
-        COROUTINES_SUSPENDED, COROUTINES_SUSPENDS_TOTAL, CRASHES_BY_KIND, DISPATCH_BARRIER,
-        DISPATCH_BARRIER_WAITERS, DISPATCH_SHARDS, HEAP_COUNTERS, IO_HANDLES_LIVE,
-        OBSERVE_BARRIER_OK, POOL_SATURATIONS_TOTAL, POOL_THREADS, REACTOR_READY_EVENTS_TOTAL,
-        REACTOR_REGISTRATIONS_LIVE, SCHEDULER_PARKS_TOTAL, SCHEDULER_UNPARKS_TOTAL, SHARDS_IN_USE,
-        SHARD_COUNT, SUPERVISOR_GIVEUPS_TOTAL, THREADS_BLOCKING_COUNT, WORKER_SHARD,
+        dispatch_barrier_lock, shards_in_use, Ordering, ACTORS_CRASHES_TOTAL,
+        ACTORS_RESTARTS_TOTAL, CLOSED_SEQ_MASK, COROUTINES_FRAME_BYTES_LIVE, COROUTINES_LIVE,
+        COROUTINES_RESUMES_TOTAL, COROUTINES_SUSPENDED, COROUTINES_SUSPENDS_TOTAL, CRASHES_BY_KIND,
+        DISPATCH_BARRIER, DISPATCH_BARRIER_WAITERS, DISPATCH_SHARDS, HEAP_COUNTERS,
+        IO_HANDLES_LIVE, OBSERVE_BARRIER_OK, POOL_SATURATIONS_TOTAL, POOL_THREADS,
+        REACTOR_READY_EVENTS_TOTAL, REACTOR_REGISTRATIONS_LIVE, SCHEDULER_PARKS_TOTAL,
+        SCHEDULER_UNPARKS_TOTAL, SHARDS_IN_USE, SHARD_COUNT, SUPERVISOR_GIVEUPS_TOTAL,
+        THREADS_BLOCKING_COUNT, WORKER_SHARD,
     };
     #[cfg(feature = "profiler")]
-    use super::{observe_series, read_u64, PoisonSafe};
+    use super::{observe_series, read_u64_collected, PoisonSafe, ScrapeSnapshot};
     use std::time::{Duration, Instant};
 
     use crate::util::CondvarExt;
@@ -1178,7 +1375,7 @@ mod native {
 
     #[cfg(feature = "profiler")]
     mod profiler_support {
-        use super::{observe_series, read_u64, PoisonSafe};
+        use super::{observe_series, read_u64_collected, PoisonSafe, ScrapeSnapshot};
         use std::collections::BTreeMap;
 
         static RC_LIVE_BY_LABEL: PoisonSafe<BTreeMap<usize, u64>> =
@@ -1221,13 +1418,18 @@ mod native {
         }
 
         pub(crate) fn runtime_series_snapshot() -> Vec<hew_observe_protocol::RuntimeSeries> {
+            let snapshot = ScrapeSnapshot::collect_for_scalars();
+            let hot_enabled = snapshot.hot_enabled;
             observe_series()
                 .iter()
+                .filter(|(_, _, collection)| collection.collected_when(hot_enabled))
                 .filter_map(|(name, kind, _)| {
-                    read_u64(name).map(|value| hew_observe_protocol::RuntimeSeries {
-                        name: (*name).to_owned(),
-                        kind: (*kind).to_owned(),
-                        value,
+                    read_u64_collected(name, Some(&snapshot)).map(|value| {
+                        hew_observe_protocol::RuntimeSeries {
+                            name: (*name).to_owned(),
+                            kind: (*kind).to_owned(),
+                            value,
+                        }
                     })
                 })
                 .collect()
@@ -1242,7 +1444,9 @@ mod native {
     /// Pin the calling thread to its own counter shard.
     pub(crate) fn set_current_worker_shard(worker_id: usize) {
         let shard = worker_id.saturating_add(1).min(SHARD_COUNT - 1);
-        SHARDS_IN_USE.fetch_max(shard + 1, Ordering::Relaxed);
+        // AcqRel prevents subsequent counter writes on `shard` from hoisting
+        // before the high-water mark update and pairs with `shards_in_use`'s Acquire load.
+        SHARDS_IN_USE.fetch_max(shard + 1, Ordering::AcqRel);
         WORKER_SHARD.with(|slot| slot.set(shard));
     }
 
@@ -1298,10 +1502,10 @@ mod native {
         pub msg_type: i32,
     }
 
-    /// What every worker shard is dispatching now.
+    /// What every active worker shard is dispatching now.
     #[must_use]
     pub(crate) fn busy_workers() -> Vec<BusyWorker> {
-        DISPATCH_SHARDS
+        DISPATCH_SHARDS[..shards_in_use()]
             .iter()
             .enumerate()
             .filter_map(|(shard, record)| {
@@ -1327,23 +1531,33 @@ mod native {
             });
     }
 
-    /// The barrier's cut: the dispatches each shard had begun when it started.
-    pub(super) type DispatchCut = [u64; SHARD_COUNT];
-
-    pub(super) fn dispatch_cut() -> DispatchCut {
-        std::array::from_fn(|shard| DISPATCH_SHARDS[shard].begun.load(Ordering::Acquire))
+    /// The barrier's cut: the dispatches each active shard had begun when it started.
+    pub(super) struct DispatchCut {
+        counts: [u64; SHARD_COUNT],
+        len: usize,
     }
 
-    /// Whether every dispatch inside `cut` has closed. A worker shard runs one
-    /// dispatch at a time, so its close count reaching its begin count at the
-    /// cut means the dispatch open at the cut closed. A dispatch nests only on
-    /// the single-thread driver, whose root has none open when it can call
-    /// this.
+    pub(super) fn dispatch_cut() -> DispatchCut {
+        let len = shards_in_use();
+        let mut counts = [0u64; SHARD_COUNT];
+        for (slot, record) in counts[..len].iter_mut().zip(&DISPATCH_SHARDS[..len]) {
+            *slot = record.begun.load(Ordering::Acquire);
+        }
+        DispatchCut { counts, len }
+    }
+
+    /// Whether every dispatch inside `cut` has closed. Each shard tracks a
+    /// contiguous completion watermark (`closed_state & CLOSED_SEQ_MASK`), so
+    /// a later dispatch closing ahead of an earlier parked or concurrent
+    /// dispatch on the same shard cannot satisfy the cut early.
     pub(super) fn cut_closed(cut: &DispatchCut) -> bool {
-        DISPATCH_SHARDS
+        DISPATCH_SHARDS[..cut.len]
             .iter()
-            .zip(cut)
-            .all(|(record, &begun)| record.closed.load(Ordering::SeqCst) >= begun)
+            .zip(&cut.counts[..cut.len])
+            .all(|(record, &begun)| {
+                begun == 0
+                    || (record.closed_state.load(Ordering::SeqCst) & CLOSED_SEQ_MASK) >= begun
+            })
     }
 
     /// Wait for the dispatches visible at the cut, subject to the timeout.
@@ -1376,7 +1590,8 @@ mod native {
 
     /// Reset metrics that are safe to clear while dispatchers are live.
     pub(crate) fn reset_live_safe_counters() {
-        for counters in &HEAP_COUNTERS {
+        let n = shards_in_use();
+        for counters in &HEAP_COUNTERS[..n] {
             counters.allocated.store(0, Ordering::Relaxed);
             counters.freed.store(0, Ordering::Relaxed);
             counters.allocations.store(0, Ordering::Relaxed);
@@ -1391,7 +1606,7 @@ mod native {
                 .collection_traversed_slots
                 .store(0, Ordering::Relaxed);
         }
-        for record in &DISPATCH_SHARDS {
+        for record in &DISPATCH_SHARDS[..n] {
             record.turns.store(0, Ordering::Relaxed);
             record.turn_duration_ns.store(0, Ordering::Relaxed);
             record.attributed.access(|slot| {
@@ -2070,5 +2285,151 @@ mod tests {
         let series = series_text();
         assert!(series.contains("heap.live_bytes\n"));
         assert!(series.contains("actors.attributed_turns_by_handler_total\n"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn sparse_high_shard_pin_stays_within_shards_in_use_upper_bound() {
+        let _guard = crate::runtime_test_guard();
+        reset_all();
+        set_hot_tier_enabled(true);
+
+        // Pin a higher worker shard before a lower one; `shards_in_use()` must
+        // cover `max_used_shard + 1` across every reader.
+        let high_worker = 12;
+        set_current_worker_shard(high_worker);
+        assert!(shards_in_use() >= high_worker + 2);
+        record_heap_alloc(128);
+        record_heap_free(32);
+        record_actor_turn(19);
+        let dispatch = fake_dispatch as *const c_void;
+        hew_observe_probe_turn(dispatch, 41, 19);
+
+        set_current_worker_shard(2);
+        record_heap_alloc(64);
+        record_actor_turn(11);
+        hew_observe_probe_turn(dispatch, 41, 11);
+
+        let hot = hot_counters_snapshot();
+        assert_eq!(hot.heap_allocated_total, 192);
+        assert_eq!(hot.heap_freed_total, 32);
+        assert_eq!(hot.heap_allocations_total, 2);
+        assert_eq!(hot.heap_frees_total, 1);
+        assert_eq!(hot.actor_turns_total, 2);
+        assert_eq!(hot.actor_turn_duration_ns_total, 30);
+        assert_eq!(read_u64("heap.allocated_total"), Some(192));
+        assert_eq!(read_u64("actors.turns_total"), Some(2));
+        assert_eq!(read_u64("actors.turn_duration_ns_total"), Some(30));
+        assert_eq!(read_u64("actors.attributed_turns_total"), Some(2));
+        assert_eq!(
+            read_u64("actors.attributed_turn_duration_ns_total"),
+            Some(30)
+        );
+
+        let scrape = scrape_text();
+        assert!(scrape.contains("actors_attributed_turns_total 2\n"));
+        assert!(scrape.contains("actors_attributed_turn_duration_ns_total 30\n"));
+        assert!(scrape.contains("msg_type=\"41\""));
+
+        set_hot_tier_enabled(false);
+        reset_all();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn observe_barrier_waits_for_parked_dispatch_when_later_same_shard_dispatch_closes() {
+        let _guard = crate::runtime_test_guard();
+        reset_all();
+        set_current_worker_shard(crate::actor::HEW_MAX_WORKERS - 4);
+
+        // Dispatch A begins on this shard and parks; the barrier takes its cut.
+        let parked_a = observe_dispatch_begin(1, 0, 1);
+        let cut = dispatch_cut();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            done_tx.send(hew_observe_barrier()).unwrap();
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while DISPATCH_BARRIER_WAITERS.load(Ordering::Acquire) != 1 {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+
+        // Dispatches B and C begin and close on the SAME shard while A is still parked.
+        let later_b = observe_dispatch_begin(2, 0, 2);
+        observe_dispatch_attributed(later_b);
+        let later_c = observe_dispatch_begin(3, 0, 3);
+        observe_dispatch_attributed(later_c);
+
+        assert!(
+            !cut_closed(&cut),
+            "closing later dispatches on the same shard must not satisfy a cut holding parked A"
+        );
+        assert!(
+            done_rx.try_recv().is_err(),
+            "barrier must stay blocked until parked dispatch A closes"
+        );
+
+        // Closing parked A drains buffered completions B and C and wakes the barrier.
+        observe_dispatch_attributed(parked_a);
+        assert!(cut_closed(&cut));
+        assert_eq!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            OBSERVE_BARRIER_OK
+        );
+        waiter.join().unwrap();
+
+        // Subsequent in-order dispatches on the same shard settle cleanly.
+        let next = observe_dispatch_begin(4, 0, 4);
+        observe_dispatch_attributed(next);
+        assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn parked_dispatch_coalesces_ten_thousand_consecutive_closes_into_one_range() {
+        let _guard = crate::runtime_test_guard();
+        reset_all();
+        let worker = crate::actor::HEW_MAX_WORKERS - 5;
+        set_current_worker_shard(worker);
+        let shard = current_shard();
+        let record = &DISPATCH_SHARDS[shard];
+
+        let base_watermark = record.closed_state.load(Ordering::Acquire) & CLOSED_SEQ_MASK;
+        let parked = observe_dispatch_begin(1, 0, 1);
+        assert_eq!(parked.seq, base_watermark + 1);
+
+        for i in 0..10_000_u64 {
+            let later = observe_dispatch_begin(i + 2, 0, 2);
+            observe_dispatch_attributed(later);
+        }
+
+        // All 10,000 later closes must coalesce into a single interval while
+        // the watermark stays pinned before `parked`.
+        assert_eq!(
+            record.closed_state.load(Ordering::Acquire),
+            base_watermark | CLOSED_PENDING_BIT
+        );
+        let range_count = record
+            .pending_closes
+            .access(|slot| slot.as_ref().map_or(0, BTreeMap::len));
+        assert_eq!(
+            range_count, 1,
+            "10,000 consecutive out-of-order closes must coalesce into one interval"
+        );
+
+        // Closing the parked ticket drains the entire coalesced range in one step.
+        observe_dispatch_attributed(parked);
+        assert_eq!(
+            record.closed_state.load(Ordering::Acquire),
+            base_watermark + 10_001
+        );
+        let remaining = record
+            .pending_closes
+            .access(|slot| slot.as_ref().map_or(0, BTreeMap::len));
+        assert_eq!(remaining, 0);
+        assert_eq!(hew_observe_barrier(), OBSERVE_BARRIER_OK);
     }
 }

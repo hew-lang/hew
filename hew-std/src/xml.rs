@@ -6,24 +6,20 @@
 //! empty string. All returned [`HewXmlNode`] pointers are heap-allocated
 //! via `Box` and must be freed with [`hew_xml_free`].
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
-use std::cell::RefCell;
+use hew_runtime::parse_error_slot::{self, ErrorSlotKind};
 
 use hew_codec::xml::Node;
 
-std::thread_local! {
-    static LAST_XML_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
 fn set_xml_last_error(msg: impl Into<String>) {
-    LAST_XML_ERROR.with(|error| *error.borrow_mut() = Some(msg.into()));
+    parse_error_slot::set_error(ErrorSlotKind::Xml, msg);
 }
 
 fn clear_xml_last_error() {
-    LAST_XML_ERROR.with(|error| *error.borrow_mut() = None);
+    parse_error_slot::clear_error(ErrorSlotKind::Xml);
 }
 
 fn clone_xml_last_error() -> Option<String> {
-    LAST_XML_ERROR.with(|error| error.borrow().clone())
+    parse_error_slot::get_error(ErrorSlotKind::Xml)
 }
 
 /// Opaque wrapper around an XML node tree.

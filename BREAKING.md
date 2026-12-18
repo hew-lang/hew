@@ -275,6 +275,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   key, instead of reinserting it.
 - A refused member start returns its keys with `.retry()`, and an
   initialization fault returns `Faulted(info)`.
+- Under generator confinement, `path.absolute` rejects relative paths and
+  undeclared paths with permission denied rather than resolving against the
+  host working directory. Pass declared absolute paths inside confined
+  generators.
+- On Unix, `path.glob` now fails closed with `PathError.Io` when an expansion
+  matches a non-UTF-8 filename instead of silently skipping that entry.
 
 ### Native, ABI and wire changes
 
@@ -282,7 +288,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   handle `IndexBorrow` alongside the slot operations. It borrows an
   occupied value and traps on a missing key.
 - Rust code that matches `hew_runtime::parse_error_slot::ErrorSlotKind`
-  exhaustively must handle `Dns`, `TlsConnect` and `QuicWait`.
+  exhaustively must handle `Dns`, `TlsConnect`, `QuicWait`, `Url`, `Password`,
+  `CryptoRandom`, `EncryptOpen` and `EncryptSeal`.
 - **Distributed peers** must send one complete CBOR value per frame or
   setup payload. Remove trailing bytes and duplicate keys. Use integer
   field keys, link policy tags 0 through 4, reciprocity flags 0 or 1 and

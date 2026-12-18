@@ -161,17 +161,24 @@ impl InstanceService<'_> {
         let Some(body) = self.checked_body(target) else {
             return;
         };
-        // Retain the ordinary verifier walk when the body already has the
-        // same effect. Only a stricter application needs a separate proof.
-        if effects.calls.get(key) != Some(&SuspensionEffect::Never)
-            || effects.bodies.get(&body) != Some(&SuspensionEffect::MaySuspend)
-        {
+        if effects.calls.get(key) != Some(&SuspensionEffect::Never) {
             return;
         }
-        let has_callback = self
-            .callable(target)
-            .is_some_and(|callee| callee.signature.has_transparent_callback());
-        if has_callback {
+        let Some(callee) = self.callable(target) else {
+            return;
+        };
+        // Inferred passing can make a copied callback an owned parameter.
+        // Its erased type no longer says what the actual environment drops,
+        // even when the checker proved the whole source body synchronous.
+        let owns_copyable_callback = callee.signature.params.iter().any(|param| {
+            param.passing == crate::SemParamPassing::Consume
+                && matches!(param.ty.callable_body(), hew_types::ResolvedTy::Function { capabilities, .. }
+                    if capabilities.clone)
+        });
+        if owns_copyable_callback
+            || (callee.signature.has_transparent_callback()
+                && effects.bodies.get(&body) == Some(&SuspensionEffect::MaySuspend))
+        {
             self.callable_facts
                 .nonwaiting_applications
                 .insert((caller, operation, target));

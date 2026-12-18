@@ -2,7 +2,7 @@ use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{lower_module, verify_module, BoundaryDecision, SemModule, SemOpKind, SemTerminator};
 use hew_types::{module_registry::ModuleRegistry, Checker};
 
-fn lower_source(source: &str) -> SemModule {
+fn lower_unverified(source: &str) -> SemModule {
     let parsed = hew_parser::parse(source);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let mut checker = Checker::new(ModuleRegistry::new(Vec::new()));
@@ -25,13 +25,37 @@ fn lower_source(source: &str) -> SemModule {
         "{:?}",
         lowered.callable_statuses
     );
-    assert!(
-        verify_module(&lowered.module).is_empty(),
-        "{:?}\n{}",
-        verify_module(&lowered.module),
-        hew_sir::dump_sir(&lowered.module)
-    );
     lowered.module
+}
+
+fn lower_source(source: &str) -> SemModule {
+    let module = lower_unverified(source);
+    let diagnostics = verify_module(&module);
+    assert!(
+        diagnostics.is_empty(),
+        "{diagnostics:?}\n{}",
+        hew_sir::dump_sir(&module)
+    );
+    module
+}
+
+#[test]
+fn deferred_callback_copy_uses_the_actual_argument_release_effect() {
+    let program = |body: &str| {
+        format!(
+            "fn apply(f: fn[clone]() -> i64) -> i64 {{ let copy = f; copy() }}
+             fn callback() -> i64 {{ {body} }}
+             fn main() {{ defer println(apply(callback)); }}"
+        )
+    };
+    lower_source(&program("42"));
+    let waiting = lower_unverified(&program("sleep(1ms); 42"));
+    assert!(verify_module(&waiting).iter().any(|diagnostic| {
+        matches!(
+            diagnostic.kind,
+            hew_sir::SirDiagnosticKind::InvalidTerminator { .. }
+        )
+    }));
 }
 
 #[test]

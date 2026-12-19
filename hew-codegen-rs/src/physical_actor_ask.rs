@@ -755,21 +755,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
         let reason = self.actor_send_error_reason(status, &reason_ty)?;
         let failure = self.ask_record(&failure_ty, &[reason, message])?;
-        let object_ty = llvm_type(
-            self.ctx,
-            &self.value_emitter().variant_layout(error_ty)?.object.repr,
-        )?
-        .into_struct_type();
-        let scratch = self
-            .builder
-            .build_alloca(object_ty, "ask.refused")
-            .llvm_ctx("allocate the refusal envelope")?;
-        self.write_variant_value(scratch, rejected_tag, &[failure], error_glue.id)?;
-        let envelope = self
-            .builder
-            .build_load(object_ty, scratch, "ask.refused.value")
-            .llvm_ctx("take the refusal envelope")?;
-        self.write_variant_value(self.slots[result.0 as usize], err_tag, &[envelope], glue.id)
+        self.value_emitter().write_ask_error_payload(
+            self.slots[result.0 as usize],
+            glue.id,
+            err_tag,
+            error_glue,
+            rejected_tag,
+            failure,
+        )
     }
 
     pub(super) fn ask_record(
@@ -955,6 +948,31 @@ pub(super) fn ask_result_thunk<'ctx>(
 }
 
 impl<'ctx> ValueEmitter<'_, 'ctx> {
+    /// Build the error in the caller's result slot. A second `ActorError`
+    /// aggregate here would live on the Wasm resume stack for every refusal.
+    fn write_ask_error_payload(
+        &self,
+        out: PointerValue<'ctx>,
+        result: hew_mir::physical::PhysicalVariantId,
+        err_tag: u32,
+        error: &PhysicalVariantGlue,
+        tag: u32,
+        field: BasicValueEnum<'ctx>,
+    ) -> CodegenResult<()> {
+        let layout = self.variant_layout(&self.variant_glue(result)?.ty)?;
+        let error_layout = self
+            .module
+            .target
+            .layout(&error.ty)
+            .ok_or_else(|| CodegenError::FailClosed("ActorError lacks its layout".into()))?;
+        let empty = llvm_type(self.ctx, &error_layout.repr)?.const_zero();
+        self.write_variant_value(out, err_tag, &[empty], result)?;
+        // Result.Err has a single field at the start of its payload.
+        let object = self.variant_object_ptr(out, layout)?;
+        let slot = self.variant_payload_ptr(object, layout)?;
+        self.write_variant_value(slot, tag, &[field], error.id)
+    }
+
     fn write_ask_result(
         &self,
         glue: &PhysicalVariantGlue,
@@ -1163,21 +1181,12 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             .into_int_value();
         self.emit_failure_info(info_ty, info, failure, kind)?;
         let info = self.load_value(info, info_layout, "ask.crash.value")?;
-        let error_layout = self
-            .module
-            .target
-            .layout(error_ty)
-            .ok_or_else(|| CodegenError::FailClosed("ActorError lacks its layout".into()))?;
-        let error_slot =
-            self.entry_scratch(llvm_type(self.ctx, &error_layout.repr)?, "ask.crash.error")?;
         let err_tag = self.module.variant_glue[glue_id.0 as usize]
             .runtime_tag(hew_mir::RuntimeVariantRole::ResultErr)
             .ok_or_else(|| {
                 CodegenError::FailClosed("ask error result lacks Result.Err role".into())
             })?;
-        self.write_variant_value(error_slot, trapped_tag, &[info], error_glue.id)?;
-        let error_value = self.load_value(error_slot, error_layout, "ask.crash.error.value")?;
-        self.write_variant_value(out, err_tag, &[error_value], glue_id)?;
+        self.write_ask_error_payload(out, glue_id, err_tag, error_glue, trapped_tag, info)?;
         self.builder
             .build_unconditional_branch(done)
             .llvm_ctx("finish trapped ask error")?;
@@ -1334,21 +1343,18 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
                 .builder
                 .build_extract_value(payload, 0, "ask.reply.field")
                 .llvm_ctx("take the declared reply field")?;
-            let value = if is_ok_arm {
-                field
+            if is_ok_arm {
+                self.write_variant_value(out, call_variant, &[field], glue_id)?;
             } else {
-                let object_ty = llvm_type(self.ctx, &self.variant_layout(error_ty)?.object.repr)?
-                    .into_struct_type();
-                let scratch = self
-                    .builder
-                    .build_alloca(object_ty, "ask.failed")
-                    .llvm_ctx("allocate the declared failure envelope")?;
-                self.write_variant_value(scratch, failed_tag, &[field], error_glue.id)?;
-                self.builder
-                    .build_load(object_ty, scratch, "ask.failed.value")
-                    .llvm_ctx("take the declared failure envelope")?
-            };
-            self.write_variant_value(out, call_variant, &[value], glue_id)?;
+                self.write_ask_error_payload(
+                    out,
+                    glue_id,
+                    call_variant,
+                    error_glue,
+                    failed_tag,
+                    field,
+                )?;
+            }
             self.builder
                 .build_unconditional_branch(done)
                 .llvm_ctx("finish the declared reply arm")?;

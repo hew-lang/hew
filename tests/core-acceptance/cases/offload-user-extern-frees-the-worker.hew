@@ -15,9 +15,9 @@ extern "C" {
 }
 
 fn reader(fifo: string) -> string {
-    unsafe {
+    (unsafe {
         hew_file_read(fifo)
-    }
+    }).expect("read the pipe")
 }
 
 fn writer(fifo: string) {

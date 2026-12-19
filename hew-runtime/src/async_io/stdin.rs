@@ -294,6 +294,9 @@ pub(crate) use native_stdin::{advance, start_native_read_line};
 pub(crate) unsafe fn start_blocking_read_line(waker: *const HewWaker) -> *const HewAsyncIo {
     // SAFETY: the caller lends the descriptor through construction.
     let operation = unsafe { HewAsyncIo::new(waker) };
+    if !operation.admit() {
+        return Arc::into_raw(operation);
+    }
     let Some(result) = attempt(&mut STDIN.lock_or_recover()) else {
         unreachable!("a blocking fill ends in a line, end of input or an error")
     };

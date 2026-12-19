@@ -138,7 +138,7 @@ fn expiry_is_exact_and_cannot_reverse_as_time_advances() {
     if let Some(remaining) = remaining {
         assert_eq!(
             i128::from(remaining),
-            i128::from(raw) - i128::from(now),
+            (i128::from(raw) - i128::from(now)).max(0),
             "deadline: remaining time is incorrect"
         );
     }

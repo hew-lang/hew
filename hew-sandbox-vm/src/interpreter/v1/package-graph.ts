@@ -913,9 +913,19 @@ export function validatePackageGraph(pkg: PackageV1): void {
           term.resumes.forEach(edge);
           edge(term.cancel);
           switch (term.kind) {
-            case "Offload":
-              callable(term.detail.function);
+            case "Offload": {
+              at(pkg.externs, term.detail.endpoint, "offload endpoint");
+              const result = variant(term.result_shape);
+              const error = variant(term.error_shape);
+              require(result?.runtime_tags?.ResultOk != null &&
+                result.runtime_tags.ResultErr != null &&
+                term.result != null &&
+                term.result !== "never", "offload lacks its checked result");
+              require(error?.runtime_tags?.OffloadTimedOut != null &&
+                error.runtime_tags.OffloadFailed !=
+                  null, "offload lacks its checked error");
               break;
+            }
             case "ServiceAcquire":
               at(actors, term.detail.actor, "actor");
               break;

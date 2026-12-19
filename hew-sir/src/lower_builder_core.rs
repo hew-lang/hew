@@ -1259,7 +1259,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     /// The fault park of a deferred action's cleanup scope. Parks are
     /// numbered per body in the order they are first used.
-    pub(super) fn scope_park(&mut self, scope: crate::DeferScopeId) -> crate::FaultParkId {
+    pub(super) fn scope_park(&mut self, scope: Option<crate::DeferScopeId>) -> crate::FaultParkId {
         let next = self.next_park();
         *self.scope_parks.entry(scope).or_insert(next)
     }

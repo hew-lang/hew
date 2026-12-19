@@ -29,8 +29,6 @@
 //! }
 //! ```
 
-import std.net;
-
 /// An opaque HTTP response handle.
 ///
 /// Obtained from `client.request(...)`, `client.get(...)`, or
@@ -320,15 +318,6 @@ pub fn request_string(method: string, url: string, body: string, headers: Vec<(s
     response.body()?
 }
 
-/// Set the global outbound-request timeout, rejecting a value the C ABI
-/// cannot represent rather than narrowing it into a different deadline.
-pub fn set_timeout(timeout: duration) fails net.NetError {
-    let checked = net.duration_ms("client.set_timeout", timeout)?;
-    unsafe {
-        hew_http_set_timeout(checked as i32) // INTERNAL-ABI: range-checked above
-    };
-}
-
 /// Perform an HTTP GET request and return a `Response` handle.
 ///
 /// # Examples
@@ -337,7 +326,7 @@ pub fn set_timeout(timeout: duration) fails net.NetError {
 /// import std.net.http.client;
 ///
 /// fn main() {
-///     let resp = client.get("https://example.com").expect("request succeeds");
+///     let resp = client.get("https://example.com", timeout: 2s).expect("request succeeds");
 ///     println(resp.status());
 ///     resp.close();
 /// }
@@ -416,7 +405,6 @@ pub fn post_string(url: string, content_type: string, body: string) -> string fa
 // ── FFI bindings (implementation detail) ──────────────────────────────
 extern "C" {
     fn hew_http_request_hew(method: string, url: string, body: string, headers: Vec<(string, string)>) -> Response;
-    fn hew_http_set_timeout(timeout_ms: i32);
     fn hew_http_last_error() -> string;
     fn hew_http_last_error_kind() -> i32;
     fn hew_http_last_error_limit() -> i64;

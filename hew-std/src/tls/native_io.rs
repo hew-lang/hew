@@ -11,7 +11,8 @@ use super::{
     bytes_view, clear_tls_last_error, connect_validated, empty_bytes_triple, get_tls_last_errno,
     get_tls_last_error, get_tls_last_error_kind, read_tls_shared, set_connect_failure,
     set_tls_last_error, set_tls_last_error_full, write_tls_shared, BytesTriple, HewString,
-    HewTlsReadResult, HewTlsStream, HewTlsWriteResult, TLS_CONNECT_OS, TLS_STATUS_IO_ERROR,
+    HewTlsReadResult, HewTlsStream, HewTlsWriteResult, TLS_CONNECT_OS, TLS_CONNECT_TIMED_OUT,
+    TLS_STATUS_IO_ERROR,
 };
 use hew_cabi::string::string_as_str;
 
@@ -181,8 +182,6 @@ struct Untaken {
     /// It failed before its job could answer; otherwise it is still pending
     /// or was cancelled.
     failed: bool,
-    /// A shutdown request refused it.
-    by_shutdown: bool,
 }
 
 unsafe fn take(operation: *const HewAsyncIo) -> Result<Completion, Untaken> {
@@ -194,18 +193,13 @@ unsafe fn take(operation: *const HewAsyncIo) -> Result<Completion, Untaken> {
     // SAFETY: the caller still owns the operation after an unsuccessful take.
     let status = unsafe { hew_runtime::async_io::hew_async_io_restore_error(operation) };
     let failed = status == AsyncIoStatus::Error as i32;
-    let mut by_shutdown = false;
     if failed {
         let (kind, errno) = hew_runtime::stream_error::take_last_error_kind_and_errno();
-        by_shutdown = kind == hew_runtime::stream_error::IO_ERROR_KIND_CANCELLED;
         let detail = hew_runtime::stream_error::take_last_error()
             .unwrap_or_else(|| "TLS operation failed".into());
         set_tls_last_error_full(i64::from(errno), kind, detail);
     }
-    Err(Untaken {
-        failed,
-        by_shutdown,
-    })
+    Err(Untaken { failed })
 }
 
 /// Transfer a completed connection and restore its failure metadata.
@@ -229,19 +223,14 @@ pub unsafe extern "C" fn hew_async_tls_take_connect(
                 });
             }
             Err(untaken) if untaken.failed => {
-                let (errno, kind) = if untaken.by_shutdown {
-                    (
-                        hew_runtime::async_io::library::CANCELLED_ERRNO,
-                        hew_runtime::stream_error::IO_ERROR_KIND_CANCELLED,
-                    )
+                let class = if get_tls_last_error_kind()
+                    == hew_runtime::stream_error::IO_ERROR_KIND_TIMED_OUT
+                {
+                    TLS_CONNECT_TIMED_OUT
                 } else {
-                    (
-                        libc::EIO,
-                        hew_runtime::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
-                    )
+                    TLS_CONNECT_OS
                 };
-                set_connect_failure(TLS_CONNECT_OS, i64::from(errno));
-                set_tls_last_error_full(i64::from(errno), kind, get_tls_last_error());
+                set_connect_failure(class, get_tls_last_errno());
                 *out = std::ptr::null_mut();
             }
             Err(_) => return 0,
@@ -314,4 +303,23 @@ pub unsafe extern "C" fn hew_async_tls_take_write(
         }
     }
     1
+}
+
+#[test]
+fn expired_tls_connect_reports_timeout() {
+    use std::ptr;
+    // SAFETY: null strings and bytes mean empty inputs. The adapter matches the job.
+    unsafe {
+        let operation = crate::test_operation::Pending::expired(|waker| {
+            hew_async_tls_connect(ptr::null(), 0, 0, ptr::null(), 0, 0, waker)
+        });
+        assert!(operation
+            .take(ptr::null_mut(), hew_async_tls_take_connect)
+            .is_null());
+    }
+    assert_eq!(super::hew_tls_connect_failure(), TLS_CONNECT_TIMED_OUT);
+    assert_eq!(
+        super::hew_tls_last_error_kind(),
+        hew_runtime::stream_error::IO_ERROR_KIND_TIMED_OUT
+    );
 }

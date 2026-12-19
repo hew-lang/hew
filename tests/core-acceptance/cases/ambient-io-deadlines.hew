@@ -1,0 +1,23 @@
+import std.fs;
+
+import std.io;
+
+#[nowait]
+fn budget() -> Option<duration> {
+    deadline_remaining()
+}
+
+fn main() {
+    println(budget().is_none());
+    scope within 1h {
+        println(budget().is_some());
+        match io.write("unexpected", timeout: 0ns) {
+            .Err(fs.IoError.TimedOut(_)) => println("timed out"),
+            _ => println("unexpected outcome"),
+        }
+        io.write("restored\n").expect("write after expiry");
+    } handle failure {
+        println("unexpected cancellation");
+    };
+    println(budget().is_none());
+}

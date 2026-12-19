@@ -478,7 +478,7 @@ unsafe extern "C" fn run_offload_job(context: *mut std::ffi::c_void) {
     // SAFETY: a successful submit transfers this unique Box to one callback.
     let (operation, mut env) =
         *unsafe { Box::from_raw(context.cast::<(IoProducer, OffloadEnv)>()) };
-    if !operation.is_pending() {
+    if !operation.can_start() {
         return;
     }
     if let Some(detach) = crate::blocking_pool::Detach::current() {

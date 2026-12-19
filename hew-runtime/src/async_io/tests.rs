@@ -1277,6 +1277,7 @@ fn submit_offload(probe: &Arc<OffloadProbe>, waker: *const HewWaker) -> *const H
             layout.size(),
             layout.align(),
             waker,
+            1,
         )
     }
 }
@@ -1827,4 +1828,74 @@ fn an_empty_fifo_writer_is_a_real_eof_for_a_reader_opened_first() {
         assert!(take_read(contents).is_empty());
         crate::file_resources::hew_file_read_close(reader);
     }
+}
+
+#[test]
+fn ambient_expiry_prevents_offload_and_library_submission() {
+    use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+    let _runtime = crate::runtime_test_guard();
+    let _context = TestExecutionContext::install(HewExecutionContext {
+        request_deadline: crate::request_deadline::RequestDeadline::from_raw(0),
+        ..HewExecutionContext::default()
+    });
+    let probe = Arc::new(OffloadProbe::default());
+    probe.update(|state| state.open = true);
+    let mut submissions = 0;
+    // SAFETY: the caller owns and releases both operations and lends null wakers.
+    unsafe {
+        let library =
+            library::start_operation(ptr::null(), library::OperationKind::Socket, |job| {
+                submissions += 1;
+                job.complete(());
+            });
+        let offload = submit_offload(&probe, ptr::null());
+        for operation in [library, offload] {
+            let kind = hew_async_io_error_kind(operation);
+            hew_async_io_free(operation);
+            assert_eq!(kind, crate::stream_error::IO_ERROR_KIND_TIMED_OUT);
+        }
+    }
+    assert_eq!(submissions, 0);
+    let counts = *probe.state.lock().unwrap();
+    assert_eq!(counts.ran, 0);
+    assert_eq!(counts.arguments_released, 1);
+    assert_eq!(counts.results_released, 0);
+}
+
+#[test]
+fn ambient_expiry_wins_a_late_result_and_preserves_a_ready_result() {
+    use crate::deterministic::{hew_simtime_disable, hew_simtime_enable, hew_simtime_set_ms};
+    use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+    let _runtime = crate::runtime_test_guard();
+    hew_simtime_enable(100);
+    let context = TestExecutionContext::install(HewExecutionContext {
+        request_deadline: RequestDeadline::from_raw(150_000_000),
+        ..HewExecutionContext::default()
+    });
+    // SAFETY: these manually driven operations have no wake descriptor.
+    unsafe {
+        let early = HewAsyncIo::new(ptr::null());
+        let late = HewAsyncIo::new(ptr::null());
+        drop(context);
+        early.complete(Ok(IoValue::Count(1)));
+        hew_simtime_set_ms(150);
+        late.complete(Ok(IoValue::Count(2)));
+        early.complete(Err(IoFailure::timed_out()));
+        let mut count = 0;
+        assert_eq!(
+            hew_async_io_take_count(Arc::as_ptr(&early), &raw mut count),
+            AsyncIoStatus::Success as i32
+        );
+        assert_eq!(count, 1);
+        assert_eq!(
+            hew_async_io_error_kind(Arc::as_ptr(&late)),
+            crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+        );
+        assert_eq!(
+            hew_async_io_take_count(Arc::as_ptr(&late), &raw mut count),
+            AsyncIoStatus::Error as i32
+        );
+        assert_eq!(count, 1);
+    }
+    hew_simtime_disable();
 }

@@ -1,0 +1,48 @@
+extern "C" {
+    #[offload]
+    fn hew_string_compare(left: string, right: string) -> i32;
+    #[offload]
+    fn hew_float_to_fixed(value: f64, decimals: i64) -> string;
+}
+
+fn compare(limit: duration) -> i32 fails OffloadError {
+    unsafe {
+        hew_string_compare("first", "second", timeout: limit)?
+    }
+}
+
+actor Probe {
+    #[intercept]
+    fn observe(call: Call<Self>) -> Outcome<Self> {
+        assert(deadline_remaining().is_some());
+        call.proceed()
+    }
+
+    receive fn run() -> string {
+        match compare(0ns) {
+            .Err(OffloadError.TimedOut) => println("scalar timed out"),
+            _ => panic("expected expiry"),
+        }
+        match unsafe {
+            hew_float_to_fixed(42.0, 0, timeout: 0ns)
+        } {
+            .Err(OffloadError.TimedOut) => println("string timed out"),
+            _ => panic("expected expiry"),
+        }
+        assert(compare(1h).expect("a new operation has its own budget") < 0);
+        unsafe {
+            hew_float_to_fixed(42.0, 0).expect("an owned result")
+        }
+    }
+}
+
+fn main() {
+    let probe = spawn Probe;
+    scope within 1h {
+        println(probe.run().expect("handler finished"));
+    } handle failure {
+        panic("unexpected cancellation");
+    };
+    stop(probe);
+    stopped(probe);
+}

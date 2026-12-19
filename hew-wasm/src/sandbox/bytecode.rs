@@ -212,7 +212,9 @@ pub struct NativeIoDetail {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct OffloadDetail {
-    pub function: u32,
+    /// The checked external operation, indexed in the package's extern table.
+    pub endpoint: u32,
+    pub observes_deadline: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

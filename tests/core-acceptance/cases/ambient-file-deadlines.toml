@@ -1,0 +1,11 @@
+[[case]]
+id = "ambient-file-deadlines"
+intent = "Expiry wins over filesystem lookup for a copied offload and a native file request."
+source = "cases/ambient-file-deadlines.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "read timed out\nopen timed out\n"
+exit = 0

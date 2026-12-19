@@ -139,10 +139,24 @@ fn main() {
     match net.listen("127.0.0.1:0") {
         .Ok(listener) => {
             let address = f"127.0.0.1:{listener.local_port()}";
-            match net.connect_timeout(address, 1s) {
-                .Ok(connection) => { connection.close(); println("timed connect"); }
-                .Err(_) => panic("timed connect failed"),
+            match net.connect(address, timeout: 0ns) {
+                .Err(net.NetError.TimedOut(_)) => {}
+                _ => panic("an expired connect must time out"),
             }
+            let connection = net.connect_timeout(address, 1s).expect("timed connect");
+            match listener.accept(timeout: 0ns) {
+                .Err(net.NetError.TimedOut(_)) => {}
+                _ => panic("an expired accept must leave the connection queued"),
+            }
+            let peer = listener.accept().expect("accept after timeout");
+            match connection.send(b"x", timeout: 0ns) {
+                .Err(SendError.WriteTimedOut(0)) => {}
+                _ => panic("an expired send must commit zero bytes"),
+            }
+            connection.send(b"y").expect("send after timeout");
+            connection.close();
+            assert(peer.recv().expect("read one byte") == b"y");
+            println("timed connect");
         }
         .Err(_) => panic("listen failed"),
     }
@@ -185,7 +199,9 @@ fn network_timeouts_require_explicit_duration_units() {
         "conn.set_write_timeout(TIME)",
         "dns.resolve_timed(\"localhost\", TIME)",
         "dns.lookup_host_timed(\"localhost\", TIME)",
-        "client.set_timeout(TIME)",
+        "dns.resolve(\"localhost\", timeout: TIME)",
+        "dns.lookup_host(\"localhost\", timeout: TIME)",
+        "client.get(\"https://example.com\", timeout: TIME)",
         "server.set_request_timeout(TIME)",
         "stream.recv_timeout(TIME)",
         "stream.send_timeout(b\"data\", TIME)",

@@ -1159,7 +1159,7 @@ fn connect_client(
     options: &ConnectOptions<'_>,
     cancellation: Option<&SocketCancellation>,
 ) -> Result<(HewWs, Option<String>), ConnectError> {
-    let deadline = options.handshake.map(|limit| Instant::now() + limit);
+    let deadline = tls::connection_deadline(options.handshake, cancellation);
     let mut current = url_str.to_owned();
     // Whether the first request asked for TLS; a redirect never changes it.
     let mut first_tls = None;
@@ -1186,8 +1186,8 @@ fn connect_client(
             Mode::Plain => 80,
             Mode::Tls => 443,
         });
-        let mut tcp =
-            tls::connect_tcp(&host, port, deadline).map_err(|failure| connect_failure(&failure))?;
+        let mut tcp = tls::connect_tcp(&host, port, deadline, cancellation)
+            .map_err(|failure| connect_failure(&failure))?;
         tcp.set_nodelay(true)
             .map_err(|err| connect_failure(&ConnectFailure::from_io("connect", &err)))?;
         if let Some(cancellation) = cancellation {

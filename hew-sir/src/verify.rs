@@ -6632,7 +6632,7 @@ fn verify_terminator_shape(
                                 && OwnKind::of_ty(&value.ty, variants.facts) == Ok(value.own))
                 }
                 // The job owns every input: a copy for a plain value, a moved
-                // owner otherwise. The result is the declared extern result.
+                // owner otherwise. Submission wraps even a unit result.
                 crate::SuspendKind::Offload { function } => callable_context
                     .and_then(|context| context.offloads.get(usize::try_from(function.0).ok()?))
                     .is_some_and(|signature| {
@@ -6655,13 +6655,8 @@ fn verify_terminator_shape(
                                             _ => false,
                                         }
                                 })
-                            && match result {
-                                crate::CallResult::Unit => signature.result == ResolvedTy::Unit,
-                                crate::CallResult::Value(value) => {
-                                    value.ty == signature.result && owns(&value.ty) == Ok(value.own)
-                                }
-                                crate::CallResult::Never => false,
-                            }
+                            && matches!(result, crate::CallResult::Value(value)
+                                if value.ty == crate::offload_result(&signature.result) && owns(&value.ty) == Ok(value.own))
                     }),
                 crate::SuspendKind::Sleep => {
                     resumes.len() == 1

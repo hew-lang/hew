@@ -1,7 +1,7 @@
 //! Negative controls for the networking scalar and endpoint boundaries.
 //!
-//! Every native networking entry point narrows an `i64` argument to the `i32`
-//! its C ABI declares. These tests reject the values that narrowing turned
+//! Some native networking entry points narrow an `i64` argument to the `i32`
+//! their C ABI declares. These tests reject the values that narrowing turned
 //! into a different, plausible request: `2^32 + 500` as a 500 ms deadline,
 //! `2^32 + 80` as port 80, and an address whose port never parsed at all as
 //! `127.0.0.1:0`.
@@ -158,16 +158,35 @@ fn test_connect_timeout_rejects_a_malformed_address_before_connecting() {
 }
 
 #[test]
-fn test_http_client_timeout_above_abi_range_is_rejected() {
-    match client.set_timeout(duration.from_millis(wrapped_to_500())) {
-        .Ok(_) => panic("expected a wrapped HTTP timeout to be rejected"),
-        .Err(err) => assert(to_string(err) == "InvalidArgument(client.set_timeout: invalid duration 4294967796 ms (must be <= 2147483647))"),
+#[real_time]
+fn test_http_request_timeout_is_local_and_preserves_the_full_duration() {
+    // A zero budget expires before URL validation. A subsequent request can
+    // still validate its URL, even when its budget exceeds i32 milliseconds.
+    match client.get("invalid", timeout: 0ns) {
+        .Err(client.HttpError.TimedOut(_)) => {}
+        _ => panic("an expired request reached URL validation"),
     }
-    match client.set_timeout(1000ms) {
-        .Ok(_) => {}
-        .Err(_) => panic("expected a 1000 ms HTTP timeout to be accepted"),
+    match client.get("invalid", timeout: duration.from_millis(wrapped_to_500())) {
+        .Err(client.HttpError.InvalidRequest(_)) => {}
+        _ => panic("a large duration prevented URL validation"),
     }
-    assert(client.set_timeout(0ms).is_ok());
+    match client.get("invalid") {
+        .Err(client.HttpError.InvalidRequest(_)) => {}
+        _ => panic("a request inherited another request's timeout"),
+    }
+}
+
+#[test]
+#[real_time]
+fn test_dns_expiry_precedes_resolution() {
+    match dns.resolve("", timeout: 0ns) {
+        .Err(net.NetError.TimedOut(_)) => {}
+        _ => panic("an expired request reached DNS validation"),
+    }
+    match dns.lookup_host("127.0.0.1", timeout: 0ns) {
+        .Err(net.NetError.TimedOut(_)) => {}
+        _ => panic("an expired request returned an address"),
+    }
 }
 
 #[test]
@@ -214,7 +233,7 @@ fn test_dns_invalid_inputs_and_timed_resolution_return_typed_results() {
     }
     let timed_addrs = dns.resolve_timed("127.0.0.1", 1s);
     match timed_addrs {
-        .Ok(addrs) => assert(addrs.len() > 0),
+        .Ok(addrs) => assert(!addrs.is_empty()),
         .Err(err) => panic(f"expected numeric loopback resolve to succeed, got {err}"),
     }
     let timed_bad = dns.resolve_timed("", 1s);

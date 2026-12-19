@@ -1519,6 +1519,7 @@ mod tests {
             session_entry: None,
             source_origins: Arc::default(),
             checked_sites: HashMap::new(),
+            io_timeouts: HashSet::default(),
             indexed_place_operations: HashMap::new(),
             entry_exit_plan: None,
             test_entry_plans: Vec::new(),

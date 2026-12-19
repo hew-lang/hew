@@ -1,0 +1,11 @@
+[[case]]
+id = "ambient-request-deadline"
+intent = "Virtual time advances from 100 to 150 ms. The incoming expiry wins over an 80 ms scope and a 90 ms operation, without cancelling the claimed turn or its admitted notification."
+source = "cases/ambient-request-deadline.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "complete"
+exit = 0

@@ -65,7 +65,7 @@ pub fn read_line() -> Option<string> fails fs.IoError {
 /// Write a string to standard output without a trailing newline.
 pub fn write(s: string) fails fs.IoError {
     let status = unsafe {
-        hew_io_write(s)
+        hew_io_write(s)?
     };
     if status != 0 {
         return error last_io_error();
@@ -75,7 +75,7 @@ pub fn write(s: string) fails fs.IoError {
 /// Write a string to standard error without a trailing newline.
 pub fn write_err(s: string) fails fs.IoError {
     let status = unsafe {
-        hew_io_write_err(s)
+        hew_io_write_err(s)?
     };
     if status != 0 {
         return error last_io_error();

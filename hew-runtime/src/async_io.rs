@@ -2,7 +2,8 @@
 //!
 //! On wasm32 standard input and in-memory sink finish complete at submission.
 //! WASI regular files also complete at submission through host preopens.
-//! Sockets and deadlines need native I/O facilities.
+//! All targets check the same cap before work and at completion. Native waits
+//! also register a timer to interrupt pending work.
 //!
 //! A coroutine owns the returned reference and takes a result only on its
 //! resume edge. Pool producers own their inputs and one `Arc` until they
@@ -16,6 +17,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use crate::bytes::BytesTriple;
+use crate::request_deadline::RequestDeadline;
 use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker};
 
@@ -81,6 +83,19 @@ pub(crate) struct IoFailure {
 }
 
 impl IoFailure {
+    fn timed_out() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let errno = crate::transport::etimedout_errno();
+        #[cfg(target_arch = "wasm32")]
+        let errno = libc::ETIMEDOUT;
+        Self {
+            kind: crate::stream_error::IO_ERROR_KIND_TIMED_OUT,
+            errno,
+            message: "I/O deadline expired".into(),
+            trap: None,
+        }
+    }
+
     pub(crate) fn from_io(operation: &str, error: &io::Error) -> Self {
         Self {
             kind: crate::stream_error::io_error_kind_tag(error.kind()),
@@ -188,6 +203,8 @@ impl State {
 
 /// Opaque resource held across a suspended I/O call.
 pub struct HewAsyncIo {
+    /// Immutable across worker changes and socket inactivity timer restarts.
+    cap: RequestDeadline,
     state: Mutex<State>,
     stream_content: Option<Mutex<content::ReadOwnership>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -220,6 +237,35 @@ impl HewAsyncIo {
         Arc::new(unsafe { Self::pending(waker, None) })
     }
 
+    /// Unconditional waits and predicates have no typed timeout channel.
+    unsafe fn unbounded(waker: *const HewWaker) -> Arc<Self> {
+        // SAFETY: the caller lends the descriptor through construction.
+        let mut operation = unsafe { Self::pending(waker, None) };
+        operation.cap = RequestDeadline::default();
+        Arc::new(operation)
+    }
+
+    /// Called after installing cancellation handles but before publishing work.
+    fn admit(self: &Arc<Self>) -> bool {
+        let Some(remaining) = self.cap.remaining() else {
+            return true;
+        };
+        if remaining == 0 {
+            self.complete(Err(IoFailure::timed_out()));
+            return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.set_deadline(
+                std::time::Duration::from_nanos(remaining.cast_unsigned()),
+                IoFailure::timed_out,
+            );
+            self.can_start()
+        }
+        #[cfg(target_arch = "wasm32")]
+        true
+    }
+
     unsafe fn pending(waker: *const HewWaker, content: Option<content::ReadOwnership>) -> Self {
         // SAFETY: the caller lends a live descriptor for this call, or null.
         let owned = unsafe {
@@ -228,6 +274,7 @@ impl HewAsyncIo {
                 .map(|waker| Arc::new(OwnedWaker::retain(waker)))
         };
         Self {
+            cap: RequestDeadline::io_cap(),
             state: Mutex::new(State::Pending(owned)),
             stream_content: content.map(Mutex::new),
             #[cfg(not(target_arch = "wasm32"))]
@@ -339,6 +386,16 @@ impl HewAsyncIo {
         matches!(*self.state.lock_or_recover(), State::Pending(_))
     }
 
+    /// Recheck on the producing thread. A delayed timer tick must never let
+    /// a queued operation start work after the deadline.
+    pub(crate) fn can_start(&self) -> bool {
+        if self.cap.expired() {
+            self.complete(Err(IoFailure::timed_out()));
+            return false;
+        }
+        self.is_pending()
+    }
+
     pub(crate) fn cancel_and_wake(&self) -> bool {
         self.cancel_with_notification(true)
     }
@@ -365,7 +422,6 @@ impl HewAsyncIo {
                 cancel.cancel();
             }
         }
-        self.forget_net_slot();
         if let Some(detach) = self.native.detach.lock_or_recover().take() {
             detach.detach();
         }
@@ -423,6 +479,7 @@ impl HewAsyncIo {
     /// Publish the operation's result; one that already ended discards it.
     pub(crate) fn complete(&self, result: Result<IoValue, IoFailure>) {
         let result = match result {
+            _ if self.cap.expired() => Err(IoFailure::timed_out()),
             Ok(IoValue::Bytes(bytes)) if u32::try_from(bytes.len()).is_err() => {
                 Err(IoFailure::from_io(
                     "I/O result exceeds Hew bytes capacity",
@@ -432,26 +489,33 @@ impl HewAsyncIo {
             other => other,
         };
         let (result, managed_publication) = self.prepare_content_publication(result);
-        let (waker, discarded) = {
+        let (waker, discarded, interrupt) = {
             let mut state = self.state.lock_or_recover();
             match (matches!(*state, State::Pending(_)), result) {
                 (true, Some(result)) => {
+                    let interrupt = matches!(&result, Err(error) if error.kind == crate::stream_error::IO_ERROR_KIND_TIMED_OUT);
                     let State::Pending(waker) =
                         std::mem::replace(&mut *state, State::Ready(result))
                     else {
                         unreachable!("pending state was checked under this lock")
                     };
-                    (waker, None)
+                    (waker, None, interrupt)
                 }
                 (_, result) => {
                     // A late accept closes its connection instead of stranding a table entry.
-                    (None, result)
+                    (None, result, false)
                 }
             }
         };
         drop(discarded);
         self.finish_content_publication(managed_publication);
-        self.finish_completion_hooks();
+        if interrupt {
+            self.cancel_native_hooks(true);
+            #[cfg(windows)]
+            let _ = self.file_cancel.cancel();
+        } else {
+            self.finish_completion_hooks();
+        }
         if let Some(waker) = waker {
             waker.wake();
         }
@@ -481,6 +545,7 @@ impl HewAsyncIo {
             self.cleanup.lock_or_recover().close_observer.take();
         }
         self.cancel_native_hooks(won);
+        self.forget_net_slot();
         #[cfg(windows)]
         if won && self.file_cancel.cancel() {
             // The worker may be transitioning into the blocking syscall; yield
@@ -568,7 +633,14 @@ pub unsafe extern "C" fn hew_async_io_cleanup_status(
     operation.finish_sink_on_cleanup(ready);
     #[cfg(windows)]
     if ready == 0
-        && matches!(*operation.state.lock_or_recover(), State::Cancelled)
+        && matches!(
+            &*operation.state.lock_or_recover(),
+            State::Cancelled
+                | State::Ready(Err(IoFailure {
+                    kind: crate::stream_error::IO_ERROR_KIND_TIMED_OUT,
+                    ..
+                }))
+        )
         && operation.file_cancel.cancel()
     {
         // A cancellation can precede kernel submission. Yield so the worker can
@@ -1127,7 +1199,7 @@ pub unsafe extern "C" fn hew_async_io_errno(operation: *const HewAsyncIo) -> i32
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_wait_for_shutdown(waker: *const HewWaker) -> *const HewAsyncIo {
     // SAFETY: the caller lends the waker until the operation retains it.
-    let operation = unsafe { HewAsyncIo::new(waker) };
+    let operation = unsafe { HewAsyncIo::unbounded(waker) };
     if crate::program_end::cut_before_observing(&operation) {
         return Arc::into_raw(operation);
     }

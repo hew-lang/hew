@@ -72,7 +72,36 @@ pub struct ExternSignature {
     pub c_variadic: Option<usize>,
 }
 
+/// Offload submission has its own outcome independent of the C return ABI.
+#[must_use]
+pub fn offload_result(inner: &ResolvedTy) -> ResolvedTy {
+    ResolvedTy::named_builtin(
+        hew_types::BuiltinType::Result,
+        vec![
+            inner.clone(),
+            ResolvedTy::Named {
+                head: hew_types::KnownDecl::OffloadError.head(),
+                is_opaque: false,
+                args: vec![],
+            },
+        ],
+    )
+}
+
 impl ExternSignature {
+    /// Infallible filesystem observations have no timeout outcome (§4.5.1).
+    /// A user extern of the same name still has the ordinary deadline contract.
+    #[must_use]
+    pub fn observes_deadline(&self, defs: &hew_types::DefTable) -> bool {
+        !(defs
+            .module(self.declaration)
+            .is_some_and(|m| defs.is_standard_library(m) && defs.module_path(m) == "std.fs")
+            && matches!(
+                defs.name(self.declaration).as_str(),
+                "hew_file_exists" | "hew_fs_is_dir"
+            ))
+    }
+
     /// The boundary decision for argument `index`, whose value kind is `own`.
     ///
     /// A type that owns nothing is copied into the call. Otherwise the

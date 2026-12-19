@@ -48,9 +48,8 @@ pub(super) struct Frame<'ctx> {
     managed_frame_slot_type: inkwell::types::StructType<'ctx>,
     managed_frame_operation_type: inkwell::types::StructType<'ctx>,
     invocation_type: inkwell::types::StructType<'ctx>,
-    /// Where polls park the turn's stack, the poll slots and the invocation
-    /// each running segment replaced there.
-    published: Option<(PollSlots<'ctx>, PointerValue<'ctx>)>,
+    /// The invocation this running segment replaced, restored at suspension.
+    published: Publication<'ctx>,
 }
 
 fn intrinsic<'ctx>(
@@ -149,45 +148,69 @@ impl<'ctx> PollSlots<'ctx> {
     }
 }
 
-/// Make `state` the invocation the thread's ordinary polls observe, keeping
-/// the one it replaces in `saved`.
-fn publish_invocation<'ctx>(
-    ctx: &'ctx Context,
-    builder: &Builder<'ctx>,
-    slots: &PollSlots<'ctx>,
-    saved: PointerValue<'ctx>,
-    state: PointerValue<'ctx>,
-) -> CodegenResult<()> {
-    let slot = slots.field(builder, POLL_STATE)?;
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    let outer = builder
-        .build_load(pointer, slot, "poll.outer")
-        .llvm_ctx("read published invocation")?;
-    builder
-        .build_store(saved, outer)
-        .llvm_ctx("keep outer invocation")?;
-    builder
-        .build_store(slot, state)
-        .llvm_ctx("publish invocation")?;
-    Ok(())
+/// Ordinary calls and I/O submission read the active invocation on every
+/// target. Without stackful polls the runtime owns the slot itself.
+enum InvocationSlot<'ctx> {
+    Inline(PollSlots<'ctx>),
+    Runtime(FunctionValue<'ctx>),
 }
 
-/// Give the thread's ordinary polls back the invocation `saved` holds.
-fn restore_invocation<'ctx>(
-    ctx: &'ctx Context,
-    builder: &Builder<'ctx>,
-    slots: &PollSlots<'ctx>,
+struct Publication<'ctx> {
+    slot: InvocationSlot<'ctx>,
     saved: PointerValue<'ctx>,
-) -> CodegenResult<()> {
-    let pointer = ctx.ptr_type(AddressSpace::default());
-    let outer = builder
-        .build_load(pointer, saved, "poll.restored")
-        .llvm_ctx("read outer invocation")?;
-    let slot = slots.field(builder, POLL_STATE)?;
-    builder
-        .build_store(slot, outer)
-        .llvm_ctx("restore outer invocation")?;
-    Ok(())
+}
+
+impl<'ctx> Publication<'ctx> {
+    fn enter(
+        &self,
+        ctx: &'ctx Context,
+        builder: &Builder<'ctx>,
+        state: PointerValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let outer = match self.slot {
+            InvocationSlot::Inline(slots) => {
+                let slot = slots.field(builder, POLL_STATE)?;
+                let outer = builder
+                    .build_load(ctx.ptr_type(AddressSpace::default()), slot, "poll.outer")
+                    .llvm_ctx("read published invocation")?;
+                builder
+                    .build_store(slot, state)
+                    .llvm_ctx("publish invocation")?;
+                outer
+            }
+            InvocationSlot::Runtime(publish) => {
+                call_value(builder, publish, &[state.into()], "poll.outer")?
+            }
+        };
+        builder
+            .build_store(self.saved, outer)
+            .llvm_ctx("keep outer invocation")?;
+        Ok(())
+    }
+
+    fn leave(&self, ctx: &'ctx Context, builder: &Builder<'ctx>) -> CodegenResult<()> {
+        let outer = builder
+            .build_load(
+                ctx.ptr_type(AddressSpace::default()),
+                self.saved,
+                "poll.restored",
+            )
+            .llvm_ctx("read outer invocation")?;
+        match self.slot {
+            InvocationSlot::Inline(slots) => {
+                let slot = slots.field(builder, POLL_STATE)?;
+                builder
+                    .build_store(slot, outer)
+                    .llvm_ctx("restore outer invocation")?;
+            }
+            InvocationSlot::Runtime(publish) => {
+                builder
+                    .build_call(publish, &[outer.into()], "")
+                    .llvm_ctx("restore outer invocation")?;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn entry_storage<'ctx>(
@@ -538,12 +561,16 @@ pub(super) fn begin<'ctx>(
     builder
         .build_store(destroying, ctx.bool_type().const_zero())
         .llvm_ctx("initialize destruction entry")?;
-    let published = match PollSlots::of(ctx, target_data, module)? {
-        Some(slots) => Some((
-            slots,
-            entry_storage(ctx, entry, pointer.into(), "poll.saved")?,
-        )),
-        None => None,
+    let published = Publication {
+        slot: match PollSlots::of(ctx, target_data, module)? {
+            Some(slots) => InvocationSlot::Inline(slots),
+            None => InvocationSlot::Runtime(get_or_declare_external(
+                module,
+                "hew_stackful_publish",
+                pointer.fn_type(&[pointer.into()], false),
+            )?),
+        },
+        saved: entry_storage(ctx, entry, pointer.into(), "poll.saved")?,
     };
     let id = token_call(
         builder,
@@ -646,9 +673,7 @@ pub(super) fn begin<'ctx>(
     builder.position_at_end(final_block);
     // A body that completes ends its segment; one being destroyed never
     // published itself.
-    if let Some((slots, saved)) = &published {
-        restore_invocation(ctx, builder, slots, *saved)?;
-    }
+    published.leave(ctx, builder)?;
     let outcome = token_call(
         builder,
         suspend,
@@ -718,9 +743,7 @@ pub(super) fn begin<'ctx>(
         .build_unreachable()
         .llvm_ctx("terminate invalid coroutine entry")?;
     builder.position_at_end(body);
-    if let Some((slots, saved)) = &published {
-        publish_invocation(ctx, builder, slots, *saved, state)?;
-    }
+    published.enter(ctx, builder, state)?;
     Ok(Frame {
         published,
         state,
@@ -802,19 +825,13 @@ impl<'ctx> Frame<'ctx> {
 
     /// Publish this invocation for the ordinary polls its segment reaches.
     fn begin_segment(&self, ctx: &'ctx Context, builder: &Builder<'ctx>) -> CodegenResult<()> {
-        match &self.published {
-            Some((slots, saved)) => publish_invocation(ctx, builder, slots, *saved, self.state),
-            None => Ok(()),
-        }
+        self.published.enter(ctx, builder, self.state)
     }
 
     /// Hand the thread's ordinary polls back to the code this segment
     /// returns to.
     fn end_segment(&self, ctx: &'ctx Context, builder: &Builder<'ctx>) -> CodegenResult<()> {
-        match &self.published {
-            Some((slots, saved)) => restore_invocation(ctx, builder, slots, *saved),
-            None => Ok(()),
-        }
+        self.published.leave(ctx, builder)
     }
 
     /// The caller observes completion while authored cleanup uses shielded
@@ -1308,11 +1325,7 @@ impl<'ctx> Frame<'ctx> {
         }
         self.end_segment(ctx, builder)?;
         let outcome = self.nonfinal_suspend(ctx, builder);
-        let resuming = if self.published.is_some() {
-            ctx.append_basic_block(function, "coro.resume.segment")
-        } else {
-            resumed
-        };
+        let resuming = ctx.append_basic_block(function, "coro.resume.segment");
         builder
             .build_switch(
                 outcome,
@@ -1323,13 +1336,11 @@ impl<'ctx> Frame<'ctx> {
                 ],
             )
             .llvm_ctx("dispatch coroutine suspension")?;
-        if resuming != resumed {
-            builder.position_at_end(resuming);
-            self.begin_segment(ctx, builder)?;
-            builder
-                .build_unconditional_branch(resumed)
-                .llvm_ctx("continue resumed segment")?;
-        }
+        builder.position_at_end(resuming);
+        self.begin_segment(ctx, builder)?;
+        builder
+            .build_unconditional_branch(resumed)
+            .llvm_ctx("continue resumed segment")?;
         builder.position_at_end(destroy);
         builder
             .build_store(self.destroying, ctx.bool_type().const_int(1, false))

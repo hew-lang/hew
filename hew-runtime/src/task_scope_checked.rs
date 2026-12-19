@@ -58,6 +58,8 @@ enum TaskAccounting {
 )]
 pub(super) struct CheckedTaskState {
     invocation: Option<CheckedTaskInvocation>,
+    /// Captured when arguments are prepared, before adoption or scheduling.
+    io_deadline: crate::request_deadline::RequestDeadline,
     accounting: TaskAccounting,
     layout: *const HewValueLayout,
     provider_layout: *const HewValueLayout,
@@ -602,6 +604,7 @@ unsafe fn spawn_invocation(
                     .map_or(ptr::null(), |layout| layout.code_owner),
             ),
             invocation: Some(invocation),
+            io_deadline: crate::request_deadline::RequestDeadline::io_cap(),
             accounting: TaskAccounting::Scope,
             layout,
             provider_layout,

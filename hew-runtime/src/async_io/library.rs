@@ -30,6 +30,9 @@ pub fn listeners_closed() -> bool {
 /// The errno for refused admission or a listener that closed its pending accept.
 pub const CANCELLED_ERRNO: i32 = crate::stream_error::CANCELLED_ERRNO;
 
+/// The native socket timeout code used by operation failures.
+pub const TIMED_OUT_ERRNO: i32 = crate::transport::etimedout_errno();
+
 /// The message of an operation a shutdown request refused.
 #[must_use]
 pub fn refusal_message(operation: &str) -> String {
@@ -40,6 +43,7 @@ pub fn refusal_message(operation: &str) -> String {
 /// connection attempt or a send publishes its socket.
 #[derive(Default)]
 pub struct SocketCancellation {
+    cap: crate::request_deadline::RequestDeadline,
     cancelled: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
     listener: bool,
@@ -57,6 +61,15 @@ impl std::fmt::Debug for SocketCancellation {
 }
 
 impl SocketCancellation {
+    /// The budget still available to the next blocking syscall, even if
+    /// timer dispatch has yet to catch up with the runtime clock.
+    #[must_use]
+    pub fn remaining(&self) -> Option<std::time::Duration> {
+        self.cap
+            .remaining()
+            .map(|ns| std::time::Duration::from_nanos(ns.cast_unsigned()))
+    }
+
     /// Publish an owned connection before starting its TLS handshake.
     /// Borrowed operations observe cancellation without shutting down the socket.
     ///
@@ -80,6 +93,7 @@ impl SocketCancellation {
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+            || self.cap.expired()
             || (self.listener && crate::reactor::listener_admission_closed())
     }
 
@@ -170,6 +184,14 @@ impl<T: Any + Send> LibraryOperation<T> {
         owner.release();
     }
 
+    /// Check the captured deadline again immediately before starting work.
+    /// Expiry can invoke interruption callbacks, so callers must release
+    /// locks shared with those callbacks first.
+    #[must_use]
+    pub fn can_start(&self) -> bool {
+        self.shared.operation.can_start()
+    }
+
     /// Whether nothing has ended the operation yet.
     #[must_use]
     pub fn is_pending(&self) -> bool {
@@ -258,7 +280,7 @@ where
     // SAFETY: successful pool admission transfers this unique job to one call.
     let BlockingJob { operation, run } =
         *unsafe { Box::from_raw(context.cast::<BlockingJob<F, T>>()) };
-    if !operation.is_pending() {
+    if !operation.can_start() {
         return;
     }
     if let Some(detach) = crate::blocking_pool::Detach::current() {
@@ -290,7 +312,7 @@ where
         cancel,
         run,
     } = *unsafe { Box::from_raw(context.cast::<Job<F>>()) };
-    if !operation.is_pending() {
+    if !operation.can_start() {
         return;
     }
     if let Some(detach) = crate::blocking_pool::Detach::current() {
@@ -387,6 +409,7 @@ unsafe fn begin(
     // SAFETY: the caller lends the descriptor through submission.
     let mut operation = unsafe { HewAsyncIo::new(waker) };
     let cancel = Arc::new(SocketCancellation {
+        cap: operation.cap,
         listener: kind == OperationKind::Listener,
         ..SocketCancellation::default()
     });
@@ -395,6 +418,9 @@ unsafe fn begin(
         .expect("unpublished socket operation")
         .native
         .socket_cancel = Some(Arc::clone(&cancel));
+    if !operation.admit() {
+        return (operation, None);
+    }
     if kind == OperationKind::Listener && (listeners_closed() || refuses_new_work()) {
         operation.complete(Err(IoFailure::shutting_down("accept")));
         return (operation, None);
@@ -414,7 +440,7 @@ unsafe fn begin(
             }
         });
         operation.cleanup.lock_or_recover().close_observer = Some(observer);
-        if !operation.is_pending() {
+        if !operation.can_start() {
             return (operation, None);
         }
     }

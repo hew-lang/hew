@@ -6964,7 +6964,7 @@ actor Gateway {
     receive fn fetch(url: string) -> string fails client.HttpError {
         // Ends at the caller's deadline or after 2s, whichever is sooner.
         let response = client.get(url, timeout: 2s)?;
-        response.text()
+        response.body()?
     }
 }
 ```

@@ -5998,7 +5998,12 @@ a function that propagates `fs.IoError`.
 Files opened with `stream.open`, socket read halves from `conn.split()`
 and a child's piped stdout and stderr yield `Result<bytes, fs.IoError>`.
 A read failure produces one final `Err`. The next receive returns `None`
-immediately. A reader deadline produces `fs.IoError.TimedOut`.
+immediately. A losing `select` arm leaves the bytes and any pending error
+for the next read, even on a direct `conn.recv()`.
+
+Ready data and EOF take precedence over an expired deadline. A read that
+would wait returns `fs.IoError.TimedOut`. If the deadline passes during a
+synchronous file read, you receive the completed chunk before the timeout.
 
 ```hew
 import std.fs;

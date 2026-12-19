@@ -682,7 +682,7 @@ test("file streams deliver one rejected pull and keep the actor responsive", asy
   });
 });
 
-test("the reader deadline ends both pending and unstarted file reads", async (t) => {
+test("an expired reader still receives ready bytes and EOF after a losing select", async (t) => {
   const pulls = [];
   await runFileReader(
     t,
@@ -691,37 +691,42 @@ test("the reader deadline ends both pending and unstarted file reads", async (t)
     import std.stream;
 
     actor Reader {
-        var expired: bool = false;
-
-        receive fn read(consume pending: Stream<Result<bytes, fs.IoError>>,
-                        consume input: Stream<Result<bytes, fs.IoError>>, gate: Stream<i64>) {
-            match pending.recv() {
-                .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
-                _ => panic("expected pending timeout"),
+        receive fn read(consume ready: Stream<Result<bytes, fs.IoError>>,
+                        consume empty: Stream<Result<bytes, fs.IoError>>,
+                        consume failed: Stream<Result<bytes, fs.IoError>>, gate: Stream<i64>) {
+            gate.recv().expect("release after deadline");
+            let (send, win): (Sink<i64>, Stream<i64>) = stream.pipe(2).expect("pipe");
+            send.send(7).expect("queue");
+            send.send(8).expect("queue");
+            select {
+                v from win.recv() => assert(v.expect("first") == 7),
+                _ from ready.recv() => panic("lost bytes"),
+            };
+            assert(ready.try_recv().expect("data").expect("bytes") == b"bbbb");
+            assert(ready.recv().is_none());
+            assert(empty.recv().is_none());
+            select {
+                v from win.recv() => assert(v.expect("second") == 8),
+                _ from failed.recv() => panic("lost rejection"),
+            };
+            match failed.recv() {
+                .Some(.Err(fs.IoError.Message(message))) => assert(message == "reset"),
+                _ => panic("missing rejection"),
             }
-            assert(pending.recv().is_none());
-            gate.recv().expect("release");
-            match input.recv() {
-                .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
-                _ => panic("expected timeout"),
-            }
-            assert(input.recv().is_none());
-            expired = true;
+            assert(failed.recv().is_none());
         }
 
-        receive fn ping() {
-            assert(expired);
-            println("reader still alive");
-        }
+        receive fn ping() { println("reader still alive"); }
     }
 
     fn main() {
         let reader = spawn Reader;
-        let pending = stream.open("pending").expect("open");
-        let source = stream.open("input").expect("open").chunks(3);
+        let ready = stream.open("ready").expect("open");
+        let empty = stream.open("empty").expect("open");
+        let failed = stream.open("failed").expect("open");
         let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
         scope within 10ms {
-            let _ = reader.read(pending, source, gate);
+            let _ = reader.read(ready, empty, failed, gate);
         } handle failure {
             match failure {
                 .Deadline { message } => {}
@@ -735,12 +740,66 @@ test("the reader deadline ends both pending and unstarted file reads", async (t)
     }
   `,
     async (path) => {
-      // The scheduler advances virtual timers before host completions.
       pulls.push(path);
-      return new Blob(["too late"]);
+      if (path === "failed") throw new Error("reset");
+      return new Blob([path === "ready" ? "bbbb" : ""]);
     },
   );
-  assert.deepEqual(pulls, ["pending"]);
+  assert.deepEqual(pulls, ["ready", "ready", "empty", "failed"]);
+});
+
+test("a chunk completed across expiry precedes the terminal timeout", async (t) => {
+  const pulls = [];
+  await runFileReader(
+    t,
+    `
+    import std.fs;
+    import std.stream;
+
+    actor Reader {
+        receive fn read(consume input: Stream<Result<bytes, fs.IoError>>,
+                        consume blocked: Stream<Result<bytes, fs.IoError>>) {
+            assert(input.recv().expect("data").expect("bytes") == b"abc");
+            match input.recv() {
+                .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
+                _ => panic("expected deferred timeout"),
+            }
+            assert(input.recv().is_none());
+            match blocked.recv() {
+                .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
+                _ => panic("expected pending timeout"),
+            }
+            assert(blocked.recv().is_none());
+        }
+
+        receive fn ping() { println("reader still alive"); }
+    }
+
+    fn main() {
+        let reader = spawn Reader;
+        let input = stream.open("input").expect("open").chunks(3);
+        let blocked = stream.open("blocked").expect("open");
+        scope within 10ms {
+            let _ = reader.read(input, blocked);
+        } handle failure {
+            match failure {
+                .Deadline { message } => {}
+                .Fault { message } => panic(message),
+            }
+        };
+        reader.ping().expect("ping");
+        stop(reader);
+        stopped(reader);
+    }
+  `,
+    async (path) => {
+      // Virtual timers fire before the scheduler processes host completions.
+      pulls.push(path);
+      if (path === "blocked") return new Promise(() => {});
+      return new Blob(["abc"]);
+    },
+  );
+  assert.deepEqual(pulls, ["input", "blocked"]);
 });
 
 test("a crashed pipe producer still faults the reader after queued items", async () => {

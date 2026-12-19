@@ -170,6 +170,7 @@ type Fault = (
     }
   | { kind: "trap"; trap: TrapName; message?: string }
 ) & {
+  stage?: number;
   primary?: Fault;
   secondary?: Fault[];
   reported?: boolean;
@@ -200,6 +201,7 @@ const MAX_FRAME_DEPTH = 20_000;
 type WaitOwner = ActorInstance | { readonly identity: 0n };
 
 interface FrameContext {
+  stage?: number;
   periodic?: boolean;
   /** Set when the context's first frame is activated. */
   turn?: TurnContext<WaitOwner>;
@@ -348,6 +350,7 @@ interface ActorStream {
   target?: ActorInstance;
   reading: boolean;
   acknowledged: boolean;
+  stage?: number;
   release?: () => void;
 }
 
@@ -1796,10 +1799,13 @@ class ExecutorV1 {
     actor: ActorInstance,
     fault: Fault = { kind: "trap", trap: "heap_exceeded" },
   ): void {
-    if (!actor.active) this.crashActor(actor, fault);
-    else {
+    if (!actor.active) {
+      fault.stage ??= actor.stream?.stage;
+      this.crashActor(actor, fault);
+    } else {
       // A suspended turn owns its frame until authored unwind and lexical
       // task drains finish. Admission must not retire its state underneath it.
+      fault.stage ??= actor.active.stage;
       actor.closing = true;
       actor.crashing ??= fault;
       actor.active.pendingCancellation ??= fault;
@@ -2815,6 +2821,7 @@ class ExecutorV1 {
           id: task.id,
           actor: act.context.actor,
           task: true,
+          stage: act.context.stage,
           turn: task.turn,
           retainsTransferableFrame:
             !!act.context.generator || act.context.retainsTransferableFrame,
@@ -3263,6 +3270,14 @@ class ExecutorV1 {
                 payload,
               ),
             );
+            return;
+          }
+          case "actor_set_stage": {
+            const tag = this.boundary(act, term.args[0]!);
+            if (tag.kind !== "i64" || (tag.value !== 1n && tag.value !== 2n))
+              throw new Error("invalid handler transition");
+            act.context.stage = Number(tag.value);
+            this.completeShim(act, term, UNIT);
             return;
           }
           case "actor_refusal_log": {
@@ -4508,6 +4523,23 @@ class ExecutorV1 {
     }
   }
 
+  /// Re-raise in the spawning delivery without changing the lifecycle
+  /// diagnostic retained by the child or its cleanup budget.
+  private raiseConstructionFault(
+    act: Activation,
+    fault: Fault,
+    unwind: Edge | null,
+  ): void {
+    const stage = act.context.stage;
+    this.raiseFault(
+      act,
+      stage === undefined
+        ? fault
+        : { ...fault, primary: fault.primary ?? fault, stage },
+      unwind,
+    );
+  }
+
   /// Raise a fault at a call site: enter the named unwind edge, or end the
   /// program when the call names none.
   private raiseFault(act: Activation, fault: Fault, unwind: Edge | null): void {
@@ -4655,11 +4687,13 @@ class ExecutorV1 {
         }
         if (generator.receive)
           throw new Error("generator already has a pending next");
+        // A generator may have been created or last polled in another turn.
+        generator.frame.context.stage = act.context.stage;
         generator.receive = receive;
         const cancel = act.context.cancel;
         act.context.cancel = (fault) => {
           generator.receive = undefined;
-          this.closeGenerator(generator, (closeFault) =>
+          this.closeGenerator(generator, act.context, (closeFault) =>
             cancel?.(closeFault ?? fault),
           );
         };
@@ -4981,7 +5015,7 @@ class ExecutorV1 {
               ready.push({ index, order: 0 });
             } else if (value.kind === "stream") {
               const adapter = this.generatorStreams.get(value.channelId);
-              if (adapter) this.pollGeneratorStream(adapter);
+              if (adapter) this.pollGeneratorStream(adapter, act.context);
               const readable = adapter
                 ? adapter.pending !== null ||
                   adapter.generator.done ||
@@ -5852,17 +5886,20 @@ class ExecutorV1 {
     if (term.detail.park)
       act.context.cancel = (fault) => {
         adapter.waiting = undefined;
-        this.closeGenerator(generator, (closeFault) =>
+        this.closeGenerator(generator, act.context, (closeFault) =>
           cancel?.(closeFault ?? fault),
         );
       };
-    this.pollGeneratorStream(adapter);
+    this.pollGeneratorStream(adapter, act.context);
     this.parkInTurn(act, "next", [], [generator]);
   }
 
   /** Readiness drives the same producer as recv but leaves a published item
    * retained until the winning receive. Losing observations only detach. */
-  private pollGeneratorStream(adapter: GeneratorStream): void {
+  private pollGeneratorStream(
+    adapter: GeneratorStream,
+    consumer: FrameContext,
+  ): void {
     const generator = adapter.generator;
     if (
       adapter.receiving ||
@@ -5871,6 +5908,7 @@ class ExecutorV1 {
       adapter.closed
     )
       return;
+    generator.frame.context.stage = consumer.stage;
     adapter.receiving = true;
     generator.receive = (value, fault) => {
       adapter.receiving = false;
@@ -6002,12 +6040,14 @@ class ExecutorV1 {
 
   private closeGenerator(
     generator: GeneratorEntry,
+    consumer: FrameContext | undefined,
     done: (fault: Fault | null) => void,
   ): void {
     if (generator.done) {
       done(generator.fault);
       return;
     }
+    generator.frame.context.stage = consumer?.stage;
     generator.closed.push(done);
     if (!generator.started) this.finishGenerator(generator, null);
     else generator.frame.context.cancel?.();
@@ -6191,7 +6231,11 @@ class ExecutorV1 {
               pending.push(entry.value, entry.key);
             break;
           case "generator":
-            this.closeGenerator(this.generatorFor(value), next);
+            this.closeGenerator(
+              this.generatorFor(value),
+              retainedBy?.context,
+              next,
+            );
             return;
           case "start_keys":
             enqueue(value.keys, order.fields);
@@ -6253,7 +6297,7 @@ class ExecutorV1 {
               if (adapter.pending !== null) pending.push(adapter.pending);
               adapter.pending = null;
               adapter.waiting = undefined;
-              this.closeGenerator(adapter.generator, next);
+              this.closeGenerator(adapter.generator, retainedBy?.context, next);
               return;
             }
             for (const item of this.pipes.close(value, currentFault).reverse())
@@ -6485,6 +6529,7 @@ class ExecutorV1 {
       actor,
       task: invoker?.context.task,
       copySteps: invoker?.context.copySteps,
+      stage: invoker?.context.stage,
       retainsTransferableFrame:
         !!retainedBy?.context.generator ||
         retainedBy?.context.retainsTransferableFrame,
@@ -6585,6 +6630,7 @@ class ExecutorV1 {
     // A failure or a cancellation beginning to leave a frame opens its
     // account's cleanup window.
     act.context.actor?.budget?.claimCleanupReserve(origin);
+    origin.stage ??= act.context.stage;
     origin.taskOrigin = act.context.task;
     origin.site = act.instruction?.source_site;
     origin.frames = [];
@@ -6655,8 +6701,8 @@ class ExecutorV1 {
   ): VmValue {
     const origin = fault.primary ?? fault;
     const info = this.managed.row(type);
-    if (info.kind !== "aggregate" || info.fields.length !== 5)
-      throw new Error("crash payload lacks its five-field managed descriptor");
+    if (info.kind !== "aggregate" || info.fields.length !== 6)
+      throw new Error("crash payload lacks its six-field managed descriptor");
     const variant = (type: number) => {
       const row = this.managed.row(type);
       if (row.kind !== "variant")
@@ -6695,30 +6741,26 @@ class ExecutorV1 {
         fields,
       };
     };
-    const [kindType, trapType, , siteType, traceType] = info.fields as [
-      number,
-      number,
-      number,
-      number,
-      number,
-    ];
+    const [kindType, trapType, , siteType, traceType, stageType] =
+      info.fields as [number, number, number, number, number, number];
     const [code, reason] = faultInfo(origin);
     const kind = this.variant(
       variant(kindType).shape,
       faultCrashKindRole(origin),
     );
-    const trap = variant(someType(trapType));
-    const trapTag = HEW_FAILURE_KIND_BY_CODE[code]?.trapTag ?? -1;
-    const trapValue: VmValue | undefined =
-      trapTag < 0
-        ? undefined
-        : {
-            kind: "enum",
-            typeId: this.variantName(trap.shape),
-            shape: trap.shape,
-            tag: trapTag,
-            payload: [],
-          };
+    const optionalTag = (type: number, tag?: number): VmValue => {
+      if (tag == null || tag < 0) return option(type);
+      const child = variant(someType(type));
+      if (child.cases[tag]?.length !== 0)
+        throw new Error("invalid crash payload tag");
+      return option(type, {
+        kind: "enum",
+        typeId: this.variantName(child.shape),
+        shape: child.shape,
+        tag,
+        payload: [],
+      });
+    };
     const vector = this.managed.row(someType(traceType));
     if (vector.kind !== "vector")
       throw new Error("crash trace lacks its vector descriptor");
@@ -6750,13 +6792,14 @@ class ExecutorV1 {
     };
     const value = record(type, [
       kind,
-      option(trapType, trapValue),
+      optionalTag(trapType, HEW_FAILURE_KIND_BY_CODE[code]?.trapTag),
       stringValue(
         boundedFailureMessage(faultApplicationMessage(origin) ?? reason),
       ),
       location(siteType, origin.site),
       // A capture that names no Hew frame is no trace, as on native.
       option(traceType, origin.frames?.length ? frames : undefined),
+      optionalTag(stageType, fault.stage ?? origin.stage),
     ]);
     if (value.kind !== "record")
       throw new Error("crash payload is not a record");
@@ -6942,7 +6985,7 @@ class ExecutorV1 {
                   this.notifyMonitorsOnEnd(actor);
                   this.retireActor(actor);
                   for (const closed of actor.closed.splice(0)) closed();
-                  this.raiseFault(
+                  this.raiseConstructionFault(
                     act,
                     combineFaults(retained, sweepFault)!,
                     term.unwind,
@@ -7242,11 +7285,7 @@ class ExecutorV1 {
               managedLease = this.acquireActorMessage(actor, handler, fields);
             } catch (error) {
               if (!(error instanceof HeapExceeded)) throw error;
-              this.crashActor(
-                actor,
-                { kind: "trap", trap: "heap_exceeded" },
-                handler,
-              );
+              this.failActorBudget(actor);
               discard(error.message);
               return;
             }
@@ -7419,24 +7458,9 @@ class ExecutorV1 {
           };
           const status = this.admitActorMessage(actor, message);
           if (status === "trapped") {
-            this.closeValueAsync(
-              payload,
-              "actor heap limit exceeded",
-              (fault) => {
-                act.fault ??= fault;
-                finish(
-                  this.variant(term.result_shape, "ResultErr", [
-                    this.trappedError(
-                      term.error_shape!,
-                      actor.crashing ?? { kind: "trap", trap: "heap_exceeded" },
-                      act.accountActor?.budget,
-                    ),
-                  ]),
-                );
-              },
-              act.context.actor,
-              act.rcOwner,
-            );
+            // The receiver faulted before its queue acquired the payload.
+            // Return the whole request without running sender cleanup here.
+            finish(rejected("Backpressure"));
             return;
           }
           if (
@@ -7623,7 +7647,7 @@ class ExecutorV1 {
           fault = cause;
           owner.closed.push(() => {
             act.context.cancel = undefined;
-            this.raiseFault(act, fault!, term.unwind);
+            this.raiseConstructionFault(act, fault!, term.unwind);
             this.resumeContext(act.context, () => this.runFrame(act));
           });
           if (owner.constructor)
@@ -8351,7 +8375,12 @@ class ExecutorV1 {
     for (const timer of [...actor.timers]) timer.cancel();
   }
 
-  private streamResult(result: number, reason: string, fault?: Fault): VmValue {
+  private streamResult(
+    result: number,
+    reason: string,
+    fault?: Fault,
+    budget?: ManagedBudget,
+  ): VmValue {
     const row = (this.pkg.managed_types ?? []).find(
       (row) => row.kind === "variant" && row.shape === result,
     );
@@ -8363,7 +8392,7 @@ class ExecutorV1 {
     const error = this.managed.row(type);
     if (error.kind !== "variant")
       throw new Error("actor stream error must be a variant");
-    return this.completion(result, error.shape, null, reason, fault);
+    return this.completion(result, error.shape, null, reason, fault, budget);
   }
 
   private prepareStreamResult(
@@ -8398,7 +8427,10 @@ class ExecutorV1 {
           : fault.kind === "panic" && fault.cancelled
             ? "Dead"
             : "Trapped";
-      item = this.streamResult(handler.result_shape!, reason, fault);
+      const stream = this.actorStreams.get(this.pipes.identity(sink));
+      const reader = stream?.reader;
+      const budget = reader && "layout" in reader ? reader.budget : undefined;
+      item = this.streamResult(handler.result_shape!, reason, fault, budget);
     }
     this.pipes.finishStreamResult(sink, item);
   }
@@ -8812,12 +8844,14 @@ class ExecutorV1 {
           id: actor.id,
           actor,
           caller: message.caller,
+          stage: message.handler.stage ?? 1,
           periodic: message.timer?.periodic === true,
           requestDeadline: message.requestDeadline,
           reply: message.reply,
           returned: (value, released) => {
             this.host.observe.completedTurn();
             unwatchStream();
+            if (actor.stream) actor.stream.stage = frame.context.stage;
             actor.active = null;
             actor.turn = null;
             if (
@@ -11857,7 +11891,13 @@ function combineFaults(
     ? diagnostics.filter((fault) => !control(fault))
     : diagnostics;
   const [first, ...rest] = retained.length ? retained : diagnostics;
-  return { ...first!, primary: first!, secondary: rest };
+  const view =
+    first === (primary.primary ?? primary)
+      ? primary
+      : first === (secondary.primary ?? secondary)
+        ? secondary
+        : first!;
+  return { ...view, primary: first!, secondary: rest };
 }
 
 function faultCrashKindRole(fault: Fault): CrashKindRole {

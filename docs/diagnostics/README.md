@@ -121,6 +121,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_INCLUDE_OUTSIDE_PACKAGE`](E_INCLUDE_OUTSIDE_PACKAGE.md)                         | A compile-time include points outside the package.                                                                        |
 | [`E_INDEX_OUT_OF_RANGE`](E_INDEX_OUT_OF_RANGE.md)                                   | A constant index is negative or outside the bounds of a fixed-size array.                                                 |
 | [`E_INTERCEPT_ESCAPE`](E_INTERCEPT_ESCAPE.md)                                       | An interceptor's `Call` or `Outcome` was kept beyond the interceptor.                                                     |
+| [`E_INTERCEPT_WAIT`](E_INTERCEPT_WAIT.md)                                           | An interceptor may wait only through `call.proceed()`.                                                                    |
 | [`E_INTRINSIC_ON_METHOD`](E_INTRINSIC_ON_METHOD.md)                                 | `#[intrinsic(...)]` was placed on a method instead of a free function.                                                    |
 | [`E_INTRINSIC_OUTSIDE_FLOOR`](E_INTRINSIC_OUTSIDE_FLOOR.md)                         | A compiler-internal memory operation was called from ordinary code.                                                       |
 | [`E_INTRINSIC_SIGNATURE_MISMATCH`](E_INTRINSIC_SIGNATURE_MISMATCH.md)               | An `#[intrinsic]` declaration does not match the compiler's definition.                                                   |

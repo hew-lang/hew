@@ -450,6 +450,7 @@ impl Checker {
                 "CrashAction",
                 "CrashNotification",
                 "CrashKind",
+                "DeliveryStage",
                 "DownTarget",
             ],
             "std.link_monitor" => &["MonitorId", "DownReason", "DownNotification", "MonitorRef"],

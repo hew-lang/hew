@@ -6,22 +6,42 @@ actor Broken {
         sleep(1ms);
         panic("start failed after suspension");
     }
-    receive fn read() -> string { label }
+    receive fn read() -> string {
+        label
+    }
+}
+
+supervisor Group {
+    child broken: Broken;
 }
 
 actor Builder {
-    receive fn construct() -> string {
+    receive fn construct(supervised: bool) -> string {
+        if supervised {
+            let group = spawn Group;
+            return group.broken.read().expect("started group");
+        }
         let child = spawn Broken;
         child.read().expect("started child")
     }
 }
 
-fn main() {
+fn check_start(supervised: bool) {
     let builder = spawn Builder;
-    match builder.construct() {
+    match builder.construct(supervised) {
         .Ok(_) => panic("failed startup returned a child"),
-        .Err(_) => println("startup fault contained"),
+        .Err(.Trapped(info)) => {
+            assert(info.stage == .Some(DeliveryStage.InHandler));
+            assert(info.message == "start failed after suspension");
+            println("startup fault contained");
+        }
+        .Err(_) => panic("start must trap"),
     }
     stopped(builder);
+}
+
+fn main() {
+    check_start(false);
+    check_start(true);
     println("caller survived startup rollback");
 }

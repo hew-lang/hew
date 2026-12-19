@@ -407,7 +407,9 @@ fault, wait probes).
 Transport framing carries CBOR wire frames defined by
 `hew-runtime/schemas/envelope.cddl` together with
 `hew-runtime/schemas/node-controls.generated.cddl`. The wire schema version
-is `15`.
+is `15`. A trapped reply can carry a version 2 failure diagnostic. Its
+`stage` is `0` before the handler, `1` in the handler, `2` after the handler
+or `nil` outside delivery. The stage survives omission of diagnostic detail.
 
 Service offers, registry gossip, SWIM and monitor/link DOWN payloads use checked
 internal Hew data declarations in `hew-runtime/protocol/node_controls.hew`. The frontend's closed

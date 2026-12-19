@@ -1,0 +1,13 @@
+[[case]]
+id = "crash-info-shed-trace"
+intent = "With native backtraces enabled, the full-budget observer must receive a trace before the constrained observer sheds it and retains InHandler."
+source = "cases/crash-info-shed.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads"]
+env = { HEW_BACKTRACE = "1" }
+argv = ["require-trace"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "trace captured\nsite captured\nsite shed\ntrace shed\n"
+exit = 0

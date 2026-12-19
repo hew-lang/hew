@@ -55,7 +55,7 @@ impl Checker {
         } else if matches!(resolved_reply, Ty::Unit) {
             ActorMethodKind::Message {
                 method,
-                may_suspend: false,
+                admission: crate::actor_delivery::Admission::Local,
                 policy: crate::actor_delivery::SendPolicy::Reject,
             }
         } else {

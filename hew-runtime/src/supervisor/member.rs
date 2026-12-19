@@ -415,6 +415,7 @@ impl HewMemberStart {
                             Some(Arc::new(FailureSnapshot::without_detail(
                                 fault.code(),
                                 fault.message(),
+                                fault.stage(),
                             )))
                         });
                         Outcome::Faulted

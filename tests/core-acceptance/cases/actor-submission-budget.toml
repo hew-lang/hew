@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-submission-budget"
+intent = "A receiving actor that cannot afford an incoming message faults before dispatch. The sender receives a sealed rejection."
+source = "cases/actor-submission-budget.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "recipient limit\nrequest refused\n"
+exit = 1

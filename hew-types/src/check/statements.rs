@@ -626,7 +626,7 @@ impl Checker {
     }
 
     fn check_for_stream_item(&mut self, iterable: &Spanned<Expr>, args: &[Ty]) -> Ty {
-        self.mark_body_suspends("stream iteration");
+        self.mark_body_suspends("stream iteration", &iterable.1);
         let Some(inner) = args.first() else {
             self.report_error(
                 TypeErrorKind::InvalidOperation,
@@ -1708,7 +1708,24 @@ impl Checker {
                     }
                 }
                 if let Some(source) = value {
+                    self.record_cleanup_initializer(&pattern.1, &source.1);
                     self.record_pattern_value_sources(pattern, &val_ty, source);
+                    if !matches!(pattern.0, Pattern::Wildcard) {
+                        self.record_pattern_discard_cleanups(
+                            pattern,
+                            &val_ty,
+                            source,
+                            borrowed_value,
+                        );
+                    }
+                    if else_block.is_some() {
+                        self.record_refutable_pattern_mismatch_cleanups(
+                            pattern,
+                            &val_ty,
+                            source,
+                            borrowed_value,
+                        );
+                    }
                 }
             }
             Stmt::Var {
@@ -1791,6 +1808,9 @@ impl Checker {
                 self.record_local_resolution(*name, span);
                 self.record_binding_value_candidates(*name, value.as_ref());
                 self.record_local_resolution(*name, name_span);
+                if let Some(source) = value {
+                    self.record_cleanup_initializer(span, &source.1);
+                }
                 self.env.set_borrowed_value(*name, borrowed_value);
             }
             Stmt::Assign { target, op, value } => {
@@ -2265,6 +2285,12 @@ impl Checker {
                     )
                 });
                 self.bind_scrutinee_pattern(pattern, &elem_ty, true, None, loan);
+                self.record_owned_element_pattern_discard_cleanups(
+                    pattern,
+                    &elem_ty,
+                    &iterable.1,
+                    loan,
+                );
                 if elem_ty.contains_generator()
                     && self
                         .expr_types
@@ -2441,6 +2467,12 @@ impl Checker {
             );
             self.record_arm_resolution(&arm.pattern.0, &arm.pattern.1, scrutinee_ty);
             self.record_pattern_value_sources(&arm.pattern, scrutinee_ty, scrutinee);
+            self.record_pattern_discard_cleanups(
+                &arm.pattern,
+                scrutinee_ty,
+                scrutinee,
+                scrutinee_loan,
+            );
 
             let mut guard_diverges = false;
             if let Some((guard, gs)) = &arm.guard {

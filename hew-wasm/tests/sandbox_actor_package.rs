@@ -2352,7 +2352,7 @@ fn actor_interceptor_faults_restart_the_child_before_and_after_proceed() {
     ));
     assert_eq!(
         stdout(&trace),
-        "0\n1\ninterceptor faults restart the child\n"
+        "0\n2\n1\ninterceptor faults restart the child\n"
     );
 }
 

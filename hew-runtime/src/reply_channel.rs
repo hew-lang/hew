@@ -2669,6 +2669,7 @@ mod tests {
     fn crash_reply_retains_the_failure_after_sender_release() {
         let _runtime = crate::runtime_test_guard();
         let failure = Arc::new(crate::failure_snapshot::FailureSnapshot {
+            stage: Some(crate::actor_caller::DeliveryStage::Before),
             code: 212,
             message: Some("broken".into()),
             site: Some(crate::failure_snapshot::Location {
@@ -2689,6 +2690,10 @@ mod tests {
             assert!(Arc::ptr_eq(&failure, &received));
             hew_reply_channel_free(channel);
             drop(failure);
+            assert_eq!(
+                received.stage,
+                Some(crate::actor_caller::DeliveryStage::Before)
+            );
             assert_eq!(received.site.as_ref().unwrap().file, "actor.hew");
         }
     }

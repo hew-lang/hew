@@ -1013,8 +1013,10 @@ I/O, a `select`, a `fork`, or a one-way send that waits for mailbox room — is
 a compile-time error at the waiting call. An interceptor's wait would hold
 the actor's turn for every handler it covers and add failures, such as a wait
 cycle, that no handler's source shows. Reading and updating the actor's
-state, refusing, logging and a send through `policy(target, on_full:
-.Reject)` do not wait and are allowed. A policy that depends on another actor
+state, refusing, logging and a one-way submission such as
+`mailbox(target, on_full: .Reject).record(x)` do not wait and are allowed.
+A completion call through `policy(target, on_full: .Reject)` still waits for
+the reply. A policy that depends on another actor
 is kept in this actor's state and updated by message:
 
 ```hew
@@ -5926,7 +5928,7 @@ NodeId, ActorId, Location, NodeConfig, SourceLocation
 ActorError, SendFailure, SendError, Delivery, OnFull
 LinkError, NodeError, LookupError, RegisterError, ScopeFailure
 MachineStepError, MachineStepInfo
-CrashInfo, CrashAction, CrashNotification, CrashKind, DownTarget
+CrashInfo, CrashAction, CrashNotification, CrashKind, DeliveryStage, DownTarget
 LinkPartition, MonitorId, DownReason, DownNotification, MonitorRef
 
 // Traits
@@ -12610,9 +12612,7 @@ A row is removed when the toolchain enforces its rule.
 | Performance budgets and the cost model checked on every change | [§1.3](#13-performance-budgets) | Neither the budgets nor the cost model's detach counts are measured or gated in CI. |
 | The toolchain shows the waits, copies and closes it chose for each line | [§1.1](#11-tenets) | No such view exists yet. |
 | Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
-| An interceptor waits only through `proceed()` | [§2.1.4](#214-actor-interceptors) | An interceptor body is checked as ordinary turn code, so it may call actors, sleep and do I/O. |
 | An interceptor reads the incoming deadline, the trace context and caller-set metadata under typed `MetaKey<T>` keys | [§2.1.4](#214-actor-interceptors) | A call exposes only the request, the handler name and the caller; `MetaKey` does not exist and no metadata travels with a call. |
-| A trap during a delivery records its `DeliveryStage` | [§2.1.4](#214-actor-interceptors), [§2.1.1](#211-actor-message-protocol) | `CrashInfo` has no `stage`, so a caller cannot tell a trap in an interceptor before the handler from one in the handler. |
 | A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
 | Ambient deadlines for standard-library I/O; per-call `timeout:` only shortens; `deadline_remaining()` | [§4.5.1](#451-deadlines) | I/O does not draw on the caller's deadline, standard I/O calls take no `timeout:` argument, `deadline_remaining` is undefined, and the HTTP client's `set_timeout` sets one process-wide timeout. |
 | `race` is retired; the standard library provides `first_ok` | [§4.11.2](#4112-first-success-first_ok) | `race [...]` is accepted, and `first_ok` does not exist. |

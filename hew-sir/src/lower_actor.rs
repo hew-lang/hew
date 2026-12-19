@@ -1303,10 +1303,7 @@ impl Builder<'_, '_> {
                 receiver,
                 args,
                 operation:
-                    hew_types::actor_delivery::ActorDeliveryCall::Submit {
-                        policy,
-                        may_suspend,
-                    },
+                    hew_types::actor_delivery::ActorDeliveryCall::Submit { policy, admission },
             } => {
                 if !args.is_empty() {
                     return Err("submission has unexpected operands".into());
@@ -1327,7 +1324,7 @@ impl Builder<'_, '_> {
                 Ok((
                     crate::ActorOperation::Submit {
                         actor,
-                        may_suspend: *may_suspend,
+                        admission: *admission,
                         policy: *policy,
                         message_ty,
                         result_ty,

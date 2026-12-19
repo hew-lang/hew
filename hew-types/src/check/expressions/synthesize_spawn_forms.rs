@@ -619,6 +619,12 @@ impl Checker {
             );
             self.record_arm_resolution(&arm.pattern.0, &arm.pattern.1, scrutinee_ty);
             self.record_pattern_value_sources(&arm.pattern, scrutinee_ty, scrutinee);
+            self.record_pattern_discard_cleanups(
+                &arm.pattern,
+                scrutinee_ty,
+                scrutinee,
+                scrutinee_loan,
+            );
 
             let mut guard_diverges = false;
             if let Some((guard, gs)) = &arm.guard {
@@ -2553,7 +2559,7 @@ impl Checker {
         self.check_spawn_constructor_args(head.id, &supplied, labels, Some(&substitution), &wired);
         self.bind_spawn_arguments(head.id, &supplied, arguments, &substitution, span);
         self.record_struct_init_field_resolutions(args, labels, member);
-        self.mark_body_suspends("supervised member start");
+        self.mark_body_suspends("supervised member start", span);
         Ty::start_result(member.clone())
     }
 
@@ -2587,7 +2593,7 @@ impl Checker {
             let owner_kind = if kind == TypeDefKind::Supervisor {
                 // Initial construction may await child callbacks and rollback,
                 // independently of any particular child's inferred effects.
-                self.mark_body_suspends("supervisor construction");
+                self.mark_body_suspends("supervisor construction", span);
                 self.record_call_edge(&name);
                 "supervisor"
             } else {

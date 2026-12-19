@@ -1,7 +1,100 @@
-//! Delivery identity captured by the sending runtime.
+//! The sender of a delivery and the stage its receiver has reached.
 
 use crate::execution_context::current_context;
 use crate::node_identity::HewNodeId;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Declaration order in `std.failure.DeliveryStage` and the wire diagnostic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+#[serde(into = "u8", try_from = "u8")]
+pub(crate) enum DeliveryStage {
+    Before = 0,
+    In = 1,
+    After = 2,
+}
+
+impl From<DeliveryStage> for u8 {
+    fn from(stage: DeliveryStage) -> Self {
+        stage as Self
+    }
+}
+
+impl TryFrom<u8> for DeliveryStage {
+    type Error = &'static str;
+
+    fn try_from(tag: u8) -> Result<Self, Self::Error> {
+        match tag {
+            0 => Ok(Self::Before),
+            1 => Ok(Self::In),
+            2 => Ok(Self::After),
+            _ => Err("unknown delivery stage"),
+        }
+    }
+}
+
+/// A turn retains its stage across parks. External traps read this slot
+/// without borrowing a running or concurrently retiring coroutine frame.
+#[derive(Debug, Default)]
+pub(crate) struct Delivery(AtomicU8);
+
+impl Delivery {
+    pub(crate) fn get(&self) -> Option<DeliveryStage> {
+        DeliveryStage::try_from(self.0.load(Ordering::Acquire).checked_sub(1)?).ok()
+    }
+
+    pub(crate) fn set(&self, stage: Option<DeliveryStage>) {
+        self.0.store(
+            stage.map_or(0, |stage| u8::from(stage) + 1),
+            Ordering::Release,
+        );
+    }
+}
+
+/// A fork carries its own copy so a child construction in one continuation
+/// cannot mask a concurrent fault in another.
+fn with_delivery<R>(f: impl FnOnce(&Delivery) -> R) -> Option<R> {
+    // SAFETY: the installed context pins its task or actor for this call.
+    unsafe {
+        let context = current_context().as_ref()?;
+        if let Some(task) = context.task_wait.as_ref() {
+            return Some(f(&task.delivery));
+        }
+        Some(f(&context.actor.as_ref()?.native.as_ref()?.turn.delivery))
+    }
+}
+
+pub(crate) fn current_stage() -> Option<DeliveryStage> {
+    with_delivery(Delivery::get).flatten()
+}
+
+/// Construction runs on the spawning continuation, but its lifecycle
+/// callbacks and their cleanup do not run as part of a receive handler.
+pub(crate) fn enter_construction() -> Option<DeliveryStage> {
+    with_delivery(|delivery| {
+        let stage = delivery.get();
+        delivery.set(None);
+        stage
+    })
+    .flatten()
+}
+
+pub(crate) fn restore_stage(stage: DeliveryStage) {
+    with_delivery(|delivery| delivery.set(Some(stage)));
+}
+
+/// Mark a generated receive boundary in the current turn. The tags are
+/// `BeforeHandler` (0), `InHandler` (1) and `AfterHandler` (2).
+#[no_mangle]
+pub extern "C" fn hew_call_set_stage(stage: u32) {
+    let Some(stage) = u8::try_from(stage)
+        .ok()
+        .and_then(|tag| DeliveryStage::try_from(tag).ok())
+    else {
+        std::process::abort();
+    };
+    restore_stage(stage);
+}
 
 /// Plain identity carried from mailbox admission through a complete actor turn.
 #[repr(C)]
@@ -145,6 +238,60 @@ pub unsafe extern "C" fn hew_call_refusal_log(
 mod tests {
     use super::*;
     use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+
+    #[test]
+    fn primary_fault_retains_stage_before_cleanup_and_construction() {
+        let _guard = crate::runtime_test_guard();
+        let mut actor = crate::test_actor::stub_actor();
+        actor.native = Some(crate::actor_native::NativeActor::default());
+        let _context = TestExecutionContext::install(HewExecutionContext {
+            actor: &raw mut actor,
+            ..HewExecutionContext::default()
+        });
+        let mut child = std::mem::MaybeUninit::uninit();
+        hew_call_set_stage(1);
+        // SAFETY: the invocation and nested storage belong to this test. No
+        // generated code is running and both snapshots have live sources.
+        unsafe {
+            let parent = crate::actor_native::hew_actor_coro_state_new();
+            let mut failure = crate::fault::HewFault::with_message(212, "handler".into());
+            crate::coro_state::hew_coro_state_init_construction(child.as_mut_ptr(), parent);
+            let lifecycle = crate::fault::HewFault::with_message(212, "start".into());
+            let mut rethrown = lifecycle.clone();
+            assert_eq!(lifecycle.snapshot().unwrap().stage, None);
+            crate::coro_state::hew_coro_state_free(child.as_mut_ptr());
+            crate::fault::hew_fault_rethrow_construction(&raw mut rethrown);
+            assert_eq!(current_stage(), Some(DeliveryStage::In));
+            hew_call_set_stage(2);
+            assert_eq!(lifecycle.snapshot().unwrap().stage, None);
+            assert_eq!(rethrown.snapshot().unwrap().stage, Some(DeliveryStage::In));
+            failure.append(rethrown);
+            assert_eq!(failure.snapshot().unwrap().stage, Some(DeliveryStage::In));
+            crate::actor_native::hew_actor_coro_finish(parent, std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn trap_bridge_retains_the_stage_before_unwind() {
+        let _guard = crate::runtime_test_guard();
+        let mut actor = crate::test_actor::stub_actor();
+        actor.native = Some(crate::actor_native::NativeActor::default());
+        let _context = TestExecutionContext::install(HewExecutionContext {
+            actor: &raw mut actor,
+            flags: crate::execution_context::HEW_CTX_FLAG_UNWIND_BOUNDARY_INSTALLED,
+            ..HewExecutionContext::default()
+        });
+        let unwind = std::panic::catch_unwind(|| {
+            hew_call_set_stage(0);
+            // SAFETY: the installed actor context is enclosed by this catch.
+            unsafe { crate::supervisor::hew_trap_with_code(202) };
+        });
+        assert!(unwind.is_err());
+        hew_call_set_stage(1);
+        let failure = actor.native.as_ref().unwrap().fault_snapshot().unwrap();
+        assert_eq!(failure.stage, Some(DeliveryStage::Before));
+        assert!(crate::fault::take_crash_cause(202).is_some());
+    }
 
     #[test]
     fn outgoing_calls_use_the_sending_actor_not_its_incoming_peer() {

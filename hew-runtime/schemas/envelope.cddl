@@ -135,9 +135,10 @@ setup-result-payload = {
 ; at most 48 frames. It contains values only, never local pointers or handles.
 
 failure-diagnostic = {
-    "version": 1,
+    "version": 2,
     "failure": {
         "code": int .gt 0,
+        "stage": (0..2) / nil, ; before, in or after the handler
         "message": text / nil,
         "site": failure-location / nil,
         "frames": [* failure-frame] / nil,

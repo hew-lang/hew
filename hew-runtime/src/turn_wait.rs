@@ -59,6 +59,7 @@ impl Wait {
 /// handles and what it waits on. Each park overwrites it.
 #[derive(Debug, Default)]
 pub(crate) struct TurnRecord {
+    pub(crate) delivery: crate::actor_caller::Delivery,
     message: AtomicI32,
     wait: AtomicI32,
     /// When a sleep ends, on the runtime clock.

@@ -837,6 +837,27 @@ fn route_metadata_request(
     }
 }
 
+fn assert_metadata_refusal(
+    manager: &connection::HewConnMgr,
+    route: impl Fn(crate::call_metadata::DeliveryContext),
+) {
+    crate::call_metadata::register_i64_fixture(1, 2);
+    let mut mismatch = crate::call_metadata::fixture(7);
+    Arc::make_mut(mismatch.metadata.0.as_mut().unwrap())[0].schema = 3;
+    route(mismatch);
+    assert_eq!(manager.inbound_ask_active.load(Ordering::Acquire), 0);
+    // Well-formed CBOR text, with the right declaration and fingerprint,
+    // still cannot be decoded as the registered integer.
+    let mut wrong_value = crate::call_metadata::fixture(7);
+    Arc::make_mut(wrong_value.metadata.0.as_mut().unwrap())[0].bytes = Arc::from([0x61, b'x']);
+    route(wrong_value);
+    assert_eq!(
+        manager.inbound_ask_active.load(Ordering::Acquire),
+        0,
+        "a malformed metadata value reached inbound admission"
+    );
+}
+
 #[test]
 fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
     let _guard = crate::runtime_test_guard();
@@ -880,11 +901,7 @@ fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
                 context,
             );
         };
-        crate::call_metadata::hew_meta_register(1, 2);
-        let mut mismatch = crate::call_metadata::fixture(7);
-        Arc::make_mut(mismatch.metadata.0.as_mut().unwrap())[0].schema = 3;
-        route(mismatch);
-        assert_eq!(manager.inbound_ask_active.load(Ordering::Acquire), 0);
+        assert_metadata_refusal(manager, route);
         route(delivery.clone());
         assert_eq!(
             manager.inbound_ask_active.load(Ordering::Acquire),

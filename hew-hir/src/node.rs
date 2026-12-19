@@ -998,7 +998,7 @@ impl HirExprKind {
             Self::Yield { value, .. } | Self::Return { value, .. } => {
                 optional(value, pending);
             }
-            Self::With { bindings, body } => {
+            Self::With { bindings, body, .. } => {
                 pending.extend(std::mem::take(bindings).into_iter().map(|(_, value)| value));
                 block(body, pending);
             }
@@ -1447,6 +1447,8 @@ pub enum HirExprKind {
     },
     /// Declaration-bound actor metadata evaluated once, in written order.
     With {
+        /// Private immutable delivery snapshot, captured like any other local.
+        snapshot: HirBinding,
         bindings: Vec<(hew_types::actor_delivery::MetaKey, HirExpr)>,
         body: HirBlock,
     },
@@ -1946,22 +1948,8 @@ pub struct HirClosureCapture {
     pub is_sync: bool,
 }
 
-/// A binding captured by a generator: a `gen fn`'s parameters or a
-/// `gen { ... }`'s enclosing bindings.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HirGenCapture {
-    pub binding: BindingId,
-    pub name: String,
-    /// Source use that requires the frame to acquire this binding.
-    pub use_span: Span,
-    pub ty: ResolvedTy,
-    pub acquisition: hew_types::ClosureCaptureAcquisition,
-    pub access: hew_types::ClosureCaptureAccess,
-    /// Invocation-time consumption of ownership from this field.
-    pub consumption: hew_types::ClosureCaptureConsumption,
-    pub is_send: bool,
-    pub is_sync: bool,
-}
+/// Generator frames acquire the same environment fields as closures.
+pub type HirGenCapture = HirClosureCapture;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HirCaptureKind {

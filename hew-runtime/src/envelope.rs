@@ -2197,6 +2197,22 @@ const MAX_METADATA_ENTRIES: usize = 256;
 const MAX_METADATA_BYTES: usize = 1 << 20;
 
 impl Metadata {
+    pub(crate) fn check_bounds(&self) -> Result<(), &'static str> {
+        let entries = self.entries();
+        if entries.len() > MAX_METADATA_ENTRIES
+            || entries.windows(2).any(|pair| pair[0].key >= pair[1].key)
+        {
+            return Err("too many, duplicate or unordered metadata keys");
+        }
+        let mut remaining = MAX_METADATA_BYTES;
+        for entry in entries {
+            remaining = remaining
+                .checked_sub(entry.bytes.len())
+                .ok_or("metadata exceeds the wire budget")?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn write(&self, sink: &mut Sink<'_>) {
         let entries = self.entries();
         sink.seq_begin(entries.len());
@@ -2210,7 +2226,7 @@ impl Metadata {
         sink.seq_end();
     }
 
-    fn decode(metadata: &CodecValue, bounded: bool) -> Result<Self, DecodeError> {
+    fn decode(metadata: &CodecValue) -> Result<Self, DecodeError> {
         let malformed = || DecodeError::MalformedField {
             key: 9,
             expected: "a bounded sequence of declaration, schema and value triples",
@@ -2218,15 +2234,11 @@ impl Metadata {
         let CodecValue::Seq(items) = metadata else {
             return Err(malformed());
         };
-        if bounded && items.len() > MAX_METADATA_ENTRIES {
+        if items.len() > MAX_METADATA_ENTRIES {
             return Err(malformed());
         }
         let mut entries = Vec::with_capacity(items.len());
-        let mut remaining = if bounded {
-            MAX_METADATA_BYTES
-        } else {
-            usize::MAX
-        };
+        let mut remaining = MAX_METADATA_BYTES;
         for item in items {
             let CodecValue::Seq(fields) = item else {
                 return Err(malformed());
@@ -2247,7 +2259,7 @@ impl Metadata {
     }
 
     pub(crate) fn recover(bytes: &[u8]) -> Result<Self, DecodeError> {
-        Self::decode(&parse_cbor_value(bytes)?, false)
+        Self::decode(&parse_cbor_value(bytes)?)
     }
 }
 
@@ -2264,24 +2276,15 @@ impl DeliveryContext {
     }
 
     fn validate(&self) -> Result<(), &'static str> {
-        let entries = self.metadata.entries();
-        if entries.len() > MAX_METADATA_ENTRIES
-            || entries.windows(2).any(|pair| pair[0].key >= pair[1].key)
-        {
-            return Err("too many, duplicate or unordered metadata keys");
-        }
-        let mut remaining = MAX_METADATA_BYTES;
-        for entry in entries {
-            remaining = remaining
-                .checked_sub(entry.bytes.len())
-                .ok_or("metadata exceeds the wire budget")?;
+        self.metadata.check_bounds()?;
+        for entry in self.metadata.entries() {
             Source::new(Format::Cbor, &entry.bytes).map_err(|_| "invalid metadata CBOR")?;
         }
         Ok(())
     }
 
     fn decode(metadata: &CodecValue, trace: &CodecValue) -> Result<Self, DecodeError> {
-        let metadata = Metadata::decode(metadata, true)?;
+        let metadata = Metadata::decode(metadata)?;
         let malformed = || DecodeError::MalformedField {
             key: 10,
             expected: "a nonzero trace and span, parent and flags",

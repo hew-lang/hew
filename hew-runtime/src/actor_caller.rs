@@ -158,33 +158,41 @@ pub(crate) fn local_sender() -> HewCallerStamp {
 }
 
 /// Borrowed only through synchronous admission setup. A mailbox retains
-/// the stamp and a snapshot of the metadata, never this invocation pointer.
+/// the stamp and its own reference to the immutable metadata.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct HewSender {
     pub(crate) stamp: HewCallerStamp,
-    pub(crate) state: *const crate::coro_state::HewCoroState,
+    pub(crate) metadata: *const crate::bytes::BytesTriple,
 }
 
 impl HewSender {
     pub(crate) fn local() -> Self {
         Self {
             stamp: local_sender(),
-            state: std::ptr::null(),
+            metadata: std::ptr::null(),
         }
     }
 }
 
 /// Snapshot the author of a checked call, including helper calls during construction.
 /// # Safety
-/// `state` is a live checked invocation and `out` is writable for one stamp.
+/// `state` is null or a live checked invocation. `out` is writable for one stamp.
+/// `metadata` is null or a lexical snapshot live through admission setup.
 #[no_mangle]
 pub unsafe extern "C" fn hew_coro_state_sender(
     state: *const crate::coro_state::HewCoroState,
+    metadata: *const crate::bytes::BytesTriple,
     out: *mut HewSender,
 ) {
-    // SAFETY: the caller retains its invocation throughout this snapshot.
-    let id = unsafe { &*state }.execution().actor_turn.actor_id();
+    // A synchronous stream constructor can run without a coroutine frame.
+    // SAFETY: the caller retains a non-null invocation throughout this snapshot.
+    let Some(state) = (unsafe { state.as_ref() }) else {
+        // SAFETY: the compiler lends space for one sender.
+        unsafe { out.write(HewSender { stamp: local_sender(), metadata }) };
+        return;
+    };
+    let id = state.execution().actor_turn.actor_id();
     let caller = if id == 0 {
         HewCallerStamp::default()
     } else {
@@ -194,7 +202,7 @@ pub unsafe extern "C" fn hew_coro_state_sender(
     unsafe {
         out.write(HewSender {
             stamp: caller,
-            state,
+            metadata,
         });
     }
 }

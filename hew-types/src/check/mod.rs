@@ -3392,6 +3392,7 @@ impl Checker {
             open_literals: self.open_literals.clone(),
             source_constants: self.source_constants.clone(),
             typed_constants: self.typed_constants.clone(),
+            in_metadata_scope: self.in_metadata_scope,
             metadata_keys: self.metadata_keys.clone(),
             deferred_constants: self.deferred_constants.clone(),
             deferred_set_sizes: self.deferred_set_sizes.clone(),

@@ -1605,9 +1605,6 @@ pub enum SemOpKind {
         duration: Option<Operand>,
     },
     /// Release a scope after its checked drain has completed.
-    MetadataScope {
-        enter: bool,
-    },
     TaskScopeClose {
         scope: crate::TaskScopeId,
     },
@@ -1926,7 +1923,6 @@ impl SemOpKind {
                 }
             }
             Self::FinishLinearReceiver
-            | Self::MetadataScope { .. }
             | Self::TaskScopeClose { .. }
             | Self::RegisterDefer { .. }
             | Self::FunctionMake { .. }
@@ -2034,7 +2030,6 @@ impl SemOpKind {
                 }
             }
             Self::FinishLinearReceiver
-            | Self::MetadataScope { .. }
             | Self::TaskScopeClose { .. }
             | Self::RegisterDefer { .. }
             | Self::FunctionMake { .. }
@@ -2130,7 +2125,6 @@ impl SemOpKind {
             | Self::EndLifetime { place } => visit(*place),
             Self::FinishLinearReceiver
             | Self::TaskScopeEnter { .. }
-            | Self::MetadataScope { .. }
             | Self::TaskScopeClose { .. }
             | Self::TaskSpawn { .. }
             | Self::TaskInvoke { .. }
@@ -2206,7 +2200,6 @@ impl SemOpKind {
             // `destroy_value` or a place write is observable.
             Self::FinishLinearReceiver
             | Self::TaskScopeEnter { .. }
-            | Self::MetadataScope { .. }
             | Self::TaskScopeClose { .. }
             | Self::RegisterDefer { .. }
             | Self::TaskSpawn { .. }
@@ -2270,7 +2263,6 @@ impl SemOpKind {
             self,
             Self::FinishLinearReceiver
                 | Self::TaskScopeEnter { .. }
-                | Self::MetadataScope { .. }
                 | Self::TaskScopeClose { .. }
                 | Self::RegisterDefer { .. }
                 | Self::TaskSpawn { .. }

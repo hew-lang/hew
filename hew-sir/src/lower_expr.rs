@@ -641,7 +641,7 @@ impl Builder<'_, '_> {
                 self.owned_live.remove(&handle);
                 Ok(pattern)
             }
-            HirExprKind::With { bindings, body } => self.lower_with(bindings, body, binding_use)?
+            HirExprKind::With { snapshot, bindings, body } => self.lower_with(snapshot, bindings, body, binding_use)?
                 .map(|value| value.value)
                 .ok_or_else(|| SirLoweringError::from("metadata block has no value")),
             HirExprKind::Block(block) | HirExprKind::CollectionLiteralBlock(block) => {

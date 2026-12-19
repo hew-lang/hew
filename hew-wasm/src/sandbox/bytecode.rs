@@ -291,6 +291,9 @@ pub enum TrapName {
     /// than the VM's frame limit, never named by an emitted package.
     #[serde(rename = "stack_overflow")]
     StackOverflow,
+    /// Raised when a metadata binding would exceed the delivery limits.
+    #[serde(rename = "metadata_limit")]
+    MetadataLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
@@ -665,13 +668,6 @@ pub enum OpKind {
         dst: Option<Option<u32>>,
         capacity: u32,
         results: Vec<ValueDef>,
-    },
-    #[serde(rename = "metadata.scope")]
-    MetadataScope {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[serde(deserialize_with = "present_nullable")]
-        dst: Option<Option<u32>>,
-        enter: bool,
     },
     #[serde(rename = "task_scope.enter")]
     TaskScopeEnter {

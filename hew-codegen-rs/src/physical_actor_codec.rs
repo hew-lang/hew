@@ -60,6 +60,70 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .basic())
     }
 
+    /// Publish the same checked decoder an interceptor uses, plus the drop
+    /// recipe for a value decoded only to validate an inbound request.
+    fn register_metadata_readers(&self, builder: &Builder<'ctx>) -> CodegenResult<()> {
+        let mut readers = std::collections::BTreeSet::new();
+        for block in self
+            .module
+            .functions
+            .iter()
+            .flat_map(|function| &function.blocks)
+        {
+            let PhysicalTerminator::WireCodec {
+                codec:
+                    hew_types::Codec {
+                        direction: hew_types::CodecDirection::MetaGet(key),
+                        format,
+                    },
+                plan,
+                recipes,
+                ..
+            } = &block.terminator
+            else {
+                continue;
+            };
+            if !readers.insert(*key) {
+                continue;
+            }
+            let decoder = wire::emit_callback(
+                self.module,
+                self.ctx,
+                self.target_data,
+                &self.llvm,
+                plan,
+                &plan.root,
+                recipes,
+                &self.value_callbacks,
+                true,
+                *format,
+            )?;
+            if decoder.get_type().get_return_type() != Some(self.ctx.i32_type().into()) {
+                return Err(CodegenError::FailClosed(
+                    "metadata needs a synchronous wire decoder".into(),
+                ));
+            }
+            let name = format!("__hew_metadata_layout_{:016x}", key.identity);
+            self.emit_value_descriptor(&name, &recipes[&plan.root])?;
+            let layout = self
+                .llvm
+                .get_global(&name)
+                .expect("emitted metadata layout");
+            self.codec_runtime(
+                builder,
+                "hew_meta_register",
+                None,
+                &[
+                    self.ctx.i64_type().const_int(key.identity, false).into(),
+                    self.ctx.i64_type().const_int(key.schema, false).into(),
+                    decoder.as_global_value().as_pointer_value().into(),
+                    layout.as_pointer_value().into(),
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn emit_actor_codec_registration(&self) -> CodegenResult<()> {
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let mut registrations = Vec::new();
@@ -184,34 +248,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         builder.position_at_end(self.ctx.append_basic_block(init, "entry"));
         let size_ty = self.ctx.ptr_sized_int_type(self.target_data, None);
         if !self.module.target.triple.starts_with("wasm32") {
-            let keys = self
-                .module
-                .functions
-                .iter()
-                .flat_map(|function| &function.blocks)
-                .filter_map(|block| match &block.terminator {
-                    PhysicalTerminator::WireCodec {
-                        codec:
-                            hew_types::Codec {
-                                direction: hew_types::CodecDirection::MetaGet(key),
-                                ..
-                            },
-                        ..
-                    } => Some(*key),
-                    _ => None,
-                })
-                .collect::<std::collections::BTreeSet<_>>();
-            for key in keys {
-                self.codec_runtime(
-                    &builder,
-                    "hew_meta_register",
-                    None,
-                    &[
-                        self.ctx.i64_type().const_int(key.identity, false).into(),
-                        self.ctx.i64_type().const_int(key.schema, false).into(),
-                    ],
-                )?;
-            }
+            self.register_metadata_readers(&builder)?;
         }
         for (
             dispatch,

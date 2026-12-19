@@ -1,0 +1,29 @@
+const T: MetaKey<string> = MetaKey.new();
+
+actor Publisher {
+    receive fn publish() -> i64 {
+        // One MiB of text plus its CBOR length prefix exceeds the limit.
+        with T: "x".repeat(1024 * 1024) {
+            1
+        }
+    }
+}
+
+supervisor Root {
+    child publisher: Publisher;
+}
+
+fn main() {
+    let root = spawn Root;
+    let publisher = root.publisher;
+    match publisher.publish() {
+        .Err(.Trapped(info)) => match info.trap {
+            .Some(TrapKind.MetadataLimit) => println("limit"),
+            _ => panic("wrong trap"),
+        }
+        _ => panic("expected metadata limit"),
+    }
+    restarted(publisher);
+    stop(root);
+    stopped(root);
+}

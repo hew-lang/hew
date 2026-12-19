@@ -2235,8 +2235,10 @@ and wait for acknowledgement. A completion call through
 
 Use an experimental `with` expression (§1.2 of the specification) to give
 interceptors information without adding a parameter to every handler.
-Declare one constant for each key. Its value type must be `Send` and
-wire-encodable.
+Declare each key as a constant using `MetaKey.new()`. Its value type must
+be `Send` and wire-encodable. The prelude reserves `MetaKey`, `TraceContext`,
+`TraceId` and `SpanId`. Rename any declarations using those names or the
+keyword `with`.
 
 ```hew
 const TENANT: MetaKey<i64> = MetaKey.new();
@@ -2282,16 +2284,30 @@ key at most once per list. For a record value, write
 Both spellings are experimental and `hew fmt` keeps the parentheses when
 you write them.
 
-Actor calls in the block carry the bindings across nodes too. Tasks
-forked in the block inherit them. Supervisor and actor interceptors read
-the same incoming values. A handler making its own outgoing call must set
-any metadata it wants to send. The incoming deadline is available through
+Only actor calls written in the block carry the bindings, including calls
+to remote actors. A helper function called from the block starts without
+them. A closure or inline `gen` block written inside captures the values
+at creation, even if you call it or advance it later. A fork takes its
+snapshot at the fork site. Wrapping `call.proceed()` in a `with` block does
+not change the handler's outgoing calls.
+
+Each binding may leave up to 256 distinct keys and 1 MiB of CBOR-encoded
+values in total. An override replaces the old value before counting.
+Exceeding either limit traps with `TrapKind.MetadataLimit` before the
+block runs, even for a local call. If an actor exceeds the limit, its
+caller can match `.Err(.Trapped(info))` and inspect `info.trap`.
+A node rejects an incoming frame if a known key's value cannot be decoded.
+
+Supervisor and actor interceptors read the same incoming values.
+A handler must set any metadata it wants to send. The incoming deadline is available through
 `deadline_remaining()`. Use `let span = call.trace().span_id;` before
 `call.proceed()` to keep the sender's span across that wait. The handler's
 `@trace_span` identifies the receiving span.
 
 Both kinds of interceptor can read `call.trace()` even when trace recording
-is disabled. Its read-only `TraceContext` contains a 128-bit `trace_id` of
+is disabled. In that case an outgoing call forwards the incoming identifiers
+unchanged or starts a new trace if none arrived.
+The read-only `TraceContext` contains a 128-bit `trace_id` of
 type `TraceId` and two 64-bit identifiers, `span_id` and `parent_span_id`,
 of type `SpanId`. Both ID types are opaque. They implement `Copy`, `Send`,
 `Eq` and `Hash`, so you can compare them and use them as map keys.

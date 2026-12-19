@@ -903,6 +903,7 @@ struct InstanceService<'a> {
     supervisors: Vec<crate::SemSupervisor>,
     /// Bodies the lowering synthesizes outside the HIR item table.
     synthetic_sources: HashMap<CallableId, (HirFn, TypeSubstitution)>,
+    metadata_bindings: BTreeSet<BindingId>,
     closures_by_instance: HashMap<crate::ClosureInstanceKey, crate::ClosureId>,
     closure_sources: Vec<(Box<HirExpr>, TypeSubstitution)>,
     /// Closure entries made for one specialization of a generic literal. A
@@ -2198,7 +2199,6 @@ struct ControlState {
     scope_exit_sites: Vec<Option<hew_hir::SiteId>>,
     scope_loans: Vec<ValueId>,
     scope_loan_floors: Vec<usize>,
-    metadata_scopes: Vec<usize>,
     ended_loans: std::collections::HashSet<ValueId>,
     defers: Vec<deferred::PendingDefer>,
     task_scopes: Vec<tasks::TaskScopeFrame>,
@@ -2421,7 +2421,7 @@ struct Builder<'hir, 'service> {
     /// opened. A loan taken inside the scope ends at every exit from it,
     /// including a loop back-edge, `break` and `return`.
     scope_loan_floors: Vec<usize>,
-    metadata_scopes: Vec<usize>,
+    metadata: Option<BindingId>,
     /// Scope loans a `let` binding names. Such a loan ends at the binding's
     /// last use rather than at the scope's exit: the point where the borrowed
     /// collection is next taken is past that last use, so the loan ends there

@@ -349,7 +349,8 @@ function checkAdmission(
         if (
           !handler ||
           handler.streams ||
-          term.args.length !== 5 ||
+          (term.args.length !== 5 &&
+            !(term.args.length === 6 && term.args[5]?.decision === "borrow")) ||
           !["reject", "declared"].includes(operation.policy) ||
           resource?.kind !== "opaque" ||
           resource.close === undefined ||

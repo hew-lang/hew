@@ -261,7 +261,8 @@ export function* executeCodec(
   input: VmValue,
   bridge: CodecBridge | undefined,
   propertyInput: number[],
-  frame: { incoming?: DeliveryContext; outgoing?: DeliveryContext["metadata"] },
+  delivery?: DeliveryContext,
+  snapshot?: VmValue,
 ): ValueProgram {
   if (!bridge)
     throw new Error("typed codecs require the hew-wasm executeCodec bridge");
@@ -270,10 +271,12 @@ export function* executeCodec(
   const shape = JSON.parse(encoded) as Shape;
   const metadata = term.metadata;
   let incoming: Uint8Array | undefined;
+  const parent =
+    snapshot?.kind === "vector" ? snapshot.storage?.metadata : undefined;
   if (metadata) {
     const [key, schema] = metadata;
     const read = term.direction === "decode";
-    const entry = (read ? frame.incoming?.metadata : frame.outgoing)?.get(key);
+    const entry = (read ? delivery?.metadata : parent)?.get(key);
     if (entry && entry.schema !== schema) {
       yield { kind: "fault", message: "incompatible metadata schema" };
       return UNIT;
@@ -322,11 +325,20 @@ export function* executeCodec(
     const bytes = array(result.value).map(Number);
     if (metadata) {
       const [key, schema] = metadata;
-      frame.outgoing = new Map(frame.outgoing).set(key, {
+      const entries = new Map(parent).set(key, {
         schema,
         bytes: Uint8Array.from(bytes),
       });
-      return { kind: "bool", value: true };
+      let size = 0;
+      for (const entry of entries.values()) size += entry.bytes.length;
+      if (entries.size > 256 || size > 1 << 20) {
+        yield { kind: "trap", trap: "metadata_limit" };
+        return UNIT;
+      }
+      const result = bytesValue([]);
+      result.storage!.metadata = entries;
+      result.storage!.capacity = size;
+      return result;
     }
     return term.format === 0 || term.format === 4
       ? bytesValue(bytes)

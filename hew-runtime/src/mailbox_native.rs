@@ -68,7 +68,7 @@ impl Drop for HewNativeSend {
 /// A full poll registers under the admission pin and retries before parking.
 ///
 /// # Safety
-/// `caller` points to a live stamp copied before this function returns.
+/// `caller` points to a live sender with its snapshot borrowed through this call.
 /// The payload is a unique malloc wrapper with shallow fields still owned by
 /// the caller's message. The descriptor and destructor are valid for that type.
 #[allow(
@@ -110,7 +110,7 @@ pub unsafe extern "C" fn hew_actor_send_wait_new(
                 admission,
             )));
         }
-        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).state);
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).metadata);
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
         (*envelope).transfer_waker = Some(match &waker {
@@ -172,7 +172,7 @@ pub unsafe extern "C" fn hew_actor_send_wait_new_inline(
                 admission,
             )));
         }
-        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).state);
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).metadata);
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
         (*envelope).transfer_waker = Some(match &waker {

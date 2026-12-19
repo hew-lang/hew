@@ -260,6 +260,7 @@ unsafe extern "C" fn fired(data: *mut c_void) {
 /// # Safety
 /// The wrapper and callbacks match the checked handler protocol. The target is
 /// the current actor, and the caller retains all typed fields until success.
+/// `metadata` is null or a lexical snapshot borrowed through this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_timer_new(
     token: crate::lifetime::local_handles::HewLocalPidId,
@@ -274,6 +275,7 @@ pub unsafe extern "C" fn hew_actor_timer_new(
     reject: bool,
     invocation: *const crate::coro_state::HewCoroState,
     payload_layout: *const hew_cabi::value::HewValueLayout,
+    metadata: *const crate::bytes::BytesTriple,
 ) -> *const OneShot {
     // SAFETY: the caller supplies one unpublished wrapper and its exact destructor.
     let envelope =
@@ -296,6 +298,7 @@ pub unsafe extern "C" fn hew_actor_timer_new(
             reject,
             invocation,
             payload_layout,
+            metadata,
         )
     }
 }
@@ -305,6 +308,7 @@ pub unsafe extern "C" fn hew_actor_timer_new(
 ///
 /// # Safety
 /// `src` points to `size` initialized wrapper bytes live for this call.
+/// `metadata` satisfies the contract of [`hew_actor_timer_new`].
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_timer_new_inline(
     token: crate::lifetime::local_handles::HewLocalPidId,
@@ -319,6 +323,7 @@ pub unsafe extern "C" fn hew_actor_timer_new_inline(
     reject: bool,
     invocation: *const crate::coro_state::HewCoroState,
     payload_layout: *const hew_cabi::value::HewValueLayout,
+    metadata: *const crate::bytes::BytesTriple,
 ) -> *const OneShot {
     // SAFETY: copies `size` bytes synchronously from `src` into the envelope.
     let envelope =
@@ -339,6 +344,7 @@ pub unsafe extern "C" fn hew_actor_timer_new_inline(
             reject,
             invocation,
             payload_layout,
+            metadata,
         )
     }
 }
@@ -358,10 +364,11 @@ unsafe fn timer_new_with_envelope(
     reject: bool,
     invocation: *const crate::coro_state::HewCoroState,
     payload_layout: *const hew_cabi::value::HewValueLayout,
+    metadata: *const crate::bytes::BytesTriple,
 ) -> *const OneShot {
     // SAFETY: the unpublished envelope belongs to this call.
     unsafe {
-        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture(invocation);
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture(metadata);
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
     };

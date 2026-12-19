@@ -47,6 +47,8 @@ export interface CollectionStorage {
 /** The language payload allocation. JS arrays holding view metadata do not
  * determine its capacity or identity. Bytes views retain this complete owner. */
 export interface VectorStorage extends CollectionStorage {
+  /** Compiler-private delivery snapshot shared by byte owners and captures. */
+  metadata?: DeliveryContext["metadata"];
   items: VmValue[];
   bytes: boolean;
   /** Consuming Vec operations move the ends of this backing's live range. */

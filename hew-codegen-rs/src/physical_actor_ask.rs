@@ -249,6 +249,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("completion lacks its receive member".into())
             })?;
+        // Retried requests already own a sealed envelope and its metadata.
+        let (args, metadata) = if sealed {
+            (
+                args,
+                self.ctx.ptr_type(AddressSpace::default()).const_null(),
+            )
+        } else {
+            self.split_actor_metadata(args)?
+        };
         let sources = args
             .iter()
             .enumerate()
@@ -440,7 +449,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &handler.return_ty,
         )?);
         types.push(ptr.into());
-        let stamp = self.sender_stamp()?;
+        let stamp = self.sender_stamp(metadata)?;
         arguments.lend(stamp);
         types.push(ptr.into());
         let dispatch = self

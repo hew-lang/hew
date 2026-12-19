@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-interceptor-trace"
-intent = "Both interceptors retain the incoming identifiers across proceed with recording disabled. A nested delivery carries the sender span, distinct from its receiving span."
+intent = "With recording off, a nested delivery forwards all three identifiers unchanged. Each handler observes a separate receiving span across suspension."
 source = "cases/actor-interceptor-trace.hew"
 suites = ["acceptance", "safety"]
 engines = ["threads", "wasi", "vm"]

@@ -698,22 +698,13 @@ pub(crate) fn terminator_successors(
             Ok(successors)
         }
         PhysicalTerminator::WireCodec {
-            input,
+            args,
             result,
             normal,
             unwind,
             ..
-        } => call_successors(
-            function,
-            borrows,
-            std::slice::from_ref(input),
-            Some(*result),
-            Some(normal),
-            Some(unwind),
-            state,
-            block,
-        ),
-        PhysicalTerminator::ValueCall {
+        }
+        | PhysicalTerminator::ValueCall {
             args,
             result,
             normal,
@@ -1071,7 +1062,8 @@ pub(crate) fn verify_terminator(
                     return Err(PhysicalError::new("ask must transfer its complete request"));
                 };
                 let borrowed = matches!(argument, ArgumentTransfer::Borrow(_));
-                if borrowed != (index == 0) {
+                if borrowed != (index == 0 || parameter.passing == hew_sir::SemParamPassing::Borrow)
+                {
                     return Err(PhysicalError::new(
                         "ask borrows its target and transfers its complete request",
                     ));
@@ -1854,7 +1846,7 @@ pub(crate) fn verify_terminator(
             plan,
             recipes,
             decode_result,
-            input,
+            args,
             result,
             normal,
             unwind,
@@ -1865,10 +1857,15 @@ pub(crate) fn verify_terminator(
                     "codec input purpose differs from its typed plan",
                 ));
             }
-            let ArgumentTransfer::Borrow(source) = input else {
+            let [ArgumentTransfer::Borrow(source), rest @ ..] = args.as_slice() else {
                 return Err(PhysicalError::new("wire codec input must borrow its slot"));
             };
-            if !codec.accepts_input(&plan.root, &slot(*source)?.ty) {
+            let valid = if matches!(codec.direction, hew_types::CodecDirection::MetaSet(_)) {
+                matches!(rest, [ArgumentTransfer::Borrow(parent)] if slot(*parent)?.ty == hew_types::ResolvedTy::Bytes)
+            } else {
+                rest.is_empty()
+            };
+            if !valid || !codec.accepts_input(&plan.root, &slot(*source)?.ty) {
                 return Err(PhysicalError::new(
                     "wire codec input type differs from its schema",
                 ));

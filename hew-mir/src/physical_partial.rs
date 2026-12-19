@@ -629,7 +629,6 @@ pub(super) fn verify_trap_cleanup_refinement(
                     && !matches!(
                         operation,
                         PhysicalOp::EndBorrow { .. }
-                            | PhysicalOp::MetadataScope { enter: false }
                             | PhysicalOp::TaskScopeClose { .. }
                             | PhysicalOp::Transfer { .. }
                             | PhysicalOp::AggregateDestructure { .. }

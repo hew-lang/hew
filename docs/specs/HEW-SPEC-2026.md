@@ -1055,10 +1055,13 @@ let span = call.trace().span_id;
 
 Its trace and span identifiers remain those sent with the message,
 even when the receiving turn suspends and resumes or trace recording is
-disabled.
+disabled. With recording disabled, sends forward these identifiers
+unchanged. A send without an incoming context starts a fresh trace.
 
 **Caller metadata (experimental, §1.2).** Declare each key once as a
 constant, for example `const TENANT: MetaKey<i64> = MetaKey.new();`.
+The prelude reserves `MetaKey`, `TraceContext`, `TraceId` and `SpanId`.
+Only a constant declaration may construct a key, using `MetaKey.new()`.
 The value type must be `Send` and wire-encodable. A key's identity combines
 its package, module and declaration with its wire-schema fingerprint.
 Two declarations with the same value type identify distinct keys. An imported
@@ -1071,8 +1074,19 @@ once in written order and produce the block's result. Binding a key twice
 in one list is an error. An inner `with` may override a key for its block.
 Leaving the block restores the enclosing bindings.
 
+Each binding, in written order, may leave at most 256 distinct keys and
+1 MiB (1,048,576 bytes) in total CBOR-encoded values after replacement.
+Exceeding either limit traps with `TrapKind.MetadataLimit` at the binding,
+before the block runs, for both local and remote calls. A receiving node
+rejects a frame before delivery if a known value fails to decode against
+its declared schema.
+
 Every actor call lexically inside the block carries the metadata, locally
 or across nodes. A task forked there inherits the bindings at the fork.
+A closure or inline `gen` block written there captures the bindings at
+creation and keeps them when invoked or resumed outside the block.
+Calling a separately declared function or advancing a separately declared
+generator inside the block does not extend the lexical scope into its body.
 Each supervisor and actor interceptor can read a value with
 `call.meta(TENANT)`, which returns `Option<i64>` in this example. It returns
 `.None` when the caller supplied no value for that key. Interceptors cannot

@@ -524,7 +524,7 @@ impl Drop for HewActorCall {
 /// # Safety
 /// `slot` points to writable 16-byte-aligned storage of at least
 /// [`HEW_ACTOR_CALL_SLOT_BYTES`] bytes live until [`hew_actor_call_free`].
-/// `caller` points to a live stamp copied before this function returns.
+/// `caller` points to a live sender with its snapshot borrowed through this call.
 /// `payload` is null or an owned malloc wrapper with matching size/destructor.
 /// The reply descriptor and retained waker obey their native contracts.
 #[no_mangle]
@@ -569,7 +569,7 @@ pub unsafe extern "C" fn hew_actor_call_init_in_place(
                 return ptr::null_mut();
             }
         };
-        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).state);
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).metadata);
         actor_call_resume_into(
             Some(slot),
             token,
@@ -641,7 +641,7 @@ pub unsafe extern "C" fn hew_actor_call_init_inline(
                 return ptr::null_mut();
             }
         };
-        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).state);
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).metadata);
         actor_call_resume_into(
             Some(slot),
             token,
@@ -1107,7 +1107,7 @@ unsafe fn submit_init(
                 return ptr::null_mut();
             }
         };
-        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).state);
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).metadata);
         let operation = actor_call_resume_into(
             slot,
             token,

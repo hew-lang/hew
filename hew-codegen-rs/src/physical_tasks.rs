@@ -283,7 +283,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     pointer.into(),
                     self.ctx.i64_type().into(),
                     pointer.into(),
-                    pointer.into(),
                 ],
                 false,
             ),
@@ -300,7 +299,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .const_int(callable_slot_bytes, false)
                     .into(),
                 self.managed_value_layout(&self.storage(dest)?.ty)?.into(),
-                self.invocation_state().into(),
             ],
             "task.spawn",
         )?;
@@ -475,7 +473,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     pointer.into(),
                     self.ctx.i64_type().into(),
                     pointer.into(),
-                    pointer.into(),
                 ],
                 false,
             ),
@@ -497,7 +494,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .const_int(callable_slot_bytes, false)
                     .into(),
                 self.managed_value_layout(&self.storage(dest)?.ty)?.into(),
-                self.invocation_state().into(),
             ],
             "select.call",
         )?;

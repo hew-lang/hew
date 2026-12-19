@@ -566,7 +566,17 @@ pub extern "C" fn hew_context_trace_span() -> u64 {
         return 0;
     }
     // SAFETY: the scheduler-installed context is live during this handler.
-    unsafe { (*ctx).trace.span_id }
+    let context = unsafe { &*ctx };
+    let span = context.trace.span_id;
+    if span == 0 || span != context.incoming.trace.span_id {
+        return span;
+    }
+    // Unrecorded dispatch forwards the original span. Project the receiver's
+    // identity only if the handler reads @trace_span. Adding the actor's
+    // non-zero 48-bit serial modulo 2^64 - 1 skips zero and stays stable on
+    // resume, even when a different worker picks up the continuation.
+    let (local, carry) = span.overflowing_add(crate::pid::hew_pid_serial(context.actor_id));
+    local + u64::from(carry)
 }
 
 #[cfg(test)]

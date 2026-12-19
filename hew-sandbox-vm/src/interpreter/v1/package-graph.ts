@@ -719,8 +719,6 @@ export function validatePackageGraph(pkg: PackageV1): void {
           require(op.results.length ===
             2, "stream pipe requires sink and stream results");
           break;
-        case "metadata.scope":
-          break;
         case "task_scope.enter":
           scope(op.parent);
           if (op.duration != null) value(op.duration);
@@ -834,7 +832,10 @@ export function validatePackageGraph(pkg: PackageV1): void {
             metadataSchemas.set(key, schema);
             require(term.format === 0 &&
               !term.decoded &&
-              term.args.length === 1, "metadata requires one CBOR operand");
+              term.args.length === (term.direction === "encode" ? 2 : 1) &&
+              term.args.every(
+                (arg) => arg.decision === "borrow",
+              ), "invalid metadata codec operands");
             if (term.direction === "decode") {
               const shape = variant(option);
               require(shape, "metadata lookup lacks its option shape");

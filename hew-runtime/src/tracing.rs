@@ -9,8 +9,8 @@
 //! # Architecture
 //!
 //! Each actor dispatch carries a trace context (`trace_id`, `span_id`,
-//! `parent_span_id`). When an actor sends a message, the current span
-//! becomes the parent of the new span at the receiving actor.
+//! `parent_span_id`). Recorded dispatches start child spans. With recording
+//! off, a relay forwards the incoming identifiers unchanged.
 //!
 //! Trace events are collected in a bounded sequence ring and can be
 //! exported by a background thread or on-demand.
@@ -429,9 +429,6 @@ static TRACING_ENABLED: AtomicBool = AtomicBool::new(false);
 /// from appending into the replacement stream.
 static STREAM_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-/// Monotonically increasing span ID counter (xorshift for speed).
-static SPAN_COUNTER: AtomicU64 = AtomicU64::new(1);
-
 /// Maximum number of trace events to retain.
 const MAX_TRACE_EVENTS: usize = 16384;
 
@@ -696,22 +693,24 @@ fn write_trace_context(new_ctx: HewTraceContext) -> bool {
 
 // ── ID generation ──────────────────────────────────────────────────────
 
-/// Generate a pseudo-random 64-bit value for span/trace IDs.
-///
-/// Uses a simple xorshift on an atomic counter for speed. Not
-/// cryptographically secure but sufficient for tracing.
+thread_local! {
+    // Non-zero xorshift64 state, seeded once per producer. Trace identity
+    // must neither contend across workers nor consume the program's PRNG.
+    static TRACE_IDS: Cell<u64> = Cell::new(
+        crate::platform::entropy::random_u64_pair().map_or(1, |(a, b)| (a ^ b).max(1))
+    );
+}
+
+/// Return a non-zero tracing identifier. These are not security tokens.
 fn next_random_id() -> u64 {
-    let val = SPAN_COUNTER.fetch_add(1, Ordering::Relaxed);
-    // Xorshift64 mix to avoid sequential patterns.
-    let mut x = val;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    if x == 0 {
-        1
-    } else {
+    TRACE_IDS.with(|state| {
+        let mut x = state.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        state.set(x);
         x
-    }
+    })
 }
 
 fn new_stream_id() -> TraceStreamId {
@@ -1266,6 +1265,9 @@ pub extern "C" fn hew_trace_new_span() -> u64 {
 /// Creates a child span under the current context and records a
 /// `SPAN_BEGIN` event.
 pub extern "C" fn hew_trace_begin(actor_id: u64, msg_type: i32) {
+    let Some(generation) = recording_generation() else {
+        return;
+    };
     let Some(parent) = trace_context() else {
         return;
     };
@@ -1290,10 +1292,6 @@ pub extern "C" fn hew_trace_begin(actor_id: u64, msg_type: i32) {
     if !write_trace_context(ctx) {
         return;
     }
-    let Some(generation) = recording_generation() else {
-        return;
-    };
-
     record_event_for_generation(
         generation,
         HewTraceEvent {
@@ -1311,24 +1309,25 @@ pub extern "C" fn hew_trace_begin(actor_id: u64, msg_type: i32) {
 
 /// End the current span and record a `SPAN_END` event.
 pub extern "C" fn hew_trace_end(actor_id: u64, msg_type: i32) {
+    let Some(generation) = recording_generation() else {
+        return;
+    };
     let Some(ctx) = trace_context() else {
         return;
     };
-    if let Some(generation) = recording_generation() {
-        record_event_for_generation(
-            generation,
-            HewTraceEvent {
-                trace_id_hi: ctx.trace_id_hi,
-                trace_id_lo: ctx.trace_id_lo,
-                span_id: ctx.span_id,
-                parent_span_id: ctx.parent_span_id,
-                actor_id,
-                event_type: SPAN_END,
-                msg_type,
-                timestamp_ns: monotonic_ns(),
-            },
-        );
-    }
+    record_event_for_generation(
+        generation,
+        HewTraceEvent {
+            trace_id_hi: ctx.trace_id_hi,
+            trace_id_lo: ctx.trace_id_lo,
+            span_id: ctx.span_id,
+            parent_span_id: ctx.parent_span_id,
+            actor_id,
+            event_type: SPAN_END,
+            msg_type,
+            timestamp_ns: monotonic_ns(),
+        },
+    );
 
     // Restore parent context.
     let _ = write_trace_context(HewTraceContext {
@@ -1375,10 +1374,15 @@ pub unsafe extern "C" fn hew_trace_get_context(out: *mut HewTraceContext) {
     unsafe { *out = ctx };
 }
 
+/// Reading or forking a task only copies the installed trace, including absence.
 pub(crate) fn current_context() -> HewTraceContext {
-    // The sender's identity travels even when no trace events are recorded.
-    // Never fabricate a parent for an external send.
-    if let Some(ctx) = trace_context_silent().filter(|ctx| ctx.span_id != 0) {
+    trace_context_silent().unwrap_or_default()
+}
+
+/// Only an actual user send without a parent needs a new trace root.
+pub(crate) fn for_send() -> HewTraceContext {
+    let ctx = current_context();
+    if ctx.span_id != 0 {
         return ctx;
     }
     HewTraceContext {
@@ -1397,7 +1401,7 @@ pub(crate) fn current_context() -> HewTraceContext {
 /// (supervisor child-event notifications, link/monitor signals) reach
 /// `hew_mailbox_send_sys`, and the crash notification originates from
 /// `hew_actor_trap` — signal-handler-adjacent context where minting a trace
-/// root is forbidden. Unlike [`current_context`] (the external-user-send seam),
+/// root is forbidden. Unlike [`for_send`] (the external-user-send seam),
 /// this helper NEVER mints: it returns the already-installed context when one
 /// is present, otherwise the all-zero default. Minting the crash-recovery root
 /// is therefore deferred to [`ensure_supervisor_trace_root`], which runs in
@@ -2341,19 +2345,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn disabled_dispatch_forwards_incoming_identifiers_unchanged() {
+        let _guard = setup();
+        hew_trace_enable(0);
+        let incoming = crate::call_metadata::fixture(7);
+        let trace = incoming.trace;
+        let _context = TestExecutionContext::install(HewExecutionContext {
+            actor_id: 42,
+            trace,
+            incoming,
+            ..HewExecutionContext::default()
+        });
+        let previous = TRACE_IDS.with(Cell::get);
+        hew_trace_begin(42, 5);
+        assert_eq!(current_context(), trace);
+        assert_eq!(for_send(), trace);
+        let span = crate::execution_context::hew_context_trace_span();
+        assert_ne!(span, 0);
+        assert_ne!(span, trace.span_id);
+        assert_eq!(crate::execution_context::hew_context_trace_span(), span);
+        hew_trace_end(42, 5);
+        assert_eq!(current_context(), trace);
+        assert_eq!(TRACE_IDS.with(Cell::get), previous);
+        assert_eq!(hew_trace_event_count(), 0);
+    }
+
+    #[test]
+    fn disabled_dispatch_and_task_capture_do_not_create_a_root() {
+        let _guard = setup();
+        hew_trace_enable(0);
+        let previous = TRACE_IDS.with(Cell::get);
+        assert_eq!(current_context(), HewTraceContext::default());
+        hew_trace_begin(42, 5);
+        assert_eq!(current_context(), HewTraceContext::default());
+        hew_trace_end(42, 5);
+        assert_eq!(current_context(), HewTraceContext::default());
+        assert_eq!(TRACE_IDS.with(Cell::get), previous);
+        assert_ne!(for_send().span_id, 0);
+        assert_ne!(TRACE_IDS.with(Cell::get), previous);
+    }
+
     /// S3 (external-send seam): with tracing enabled and NO execution context
     /// installed (a send originating outside any actor dispatch), the captured
     /// context is a fresh SAMPLED root with a non-zero trace id and a zero
     /// parent. Disabling event recording still supplies unsampled identifiers.
     #[test]
-    fn current_context_mints_sampled_root_on_external_send() {
+    fn external_send_mints_sampled_root_only_when_recording() {
         let _runtime_guard = crate::runtime_test_guard();
         let _guard = tracing_test_guard();
         hew_trace_reset();
         hew_trace_enable(1);
 
         // No execution context installed: external-send seam.
-        let ctx = current_context();
+        let ctx = for_send();
         assert!(
             ctx.trace_id_hi != 0 || ctx.trace_id_lo != 0,
             "external send must mint a non-zero trace root, not a zero orphan"
@@ -2363,14 +2408,14 @@ mod tests {
         assert_eq!(ctx.flags, 1, "minted root must be sampled");
 
         // Each external send is its own root.
-        let ctx2 = current_context();
+        let ctx2 = for_send();
         assert_ne!(
             (ctx.trace_id_hi, ctx.trace_id_lo),
             (ctx2.trace_id_hi, ctx2.trace_id_lo)
         );
 
         hew_trace_enable(0);
-        let off = current_context();
+        let off = for_send();
         assert_ne!((off.trace_id_hi, off.trace_id_lo), (0, 0));
         assert_ne!(off.span_id, 0);
         assert_eq!(off.flags, 0);
@@ -2724,8 +2769,8 @@ mod tests {
         assert_eq!(ctx_inside.trace_id_hi, accept_span.context.trace_id_hi);
         assert_eq!(ctx_inside.trace_id_lo, accept_span.context.trace_id_lo);
 
-        // Simulate router_fn → msg_node_alloc capturing current_context().
-        let captured = current_context();
+        // Simulate router_fn → msg_node_alloc capturing the sender's context.
+        let captured = for_send();
 
         io_recv_span_end(saved);
 

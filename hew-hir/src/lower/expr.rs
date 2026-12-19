@@ -833,10 +833,22 @@ impl LowerCtx<'_> {
                     };
                     checked.push((key, self.lower_expr(&binding.value, IntentKind::Read)));
                 }
+                let snapshot = crate::HirBinding {
+                    id: self.ids.binding(),
+                    name: "$metadata".into(),
+                    ty: ResolvedTy::Bytes,
+                    mutable: false,
+                    span: span.clone(),
+                    is_consume: false,
+                };
+                let previous = self.metadata_snapshot.replace(snapshot.id);
+                let body = self.lower_block(body, &result_ty);
+                self.metadata_snapshot = previous;
                 (
                     HirExprKind::With {
+                        snapshot,
                         bindings: checked,
-                        body: self.lower_block(body, &result_ty),
+                        body,
                     },
                     result_ty,
                 )

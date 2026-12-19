@@ -665,7 +665,6 @@ export type OpV1 = {
       capacity: number;
       results: Array<ValueDef>;
     }
-  | { op: "metadata.scope"; dst?: number | null | null; enter: boolean }
   | {
       op: "task_scope.enter";
       dst?: number | null | null;
@@ -1410,7 +1409,8 @@ export type TrapName =
   | "shift_out_of_range"
   | "vector_bounds"
   | "actor_refused"
-  | "stack_overflow";
+  | "stack_overflow"
+  | "metadata_limit";
 export type ValueCapability = {
   id: number;
   capability: Capability;
@@ -1546,7 +1546,6 @@ export const OP_NAMES = [
   "generator.make",
   "actor.ingress_adapter",
   "stream.pipe",
-  "metadata.scope",
   "task_scope.enter",
   "task_scope.close",
   "task.spawn",

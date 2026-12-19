@@ -54,7 +54,7 @@ pub(crate) fn verify_operation_storage(
                 }
             }
         }
-        PhysicalOp::MetadataScope { .. } | PhysicalOp::TaskScopeClose { .. } => {}
+        PhysicalOp::TaskScopeClose { .. } => {}
         PhysicalOp::TaskInvoke {
             callee,
             args,
@@ -1086,7 +1086,7 @@ pub(crate) fn apply_operation(
                 initialized(function, state, *duration, block, "scope deadline")?;
             }
         }
-        PhysicalOp::MetadataScope { .. } | PhysicalOp::TaskScopeClose { .. } => {}
+        PhysicalOp::TaskScopeClose { .. } => {}
         PhysicalOp::TaskInvoke {
             callee, args, dest, ..
         } => {

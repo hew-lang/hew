@@ -909,9 +909,6 @@ pub enum PhysicalOp {
         parent: Option<hew_sir::TaskScopeId>,
         duration: Option<StorageId>,
     },
-    MetadataScope {
-        enter: bool,
-    },
     TaskScopeClose {
         scope: hew_sir::TaskScopeId,
     },
@@ -1586,7 +1583,7 @@ pub enum PhysicalTerminator {
         plan: std::sync::Arc<hew_sir::SemWirePlans>,
         recipes: BTreeMap<ResolvedTy, PhysicalValueRecipe>,
         decode_result: Option<PhysicalWireDecodeResult>,
-        input: ArgumentTransfer,
+        args: Vec<ArgumentTransfer>,
         result: StorageId,
         normal: PhysicalEdge,
         unwind: PhysicalEdge,

@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-metadata-lexical"
+intent = "A helper, a declared generator and the body behind proceed start empty. Escaping closures, inline generators and forks keep their lexical snapshot."
+source = "cases/actor-metadata-lexical.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "lexical\n"
+exit = 0

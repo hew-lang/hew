@@ -1705,10 +1705,6 @@ impl<'m> Walker<'m> {
                     .map(|def| value_def(def, &self.managed_ids))
                     .collect::<Vec<_>>(),
             },
-            SemOpKind::MetadataScope { enter } => wire::OpKind::MetadataScope {
-                dst: None,
-                enter: *enter,
-            },
             SemOpKind::TaskScopeEnter {
                 scope,
                 parent,

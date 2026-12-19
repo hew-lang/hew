@@ -9,8 +9,8 @@ actor Store {
         match call.request {
             .read { source } => {
                 assert(incoming.trace_id == source.trace_id);
-                assert(incoming.parent_span_id == source.span_id);
-                assert(incoming.span_id != source.span_id);
+                assert(incoming.span_id == source.span_id);
+                assert(incoming.parent_span_id == source.parent_span_id);
             }
         }
         let result = call.proceed();

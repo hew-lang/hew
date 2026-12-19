@@ -39,6 +39,7 @@ import {
 
 export type ValueRequest =
   | { kind: "fault"; message: string }
+  | { kind: "trap"; trap: "metadata_limit" }
   | { kind: "call"; callee: number; args: VmValue[] }
   | {
       kind: "release";

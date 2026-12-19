@@ -661,9 +661,7 @@ unsafe fn msg_node_alloc(
     caller: crate::actor_caller::HewCallerStamp,
     drop_payload: Option<HewMessageDropFn>,
 ) -> *mut HewMsgNode {
-    // External / user-send seam: capture (and, when no execution context is
-    // installed, MINT) a sampled trace root via `tracing::current_context` so
-    // boundary-crossing sends carry a real causal context.
+    // Forward the producer's trace, or start a root for an external send.
     // SAFETY: forwards the caller's `data`/`data_size`/`reply_channel` contract.
     unsafe {
         let node = msg_node_alloc_with_trace(
@@ -671,7 +669,7 @@ unsafe fn msg_node_alloc(
             data,
             data_size,
             reply_channel,
-            crate::tracing::current_context(),
+            crate::tracing::for_send(),
             caller,
         );
         if !node.is_null() {
@@ -830,7 +828,7 @@ unsafe fn msg_node_init_owned(
         crate::request_state::bind_reply(envelope, reply_channel.cast());
         let trace = (*envelope).delivery.trace;
         (*node).trace_context = if trace.span_id == 0 {
-            crate::tracing::current_context()
+            crate::tracing::for_send()
         } else {
             trace
         };

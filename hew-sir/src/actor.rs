@@ -339,6 +339,9 @@ impl SemActor {
             passing: crate::SemParamPassing::Consume,
             caller_visible_projection: false,
         }));
+        if !sealed {
+            params.push(metadata_parameter());
+        }
         let [reply, error] =
             result_parts(&result_ty).ok_or("a completion call must return its checked Result")?;
         // The handler declares either the reply itself, or `R fails E` — whose
@@ -1410,7 +1413,19 @@ impl ActorOperation {
                 types.extend(init.params.iter().skip(1).map(|param| param.ty.clone()));
             }
         }
-        Ok(consume(types, return_ty))
+        let mut signature = consume(types, return_ty);
+        if matches!(self, Self::StreamStart { .. } | Self::TimerSchedule { .. }) {
+            signature.params.push(metadata_parameter());
+        }
+        Ok(signature)
+    }
+}
+
+fn metadata_parameter() -> crate::SemAbiParam {
+    crate::SemAbiParam {
+        ty: ResolvedTy::Bytes,
+        passing: crate::SemParamPassing::Borrow,
+        caller_visible_projection: false,
     }
 }
 

@@ -2528,7 +2528,7 @@ impl Codec {
             CodecDirection::MetaGet(_) => {
                 *output == ResolvedTy::named_builtin(BuiltinType::Option, vec![root.clone()])
             }
-            CodecDirection::MetaSet(_) => *output == ResolvedTy::Bool,
+            CodecDirection::MetaSet(_) => *output == ResolvedTy::Bytes,
             CodecDirection::Encode => self.document_ty() == *output,
             CodecDirection::TestInput => root == output,
             CodecDirection::Decode => {
@@ -4738,6 +4738,7 @@ pub struct Checker {
     pub(super) source_constants: HashMap<crate::DefId, Ty>,
     /// Evaluated module constants, keyed by declaration `DefId`.
     pub(super) typed_constants: HashMap<crate::DefId, crate::compile_time::TypedConstant>,
+    pub(super) in_metadata_scope: bool,
     pub(super) metadata_keys: HashMap<crate::DefId, crate::actor_delivery::MetaKey>,
     /// Initializers awaiting type inference or a dependency's value.
     /// Insertion order preserves the dependency walk.
@@ -5225,6 +5226,7 @@ impl Checker {
             open_literals: Vec::new(),
             source_constants: HashMap::new(),
             typed_constants: HashMap::new(),
+            in_metadata_scope: false,
             metadata_keys: HashMap::new(),
             deferred_constants: indexmap::IndexMap::new(),
             deferred_set_sizes: Vec::new(),

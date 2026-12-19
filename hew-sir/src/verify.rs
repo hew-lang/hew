@@ -3900,7 +3900,6 @@ fn verify_operation_shape(
     let expected_results = usize::from(!matches!(
         operation.kind,
         SemOpKind::TaskScopeEnter { .. }
-            | SemOpKind::MetadataScope { .. }
             | SemOpKind::TaskScopeClose { .. }
             | SemOpKind::RegisterDefer { .. }
             | SemOpKind::DestroyValue { .. }
@@ -3951,7 +3950,6 @@ fn verify_operation_shape(
     if matches!(
         operation.kind,
         SemOpKind::TaskScopeEnter { .. }
-            | SemOpKind::MetadataScope { .. }
             | SemOpKind::TaskScopeClose { .. }
             | SemOpKind::RegisterDefer { .. }
             | SemOpKind::EndBorrow { .. }
@@ -4024,7 +4022,6 @@ fn verify_operation_shape(
             }
         }
         SemOpKind::TaskScopeEnter { .. }
-        | SemOpKind::MetadataScope { .. }
         | SemOpKind::TaskScopeClose { .. }
         | SemOpKind::RegisterDefer { .. } => unreachable!("result-free marker handled above"),
         SemOpKind::ConstUnit => {
@@ -5748,7 +5745,6 @@ impl<'a> FailurePaths<'a> {
                 !matches!(
                     op.kind,
                     SemOpKind::EndBorrow { .. }
-                        | SemOpKind::MetadataScope { enter: false }
                         | SemOpKind::TaskScopeClose { .. }
                         | SemOpKind::DestroyValue { .. }
                         | SemOpKind::EndLifetime { .. }
@@ -6410,7 +6406,18 @@ fn verify_terminator_shape(
             if let Err(reason) = plan.verify(variants.aggregate_shapes, variants.shapes) {
                 invalid_operation(function, *id, reason, diagnostics);
             }
-            let valid_input = matches!(args.as_slice(), [arg] if arg.decision == crate::BoundaryDecision::Borrow && types.get(&arg.operand.value).is_some_and(|ty| codec.accepts_input(&plan.root, ty)));
+            let valid_input = args.first().is_some_and(|arg| {
+                types
+                    .get(&arg.operand.value)
+                    .is_some_and(|ty| codec.accepts_input(&plan.root, ty))
+            }) && args
+                .iter()
+                .all(|arg| arg.decision == crate::BoundaryDecision::Borrow)
+                && if matches!(codec.direction, hew_types::CodecDirection::MetaSet(_)) {
+                    args.len() == 2 && types.get(&args[1].operand.value) == Some(&ResolvedTy::Bytes)
+                } else {
+                    args.len() == 1
+                };
             let valid_result = match result {
                 crate::CallResult::Value(value) => {
                     let ty_matches = codec.accepts_output(&plan.root, &value.ty);
@@ -6556,7 +6563,7 @@ fn verify_terminator_shape(
                                 // borrowed; every request argument transfers.
                                 && inputs.iter().zip(&signature.params).enumerate().all(
                                     |(index, (input, parameter))| {
-                                        let expected = if index == 0 {
+                                        let expected = if index == 0 || parameter.passing == crate::SemParamPassing::Borrow {
                                             crate::BoundaryDecision::Borrow
                                         } else {
                                             crate::BoundaryDecision::Move

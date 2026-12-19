@@ -443,6 +443,8 @@ pub unsafe extern "C" fn hew_xnode_unregister_code(owner: *const hew_cabi::code:
     if owner.is_null() {
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::call_metadata::unregister_code(owner);
     for registry in [&THUNK_REGISTRY, &REPLY_REGISTRY] {
         let mut entries = registry
             .lock()
@@ -559,6 +561,12 @@ mod tests {
         let live = service_contract("tests.Live.run").encode().unwrap();
         // SAFETY: all metadata remains live until unregister and snapshot release.
         unsafe {
+            crate::call_metadata::hew_meta_register(
+                73,
+                42,
+                crate::call_metadata::decode_i64_fixture,
+                &raw const layout,
+            );
             hew_xnode_register_codec(
                 dispatch_a(),
                 73,
@@ -572,10 +580,19 @@ mod tests {
                 live.len(),
             );
         };
+        let malformed =
+            crate::call_metadata::Metadata(Some(Arc::new(vec![crate::call_metadata::Entry {
+                key: 73,
+                schema: 42,
+                bytes: Arc::from([0x61, b'x']),
+            }])));
+        assert!(!malformed.compatible());
+        assert_eq!(roots.load(Ordering::SeqCst), 0);
         let codec = lookup_request(dispatch_a(), 73).unwrap();
         assert_eq!(roots.load(Ordering::SeqCst), 1);
         // SAFETY: the fixture retains metadata while unregister removes it.
         unsafe { hew_xnode_unregister_code(&raw const owner) };
+        assert!(malformed.compatible(), "the retired key is now unknown");
         assert!(lookup_request(dispatch_a(), 73).is_none());
         let value = 731_i64;
         let mut len = 0;

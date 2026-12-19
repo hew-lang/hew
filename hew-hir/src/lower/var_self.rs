@@ -408,7 +408,7 @@ impl LowerCtx<'_> {
                 self.wrap_var_self_explicit_expr_returns(scope, receiver, abi_return_ty);
                 self.wrap_var_self_explicit_expr_returns(handler, receiver, abi_return_ty);
             }
-            HirExprKind::With { bindings, body } => {
+            HirExprKind::With { bindings, body, .. } => {
                 for (_, value) in bindings {
                     self.wrap_var_self_explicit_expr_returns(value, receiver, abi_return_ty);
                 }

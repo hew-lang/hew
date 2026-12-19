@@ -1210,7 +1210,11 @@ impl Checker {
         );
 
         // The callable payload and its guarantees come from the same resolved captures.
-        let captures: Vec<Ty> = capture_facts.iter().map(|fact| fact.ty.clone()).collect();
+        let mut captures: Vec<Ty> = capture_facts.iter().map(|fact| fact.ty.clone()).collect();
+        // The private lexical snapshot is immutable, cloneable and Send.
+        if self.in_metadata_scope {
+            captures.push(Ty::Bytes);
+        }
 
         self.lambda_captures = prev_captures;
         self.lambda_capture_facts = prev_capture_facts;

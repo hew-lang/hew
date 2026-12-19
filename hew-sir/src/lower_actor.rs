@@ -921,13 +921,11 @@ impl Builder<'_, '_> {
             *policy,
             false,
         )?;
-        if signature.return_ty != output || signature.params.len() != args.len() + 1 {
+        if signature.return_ty != output || signature.params.len() != args.len() + 2 {
             return Err("ask must return its complete checked Result".into());
         }
-        let parameters = signature
-            .params
+        let parameters = signature.params[1..=args.len()]
             .iter()
-            .skip(1)
             .map(|param| param.ty.clone())
             .collect::<Vec<_>>();
         let mut inputs = Vec::new();
@@ -966,10 +964,16 @@ impl Builder<'_, '_> {
             operand: Operand { value },
             decision: crate::BoundaryDecision::Move,
         }));
-        // The request arguments transfer; the borrowed target keeps its owner.
+        // Materializing the snapshot can fail. Retain the payload's cleanup
+        // roots until the whole request is ready to transfer.
+        let metadata = self.metadata_snapshot()?;
         for input in inputs.iter().skip(1) {
             self.owned_live.remove(&input.operand.value);
         }
+        inputs.push(crate::BoundaryOperand {
+            operand: Operand { value: metadata },
+            decision: crate::BoundaryDecision::Borrow,
+        });
         Ok(ActorRequestPreparation::Ready {
             protocol: crate::ActorCallProtocol {
                 actor,
@@ -2179,12 +2183,7 @@ impl Builder<'_, '_> {
             &ResolvedTy::U32,
             crate::SemOpKind::ConstInteger(i128::from(handler.message_id)),
         )?;
-        let empty = self.service.intern_bytes(&[]);
-        let metadata = self.emit_typed(
-            crate::Provenance::Site(expression.site),
-            &ResolvedTy::Bytes,
-            crate::SemOpKind::ConstBytes(empty),
-        )?;
+        let metadata = self.metadata_snapshot()?;
         self.make_delivery_record(expression, vec![target, message, payload, metadata])
     }
 
@@ -2266,6 +2265,7 @@ impl Builder<'_, '_> {
             self.owned_live.remove(&value);
         }
         inputs.push(payload);
+        inputs.push(self.metadata_snapshot()?);
         let operation = crate::ActorOperation::TimerSchedule {
             actor,
             message: handler.message_id,
@@ -2609,9 +2609,10 @@ impl Builder<'_, '_> {
             target: target_ty,
         };
         let signature = self.actor_signature(&operation)?;
+        let snapshot = self.metadata_snapshot()?;
         self.current_site = Some(expression.site);
         if self
-            .emit_actor_call(operation, signature, vec![target, payload])?
+            .emit_actor_call(operation, signature, vec![target, payload, snapshot])?
             .is_some()
         {
             return Err("stream start has no result".into());

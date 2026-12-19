@@ -568,7 +568,10 @@ impl Checker {
         match expr {
             Expr::With { bindings, body, .. } => {
                 self.check_metadata_bindings(bindings);
-                self.check_block_expr_with_expected(expr, body, span, expected)
+                let outer = std::mem::replace(&mut self.in_metadata_scope, true);
+                let result = self.check_block_expr_with_expected(expr, body, span, expected);
+                self.in_metadata_scope = outer;
+                result
             }
             Expr::Block(block) => self.check_block_expr_with_expected(expr, block, span, expected),
             // An `unsafe` block is a block: its tail flows to the surrounding

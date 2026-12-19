@@ -460,7 +460,7 @@ pub(crate) fn submission_status(outcome: crate::mailbox::SendOutcome) -> HewSubm
 /// answering a [`HewSubmitStatus`] without waiting for capacity.
 ///
 /// # Safety
-/// `caller` points to a live stamp copied before this function returns.
+/// `caller` points to a live sender with its snapshot borrowed through this call.
 /// `payload` is an unpublished malloc wrapper containing shallowly transferred
 /// typed fields. Acceptance or discard consumes those fields; rejection frees
 /// only the wrapper bytes, leaving the original typed message with the caller.
@@ -494,7 +494,7 @@ pub unsafe extern "C" fn hew_actor_submit_native(
 /// Submit an attachment close event after queued data without capacity refusal.
 ///
 /// # Safety
-/// `caller` points to a live stamp copied before this function returns.
+/// `caller` points to a live sender with its snapshot borrowed through this call.
 /// The wrapper is uniquely owned, with the same contract as native submission.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_submit_native_terminal(
@@ -677,7 +677,7 @@ unsafe fn submit_native_envelope(
 ) -> i32 {
     // SAFETY: attach the selected consuming callback before publication.
     unsafe {
-        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture(caller.state);
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture(caller.metadata);
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
     };

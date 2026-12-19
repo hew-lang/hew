@@ -157,13 +157,6 @@ fn dump_op(out: &mut String, op: &crate::SemOp) {
             )
             .expect("write to String");
         }
-        SemOpKind::MetadataScope { enter } => {
-            out.push_str(if *enter {
-                "metadata.enter\n"
-            } else {
-                "metadata.leave\n"
-            });
-        }
         SemOpKind::TaskScopeClose { scope } => {
             writeln!(out, "task_scope.close #{}", scope.0).expect("write to String");
         }

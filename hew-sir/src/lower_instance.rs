@@ -35,6 +35,7 @@ impl<'a> InstanceService<'a> {
             actor_sources: HashMap::new(),
             supervisors: Vec::new(),
             synthetic_sources: HashMap::new(),
+            metadata_bindings: BTreeSet::new(),
             closures_by_instance: HashMap::new(),
             closure_sources: Vec::new(),
             specialized_closure_entries: 0,

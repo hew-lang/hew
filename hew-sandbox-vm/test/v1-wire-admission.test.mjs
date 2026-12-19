@@ -232,10 +232,11 @@ test("one metadata declaration requires a consistent schema across codec sites",
       metadata: ["1234", "9876", null],
       decoded: null,
       callbacks: {},
-      args: [{ value: 1, decision: "borrow" }],
+      args: [{ value: 1, decision: "borrow" }, { value: 4, decision: "borrow" }],
     },
-    [{ op: "metadata.scope", enter: true }, { op: "const.unit", dst: 1 }],
+    [{ op: "const.bytes", dst: 4, bytes: 0 }, { op: "const.unit", dst: 1 }],
     {
+      bytes: [[]],
       codecs: [
         JSON.stringify({
           root: 0,
@@ -253,7 +254,6 @@ test("one metadata declaration requires a consistent schema across codec sites",
   second.result.value = 3;
   second.normal.to = 3;
   blocks[2].id = 3;
-  blocks[2].ops.push({ op: "metadata.scope", enter: false });
   blocks.splice(2, 0, { id: 2, params: [], ops: [], term: second });
   const options = {
     codecBridge: () => JSON.stringify({ ok: true, value: [246] }),

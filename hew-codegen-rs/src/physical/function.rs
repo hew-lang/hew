@@ -657,22 +657,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 parent,
                 duration,
             } => self.emit_task_scope_enter(*scope, *parent, *duration),
-            PhysicalOp::MetadataScope { enter } => {
-                let name = if *enter {
-                    "hew_meta_enter"
-                } else {
-                    "hew_meta_leave"
-                };
-                let state = self.invocation_state();
-                let function = get_or_declare_external(
-                    self.llvm,
-                    name,
-                    self.ctx
-                        .void_type()
-                        .fn_type(&[state.get_type().into()], false),
-                )?;
-                self.runtime_call_void(function, &[state.into()], name)
-            }
             PhysicalOp::TaskScopeClose { scope } => self.emit_task_scope_close(*scope),
             PhysicalOp::TaskSpawn {
                 scope,

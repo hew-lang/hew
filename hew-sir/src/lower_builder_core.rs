@@ -137,8 +137,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             borrow_parents: HashMap::new(),
             value_sites: HashMap::new(),
             scope_loans: Vec::new(),
+            metadata: None,
             scope_loan_floors: vec![0],
-            metadata_scopes: Vec::new(),
             binding_loans: Vec::new(),
             ended_loans: std::collections::HashSet::new(),
             branch_depth: 0,
@@ -282,6 +282,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             self.owned_live.insert(ValueId(0), abi.ty.clone());
         }
         for (index, capture) in captures.iter().enumerate() {
+            if self.service.metadata_bindings.contains(&capture.binding) {
+                self.metadata = Some(capture.binding);
+            }
             let field = u32::try_from(index)
                 .map_err(|_| SirLoweringError::from("capture count exceeds u32".to_string()))?;
             let place = PlaceId(
@@ -1255,7 +1258,6 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             scope_exit_sites: self.scope_exit_sites.clone(),
             scope_loans: self.scope_loans.clone(),
             scope_loan_floors: self.scope_loan_floors.clone(),
-            metadata_scopes: self.metadata_scopes.clone(),
             ended_loans: self.ended_loans.clone(),
             defers: self.defers.clone(),
             task_scopes: self.task_scopes.clone(),
@@ -1280,7 +1282,6 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.scope_exit_sites.clone_from(&state.scope_exit_sites);
         self.scope_loans.clone_from(&state.scope_loans);
         self.scope_loan_floors.clone_from(&state.scope_loan_floors);
-        self.metadata_scopes.clone_from(&state.metadata_scopes);
         self.ended_loans.clone_from(&state.ended_loans);
         self.defers.clone_from(&state.defers);
         self.task_scopes.clone_from(&state.task_scopes);

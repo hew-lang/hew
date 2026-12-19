@@ -1565,8 +1565,8 @@ fn interceptor_delivery_preserves_remote_admission_and_trap_stages() {
         .find_map(|line| line.strip_prefix("TRACE "))
         .expect("remote trace identifiers");
     let parts: Vec<_> = identifiers.split_whitespace().collect();
-    let [trace, span, sender] = parts.as_slice() else {
-        panic!("missing trace, span or sender in {identifiers}");
+    let [trace, span, parent, receiving] = parts.as_slice() else {
+        panic!("missing trace, span, parent or receiving span in {identifiers}");
     };
     for (id, width) in [(trace, 32), (span, 16)] {
         assert_eq!(id.len(), width, "{identifiers}");
@@ -1577,11 +1577,12 @@ fn interceptor_delivery_preserves_remote_admission_and_trap_stages() {
         );
         assert!(id.bytes().any(|c| c != b'0'), "{identifiers}");
     }
-    assert_eq!(
-        u64::from_str_radix(span, 16).unwrap(),
-        sender.parse::<u64>().unwrap()
-    );
+    assert_eq!(*parent, "0000000000000000");
+    let receiving = receiving.parse::<u64>().unwrap();
+    assert_ne!(receiving, 0);
+    assert_ne!(u64::from_str_radix(span, 16).unwrap(), receiving);
     for expected in [
+        "PASS interceptor_delivery binding limit",
         "PASS interceptor_delivery typed metadata",
         "PASS interceptor_delivery acknowledged backpressure retry",
         "PASS interceptor_delivery before inside after",

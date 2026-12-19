@@ -1806,7 +1806,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     fn emit_metadata_codec(
         &self,
         key: hew_types::actor_delivery::MetaKey,
-        encode: bool,
+        parent: Option<StorageId>,
         ty: &ResolvedTy,
         callback: FunctionValue<'ctx>,
         input: StorageId,
@@ -1821,7 +1821,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .layout(ty)
             .ok_or_else(|| CodegenError::FailClosed("metadata value lacks layout".into()))?;
         let repr = llvm_type(self.ctx, &layout.repr)?;
-        let slot = if encode {
+        let slot = if parent.is_some() {
             self.slots[input.0 as usize]
         } else {
             if callback.get_type().get_return_type() != Some(self.ctx.i32_type().into()) {
@@ -1831,43 +1831,42 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             }
             values.entry_scratch(repr, "metadata.decoded")?
         };
-        let status = runtime_value(
-            &values,
-            if encode {
-                "hew_meta_set"
-            } else {
-                "hew_meta_get"
-            },
-            self.ctx.i32_type().into(),
-            &[
-                self.invocation_state().into(),
-                self.ctx.i64_type().const_int(key.identity, false).into(),
-                self.ctx.i64_type().const_int(key.schema, false).into(),
-                slot.into(),
-                callback.as_global_value().as_pointer_value().into(),
-            ],
-        )?
-        .into_int_value();
-        let ok = self
-            .builder
-            .build_int_compare(
-                IntPredicate::ULE,
-                status,
-                self.ctx.i32_type().const_int(u64::from(!encode), false),
-                "metadata.valid",
-            )
-            .llvm_ctx("validate metadata codec status")?;
-        let success = self.ctx.append_basic_block(self.value, "metadata.valid");
-        let failure = self.ctx.append_basic_block(self.value, "metadata.failure");
-        self.builder
-            .build_conditional_branch(ok, success, failure)
-            .llvm_ctx("check metadata schema and encoding")?;
-        self.builder.position_at_end(failure);
-        self.initialize_active_fault(HEW_TRAP_USER_PANIC)?;
-        self.emit_edge(unwind)?;
-        self.builder.position_at_end(success);
-        if encode {
-            self.store(result, self.ctx.i8_type().const_int(1, false).into())?;
+        let mut arguments = vec![
+            parent
+                .map_or_else(|| self.invocation_state(), |id| self.slots[id.0 as usize])
+                .into(),
+            self.ctx.i64_type().const_int(key.identity, false).into(),
+            self.ctx.i64_type().const_int(key.schema, false).into(),
+            slot.into(),
+            callback.as_global_value().as_pointer_value().into(),
+        ];
+        let symbol = if parent.is_some() {
+            arguments.push(self.slots[result.0 as usize].into());
+            "hew_meta_set"
+        } else {
+            "hew_meta_get"
+        };
+        let status = runtime_value(&values, symbol, self.ctx.i32_type().into(), &arguments)?
+            .into_int_value();
+        if parent.is_some() {
+            let ok = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::EQ,
+                    status,
+                    self.ctx.i32_type().const_zero(),
+                    "metadata.valid",
+                )
+                .llvm_ctx("validate metadata codec status")?;
+            let success = self.ctx.append_basic_block(self.value, "metadata.valid");
+            let failure = self.ctx.append_basic_block(self.value, "metadata.failure");
+            self.builder
+                .build_conditional_branch(ok, success, failure)
+                .llvm_ctx("check metadata encoding")?;
+            self.builder.position_at_end(failure);
+            self.initialize_active_fault_value(status)?;
+            self.emit_edge(unwind)?;
+            self.builder.position_at_end(success);
         } else {
             let (glue, some, none) = values.option_tags(&self.storage(result)?.ty)?;
             let present = self
@@ -1918,12 +1917,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         plans: &SemWirePlans,
         recipes: &BTreeMap<ResolvedTy, PhysicalValueRecipe>,
         decode_result: Option<&hew_mir::physical::PhysicalWireDecodeResult>,
-        input: ArgumentTransfer,
+        args: &[ArgumentTransfer],
         result: StorageId,
         normal: &PhysicalEdge,
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
-        let ArgumentTransfer::Borrow(input) = input else {
+        let Some(&ArgumentTransfer::Borrow(input)) = args.first() else {
             return Err(CodegenError::FailClosed(
                 "codec input must remain borrowed".into(),
             ));
@@ -1947,7 +1946,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         {
             return self.emit_metadata_codec(
                 key,
-                codec.is_serialize(),
+                match args.get(1) {
+                    Some(ArgumentTransfer::Borrow(parent)) => Some(*parent),
+                    None if !codec.is_serialize() => None,
+                    _ => return Err(CodegenError::FailClosed("invalid metadata snapshot".into())),
+                },
                 &plans.root,
                 callback,
                 input,

@@ -759,8 +759,14 @@ impl Builder<'_, '_> {
                 self.lower_borrowed_read(expr, &mut loans)?;
                 return self.end_call_loans(&loans);
             }
-            HirExprKind::With { bindings, body } => {
-                if let Some(value) = self.lower_with(bindings, body, OwnedBindingUse::Copy)? {
+            HirExprKind::With {
+                snapshot,
+                bindings,
+                body,
+            } => {
+                if let Some(value) =
+                    self.lower_with(snapshot, bindings, body, OwnedBindingUse::Copy)?
+                {
                     if self.owned_live.contains_key(&value.value)
                         && !live_before_expression.contains(&value.value)
                     {

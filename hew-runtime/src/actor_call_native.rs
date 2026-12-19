@@ -473,6 +473,16 @@ impl HewActorCall {
     pub(crate) fn unaccepted(&self) -> bool {
         matches!(self.state, CallState::Ready(RequestOutcome::Refused(_)))
     }
+
+    pub(crate) fn is_admitted_one_way(&self) -> bool {
+        !self.kind.is_completion()
+            && matches!(
+                self.state,
+                CallState::Ready(RequestOutcome::Submitted { discarded: false })
+                    | CallState::Taken
+                    | CallState::TakenClean
+            )
+    }
 }
 
 impl Drop for HewActorCall {

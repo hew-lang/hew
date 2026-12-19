@@ -26,6 +26,7 @@ unsafe impl Send for Deadline {}
 /// The expiring operation and the failure it completes with.
 struct Expiry {
     operation: Weak<HewAsyncIo>,
+    generation: u64,
     failure: fn() -> IoFailure,
     from_reader: bool,
 }
@@ -34,7 +35,11 @@ unsafe extern "C" fn expired(context: *mut c_void) {
     // SAFETY: firing or successful removal owns this Box, never both.
     let expiry = unsafe { Box::from_raw(context.cast::<Expiry>()) };
     if let Some(operation) = expiry.operation.upgrade() {
-        operation.complete_deadline_expiry(expiry.failure, expiry.from_reader);
+        operation.complete_deadline_expiry(
+            expiry.failure,
+            expiry.from_reader,
+            Some(expiry.generation),
+        );
     }
 }
 
@@ -59,14 +64,30 @@ impl Drop for Deadline {
 }
 
 impl HewAsyncIo {
-    pub(super) fn complete_deadline_expiry(&self, failure: fn() -> IoFailure, from_reader: bool) {
+    pub(super) fn complete_deadline_expiry(
+        &self,
+        failure: fn() -> IoFailure,
+        from_reader: bool,
+        generation: Option<u64>,
+    ) {
         let action_guard = self.native.net.as_ref().map(super::net::NetOp::lock_action);
+        // A callback can already be off the wheel when progress replaces it.
+        // Serialize with both the syscall and timer replacement through publication.
+        let deadline = self.native.deadline.lock_or_recover();
+        if generation.is_some_and(|id| {
+            self.native
+                .deadline_generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                != id
+        }) {
+            return;
+        }
         if !from_reader {
             self.native
                 .socket_timeout_fired
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        self.complete_with_guard(Err(failure()), action_guard);
+        self.complete_with_guard(Err(failure()), Some((action_guard, deadline)));
     }
 
     /// Incoming request expiry is a read error. The cancellation token
@@ -183,7 +204,7 @@ impl HewAsyncIo {
             duration.min(Duration::from_nanos(expiry.saturating_sub(now_ns)))
         });
         if duration.is_zero() {
-            self.complete_deadline_expiry(failure, from_reader);
+            self.complete_deadline_expiry(failure, from_reader, None);
             return;
         }
         if wheel.is_null() {
@@ -193,11 +214,19 @@ impl HewAsyncIo {
         // Hold registration through publication: an immediate callback may
         // complete the operation but cannot remove an unpublished handle.
         let mut deadline = self.native.deadline.lock_or_recover();
-        if !self.is_pending() {
-            return;
-        }
+        let generation = {
+            let state = self.state.lock_or_recover();
+            if !matches!(*state, super::State::Pending(_)) {
+                return;
+            }
+            self.native
+                .deadline_generation
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                + 1
+        };
         let payload = Box::into_raw(Box::new(Expiry {
             operation: Arc::downgrade(self),
+            generation,
             failure,
             from_reader,
         }));
@@ -238,7 +267,7 @@ impl HewAsyncIo {
         unsafe {
             let wheel = crate::timer_wheel::hew_timer_wheel_new();
             let now = crate::timer_wheel::timer_wheel_cursor_ms(wheel) * 1_000_000;
-            self.set_deadline_on_wheel(Duration::MAX, IoFailure::timed_out, now, wheel);
+            self.set_deadline_on_wheel(Duration::MAX, IoFailure::timed_out, now, wheel, false);
             crate::timer_wheel::timer_wheel_tick_at(
                 wheel,
                 crate::timer_deadline::Deadline::from_nanos(cap),
@@ -248,13 +277,17 @@ impl HewAsyncIo {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn has_deadline(&self) -> bool {
         self.native.deadline.lock_or_recover().is_some()
     }
 
     pub(super) fn clear_deadline(&self) {
-        let deadline = self.native.deadline.lock_or_recover().take();
+        let mut guard = self.native.deadline.lock_or_recover();
+        self.native
+            .deadline_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let deadline = guard.take();
+        drop(guard);
         drop(deadline);
     }
 }

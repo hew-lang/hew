@@ -61,6 +61,13 @@ impl std::fmt::Debug for SocketCancellation {
 }
 
 impl SocketCancellation {
+    pub(super) fn with_cap(cap: crate::request_deadline::RequestDeadline) -> Self {
+        Self {
+            cap,
+            ..Self::default()
+        }
+    }
+
     /// The budget still available to the next blocking syscall, even if
     /// timer dispatch has yet to catch up with the runtime clock.
     #[must_use]
@@ -78,23 +85,42 @@ impl SocketCancellation {
     pub fn bind(&self, socket: &TcpStream) -> std::io::Result<()> {
         let socket = socket.try_clone()?;
         let mut current = self.socket.lock_or_recover();
-        if self.is_cancelled() {
+        if self.is_explicitly_cancelled() {
             let _ = socket.shutdown(Shutdown::Both);
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
                 "socket operation cancelled",
             ));
         }
+        if self.is_timed_out() {
+            let _ = socket.shutdown(Shutdown::Both);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "socket operation timed out",
+            ));
+        }
         *current = Some(socket);
         Ok(())
+    }
+
+    /// Whether the operation's captured deadline has expired.
+    #[must_use]
+    pub fn is_timed_out(&self) -> bool {
+        self.cap.expired()
+    }
+
+    /// Whether the caller explicitly cancelled this operation (or listener
+    /// admission closed), independent of deadline expiry.
+    #[must_use]
+    pub fn is_explicitly_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+            || (self.listener && crate::reactor::listener_admission_closed())
     }
 
     /// Whether the owning native request has been cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-            || self.cap.expired()
-            || (self.listener && crate::reactor::listener_admission_closed())
+        self.is_explicitly_cancelled() || self.cap.expired()
     }
 
     /// Run `interrupt` on caller cancellation. Listener operations also

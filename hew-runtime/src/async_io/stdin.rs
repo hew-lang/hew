@@ -78,21 +78,91 @@ fn line(bytes: Vec<u8>) -> IoValue {
 /// Take the next line, or `None` when the buffer needs input it cannot get
 /// without waiting. End of input is reported once per read that meets it, so
 /// a terminal can deliver more input after an end-of-file keystroke.
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn attempt(buffer: &mut Buffer) -> Option<Result<IoValue, IoFailure>> {
     loop {
         if let Some(result) = take_buffered(buffer) {
             return Some(result);
         }
-        #[cfg(unix)]
         match fill(buffer) {
             Ok(true) => {}
             Ok(false) => return None,
             Err(error) => buffer.error = Some(error),
         }
-        #[cfg(target_arch = "wasm32")]
+    }
+}
+
+/// Take the next line on wasm32/WASI, polling stdin readiness against `cap`
+/// before each blocking read so positive deadlines do not hang waiting for
+/// input.
+#[cfg(target_arch = "wasm32")]
+fn attempt_wasi(
+    buffer: &mut Buffer,
+    cap: crate::request_deadline::RequestDeadline,
+) -> Result<IoValue, IoFailure> {
+    loop {
+        if let Some(result) = take_buffered(buffer) {
+            return result;
+        }
+        if cap.remaining().is_some() {
+            #[cfg(target_os = "wasi")]
+            match wait_wasi_stdin(cap) {
+                Ok(true) => {}
+                Ok(false) => return Err(IoFailure::timed_out()),
+                Err(error) => {
+                    buffer.error = Some(error);
+                    continue;
+                }
+            }
+            #[cfg(not(target_os = "wasi"))]
+            if cap.expired() {
+                return Err(IoFailure::timed_out());
+            }
+        }
         if let Err(error) = fill_blocking(buffer) {
             buffer.error = Some(error);
+        }
+    }
+}
+
+#[cfg(target_os = "wasi")]
+fn wait_wasi_stdin(cap: crate::request_deadline::RequestDeadline) -> io::Result<bool> {
+    loop {
+        let Some(remaining_ns) = cap.remaining() else {
+            return Ok(true);
+        };
+        if remaining_ns == 0 {
+            return Ok(false);
+        }
+        let mut poll = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout_ms = i32::try_from(remaining_ns.saturating_add(999_999) / 1_000_000)
+            .unwrap_or(i32::MAX)
+            .max(1);
+        // SAFETY: one valid pollfd with a positive millisecond timeout.
+        match unsafe { libc::poll(&raw mut poll, 1, timeout_ms) } {
+            0 => return Ok(false),
+            ready if ready > 0 => {
+                if poll.revents & libc::POLLNVAL != 0 {
+                    return Err(io::Error::from_raw_os_error(libc::EBADF));
+                }
+                if poll.revents & (libc::POLLIN | libc::POLLHUP) != 0 {
+                    return Ok(true);
+                }
+                if poll.revents & libc::POLLERR != 0 {
+                    return Err(io::Error::from_raw_os_error(libc::EIO));
+                }
+            }
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
         }
     }
 }
@@ -297,9 +367,7 @@ pub(crate) unsafe fn start_blocking_read_line(waker: *const HewWaker) -> *const 
     if !operation.admit() {
         return Arc::into_raw(operation);
     }
-    let Some(result) = attempt(&mut STDIN.lock_or_recover()) else {
-        unreachable!("a blocking fill ends in a line, end of input or an error")
-    };
+    let result = attempt_wasi(&mut STDIN.lock_or_recover(), operation.cap);
     operation.complete(result);
     Arc::into_raw(operation)
 }

@@ -446,11 +446,14 @@ pub(crate) fn connect_tcp(
 ) -> Result<TcpStream, ConnectFailure> {
     use std::net::ToSocketAddrs;
     let check_active = |stage| {
-        if cancellation.is_some_and(SocketCancellation::is_cancelled) {
+        if cancellation.is_some_and(SocketCancellation::is_explicitly_cancelled) {
             return Err(ConnectFailure::from_io(
                 stage,
                 &io::ErrorKind::Interrupted.into(),
             ));
+        }
+        if cancellation.is_some_and(SocketCancellation::is_timed_out) {
+            return Err(ConnectFailure::timed_out(stage));
         }
         remaining(deadline, stage)
     };

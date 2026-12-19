@@ -331,6 +331,11 @@ impl RequestMethods for Request {
         } {
             sink
         } else {
+            if unsafe {
+                hew_http_last_listen_errno() != 0
+            } {
+                return error last_error();
+            }
             return error net.NetError.Protocol(unsafe {
                 hew_stream_last_error()
             });

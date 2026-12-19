@@ -24,7 +24,10 @@ use super::{Arrival, HewHttpRequest, Queue, Responded};
 /// Whoever waits for a response to reach the client.
 pub(super) enum Outgoing {
     /// The finish of a streamed body.
-    Streamed { _receipt: Option<DeliveryReceipt> },
+    Streamed {
+        receipt: Option<DeliveryReceipt>,
+        deadline_ns: i64,
+    },
     /// A whole response.
     Whole(Arc<Mutex<Option<LibraryOperation<Responded>>>>),
     /// Nobody does.
@@ -52,14 +55,29 @@ impl Outgoing {
     /// Recheck after any wait for the request body, before giving the
     /// response to the connection. Expiry may take the receipt's lock.
     pub(super) fn can_start(&self) -> bool {
-        let Self::Whole(receipt) = self else {
-            return true;
-        };
-        let operation = receipt
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        operation.is_some_and(|operation| operation.can_start())
+        match self {
+            Self::Whole(receipt) => {
+                let operation = receipt
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                operation.is_some_and(|operation| operation.can_start())
+            }
+            Self::Streamed { deadline_ns, .. } => {
+                !hew_runtime::io_deadline::deadline_expired(*deadline_ns)
+            }
+            Self::Unwatched => true,
+        }
+    }
+
+    pub(super) fn fail_timed_out(self) {
+        if let Self::Streamed {
+            receipt: Some(receipt),
+            ..
+        } = self
+        {
+            receipt.fail_timed_out();
+        }
     }
 
     pub(super) fn complete(self, result: Result<(), String>) {

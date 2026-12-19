@@ -2080,3 +2080,61 @@ fn ambient_tcp_timeout_reports_exactly_the_prefix_received_by_the_peer() {
     assert_eq!(committed, i64::try_from(received.len()).unwrap());
     assert_eq!(received, &payload[..received.len()]);
 }
+
+#[cfg(unix)]
+#[test]
+fn ambient_empty_tcp_write_respects_immediate_expiry() {
+    use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+    let _runtime = crate::runtime_test_guard();
+    let _reactor = StopReactor::start();
+    let (handle, _peer) = crate::transport::tcp_socketpair_conn_for_test();
+    let signal = Arc::new(ReadySignal::default());
+    let _context = TestExecutionContext::install(HewExecutionContext {
+        request_deadline: RequestDeadline::after(0),
+        ..HewExecutionContext::default()
+    });
+    // SAFETY: the test owns the empty bytes triple and operation until free.
+    unsafe {
+        let bytes = crate::bytes::hew_bytes_from_static(std::ptr::NonNull::dangling().as_ptr(), 0);
+        let write = hew_async_tcp_write(handle, &raw const bytes, &descriptor(&signal));
+        assert_eq!(
+            hew_async_io_restore_error(write),
+            AsyncIoStatus::Error as i32
+        );
+        assert_eq!(write_failure(write), WriteFailure::TimedOut(0));
+        assert_eq!(
+            crate::stream_error::take_last_error_kind(),
+            crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+        );
+        hew_async_io_free(write);
+
+        let stream_write = start_tcp_stream_write(
+            handle,
+            super::content::Content::unbounded(Vec::new()),
+            &descriptor(&signal),
+        );
+        assert_eq!(
+            hew_async_io_restore_error(stream_write),
+            AsyncIoStatus::Error as i32
+        );
+        assert_eq!(write_failure(stream_write), WriteFailure::TimedOut(0));
+        hew_async_io_free(stream_write);
+    }
+    assert_eq!(crate::transport::hew_tcp_close(handle), 0);
+}
+
+#[test]
+fn ambient_socket_cancellation_distinguishes_timeout_from_cancel() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = std::net::TcpStream::connect(addr).unwrap();
+    let _server = listener.accept().unwrap();
+
+    let timed_out = library::SocketCancellation::with_cap(RequestDeadline::after(0));
+    assert!(timed_out.is_timed_out());
+    assert!(timed_out.is_cancelled());
+    let err = timed_out
+        .bind(&client)
+        .expect_err("expired bind must fail with TimedOut");
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+}

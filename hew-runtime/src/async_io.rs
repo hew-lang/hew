@@ -92,7 +92,7 @@ impl IoFailure {
         }
     }
 
-    fn timed_out() -> Self {
+    pub(crate) fn timed_out() -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         let errno = crate::transport::etimedout_errno();
         #[cfg(target_arch = "wasm32")]
@@ -214,6 +214,9 @@ impl State {
 pub struct HewAsyncIo {
     /// Immutable across worker changes and socket inactivity timer restarts.
     cap: RequestDeadline,
+    /// Set once the operation leaves `Pending` (completed or cancelled), so
+    /// write loops can check settlement without inverting locks with `state`.
+    settled: std::sync::atomic::AtomicBool,
     state: Mutex<State>,
     stream_content: Option<Mutex<content::ReadOwnership>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -286,6 +289,7 @@ impl HewAsyncIo {
         };
         Self {
             cap: RequestDeadline::io_cap(),
+            settled: std::sync::atomic::AtomicBool::new(false),
             state: Mutex::new(State::Pending(owned)),
             stream_content: content.map(Mutex::new),
             #[cfg(not(target_arch = "wasm32"))]
@@ -420,6 +424,13 @@ impl HewAsyncIo {
         matches!(*self.state.lock_or_recover(), State::Pending(_))
     }
 
+    /// Lock-free check for whether the operation has already completed or been
+    /// cancelled, safe to call while holding an inner action lock.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_settled(&self) -> bool {
+        self.settled.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Recheck on the producing thread. A delayed timer tick must never let
     /// a queued operation start work after the deadline.
     pub(crate) fn can_start(&self) -> bool {
@@ -545,6 +556,8 @@ impl HewAsyncIo {
                     else {
                         unreachable!("pending state was checked under this lock")
                     };
+                    self.settled
+                        .store(true, std::sync::atomic::Ordering::Release);
                     (waker, None, interrupt)
                 }
                 (_, result) => {
@@ -579,8 +592,16 @@ impl HewAsyncIo {
         let (won, waker, discarded) = {
             let mut state = self.state.lock_or_recover();
             match std::mem::replace(&mut *state, State::Cancelled) {
-                State::Pending(waker) => (true, waker, None::<Result<IoValue, IoFailure>>),
-                State::Unpublished { result, waker } => (true, waker, Some(result)),
+                State::Pending(waker) => {
+                    self.settled
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    (true, waker, None::<Result<IoValue, IoFailure>>)
+                }
+                State::Unpublished { result, waker } => {
+                    self.settled
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    (true, waker, Some(result))
+                }
                 previous => {
                     *state = previous;
                     (false, None, None)
@@ -896,6 +917,9 @@ mod native {
         /// Set once a watched file stream has left the reactor and dispatched
         /// its ready read to the blocking pool.
         pub(super) pool_dispatched: std::sync::atomic::AtomicBool,
+        /// Monotonic generation checked by timer callbacks so an already-popped
+        /// replaced timer cannot expire after a newer inactivity deadline took over.
+        pub(super) deadline_generation: std::sync::atomic::AtomicU64,
         /// The running pool job producing the result, told when its caller gives up.
         pub(super) detach: Mutex<Option<crate::blocking_pool::Detach>>,
     }

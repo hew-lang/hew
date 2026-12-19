@@ -97,7 +97,12 @@ impl<'a> Wait<'a> {
     fn ready(&self, file: &File, direction: Direction) -> io::Result<()> {
         loop {
             match poll(file, direction, &self.woken) {
-                Ok(_) if self.caller.is_cancelled() => return Err(cancelled()),
+                Ok(_) if self.caller.is_explicitly_cancelled() => return Err(cancelled()),
+                Ok(_) if self.caller.is_timed_out() => {
+                    return Err(io::Error::from_raw_os_error(
+                        crate::transport::etimedout_errno(),
+                    ));
+                }
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}

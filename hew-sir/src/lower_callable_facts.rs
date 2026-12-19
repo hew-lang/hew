@@ -164,19 +164,19 @@ impl InstanceService<'_> {
         if effects.calls.get(key) != Some(&SuspensionEffect::Never) {
             return;
         }
-        let Some(callee) = self.callable(target) else {
+        let Some(header) = self.callable(target) else {
             return;
         };
         // Inferred passing can make a copied callback an owned parameter.
         // Its erased type no longer says what the actual environment drops,
         // even when the checker proved the whole source body synchronous.
-        let owns_copyable_callback = callee.signature.params.iter().any(|param| {
+        let owns_copyable_callback = header.signature.params.iter().any(|param| {
             param.passing == crate::SemParamPassing::Consume
                 && matches!(param.ty.callable_body(), hew_types::ResolvedTy::Function { capabilities, .. }
                     if capabilities.clone)
         });
         if owns_copyable_callback
-            || (callee.signature.has_transparent_callback()
+            || (header.signature.has_transparent_callback()
                 && effects.bodies.get(&body) == Some(&SuspensionEffect::MaySuspend))
         {
             self.callable_facts

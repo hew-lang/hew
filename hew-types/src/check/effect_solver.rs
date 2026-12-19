@@ -803,6 +803,40 @@ impl<'a> EffectSolver<'a> {
             || ids.into_iter().any(|id| self.nodes[id].witness.is_some())
     }
 
+    fn apply_obligation_substitutions(
+        &self,
+        obligation: &super::SuspensionObligation,
+        actuals: &mut Actuals,
+    ) {
+        let EffectBody::Declaration(id) = &obligation.body else {
+            return;
+        };
+        match &obligation.slot {
+            // The coercion site selects the trait implementation for a
+            // generic function value independently of its enclosing body.
+            super::ObligationSlot::Callable(_) => {
+                let site = EffectCallSite::Authored(obligation.key.clone());
+                if matches!(self.checker.effect_call_target(&site),
+                    Some(CallTarget::User(target) | CallTarget::ImplMethod(target)) if target == id)
+                {
+                    actuals.extend(
+                        self.checker
+                            .call_cleanup_substitutions(*id, &site, None, actuals),
+                    );
+                }
+            }
+            super::ObligationSlot::Dyn { receiver, .. } => {
+                actuals.extend(
+                    self.checker
+                        .receiver_cleanup_substitutions(*id, receiver, actuals),
+                );
+                self.checker
+                    .complete_associated_schema_substitutions(actuals);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn obligation(
         &mut self,
         obligation: &super::SuspensionObligation,
@@ -833,34 +867,7 @@ impl<'a> EffectSolver<'a> {
         );
         let mut instances = Vec::new();
         for (mut actuals, boundary) in contexts {
-            // A generic function used as a value has its own application at
-            // the coercion site. The enclosing body's arguments alone cannot
-            // select a trait implementation inside that function.
-            if let (EffectBody::Declaration(id), super::ObligationSlot::Callable(_)) =
-                (&obligation.body, &obligation.slot)
-            {
-                let site = EffectCallSite::Authored(obligation.key.clone());
-                if matches!(self.checker.effect_call_target(&site),
-                    Some(CallTarget::User(target) | CallTarget::ImplMethod(target)) if target == id)
-                {
-                    actuals.extend(
-                        self.checker
-                            .call_cleanup_substitutions(*id, &site, None, &actuals),
-                    );
-                }
-            }
-            if let (
-                EffectBody::Declaration(declaration),
-                super::ObligationSlot::Dyn { receiver, .. },
-            ) = (&obligation.body, &obligation.slot)
-            {
-                let receiver_actuals =
-                    self.checker
-                        .receiver_cleanup_substitutions(*declaration, receiver, &actuals);
-                actuals.extend(receiver_actuals);
-                self.checker
-                    .complete_associated_schema_substitutions(&mut actuals);
-            }
+            self.apply_obligation_substitutions(obligation, &mut actuals);
             let scope = match obligation.slot {
                 super::ObligationSlot::Method(
                     super::MethodContract::ResourceClose | super::MethodContract::RuntimeHook,

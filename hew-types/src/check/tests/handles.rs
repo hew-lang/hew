@@ -587,7 +587,10 @@ mod task_type_surface_rules {
                        tasks.push(fork worker.square(n));
                    }
                    let results = await tasks;
-                   for result in results { println(f"{result:?}"); }
+                   for result in results.into_iter() {
+                       let square: i64 = result.expect("worker replies");
+                       println(square);
+                   }
                }"#,
         ] {
             let output = check_source(source);

@@ -1,0 +1,61 @@
+import std.stream;
+
+actor Queue {
+    mailbox 3 waiters 2 overflow block;
+
+    receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
+        let inbox = mailbox(self);
+        inbox.record(1).expect("first");
+        inbox.record(2).expect("second");
+        mailbox.set_capacity(1);
+        ready.send(1).expect("lowered");
+        gate.recv().expect("release");
+    }
+
+    receive fn record(value: i64) {
+        println(value);
+    }
+}
+
+fn release_after_both(worker: Queue, release: Sink<i64>) {
+    // Both waiter places are occupied, although the queue is still above its bound.
+    match mailbox(worker).record(5) {
+        .Err(ActorError.Rejected(failure)) => assert(failure.reason == SendError.Full),
+        _ => panic("the third waiter must be refused"),
+    }
+    release.send(1).expect("release");
+    stopped(worker);
+}
+
+actor Caller {
+    receive fn submit(worker: Queue, release: Sink<i64>) {
+        select {
+            second from worker.record(4) => second.expect("second waiter"),
+            _ from release_after_both(worker, release) => panic("unexpected stop"),
+        };
+    }
+    receive fn done() {}
+}
+
+fn start_second(worker: Queue, caller: Caller, consume release: Sink<i64>) {
+    // The preceding select arm has registered the main caller.
+    mailbox(caller).submit(worker, release).expect("start second");
+    stopped(worker);
+}
+
+fn main() {
+    let worker = spawn Queue;
+    let caller = spawn Caller;
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    mailbox(worker).hold(ready, gate).expect("hold");
+    started.recv().expect("lowered");
+    select {
+        first from worker.record(3) => first.expect("first waiter"),
+        _ from start_second(worker, caller, release) => panic("unexpected stop"),
+    };
+    caller.done().expect("both admitted");
+    stop(caller);
+    stop(worker);
+    stopped(worker);
+}

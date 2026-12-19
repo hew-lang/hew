@@ -2166,8 +2166,14 @@ submissions immediately.
 Inside the actor, use `mailbox.set_capacity(n)` to resize the queue or
 `mailbox.set_waiters(n)` to adjust the waiter bound independently. Both
 bounds accept values up to 2,147,483,647. Capacity must be positive and the
-waiter bound may be zero. Lowering a bound keeps the queued messages and
-parked callers. New places open when the count falls below the new bound.
+waiter bound may be zero. Lowering a bound keeps queued messages and
+parked callers. If you lower capacity to one with two messages queued,
+the queue still follows its full-mailbox policy. With `block`, callers can
+still park while waiter places remain. They enter the queue in order once
+occupancy falls below capacity. With `drop_new`, a new submission returns
+`Ok(Delivery.Discarded)`. With `drop_old`, it replaces the oldest evictable
+one-way message, keeping the count at two, or returns a rejection with
+`SendError.Full` if every message is obligated.
 To remove both limits, declare `mailbox unbounded;` with no other clauses.
 An unbounded mailbox cannot be resized.
 

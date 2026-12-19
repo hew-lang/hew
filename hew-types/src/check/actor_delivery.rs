@@ -49,10 +49,11 @@ impl Checker {
                             != Some(super::effects::EffectBody::Declaration(*owner))
                 });
             let Some(owner) = owner else {
-                self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                self.report_error_with_suggestions(
+                    TypeErrorKind::MailboxOwner,
                     span,
                     format!("{callee} is only available inside the owning actor's turn"),
+                    vec!["move this call into a receive handler on the owning actor".to_string()],
                 );
                 return Ty::Error;
             };
@@ -66,10 +67,11 @@ impl Checker {
                     )
                 })
             {
-                self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                self.report_error_with_suggestions(
+                    TypeErrorKind::MailboxUnbounded,
                     span,
                     format!("{callee} cannot change an unbounded mailbox"),
+                    vec!["remove `mailbox unbounded;` to use the default bounds or declare explicit limits".to_string()],
                 );
                 return Ty::Error;
             }

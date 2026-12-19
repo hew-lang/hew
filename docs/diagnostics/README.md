@@ -162,6 +162,9 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_MACRO_PRIVATE_REFERENCE`](E_MACRO_PRIVATE_REFERENCE.md)                         | A public macro refers to a private item or private macro.                                                                 |
 | [`E_MACRO_RESERVED_NAME`](E_MACRO_RESERVED_NAME.md)                                 | A macro was given the name of a built-in attribute or macro.                                                              |
 | [`E_MACRO_UNBOUND_NAME`](E_MACRO_UNBOUND_NAME.md)                                   | A macro template refers to a name that does not exist where the macro is defined.                                         |
+| [`E_MAILBOX_BOUND`](E_MAILBOX_BOUND.md)                                             | A mailbox setter received a bound outside its allowed range.                                                              |
+| [`E_MAILBOX_OWNER`](E_MAILBOX_OWNER.md)                                             | Only the actor that owns a mailbox can change its limits.                                                                 |
+| [`E_MAILBOX_UNBOUNDED`](E_MAILBOX_UNBOUNDED.md)                                     | An actor declared `mailbox unbounded` and tried to change a mailbox limit.                                                |
 | [`E_MAIN_SIGNATURE`](E_MAIN_SIGNATURE.md)                                           | `main` takes parameters or returns something other than `()`, an integer or `Result<(), E>`.                              |
 | [`E_MALFORMED_STD_SOURCE`](E_MALFORMED_STD_SOURCE.md)                               | The standard library source is missing a declaration the language needs.                                                  |
 | [`E_MEMBER_TERMINATOR`](E_MEMBER_TERMINATOR.md)                                     | A field or member declaration is missing its closing `;`.                                                                 |

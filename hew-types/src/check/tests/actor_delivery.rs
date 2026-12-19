@@ -1032,17 +1032,42 @@ fn declared_actor_outputs_require_send_at_the_call() {
 }
 
 #[test]
-fn mailbox_setters_require_the_owning_bounded_turn() {
+fn mailbox_setters_require_the_owning_turn() {
     for method in ["set_capacity", "set_waiters"] {
-        for (source, reason) in [
-            (format!("fn main() {{ mailbox.{method}(1); }}"), "owning actor"),
-            (format!("actor A {{ mailbox unbounded; receive fn f() {{ mailbox.{method}(1); }} }}"), "unbounded mailbox"),
-            (format!("actor A {{ receive fn f() {{ let later = || {{ mailbox.{method}(1); }}; }} }}"), "owning actor"),
-            (format!("actor A {{ receive fn f() {{ scope {{ let work = fork mailbox.{method}(1); }} }} }}"), "owning actor"),
+        for source in [
+            format!("fn main() {{ mailbox.{method}(1); }}"),
+            format!("fn main() {{ select {{ _ from mailbox.{method}(1) => {{}} }} }}"),
+            format!("actor A {{ receive fn f() {{ let later = || {{ mailbox.{method}(1); }}; }} }}"),
+            format!("actor A {{ receive fn f() {{ scope {{ let work = fork mailbox.{method}(1); }} }} }}"),
+            format!("actor A {{ receive fn f() {{ select {{ _ from mailbox.{method}(1) => {{}} }} }} }}"),
         ] {
             let output = check_source(&source);
-            assert!(output.errors.iter().any(|error| error.message.contains(reason)), "{source}: {:?}", output.errors);
+            assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+            let error = &output.errors[0];
+            assert_eq!(error.kind.as_kind_str(), "E_MAILBOX_OWNER");
+            assert!(error.message.contains(method), "{error:?}");
+            assert!(error.suggestions.iter().any(|help| help.contains("receive")), "{error:?}");
         }
+    }
+}
+
+#[test]
+fn mailbox_setters_require_a_bounded_mailbox() {
+    for method in ["set_capacity", "set_waiters"] {
+        let output = check_source(&format!(
+            "actor A {{ mailbox unbounded; receive fn f() {{ mailbox.{method}(1); }} }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(error.kind.as_kind_str(), "E_MAILBOX_UNBOUNDED");
+        assert!(error.message.contains(method), "{error:?}");
+        assert!(
+            error
+                .suggestions
+                .iter()
+                .any(|help| help.contains("mailbox unbounded")),
+            "{error:?}"
+        );
     }
 }
 
@@ -1057,13 +1082,19 @@ fn mailbox_setters_check_constant_bounds_and_accept_dynamic_bounds() {
         let output = check_source(&format!(
             "actor A {{ receive fn f() {{ mailbox.{call}; }} }}"
         ));
+        assert_eq!(output.errors.len(), 1, "{call}: {:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(error.kind.as_kind_str(), "E_MAILBOX_BOUND");
         assert!(
-            output
-                .errors
+            error.message.contains(&format!("{minimum}..=2147483647")),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .suggestions
                 .iter()
-                .any(|e| e.message.contains(&format!("{minimum}..=2147483647"))),
-            "{call}: {:?}",
-            output.errors
+                .any(|help| help.contains(&format!("({minimum})"))),
+            "{error:?}"
         );
     }
     let output = check_source(
@@ -1113,6 +1144,33 @@ fn a_sealed_request_does_not_derive_structural_equality() {
         "{:?}",
         output.errors
     );
+}
+
+#[test]
+fn bare_actor_error_annotation_explains_the_completion_request() {
+    for (fails, annotation) in [
+        ("", "ActorError<Never, _>"),
+        ("fails string", "ActorError<string, _>"),
+    ] {
+        let source = format!(
+            "actor C {{ receive fn bump() -> i64 {fails} {{ 1 }} }}
+             fn main() {{ let c = spawn C; let r: Result<i64, ActorError> = c.bump();
+                          match r {{ .Ok(v) => println(v), .Err(_) => println(0) }} }}"
+        );
+        let output = check_source(&source);
+        assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(error.kind.as_kind_str(), "E_TYPE_MISMATCH");
+        assert!(
+            error
+                .suggestions
+                .iter()
+                .any(|help| help.contains(annotation) && help.contains("request")),
+            "{error:?}"
+        );
+        let fixed = check_source(&source.replace("ActorError", annotation));
+        assert!(fixed.errors.is_empty(), "{:?}", fixed.errors);
+    }
 }
 
 #[test]

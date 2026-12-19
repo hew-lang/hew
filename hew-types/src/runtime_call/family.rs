@@ -46,6 +46,7 @@ pub enum RuntimeCallFamily {
     ActorLink,
     ActorMonitor,
     ActorCaller,
+    ActorTrace,
     ActorRefusalLog,
     ActorSetStage,
     ActorUnlink,
@@ -1362,6 +1363,7 @@ impl RuntimeCallFamily {
             | Self::ActorLink
             | Self::ActorMonitor
             | Self::ActorCaller
+            | Self::ActorTrace
             | Self::ActorRefusalLog
             | Self::ActorSetStage
             | Self::ActorUnlink

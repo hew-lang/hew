@@ -372,6 +372,21 @@ impl Checker {
         loop {
             match &parent.0 {
                 Expr::FieldAccess { object, field } => {
+                    if self
+                        .expr_types
+                        .get(&SpanKey::in_module(&object.1, self.current_module_idx))
+                        .is_some_and(|ty| {
+                            matches!(self.normalize_for_use(ty), Ty::Named { head, .. }
+                            if head == crate::KnownDecl::TraceContext.head())
+                        })
+                    {
+                        self.report_error(
+                            TypeErrorKind::TraceContext,
+                            &parent.1,
+                            "TraceContext fields are read-only".into(),
+                        );
+                        return;
+                    }
                     if matches!(field.0.name.as_str(), "start" | "end")
                         && self
                             .expr_types

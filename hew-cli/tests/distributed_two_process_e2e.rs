@@ -1529,6 +1529,27 @@ fn remote_deadlines_timeout_callers_and_preserve_claimed_handlers() {
 #[test]
 fn interceptor_delivery_preserves_remote_admission_and_trap_stages() {
     let stdout = run_two_process_scenario("interceptor_delivery");
+    let identifiers = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("TRACE "))
+        .expect("remote trace identifiers");
+    let parts: Vec<_> = identifiers.split_whitespace().collect();
+    let [trace, span, sender] = parts.as_slice() else {
+        panic!("missing trace, span or sender in {identifiers}");
+    };
+    for (id, width) in [(trace, 32), (span, 16)] {
+        assert_eq!(id.len(), width, "{identifiers}");
+        assert!(
+            id.bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "{identifiers}"
+        );
+        assert!(id.bytes().any(|c| c != b'0'), "{identifiers}");
+    }
+    assert_eq!(
+        u64::from_str_radix(span, 16).unwrap(),
+        sender.parse::<u64>().unwrap()
+    );
     for expected in [
         "PASS interceptor_delivery typed metadata",
         "PASS interceptor_delivery acknowledged backpressure retry",

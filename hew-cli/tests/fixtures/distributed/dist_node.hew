@@ -1296,11 +1296,17 @@ const DELIVERY_REGION: MetaKey<string> = MetaKey.new();
 
 actor DeliveryProbe {
     var log: string = "";
+    var identifiers: string = "";
 
     #[intercept]
     fn guard(call: Call<Self>) -> Outcome<Self> {
         let name = call.handler_name();
         if name == "context" {
+            let incoming = call.trace();
+            let again = call.trace();
+            assert(incoming.trace_id == again.trace_id);
+            assert(incoming.span_id == again.span_id);
+            identifiers = f"{incoming.trace_id} {incoming.span_id}";
             assert(call.meta(DELIVERY_TENANT) == .Some(41));
             assert(call.meta(DELIVERY_REGION) == .Some("west"));
         } else if name == "record" {
@@ -1320,8 +1326,8 @@ actor DeliveryProbe {
     }
 
     #[wire]
-    receive fn context() -> i64 {
-        42
+    receive fn context() -> string {
+        identifiers
     }
 
     #[wire]
@@ -1348,10 +1354,12 @@ actor DeliveryProbe {
 // but can do so in the handler the guard delegates to.
 actor GuardedClient {
     let service: DeliveryProbe;
+    var expected_trace: string = "";
     var pending: Option<Message<DeliveryProbe, (i64, string), RejectSend>> = .None;
 
     #[intercept]
     fn guard(call: Call<Self>) -> Outcome<Self> {
+        expected_trace = to_string(call.trace().trace_id);
         let submission = with DELIVERY_TENANT: 17 {
             mailbox(service, on_full: .Reject).record(3, "retry".to_upper())
         };
@@ -1375,6 +1383,12 @@ actor GuardedClient {
         call.proceed()
     }
     receive fn submit() {
+        let reply = with (DELIVERY_TENANT: 41, DELIVERY_REGION: "west") {
+            service.context().expect("remote metadata and trace")
+        };
+        let sender = @trace_span;
+        assert(reply.starts_with(expected_trace + " "));
+        println(f"TRACE {reply} {sender}");
         let request = pending.take().expect("retained request");
         match request.retry() {
             .Ok(.Accepted) => {}
@@ -1388,10 +1402,6 @@ fn scenario_interceptor_delivery(kx: string) -> i64 {
     let service = peer.receive_service<DeliveryProbe>().expect("first grant");
     let inside = peer.receive_service<DeliveryProbe>().expect("second grant");
     let after = peer.receive_service<DeliveryProbe>().expect("third grant");
-    let reply = with (DELIVERY_TENANT: 41, DELIVERY_REGION: "west") {
-        service.context().expect("remote metadata")
-    };
-    assert(reply == 42);
     with DELIVERY_TENANT: 17 {
         match mailbox(service, on_full: .Reject).record(1, "reject") {
             .Ok(.Accepted) => {}

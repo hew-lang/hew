@@ -5299,12 +5299,15 @@ mod tests {
                 let context = &*crate::execution_context::current_context();
                 let actor = &*context.actor;
                 let invocation = actor.checked_invocation.load(Ordering::Acquire);
+                let mut incoming = crate::tracing::HewTraceContext::default();
+                crate::call_metadata::hew_call_trace(&raw mut incoming);
                 (*frame.cast::<ScratchFrame>()).resumes.store(
                     u32::from(
                         context.trace.trace_id_hi == 9
                             && context.trace.trace_id_lo == 13
                             && context.trace.span_id == 23
                             && context.trace.parent_span_id == 17
+                            && incoming == crate::call_metadata::fixture(7).trace
                             && context.incoming == crate::call_metadata::fixture(7),
                     ),
                     Ordering::Release,
@@ -5315,6 +5318,9 @@ mod tests {
         }
 
         let _runtime = crate::runtime_test_guard();
+        let _recording = crate::tracing::tracing_test_guard();
+        let enabled = crate::tracing::hew_trace_is_enabled();
+        crate::tracing::hew_trace_enable(0);
         let actor = stub_actor();
         actor
             .actor_state
@@ -5345,6 +5351,7 @@ mod tests {
             .actor_state
             .store(HewActorState::Runnable as i32, Ordering::Release);
         activate_actor(actor_ptr);
+        crate::tracing::hew_trace_enable(enabled);
         assert_eq!(frame.resumes.load(Ordering::Acquire), 1, "resumed trace");
         assert_eq!(frame.destroyed.load(Ordering::Acquire), 1);
     }

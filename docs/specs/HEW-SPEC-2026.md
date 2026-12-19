@@ -1043,7 +1043,14 @@ actor Store {
 name and caller, an interceptor can inspect the delivery's incoming
 deadline with `deadline_remaining()` (§4.5.1). It can refuse an expired
 request before running the handler. It can also read the incoming trace
-context. Its trace and span identifiers remain those sent with the message,
+context. `call.trace()` returns a read-only `TraceContext` with opaque
+identifiers `trace_id: TraceId`, `span_id: SpanId` and `parent_span_id: SpanId`.
+
+```hew,ignore
+let span = call.trace().span_id;
+```
+
+Its trace and span identifiers remain those sent with the message,
 even when the receiving turn suspends and resumes or trace recording is
 disabled.
 

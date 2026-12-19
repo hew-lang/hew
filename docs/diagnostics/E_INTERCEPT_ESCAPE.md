@@ -29,7 +29,8 @@ fn main() {}
 ## How to fix
 
 Use the `Call` inside the interceptor and return its `Outcome`. Store plain
-data taken from it, such as `call.handler_name()`, if you need a record.
+data taken from it, such as `call.handler_name()` or `call.trace().span_id`,
+if you need a record. Read the identifier before `proceed()` consumes the call.
 
 ```hew
 actor Store {

@@ -183,6 +183,7 @@ export type RuntimeContinuation =
   | {
       handler:
         | "children_len"
+        | "actor_trace"
         | "actor_caller"
         | "context_actor_id"
         | "context_supervisor"
@@ -1071,6 +1072,7 @@ const UNIT_FAMILIES = {
   ActorMonitor: ordinary(() => {
     throw new Error("local observations dispatch through actor.call");
   }),
+  ActorTrace: resumable({ handler: "actor_trace" }),
   ActorCaller: resumable({ handler: "actor_caller" }),
   ContextActorId: resumable({ handler: "context_actor_id" }),
   ContextSupervisor: resumable({ handler: "context_supervisor" }),

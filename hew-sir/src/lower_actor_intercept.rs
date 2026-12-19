@@ -532,6 +532,19 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         use InterceptorOperation as Op;
         let ty = self.ty(&receiver.ty);
+        if operation == Op::Trace {
+            let result_ty = self.ty(&expression.ty);
+            self.service.require_aggregate_shape(&result_ty)?;
+            let mut loans = Vec::new();
+            self.lower_borrowed_read(receiver, &mut loans)?;
+            let value = self.intercept_runtime(
+                hew_types::RuntimeCallFamily::ActorTrace,
+                Vec::new(),
+                &result_ty,
+            )?;
+            self.end_call_loans(&loans)?;
+            return value.ok_or_else(|| "incoming trace query returned no value".into());
+        }
         if let Op::Meta(key) = operation {
             let result_ty = self.ty(&expression.ty);
             let ResolvedTy::Named { args, .. } = &result_ty else {

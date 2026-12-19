@@ -4085,6 +4085,16 @@
               "type": "null"
             },
             "family": {
+              "const": "ActorTrace"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
               "const": "ActorRefusalLog"
             }
           }

@@ -95,6 +95,7 @@ impl Checker {
                     };
                     (Op::Meta(key), Ty::option(value))
                 }
+                "trace" => (Op::Trace, nominal(KnownDecl::TraceContext, Vec::new())),
                 "caller" => (Op::Caller, nominal(KnownDecl::Caller, Vec::new())),
                 "handler_name" => (Op::HandlerName, Ty::String),
                 "proceed" => (

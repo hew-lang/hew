@@ -3181,6 +3181,34 @@ class ExecutorV1 {
             this.completeShim(act, term, UNIT);
             return;
           }
+          case "actor_trace": {
+            const trace = act.context.incoming?.trace;
+            const shape = term.aggregate_result_shape;
+            if (!trace || shape == null)
+              throw new Error("missing incoming trace or record shape");
+            const row = this.pkg.aggregates[shape]!;
+            const word = (value: bigint): VmValue => ({ kind: "i64", value });
+            const identifier = (index: number, value: VmValue): VmValue => ({
+              kind: "record",
+              typeId: row.fields[index]!,
+              fields: [value],
+            });
+            this.completeShim(act, term, {
+              kind: "record",
+              typeId: row.name,
+              shape,
+              fields: [
+                identifier(0, {
+                  kind: "record",
+                  typeId: "",
+                  fields: [word(trace.traceIdHi), word(trace.traceIdLo)],
+                }),
+                identifier(1, word(trace.spanId)),
+                identifier(2, word(trace.parentSpanId)),
+              ],
+            });
+            return;
+          }
           case "actor_caller": {
             const caller = act.context.caller ?? { kind: "Task" };
             const payload: VmValue[] = [];

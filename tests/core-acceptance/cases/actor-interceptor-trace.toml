@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-interceptor-trace"
+intent = "Both interceptors retain the incoming identifiers across proceed with recording disabled. A nested delivery carries the sender span, distinct from its receiving span."
+source = "cases/actor-interceptor-trace.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+# The relay must park before the same worker can serve the nested call.
+workers = [1]
+
+[case.expected]
+stdout = "trace preserved\n"
+exit = 0

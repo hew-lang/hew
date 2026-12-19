@@ -1612,6 +1612,14 @@ impl Checker {
             .unwrap_or_else(|| qualified_owned.clone().unwrap_or_else(|| name.to_string()));
         if let Some(declaration) = self.lookup_declaration(&delivery_owner) {
             let head = self.head_of_declaration(crate::NominalId::of_declaration(declaration));
+            if head == crate::KnownDecl::TraceContext.head() {
+                self.report_error(
+                    TypeErrorKind::TraceContext,
+                    span,
+                    "TraceContext is a read-only snapshot supplied by an interceptor call".into(),
+                );
+                return Ty::Error;
+            }
             if self.reject_sealed_delivery_access(&Ty::named_head(head, Vec::new()), span) {
                 return Ty::Error;
             }

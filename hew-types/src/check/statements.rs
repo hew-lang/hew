@@ -572,7 +572,11 @@ impl Checker {
         use crate::runtime_call::{ArrayValueOp, RuntimeCallFamily, VecValueOp};
         use crate::CheckedForLoopKind as Kind;
 
+        let outer = self
+            .direct_for_iterable
+            .replace(SpanKey::in_module(&iterable.1, self.current_module_idx));
         let ty = self.synthesize(&iterable.0, &iterable.1);
+        self.direct_for_iterable = outer;
         let receiver = self.normalize_for_use(&ty);
         let (item_type, kind) = if let Some((yields, _)) = receiver.as_generator() {
             let candidates = self.callable_candidates_for_expr(&iterable.0, &iterable.1);

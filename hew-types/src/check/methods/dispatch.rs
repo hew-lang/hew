@@ -901,9 +901,16 @@ impl Checker {
                     args: type_args,
                 },
                 "iter",
-            ) if type_args
-                .first()
-                .is_some_and(|ty| self.reject_vec_snapshot(method, ty, span)) =>
+            ) if type_args.first().is_some_and(|ty| {
+                // A direct loop over affine callables borrows the vector's
+                // slots. No independent iterator escapes to own a snapshot.
+                let loan = self.direct_for_iterable.as_ref()
+                    == Some(&SpanKey::in_module(span, self.current_module_idx))
+                    && self.subst.resolve(ty).callable_signature().is_some()
+                    && self.vec_iteration_element_mode(ty, span)
+                        == Some(crate::check::types::VecIterationMode::Borrow);
+                !loan && self.reject_vec_snapshot(method, ty, span)
+            }) =>
             {
                 Ty::Error
             }

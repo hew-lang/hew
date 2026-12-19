@@ -4452,6 +4452,9 @@ pub struct Checker {
     /// exempt from the shadowing lints, except over an actor state field —
     /// see `check_shadowing`.
     pub(super) in_for_binding: bool,
+    /// Only the outer method call in a loop header can lend its receiver
+    /// directly to that loop. Nested calls still construct real cursors.
+    pub(super) direct_for_iterable: Option<SpanKey>,
     /// Record-pattern normal forms accumulated while checking.
     pub(super) pending_pattern_plans: HashMap<SpanKey, PatternPlan>,
     /// Invalid record patterns never publish a plan; this set prevents recovery
@@ -5112,6 +5115,7 @@ impl Checker {
             call_graph: HashMap::new(),
             current_function: None,
             in_for_binding: false,
+            direct_for_iterable: None,
             pending_pattern_plans: HashMap::new(),
             invalid_pattern_plan_spans: HashSet::new(),
             in_receive_fn: false,

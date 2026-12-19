@@ -3333,6 +3333,7 @@ impl Checker {
             call_graph: self.call_graph.clone(),
             current_function: self.current_function.clone(),
             in_for_binding: self.in_for_binding.clone(),
+            direct_for_iterable: self.direct_for_iterable.clone(),
             pending_pattern_plans: self.pending_pattern_plans.clone(),
             invalid_pattern_plan_spans: self.invalid_pattern_plan_spans.clone(),
             in_receive_fn: self.in_receive_fn.clone(),

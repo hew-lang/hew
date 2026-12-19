@@ -50,8 +50,13 @@ pub(crate) enum AttrPosition {
 ///
 /// Single authoritative list shared between the parser's closed attribute table,
 /// `hew-types::stdlib_authority`, and the type checker's non-`std/` gate.
-pub const SUBSTRATE_ATTRIBUTES: &[&str] =
-    &["lang_item", "intrinsic", "runtime_capability", "runtime"];
+pub const SUBSTRATE_ATTRIBUTES: &[&str] = &[
+    "lang_item",
+    "intrinsic",
+    "runtime_capability",
+    "runtime",
+    "io_timeout",
+];
 
 /// Whether `name` is a compiler-internal substrate attribute legal only inside `std/`.
 #[must_use]
@@ -121,7 +126,7 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
         // `std/`; non-`std/` uses are rejected with `E_UNKNOWN_ATTRIBUTE` by
         // the type checker.
         "lang_item" => LANG_ITEM_POSITIONS,
-        "intrinsic" => &[FreeFn, ImplMethod],
+        "intrinsic" | "io_timeout" => &[FreeFn, ImplMethod],
         "runtime_capability" => &[ExternFn, FreeFn, ImplMethod, TraitMethod],
         "runtime" => &[ImplMethod],
         _ => return None,

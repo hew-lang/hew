@@ -42,6 +42,7 @@ fn last_io_error() -> fs.IoError {
 /// Concurrent reads take lines in the order they started, each line going to
 /// exactly one of them. A read that a deadline or an enclosing scope cancels
 /// consumes nothing: the next read returns the line that was pending.
+#[io_timeout]
 pub fn read_line() -> Option<string> fails fs.IoError {
     var line = next_line()?;
     if line.is_empty() {
@@ -63,6 +64,7 @@ pub fn read_line() -> Option<string> fails fs.IoError {
 }
 
 /// Write a string to standard output without a trailing newline.
+#[io_timeout]
 pub fn write(s: string) fails fs.IoError {
     let status = unsafe {
         hew_io_write(s)?
@@ -73,6 +75,7 @@ pub fn write(s: string) fails fs.IoError {
 }
 
 /// Write a string to standard error without a trailing newline.
+#[io_timeout]
 pub fn write_err(s: string) fails fs.IoError {
     let status = unsafe {
         hew_io_write_err(s)?
@@ -86,6 +89,7 @@ pub fn write_err(s: string) fails fs.IoError {
 ///
 /// Waits like `read_line`, and returns `fs.IoError` on failure. Invalid UTF-8 becomes
 /// U+FFFD.
+#[io_timeout]
 pub fn read_all() -> string fails fs.IoError {
     var all = next_line()?;
     var reading = !all.is_empty();

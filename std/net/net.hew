@@ -461,6 +461,7 @@ trait ListenerMethods {
 
 impl ListenerMethods for Listener {
     /// Wait until a client connects and return the new `Connection`.
+    #[io_timeout]
     fn accept(self) -> Result<Connection, NetError> {
         unsafe {
             let connection = hew_tcp_accept(self);
@@ -584,6 +585,7 @@ impl ConnectionMethods for Connection {
     /// the write timeout passed after `n` bytes of `data` reached the OS, so
     /// the stream position is unknown and the connection should be retired.
     /// Any other failure traps.
+    #[io_timeout]
     fn send(self, data: bytes) -> Result<(), SendError> {
         let status = unsafe {
             hew_tcp_write(self, data)
@@ -726,6 +728,7 @@ pub fn listen(addr: string) -> Result<Listener, NetError> {
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn connect(addr: string) -> Result<Connection, NetError> {
     unsafe {
         let conn = hew_tcp_connect(addr);

@@ -1,6 +1,8 @@
 //! DNS hostname resolution.
 //!
 //! Resolve hostnames to IP address strings using the system resolver.
+//! Both operations accept a local `timeout:`. A zero or negative budget
+//! expires before resolution. A detached resolver discards its late answer.
 //!
 //! # Examples
 //!
@@ -8,7 +10,7 @@
 //! import std.net.dns;
 //!
 //! fn main() {
-//!     let addrs = dns.resolve("localhost") handle error {
+//!     let addrs = dns.resolve("localhost", timeout: 500ms) handle error {
 //!         println(f"operation failed: {error}");
 //!         return;
 //!     };
@@ -64,6 +66,7 @@ fn last_dns_error() -> net.NetError {
 ///
 /// Returns `Err(net.NetError)` when the hostname is invalid, cannot be
 /// resolved, times out, is cancelled, or hits an OS resolver error.
+#[io_timeout]
 pub fn resolve(hostname: string) -> Vec<string> fails net.NetError {
     let addrs = unsafe {
         hew_dns_resolve(hostname)?
@@ -78,6 +81,7 @@ pub fn resolve(hostname: string) -> Vec<string> fails net.NetError {
 ///
 /// Returns `Err(net.NetError)` when the hostname is invalid, cannot be
 /// resolved, times out, is cancelled, or hits an OS resolver error.
+#[io_timeout]
 pub fn lookup_host(hostname: string) -> string fails net.NetError {
     let ip = unsafe {
         hew_dns_lookup_host(hostname)?
@@ -86,45 +90,6 @@ pub fn lookup_host(hostname: string) -> string fails net.NetError {
         return error last_dns_error();
     }
     ip
-}
-
-/// Resolve a hostname to all associated IP addresses with a deadline.
-///
-/// `timeout <= 0ns` keeps only the inherited deadline. Returns `Err(net.NetError.TimedOut(0))`
-/// when the deadline expires, or the structured `net.NetError` from resolution.
-/// The resolver keeps running after the deadline; its late answer is discarded.
-///
-/// # Examples
-///
-/// ```hew,no_run
-/// import std.net.dns;
-///
-/// fn main() {
-///     let addrs = dns.resolve_timed("slow.example.com", 500ms) handle error {
-///         println(f"resolve failed: {error}");
-///         return;
-///     };
-///     for addr in addrs {
-///         println(addr);
-///     }
-/// }
-/// ```
-pub fn resolve_timed(hostname: string, timeout: duration) -> Result<Vec<string>, net.NetError> {
-    if timeout <= 0ns {
-        return resolve(hostname);
-    }
-    resolve(hostname, timeout: timeout)
-}
-
-/// Resolve a hostname to its first IP address with a deadline.
-///
-/// `timeout <= 0ns` keeps only the inherited deadline. Returns `Err(net.NetError.TimedOut(0))`
-/// when the deadline expires, or the structured `net.NetError` from resolution.
-pub fn lookup_host_timed(hostname: string, timeout: duration) -> Result<string, net.NetError> {
-    if timeout <= 0ns {
-        return lookup_host(hostname);
-    }
-    lookup_host(hostname, timeout: timeout)
 }
 
 // ── FFI bindings ──────────────────────────────────────────────────────

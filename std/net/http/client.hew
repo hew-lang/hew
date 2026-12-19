@@ -264,6 +264,7 @@ fn content_type_headers(content_type: string) -> Vec<(string, string)> {
 ///     resp.close();
 /// }
 /// ```
+#[io_timeout]
 pub fn request(method: string, url: string, body: string, headers: Vec<(string, string)>) -> Response fails HttpError {
     let response = unsafe {
         hew_http_request_hew(method, url, body, headers)
@@ -313,6 +314,7 @@ pub fn request(method: string, url: string, body: string, headers: Vec<(string, 
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn request_string(method: string, url: string, body: string, headers: Vec<(string, string)>) -> string fails HttpError {
     let response = request(method, url, body, headers)?;
     response.body()?
@@ -331,6 +333,7 @@ pub fn request_string(method: string, url: string, body: string, headers: Vec<(s
 ///     resp.close();
 /// }
 /// ```
+#[io_timeout]
 pub fn get(url: string) -> Response fails HttpError {
     request("GET", url, "", empty_headers())?
 }
@@ -347,6 +350,7 @@ pub fn get(url: string) -> Response fails HttpError {
 ///     resp.close();
 /// }
 /// ```
+#[io_timeout]
 pub fn post(url: string, content_type: string, body: string) -> Response fails HttpError {
     request("POST", url, body, content_type_headers(content_type))?
 }
@@ -372,6 +376,7 @@ pub fn post(url: string, content_type: string, body: string) -> Response fails H
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn get_string(url: string) -> string fails HttpError {
     request_string("GET", url, "", empty_headers())?
 }
@@ -398,6 +403,7 @@ pub fn get_string(url: string) -> string fails HttpError {
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn post_string(url: string, content_type: string, body: string) -> string fails HttpError {
     request_string("POST", url, body, content_type_headers(content_type))?
 }

@@ -2869,6 +2869,7 @@ mod tests {
         let mut fn_sigs = HashMap::from([(
             crate::DefId::for_test("display"),
             FnSig {
+                io_timeout: false,
                 inferred_return: false,
                 param_defaults: Vec::new(),
                 impl_method: None,

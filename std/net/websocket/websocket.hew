@@ -154,6 +154,7 @@ impl ConnMethods for Conn {
         };
         if selected.is_empty() { .None } else { .Some(selected) }
     }
+    #[io_timeout]
     fn send_text(self, text: string) -> Result<(), net.NetError> {
         if unsafe {
             hew_ws_send_text(self, text)
@@ -163,6 +164,7 @@ impl ConnMethods for Conn {
             .Err(last_net_error())
         }
     }
+    #[io_timeout]
     fn send_binary(self, data: bytes) -> Result<(), net.NetError> {
         if unsafe {
             hew_ws_send_binary(self, data)
@@ -172,6 +174,7 @@ impl ConnMethods for Conn {
             .Err(last_net_error())
         }
     }
+    #[io_timeout]
     fn recv(self) -> Result<Option<Message>, net.NetError> {
         next_message(self, -1)
     }
@@ -239,6 +242,7 @@ trait ServerMethods {
 }
 
 impl ServerMethods for Server {
+    #[io_timeout]
     fn accept(self) -> Conn fails net.NetError {
         let connection = unsafe {
             hew_ws_server_accept(self)
@@ -323,6 +327,7 @@ pub trait WebSocketHandler {
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn connect(url: string, options: ConnectOptions) -> Conn fails net.NetError {
     for protocol in options.subprotocols {
         if protocol.is_empty() || protocol.contains(",") || protocol.contains(" ") {

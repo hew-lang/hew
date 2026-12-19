@@ -6403,9 +6403,10 @@ the request, so a spawned actor, one-way message or timer does not inherit it.
 
 Use `net.connect_timeout(address, 2s)` for connection establishment and
 `server.set_request_timeout(2s)` for incoming HTTP request bodies. TCP timeout
-setters accept a negative duration to clear the socket's limit. Non-positive
-durations disable only the local limit on `dns.resolve_timed`,
-`dns.lookup_host_timed` and the QUIC stream timeout methods. Positive
+setters accept a negative duration to clear the socket's limit. DNS calls such as
+`dns.resolve(host, timeout: 500ms)` and `dns.lookup_host(host, timeout: 1s)`
+return `NetError.TimedOut` before resolution if the budget is zero or negative.
+The QUIC stream timeout methods disable their local limit for non-positive durations. Positive
 fractional milliseconds round upward at native APIs that use milliseconds.
 
 An operation that finishes before the timer wins keeps its result. If the

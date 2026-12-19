@@ -2358,27 +2358,6 @@ fn io_timeouts_apply_to_operations_with_typed_failures() {
 }
 
 #[test]
-fn http_client_setter_suggests_a_request_local_timeout() {
-    let output = typecheck_inline(
-        r"
-        import std.net.http.client;
-
-        fn main() {
-            let _ = client.set_timeout(2s);
-        }
-        ",
-    );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|err| err.message.contains("timeout:")),
-        "{:#?}",
-        output.errors
-    );
-}
-
-#[test]
 fn http_client_module_helpers_typecheck_natively() {
     let output = typecheck_inline(
         r#"

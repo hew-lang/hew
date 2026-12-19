@@ -226,17 +226,17 @@ fn test_dns_invalid_inputs_and_timed_resolution_return_typed_results() {
         .Err(net.NetError.InvalidArgument(detail)) => assert(detail.contains("NUL")),
         _ => panic("expected InvalidArgument for NUL hostname"),
     }
-    let timed_ok = dns.lookup_host_timed("127.0.0.1", 1s);
+    let timed_ok = dns.lookup_host("127.0.0.1", timeout: 1s);
     match timed_ok {
         .Ok(ip) => assert(ip == "127.0.0.1"),
         .Err(err) => panic(f"expected numeric loopback lookup to succeed, got {err}"),
     }
-    let timed_addrs = dns.resolve_timed("127.0.0.1", 1s);
+    let timed_addrs = dns.resolve("127.0.0.1", timeout: 1s);
     match timed_addrs {
         .Ok(addrs) => assert(!addrs.is_empty()),
         .Err(err) => panic(f"expected numeric loopback resolve to succeed, got {err}"),
     }
-    let timed_bad = dns.resolve_timed("", 1s);
+    let timed_bad = dns.resolve("", timeout: 1s);
     match timed_bad {
         .Err(net.NetError.InvalidArgument(_)) => {}
         _ => panic("expected InvalidArgument for timed empty hostname"),

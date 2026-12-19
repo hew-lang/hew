@@ -24,6 +24,7 @@ unsafe impl Send for Deadline {}
 /// The expiring operation and the failure it completes with.
 struct Expiry {
     operation: Weak<HewAsyncIo>,
+    generation: u64,
     failure: fn() -> IoFailure,
 }
 
@@ -31,7 +32,7 @@ unsafe extern "C" fn expired(context: *mut c_void) {
     // SAFETY: firing or successful removal owns this Box, never both.
     let expiry = unsafe { Box::from_raw(context.cast::<Expiry>()) };
     if let Some(operation) = expiry.operation.upgrade() {
-        operation.complete(Err((expiry.failure)()));
+        operation.complete_for_deadline(expiry.generation, Err((expiry.failure)()));
     }
 }
 
@@ -57,7 +58,7 @@ impl Drop for Deadline {
 
 impl HewAsyncIo {
     /// Complete with `failure` after `duration` unless the operation finishes
-    /// first. Replaces any earlier deadline; completion removes it.
+    /// first. An inactivity timer may restart only beneath the captured cap.
     pub(super) fn set_deadline(self: &Arc<Self>, duration: Duration, failure: fn() -> IoFailure) {
         let wheel = crate::timer_periodic::global_wheel();
         // SAFETY: the process monotonic clock has no preconditions.
@@ -72,6 +73,9 @@ impl HewAsyncIo {
         now_ns: u64,
         wheel: *mut HewTimerWheel,
     ) {
+        let duration = u64::try_from(self.cap.raw()).map_or(duration, |expiry| {
+            duration.min(Duration::from_nanos(expiry.saturating_sub(now_ns)))
+        });
         if duration.is_zero() {
             self.complete(Err(failure()));
             return;
@@ -83,11 +87,19 @@ impl HewAsyncIo {
         // Hold registration through publication: an immediate callback may
         // complete the operation but cannot remove an unpublished handle.
         let mut deadline = self.native.deadline.lock_or_recover();
-        if !self.is_pending() {
-            return;
-        }
+        let generation = {
+            let state = self.state.lock_or_recover();
+            if !matches!(*state, super::State::Pending(_)) {
+                return;
+            }
+            self.native
+                .deadline_generation
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                + 1
+        };
         let payload = Box::into_raw(Box::new(Expiry {
             operation: Arc::downgrade(self),
+            generation,
             failure,
         }));
         // Preserve both the start clock and the duration exactly.
@@ -114,12 +126,36 @@ impl HewAsyncIo {
         }
     }
 
+    #[cfg(all(test, unix))]
+    pub(super) fn fire_cap_for_test(self: &Arc<Self>) {
+        let cap = u64::try_from(self.cap.raw()).expect("operation has an inherited deadline");
+        // SAFETY: the private wheel lives through the terminal callback, which
+        // removes this operation's registration before the wheel is freed.
+        unsafe {
+            let wheel = crate::timer_wheel::hew_timer_wheel_new();
+            let now = crate::timer_wheel::timer_wheel_cursor_ms(wheel) * 1_000_000;
+            self.set_deadline_on_wheel(Duration::MAX, IoFailure::timed_out, now, wheel);
+            crate::timer_wheel::timer_wheel_tick_at(
+                wheel,
+                crate::timer_deadline::Deadline::from_nanos(cap),
+            );
+            self.clear_deadline();
+            crate::timer_wheel::hew_timer_wheel_free(wheel);
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn has_deadline(&self) -> bool {
         self.native.deadline.lock_or_recover().is_some()
     }
 
     pub(super) fn clear_deadline(&self) {
-        let deadline = self.native.deadline.lock_or_recover().take();
+        let mut guard = self.native.deadline.lock_or_recover();
+        self.native
+            .deadline_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let deadline = guard.take();
+        drop(guard);
         drop(deadline);
     }
 }
@@ -135,6 +171,43 @@ mod tests {
 
     fn timeout() -> IoFailure {
         timed_out("deadline probe")
+    }
+
+    #[test]
+    fn ambient_cap_stops_a_write_despite_recent_progress() {
+        use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+        let _runtime = crate::runtime_test_guard();
+        let (ready, waker) = Readiness::new();
+        // SAFETY: the test retains the private wheel through operation release.
+        unsafe {
+            let wheel = hew_timer_wheel_new();
+            let now = timer_wheel_cursor_ms(wheel) * 1_000_000;
+            let cap = now + 50_000_000;
+            let _context = TestExecutionContext::install(HewExecutionContext {
+                request_deadline: crate::request_deadline::RequestDeadline::from_raw(
+                    i64::try_from(cap).unwrap(),
+                ),
+                ..HewExecutionContext::default()
+            });
+            let operation = HewAsyncIo::new(waker.descriptor());
+            let inactivity = Duration::from_millis(40);
+            operation.set_deadline_on_wheel(inactivity, timeout, now, wheel);
+            operation.set_deadline_on_wheel(inactivity, timeout, now + 30_000_000, wheel);
+            crate::timer_wheel::timer_wheel_tick_at(
+                wheel,
+                crate::timer_deadline::Deadline::from_nanos(cap - 1),
+            );
+            assert!(operation.is_pending());
+            crate::timer_wheel::timer_wheel_tick_at(
+                wheel,
+                crate::timer_deadline::Deadline::from_nanos(cap),
+            );
+            let status = operation.state.lock_or_recover().status();
+            drop(operation);
+            hew_timer_wheel_free(wheel);
+            assert_eq!(status, AsyncIoStatus::Error);
+            assert!(ready.take_ready());
+        }
     }
 
     #[test]

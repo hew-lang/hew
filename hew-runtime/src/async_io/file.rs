@@ -80,8 +80,11 @@ impl FileRequest {
                     use std::io::Read as _;
                     let _guard = cancellation.register_file(&file, &caller)?;
                     let mut content = Vec::new();
-                    if cancellation.is_cancelled() || caller.is_cancelled() {
+                    if cancellation.is_cancelled() || caller.is_explicitly_cancelled() {
                         return Err(std::io::ErrorKind::Interrupted.into());
+                    }
+                    if caller.is_timed_out() {
+                        return Err(std::io::ErrorKind::TimedOut.into());
                     }
                     file.read_to_end(&mut content)?;
                     Ok(content)
@@ -105,8 +108,11 @@ impl FileRequest {
                 let written = file.lock().and_then(|mut file| {
                     use std::io::Write as _;
                     let _guard = cancellation.register_file(&file, &caller)?;
-                    if cancellation.is_cancelled() || caller.is_cancelled() {
+                    if cancellation.is_cancelled() || caller.is_explicitly_cancelled() {
                         return Err(std::io::ErrorKind::Interrupted.into());
+                    }
+                    if caller.is_timed_out() {
+                        return Err(std::io::ErrorKind::TimedOut.into());
                     }
                     file.write_all(&bytes)
                 });
@@ -189,7 +195,7 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
             return;
         }
     };
-    if !operation.is_pending() {
+    if !operation.can_start() {
         request.discard();
         return;
     }
@@ -219,7 +225,7 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
 unsafe fn submit(
     pool: Option<*mut HewBlockingPool>,
     waker: *const HewWaker,
-    request: Result<FileRequest, IoFailure>,
+    mut request: Result<FileRequest, IoFailure>,
     stream_owner: Option<Option<crate::owned_value_budget::ValueOwner>>,
 ) -> *const HewAsyncIo {
     // SAFETY: the start entrypoint lends the waker for this call.
@@ -229,13 +235,20 @@ unsafe fn submit(
         | FileRequest::StreamRead(_, caller)
         | FileRequest::ReadFile(_, caller)
         | FileRequest::WriteFile(_, _, caller),
-    ) = &request
+    ) = &mut request
     {
+        *caller = Arc::new(super::library::SocketCancellation::with_cap(operation.cap));
         // The operation has not been published or cloned yet.
         Arc::get_mut(&mut operation)
             .expect("unpublished file operation")
             .native
             .socket_cancel = Some(Arc::clone(caller));
+    }
+    if !operation.admit() {
+        if let Ok(request) = request {
+            request.discard();
+        }
+        return Arc::into_raw(operation);
     }
     match (pool, request) {
         (_, Err(error)) => operation.complete(Err(error)),
@@ -316,7 +329,10 @@ pub(super) fn read_stream(operation: &Arc<HewAsyncIo>, stream: StreamLoan) {
     submit_to(
         pool,
         operation,
-        FileRequest::StreamRead(stream.0, Arc::default()),
+        FileRequest::StreamRead(
+            stream.0,
+            Arc::new(super::library::SocketCancellation::with_cap(operation.cap)),
+        ),
     );
 }
 
@@ -442,8 +458,11 @@ impl FileCancellation {
     ) -> std::io::Result<FileCancellationGuard<'_>> {
         use std::os::windows::io::AsRawHandle as _;
         let guard = self.register(Some(file.as_raw_handle() as usize))?;
-        if self.is_cancelled() || caller.is_cancelled() {
+        if self.is_cancelled() || caller.is_explicitly_cancelled() {
             return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        if caller.is_timed_out() {
+            return Err(std::io::ErrorKind::TimedOut.into());
         }
         Ok(guard)
     }

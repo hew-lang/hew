@@ -402,13 +402,18 @@ impl Mail {
         }
     }
 
-    fn send(&self, transport: &SmtpTransport) -> Result<(), SmtpFailure> {
+    fn send(&self, transport: &SmtpTransport, operation: Option<&LibraryOperation<Sent>>) -> Sent {
         let call = if self.html {
             "hew_smtp_send_html"
         } else {
             "hew_smtp_send"
         };
-        transport.send(&self.build()?).map(|_| ()).map_err(|err| {
+        let message = self.build()?;
+        // Connecting and preparing the message can exhaust the budget.
+        if operation.is_some_and(|operation| !operation.can_start()) {
+            return Err(SmtpFailure::cancelled("SMTP send stopped before delivery"));
+        }
+        transport.send(&message).map(|_| ()).map_err(|err| {
             let (kind, code) = classify_lettre_error(&err);
             SmtpFailure::new(kind, code, format!("{call}: send failed: {err}"))
         })
@@ -526,7 +531,7 @@ unsafe fn start_send(
         submit_blocking_job(
             waker,
             OperationKind::Socket,
-            move |_: &LibraryOperation<Sent>| mail.send(&transport?),
+            move |operation: &LibraryOperation<Sent>| mail.send(&transport?, Some(operation)),
         )
     }
 }
@@ -580,7 +585,9 @@ unsafe fn start_send_once(
         submit_blocking_job(
             waker,
             OperationKind::Connect,
-            move |_: &LibraryOperation<Sent>| mail.send(&account.connect(Security::StartTls)?),
+            move |operation: &LibraryOperation<Sent>| {
+                mail.send(&account.connect(Security::StartTls)?, Some(operation))
+            },
         )
     }
 }
@@ -640,10 +647,12 @@ unsafe fn operation_failure(operation: *const HewAsyncIo, prefix: &str) -> Optio
     // SAFETY: the caller owns the live request.
     let status = unsafe { hew_runtime::async_io::hew_async_io_restore_error(operation) };
     (status == AsyncIoStatus::Error as i32).then(|| {
-        let errno = hew_runtime::stream_error::take_last_errno();
+        let (kind, errno) = hew_runtime::stream_error::take_last_error_kind_and_errno();
         let reason = hew_runtime::stream_error::take_last_error().unwrap_or_default();
         let message = format!("{prefix}: {reason}");
-        if errno == CANCELLED_ERRNO {
+        if kind == hew_runtime::stream_error::IO_ERROR_KIND_TIMED_OUT {
+            SmtpFailure::new(SMTP_ERR_TIMED_OUT, 0, message)
+        } else if errno == CANCELLED_ERRNO {
             SmtpFailure::cancelled(message)
         } else {
             SmtpFailure::connect(message)
@@ -728,6 +737,20 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::ptr;
+
+    #[test]
+    fn expired_smtp_connect_reports_timeout() {
+        // SAFETY: null strings mean empty inputs and the adapter matches the job.
+        unsafe {
+            let operation = Pending::expired(|waker| {
+                hew_async_smtp_connect(ptr::null(), 0, ptr::null(), ptr::null(), waker)
+            });
+            assert!(operation
+                .take(ptr::null_mut(), hew_async_smtp_take_connect)
+                .is_null());
+        }
+        assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_TIMED_OUT);
+    }
 
     fn make_test_conn() -> *mut HewSmtpConn {
         Box::into_raw(Box::new(HewSmtpConn {
@@ -927,7 +950,9 @@ mod tests {
     /// Send on this thread.
     fn send(conn: *const HewSmtpConn, mail: &Mail) -> i32 {
         // SAFETY: `conn` is null or live.
-        publish_send(unsafe { transport_of(conn) }.and_then(|transport| mail.send(&transport)))
+        publish_send(
+            unsafe { transport_of(conn) }.and_then(|transport| mail.send(&transport, None)),
+        )
     }
 
     #[test]

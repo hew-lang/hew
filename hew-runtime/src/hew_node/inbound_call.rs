@@ -99,36 +99,45 @@ impl InboundAsks {
     }
 
     /// Only the authenticated connection publication that submitted an ask may retract it.
+    /// An already-admitted one-way submission survives sender deadline expiry.
     pub(crate) fn withdraw(
         &self,
         destination: crate::node_identity::Location,
         publication: u64,
         request_id: u64,
     ) {
-        let mut targets = self.targets.lock_or_recover();
-        let selected = targets.iter().find_map(|(target, calls)| {
-            calls
-                .iter()
-                .position(|work| {
-                    let call = work.call.lock_or_recover();
-                    call.as_ref().is_some_and(|call| {
+        let pending = {
+            let mut targets = self.targets.lock_or_recover();
+            let mut found = None;
+            'search: for (target, calls) in &mut *targets {
+                for index in 0..calls.len() {
+                    let mut call = calls[index].call.lock_or_recover();
+                    let matches = call.as_ref().is_some_and(|call| {
                         call.publication == publication
                             && call.request_id == request_id
                             && call.destination == destination
-                    })
-                })
-                .map(|index| (*target, index))
-        });
-        let Some((target, index)) = selected else {
-            return;
+                    });
+                    if !matches {
+                        continue;
+                    }
+                    if call.as_ref().is_some_and(PendingCall::is_admitted_one_way) {
+                        return;
+                    }
+                    let taken = call.take();
+                    drop(call);
+                    calls.swap_remove(index);
+                    found = Some((*target, taken));
+                    break 'search;
+                }
+            }
+            let Some((target, taken)) = found else {
+                return;
+            };
+            if targets.get(&target).is_some_and(Vec::is_empty) {
+                targets.remove(&target);
+            }
+            taken
         };
-        let calls = targets.get_mut(&target).expect("selected admitted request");
-        let work = calls.swap_remove(index);
-        if calls.is_empty() {
-            targets.remove(&target);
-        }
-        drop(targets);
-        let pending = work.call.lock_or_recover().take();
         drop(pending);
     }
 
@@ -213,23 +222,17 @@ impl ReadyWork for InboundAsk {
 enum PendingState {
     Input(Option<InboundRequest>),
     Active(*mut HewActorCall),
-    Queued {
-        request: Arc<crate::request_state::RequestState>,
-        timer: *mut crate::coro_sleep::HewCoroSleep,
-    },
+    Queued(Arc<crate::request_state::RequestState>),
     Done,
 }
 
 impl Drop for PendingState {
     fn drop(&mut self) {
-        // SAFETY: the pending owner exclusively owns each operation and timer.
+        // SAFETY: the pending owner exclusively owns each operation.
         unsafe {
             match self {
                 Self::Active(operation) => hew_actor_call_free(*operation),
-                Self::Queued { request, timer } => {
-                    request.withdraw();
-                    crate::coro_sleep::hew_coro_sleep_free(*timer);
-                }
+                Self::Queued(request) => request.withdraw(),
                 Self::Input(_) | Self::Done => {}
             }
         }
@@ -259,6 +262,18 @@ pub(super) struct PendingCall {
 unsafe impl Send for PendingCall {}
 
 impl PendingCall {
+    fn is_admitted_one_way(&self) -> bool {
+        if self.kind.is_completion() {
+            return false;
+        }
+        match self.state {
+            PendingState::Queued(_) => true,
+            // SAFETY: the call mutex gives exclusive access to the active call.
+            PendingState::Active(operation) => unsafe { (*operation).is_admitted_one_way() },
+            PendingState::Input(_) | PendingState::Done => false,
+        }
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "one owned request and its reply route"
@@ -306,9 +321,8 @@ impl PendingCall {
                 let queued = if discarded {
                     PendingState::Done
                 } else {
-                    // SAFETY: the taken local admission transfers its timer once.
-                    let (request, timer) = unsafe { (*operation).take_queued() };
-                    PendingState::Queued { request, timer }
+                    // SAFETY: the active operation retains its request until we replace it.
+                    PendingState::Queued(unsafe { (*operation).queued_request() })
                 };
                 self.state = queued;
                 send_reply_envelope(
@@ -355,13 +369,7 @@ impl PendingCall {
             return true;
         }
         let _remote_trace_source = crate::tracing::enter_remote_trace_source();
-        if let PendingState::Queued { request, timer } = &self.state {
-            if request.deadline.expired()
-                // SAFETY: this pending publication retains the moved timer.
-                || (!timer.is_null() && unsafe { crate::coro_sleep::hew_coro_sleep_status(*timer) } > 0)
-            {
-                request.withdraw();
-            }
+        if let PendingState::Queued(request) = &self.state {
             return request.terminal();
         }
         if let PendingState::Input(request) = &mut self.state {

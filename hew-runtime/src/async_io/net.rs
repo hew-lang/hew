@@ -74,6 +74,9 @@ impl WriteData {
 
 enum Attempt {
     Done(Result<IoValue, IoFailure>),
+    /// A write chunk succeeded while an inactivity timer is active; refresh
+    /// that timer outside the action lock before writing the next chunk.
+    Progressed,
     /// The syscall would block; `progressed` reports a partial write.
     Blocked {
         progressed: bool,
@@ -109,7 +112,12 @@ fn failed(tcp: bool, operation: &str, error: &io::Error) -> Attempt {
     Attempt::Done(Err(IoFailure::from_io(operation, error)))
 }
 
-fn attempt(slot: &Slot, action: &mut Action) -> Attempt {
+fn attempt(
+    operation: &HewAsyncIo,
+    slot: &Slot,
+    action: &mut Action,
+    has_inactivity_timeout: bool,
+) -> Attempt {
     if slot.is_closed() {
         return Attempt::Done(Err(crate::reactor::cancelled_failure(
             "I/O handle closed while waiting",
@@ -174,6 +182,9 @@ fn attempt(slot: &Slot, action: &mut Action) -> Attempt {
             let bytes = data.bytes();
             let mut progressed = false;
             while *written < bytes.len() {
+                if operation.is_settled() || operation.cap.expired() {
+                    return Attempt::Done(Err(io_timed_out()));
+                }
                 let end = bytes.len().min(*written + WRITE_CHUNK);
                 match channel.write(&bytes[*written..end]) {
                     Ok(0) => {
@@ -188,6 +199,9 @@ fn attempt(slot: &Slot, action: &mut Action) -> Attempt {
                         }
                         *written += count;
                         progressed = true;
+                        if has_inactivity_timeout && *written < bytes.len() {
+                            return Attempt::Progressed;
+                        }
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         return Attempt::Blocked { progressed };
@@ -267,6 +281,9 @@ fn io_timed_out() -> IoFailure {
 /// Try the operation's syscall on this worker; on `WouldBlock`, register it
 /// as the slot's waiter and arm readiness.
 pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
+    if !operation.can_start() {
+        return;
+    }
     let net = operation
         .native
         .net
@@ -281,24 +298,44 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
         advance_stream_read(operation, &net.slot, stream);
         return;
     }
-    let attempt = attempt(&net.slot, &mut net.action.lock_or_recover());
-    match attempt {
-        Attempt::Done(result) => operation.complete(result),
-        Attempt::Blocked { progressed } => {
-            match net.slot.wait(net.direction, operation) {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(error) => {
-                    operation.complete(Err(error));
+    loop {
+        let timeout = net.slot.timeout(net.direction);
+        let attempt = attempt(
+            operation,
+            &net.slot,
+            &mut net.action.lock_or_recover(),
+            timeout.is_some(),
+        );
+        match attempt {
+            Attempt::Done(result) => {
+                operation.complete(result);
+                return;
+            }
+            Attempt::Progressed => {
+                if let Some(timeout) = timeout {
+                    operation.set_deadline(timeout, io_timed_out);
+                }
+                if !operation.can_start() {
                     return;
                 }
             }
-            // A read deadline counts from the operation's start; a write
-            // deadline measures inactivity, so progress restarts it.
-            if let Some(timeout) = net.slot.timeout(net.direction) {
-                if progressed || !operation.has_deadline() {
-                    operation.set_deadline(timeout, io_timed_out);
+            Attempt::Blocked { progressed } => {
+                match net.slot.wait(net.direction, operation) {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(error) => {
+                        operation.complete(Err(error));
+                        return;
+                    }
                 }
+                // A read deadline counts from the operation's start; a write
+                // deadline measures inactivity, so progress restarts it.
+                if progressed {
+                    if let Some(timeout) = timeout {
+                        operation.set_deadline(timeout, io_timed_out);
+                    }
+                }
+                return;
             }
         }
     }
@@ -418,7 +455,6 @@ unsafe fn start_on(
     waker: *const HewWaker,
     stream_owner: Option<Option<crate::owned_value_budget::ValueOwner>>,
 ) -> *const HewAsyncIo {
-    let admitted = admit(&slot, &action, direction);
     let net = NetOp {
         slot,
         direction,
@@ -428,6 +464,20 @@ unsafe fn start_on(
     };
     // SAFETY: the caller borrows a valid descriptor through this call.
     let operation = unsafe { HewAsyncIo::with_net(waker, Some(net), stream_owner) };
+    let net = operation
+        .native
+        .net
+        .as_ref()
+        .expect("installed readiness operation");
+    if let Some(timeout) = net.slot.timeout(direction) {
+        operation.set_deadline(timeout, io_timed_out);
+    } else if !operation.admit() {
+        return Arc::into_raw(operation);
+    }
+    if !operation.can_start() {
+        return Arc::into_raw(operation);
+    }
+    let admitted = admit(&net.slot, &net.action.lock_or_recover(), direction);
     match admitted {
         Ok(()) => advance(&operation),
         Err(error) => operation.complete(Err(error)),
@@ -560,10 +610,18 @@ pub unsafe extern "C" fn hew_async_tcp_write(
                 )
             }
         }
-        result => {
+        Ok(None) => {
             // SAFETY: the borrowed waker obeys the ordinary submission contract.
             let operation = unsafe { HewAsyncIo::new(waker) };
-            operation.complete(result.map(|_| IoValue::Count(0)));
+            if operation.admit() {
+                operation.complete(Ok(IoValue::Count(0)));
+            }
+            Arc::into_raw(operation)
+        }
+        Err(error) => {
+            // SAFETY: the borrowed waker obeys the ordinary submission contract.
+            let operation = unsafe { HewAsyncIo::new(waker) };
+            operation.complete(Err(error));
             Arc::into_raw(operation)
         }
     }
@@ -581,7 +639,9 @@ pub(crate) unsafe fn start_tcp_stream_write(
     if bytes.is_empty() {
         // SAFETY: caller lends the descriptor during operation construction.
         let operation = unsafe { HewAsyncIo::new(waker) };
-        operation.complete(Ok(IoValue::Count(0)));
+        if operation.admit() {
+            operation.complete(Ok(IoValue::Count(0)));
+        }
         Arc::into_raw(operation)
     } else {
         let action = Action::Write {

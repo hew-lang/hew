@@ -5569,7 +5569,7 @@ Signatures the rules fix:
 | `fs.read(path)` | `-> Result<string, IoError>` (`InvalidUtf8` on bad UTF-8) |
 | `stream.pipe(capacity)` | `-> Result<(Sink<T>, Stream<T>), PipeError>` |
 | `stream.open(path)` | `-> Result<Stream<bytes>, fs.IoError>` |
-| `dns.resolve(host)`, `dns.resolve_timed(host, d)` | `-> Result<Vec<string>, NetError>` |
+| `dns.resolve(host)`, `dns.resolve(host, timeout: d)` | `-> Result<Vec<string>, NetError>` |
 | `observe.read(key)` | `-> Option<i64>` |
 | `observe.barrier()` | `-> Result<(), ObserveError>` |
 | `http.Server.accept()` | `-> Result<Request, NetError>` |
@@ -6958,7 +6958,7 @@ actor Gateway {
     receive fn fetch(url: string) -> string fails client.HttpError {
         // Ends at the caller's deadline or after 2s, whichever is sooner.
         let response = client.get(url, timeout: 2s)?;
-        response.text()
+        response.body()?
     }
 }
 ```
@@ -12614,7 +12614,6 @@ A row is removed when the toolchain enforces its rule.
 | An interceptor reads the incoming deadline, the trace context and caller-set metadata under typed `MetaKey<T>` keys | [§2.1.4](#214-actor-interceptors) | A call exposes only the request, the handler name and the caller; `MetaKey` does not exist and no metadata travels with a call. |
 | A trap during a delivery records its `DeliveryStage` | [§2.1.4](#214-actor-interceptors), [§2.1.1](#211-actor-message-protocol) | `CrashInfo` has no `stage`, so a caller cannot tell a trap in an interceptor before the handler from one in the handler. |
 | A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
-| Ambient deadlines for standard-library I/O; per-call `timeout:` only shortens; `deadline_remaining()` | [§4.5.1](#451-deadlines) | I/O does not draw on the caller's deadline, standard I/O calls take no `timeout:` argument, `deadline_remaining` is undefined, and the HTTP client's `set_timeout` sets one process-wide timeout. |
 | `race` is retired; the standard library provides `first_ok` | [§4.11.2](#4112-first-success-first_ok) | `race [...]` is accepted, and `first_ok` does not exist. |
 | Mailboxes are bounded by default; `mailbox unbounded` is written; queued messages and parked callers are both bounded | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are unbounded. |
 | A transport read failure is a typed error | [§6.4.4](#644-failure-disclosure-normative), [§6.4.7](#647-sockets) | A socket or file read failure traps the reading actor. |

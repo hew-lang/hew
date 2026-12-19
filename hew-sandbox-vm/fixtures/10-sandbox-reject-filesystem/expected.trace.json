@@ -63,7 +63,7 @@
     }
   },
   "fixture_id": "sandbox-reject-filesystem",
-  "hew_version": "0.13.2",
+  "hew_version": "0.15.0",
   "profile": "sandbox.sandbox-vm-export.v0",
   "replay": {
     "inputs": [],

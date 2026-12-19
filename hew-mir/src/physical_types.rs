@@ -522,6 +522,7 @@ pub struct PhysicalOffloadSlot {
 /// arguments and result its environment stores, in declaration order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalOffload {
+    pub observes_deadline: bool,
     pub failure_domain: hew_types::CallableFailureDomain,
     pub symbol: String,
     pub params: Vec<PhysicalOffloadSlot>,

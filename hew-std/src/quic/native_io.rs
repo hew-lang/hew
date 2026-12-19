@@ -23,7 +23,8 @@ use super::{
     set_constructor_last_error_typed, set_last_error_meta, set_last_wait_status, BytesTriple,
     HewQuicConn, HewQuicEndpoint, HewQuicEvent, HewQuicStream, EVENT_ERROR,
     HEW_QUIC_ERR_ABSENT_HANDLE, HEW_QUIC_ERR_CANCELLED, QUIC_ERR_KIND_CANCELLED,
-    QUIC_ERR_KIND_INVALID_ARGUMENT, QUIC_ERR_KIND_IO, QUIC_ERR_KIND_NONE, REQUEST,
+    QUIC_ERR_KIND_INVALID_ARGUMENT, QUIC_ERR_KIND_IO, QUIC_ERR_KIND_NONE, QUIC_ERR_KIND_TIMED_OUT,
+    REQUEST,
 };
 
 /// A handle the request borrows, or the copied bytes it sends.
@@ -53,19 +54,19 @@ impl<T: Answer> Drop for Outcome<T> {
 
 /// A call's result and the value its ABI uses to report a failure.
 trait Answer: Sized + 'static {
-    fn failure() -> Self;
+    fn failure(status: c_int) -> Self;
     /// Release a result its caller gave up on.
     fn discard(self) {}
 }
 
 impl Answer for c_int {
-    fn failure() -> Self {
-        EVENT_ERROR
+    fn failure(status: c_int) -> Self {
+        status
     }
 }
 
 impl Answer for BytesTriple {
-    fn failure() -> Self {
+    fn failure(_: c_int) -> Self {
         empty_bytes_triple()
     }
     fn discard(self) {
@@ -75,7 +76,7 @@ impl Answer for BytesTriple {
 }
 
 impl Answer for *mut HewQuicEvent {
-    fn failure() -> Self {
+    fn failure(_: c_int) -> Self {
         event_ptr(EVENT_ERROR)
     }
     fn discard(self) {
@@ -85,7 +86,7 @@ impl Answer for *mut HewQuicEvent {
 }
 
 impl Answer for *mut HewQuicConn {
-    fn failure() -> Self {
+    fn failure(_: c_int) -> Self {
         std::ptr::null_mut()
     }
     fn discard(self) {
@@ -95,7 +96,7 @@ impl Answer for *mut HewQuicConn {
 }
 
 impl Answer for *mut HewQuicStream {
-    fn failure() -> Self {
+    fn failure(_: c_int) -> Self {
         std::ptr::null_mut()
     }
     fn discard(self) {
@@ -154,14 +155,16 @@ unsafe fn take<T: Answer>(operation: *const HewAsyncIo, out: *mut T) -> i32 {
         if status != AsyncIoStatus::Error as i32 {
             return 0;
         }
-        let errno = hew_runtime::stream_error::take_last_errno();
+        let (kind, errno) = hew_runtime::stream_error::take_last_error_kind_and_errno();
         let detail = hew_runtime::stream_error::take_last_error().unwrap_or_default();
-        out.write(T::failure());
-        let (status, kind) = if errno == hew_runtime::async_io::library::CANCELLED_ERRNO {
+        let (status, kind) = if kind == hew_runtime::stream_error::IO_ERROR_KIND_TIMED_OUT {
+            (-2, QUIC_ERR_KIND_TIMED_OUT)
+        } else if errno == hew_runtime::async_io::library::CANCELLED_ERRNO {
             (HEW_QUIC_ERR_CANCELLED, QUIC_ERR_KIND_CANCELLED)
         } else {
             (EVENT_ERROR, QUIC_ERR_KIND_IO)
         };
+        out.write(T::failure(status));
         set_last_wait_status(status);
         set_constructor_last_error_typed(kind, i64::from(errno), detail);
         1
@@ -394,4 +397,17 @@ pub unsafe extern "C" fn hew_async_quic_take_recv(
 ) -> i32 {
     // SAFETY: forwarded from the caller's contract.
     unsafe { take(operation, out) }
+}
+
+#[test]
+fn expired_quic_send_reports_timeout() {
+    use std::ptr;
+    // SAFETY: the send accepts null inputs. The adapter matches the job.
+    unsafe {
+        let operation = crate::test_operation::Pending::expired(|waker| {
+            hew_async_quic_send(ptr::null_mut(), ptr::null(), 0, waker)
+        });
+        assert_eq!(operation.take(0, hew_async_quic_take_send), -2);
+    }
+    assert_eq!(super::hew_quic_last_error_kind(), QUIC_ERR_KIND_TIMED_OUT);
 }

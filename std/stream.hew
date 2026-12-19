@@ -117,6 +117,7 @@ fn pipe_halves<T>(capacity: i64) -> (Sink<T>, Stream<T>, bool) {}
 ///
 /// Each item is one chunk of the file; `.lines()` re-frames the bytes into
 /// text lines. A read failure after open traps the reading actor.
+#[io_timeout]
 pub fn open(path: string) -> Result<Stream<bytes>, fs.IoError> {
     unsafe {
         let input = hew_stream_from_file_read(path);

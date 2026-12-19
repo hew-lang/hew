@@ -67,6 +67,8 @@ fn runtime_role_name(role: SirRuntimeVariantRole) -> super::package::RuntimeVari
         Role::OptionNone => super::package::RuntimeVariantRole::OptionNone,
         Role::ResultOk => super::package::RuntimeVariantRole::ResultOk,
         Role::ResultErr => super::package::RuntimeVariantRole::ResultErr,
+        Role::OffloadTimedOut => super::package::RuntimeVariantRole::OffloadTimedOut,
+        Role::OffloadFailed => super::package::RuntimeVariantRole::OffloadFailed,
         Role::StartErrorFull => super::package::RuntimeVariantRole::StartErrorFull,
         Role::StartErrorStopping => super::package::RuntimeVariantRole::StartErrorStopping,
         Role::StartErrorFaulted => super::package::RuntimeVariantRole::StartErrorFaulted,
@@ -2159,33 +2161,6 @@ impl<'m> Walker<'m> {
                     unwind: None,
                 }
             }
-            // The VM has no pool: an offloaded extern runs as the call it wraps.
-            SemTerminator::Suspend {
-                kind: SuspendKind::Offload { function },
-                inputs,
-                result,
-                resumes,
-                ..
-            } => {
-                let signature = usize::try_from(function.0)
-                    .ok()
-                    .and_then(|index| self.module.offloads.get(index))
-                    .ok_or_else(|| EmitError::new("offload names no published extern"))?;
-                let normal = resumes
-                    .first()
-                    .ok_or_else(|| EmitError::new("offload has no resume edge"))?;
-                wire::TermKind::ExternCall {
-                    result_resource: self.extern_result_resource(result),
-                    aggregate_result_shape: None,
-                    args: boundaries(inputs),
-                    result: call_result(result, &self.managed_ids),
-                    normal: Some(Some(encode_edge(normal))),
-                    unwind: None,
-                    request_shapes: None,
-                    r#extern: self.extern_id(&signature.symbol),
-                    result_shape: self.result_shape(result),
-                }
-            }
             SemTerminator::Suspend {
                 kind,
                 inputs,
@@ -2194,7 +2169,7 @@ impl<'m> Walker<'m> {
                 cancel,
                 unwind,
             } => {
-                let (name, detail) = suspend_shape(kind, self.result_resource(result));
+                let (name, detail) = suspend_shape(self, kind, result)?;
                 self.suspend_kind_id(name);
                 wire::TermKind::Suspend {
                     suspension: detail,
@@ -2753,11 +2728,12 @@ const fn trap_kind(kind: TrapKind) -> wire::TrapName {
     reason = "exhaustive suspension-to-wire mapping has one authoritative match"
 )]
 fn suspend_shape(
+    walker: &mut Walker<'_>,
     kind: &SuspendKind,
-    result_resource: Option<u32>,
-) -> (&'static str, wire::Suspension) {
+    result: &CallResult,
+) -> Result<(&'static str, wire::Suspension), EmitError> {
     use wire::Suspension as S;
-    match kind {
+    Ok(match kind {
         SuspendKind::Sleep => ("Sleep", S::Sleep { detail: Some(None) }),
         SuspendKind::SleepUntil => ("SleepUntil", S::SleepUntil { detail: Some(None) }),
         SuspendKind::Await => ("Await", S::Await { detail: Some(None) }),
@@ -2795,19 +2771,29 @@ fn suspend_shape(
                 detail: wire::NativeIoDetail {
                     // The checked result type owns the release slot whether
                     // the caller supplies a path or an open directory.
-                    result_resource,
+                    result_resource: walker.result_resource(result),
                     operation: *operation,
                 },
             },
         ),
-        SuspendKind::Offload { function } => (
-            "Offload",
-            S::Offload {
-                detail: wire::OffloadDetail {
-                    function: function.0,
+        // The browser has no pool. Preserve the suspension, its cancellation
+        // edge and its typed timeout even when the host shim is synchronous.
+        SuspendKind::Offload { function } => {
+            let signature = walker
+                .module
+                .offloads
+                .get(function.0 as usize)
+                .ok_or_else(|| EmitError::new("offload names no published extern"))?;
+            (
+                "Offload",
+                S::Offload {
+                    detail: wire::OffloadDetail {
+                        endpoint: walker.extern_id(&signature.symbol),
+                        observes_deadline: signature.observes_deadline(&walker.module.defs),
+                    },
                 },
-            },
-        ),
+            )
+        }
         SuspendKind::Ask {
             actor,
             message,
@@ -2863,7 +2849,7 @@ fn suspend_shape(
                 },
             },
         ),
-    }
+    })
 }
 
 #[cfg(test)]

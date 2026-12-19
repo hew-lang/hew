@@ -30,6 +30,9 @@ pub fn listeners_closed() -> bool {
 /// The errno for refused admission or a listener that closed its pending accept.
 pub const CANCELLED_ERRNO: i32 = crate::stream_error::CANCELLED_ERRNO;
 
+/// The native socket timeout code used by operation failures.
+pub const TIMED_OUT_ERRNO: i32 = crate::transport::etimedout_errno();
+
 /// The message of an operation a shutdown request refused.
 #[must_use]
 pub fn refusal_message(operation: &str) -> String {
@@ -40,6 +43,7 @@ pub fn refusal_message(operation: &str) -> String {
 /// connection attempt or a send publishes its socket.
 #[derive(Default)]
 pub struct SocketCancellation {
+    cap: crate::request_deadline::RequestDeadline,
     cancelled: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
     listener: bool,
@@ -57,6 +61,22 @@ impl std::fmt::Debug for SocketCancellation {
 }
 
 impl SocketCancellation {
+    pub(super) fn with_cap(cap: crate::request_deadline::RequestDeadline) -> Self {
+        Self {
+            cap,
+            ..Self::default()
+        }
+    }
+
+    /// The budget still available to the next blocking syscall, even if
+    /// timer dispatch has yet to catch up with the runtime clock.
+    #[must_use]
+    pub fn remaining(&self) -> Option<std::time::Duration> {
+        self.cap
+            .remaining()
+            .map(|ns| std::time::Duration::from_nanos(ns.cast_unsigned()))
+    }
+
     /// Publish an owned connection before starting its TLS handshake.
     /// Borrowed operations observe cancellation without shutting down the socket.
     ///
@@ -65,22 +85,42 @@ impl SocketCancellation {
     pub fn bind(&self, socket: &TcpStream) -> std::io::Result<()> {
         let socket = socket.try_clone()?;
         let mut current = self.socket.lock_or_recover();
-        if self.is_cancelled() {
+        if self.is_explicitly_cancelled() {
             let _ = socket.shutdown(Shutdown::Both);
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
                 "socket operation cancelled",
             ));
         }
+        if self.is_timed_out() {
+            let _ = socket.shutdown(Shutdown::Both);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "socket operation timed out",
+            ));
+        }
         *current = Some(socket);
         Ok(())
+    }
+
+    /// Whether the operation's captured deadline has expired.
+    #[must_use]
+    pub fn is_timed_out(&self) -> bool {
+        self.cap.expired()
+    }
+
+    /// Whether the caller explicitly cancelled this operation (or listener
+    /// admission closed), independent of deadline expiry.
+    #[must_use]
+    pub fn is_explicitly_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+            || (self.listener && crate::reactor::listener_admission_closed())
     }
 
     /// Whether the owning native request has been cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-            || (self.listener && crate::reactor::listener_admission_closed())
+        self.is_explicitly_cancelled() || self.cap.expired()
     }
 
     /// Run `interrupt` on caller cancellation. Listener operations also
@@ -168,6 +208,14 @@ impl<T: Any + Send> LibraryOperation<T> {
             .operation
             .complete(Ok(IoValue::Library(Box::new(value))));
         owner.release();
+    }
+
+    /// Check the captured deadline again immediately before starting work.
+    /// Expiry can invoke interruption callbacks, so callers must release
+    /// locks shared with those callbacks first.
+    #[must_use]
+    pub fn can_start(&self) -> bool {
+        self.shared.operation.can_start()
     }
 
     /// Whether nothing has ended the operation yet.
@@ -258,7 +306,7 @@ where
     // SAFETY: successful pool admission transfers this unique job to one call.
     let BlockingJob { operation, run } =
         *unsafe { Box::from_raw(context.cast::<BlockingJob<F, T>>()) };
-    if !operation.is_pending() {
+    if !operation.can_start() {
         return;
     }
     if let Some(detach) = crate::blocking_pool::Detach::current() {
@@ -290,7 +338,7 @@ where
         cancel,
         run,
     } = *unsafe { Box::from_raw(context.cast::<Job<F>>()) };
-    if !operation.is_pending() {
+    if !operation.can_start() {
         return;
     }
     if let Some(detach) = crate::blocking_pool::Detach::current() {
@@ -387,6 +435,7 @@ unsafe fn begin(
     // SAFETY: the caller lends the descriptor through submission.
     let mut operation = unsafe { HewAsyncIo::new(waker) };
     let cancel = Arc::new(SocketCancellation {
+        cap: operation.cap,
         listener: kind == OperationKind::Listener,
         ..SocketCancellation::default()
     });
@@ -395,6 +444,9 @@ unsafe fn begin(
         .expect("unpublished socket operation")
         .native
         .socket_cancel = Some(Arc::clone(&cancel));
+    if !operation.admit() {
+        return (operation, None);
+    }
     if kind == OperationKind::Listener && (listeners_closed() || refuses_new_work()) {
         operation.complete(Err(IoFailure::shutting_down("accept")));
         return (operation, None);
@@ -414,7 +466,7 @@ unsafe fn begin(
             }
         });
         operation.cleanup.lock_or_recover().close_observer = Some(observer);
-        if !operation.is_pending() {
+        if !operation.can_start() {
             return (operation, None);
         }
     }

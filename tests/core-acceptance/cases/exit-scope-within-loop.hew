@@ -1,6 +1,6 @@
 fn main() {
     for i in 0..4 {
-        let r = scope within 10ms {
+        let r = scope within 1h {
             i
         } handle failure {
             99

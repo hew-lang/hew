@@ -27,6 +27,8 @@ use hew_cabi::string::{string_from_str, HewString};
 use std::cell::RefCell;
 
 pub(crate) struct LastStreamError {
+    /// A failed offload crossed the point where side effects became possible.
+    offload_started: bool,
     message: Option<String>,
     /// OS errno associated with the last error, or 0 when not set.
     errno: i32,
@@ -38,6 +40,7 @@ pub(crate) struct LastStreamError {
 impl LastStreamError {
     const fn empty() -> Self {
         Self {
+            offload_started: false,
             message: None,
             errno: 0,
             kind: IO_ERROR_KIND_UNCLASSIFIED,
@@ -233,6 +236,7 @@ pub extern "C" fn hew_errno_message(errno: i32) -> *mut HewString {
 pub fn set_last_error(msg: String) {
     LAST_STREAM_ERROR.with(|slot| {
         *slot.borrow_mut() = LastStreamError {
+            offload_started: false,
             message: Some(msg),
             errno: 0,
             kind: IO_ERROR_KIND_UNCLASSIFIED,
@@ -248,6 +252,7 @@ pub fn set_last_error(msg: String) {
 pub fn set_last_error_with_errno(msg: String, errno: i32) {
     LAST_STREAM_ERROR.with(|slot| {
         *slot.borrow_mut() = LastStreamError {
+            offload_started: false,
             message: Some(msg),
             errno,
             kind: IO_ERROR_KIND_UNCLASSIFIED,
@@ -265,13 +270,25 @@ pub fn set_last_error_with_errno(msg: String, errno: i32) {
 /// so the raw platform code is preserved while classification stays correct
 /// across platforms whose errno spaces diverge.
 pub fn set_last_error_with_errno_and_kind(msg: String, errno: i32, kind: i32) {
+    restore_operation_error(msg, errno, kind, false);
+}
+
+pub(crate) fn restore_operation_error(msg: String, errno: i32, kind: i32, offload_started: bool) {
     LAST_STREAM_ERROR.with(|slot| {
         *slot.borrow_mut() = LastStreamError {
+            offload_started,
             message: Some(msg),
             errno,
             kind,
         };
     });
+}
+
+/// Whether the failed offload may have changed external state. Read once
+/// alongside the error before the next operation replaces its metadata.
+#[no_mangle]
+pub extern "C" fn hew_stream_last_offload_started() -> bool {
+    LAST_STREAM_ERROR.with(|slot| std::mem::take(&mut slot.borrow_mut().offload_started))
 }
 
 /// Whether the current thread has a stream/sink error, even with an empty

@@ -219,6 +219,15 @@ impl Display for IoError {
 
 impl Error for IoError {}
 
+impl From<OffloadError> for IoError {
+    fn from(value: OffloadError) -> IoError {
+        match value {
+            .TimedOut => IoError.TimedOut(0),
+            .Failed => IoError.Message("the blocking operation failed"),
+        }
+    }
+}
+
 /// Construct an `IoError.TimedOut(0)` value without a platform-specific
 /// errno. Useful for in-process deadline expiry where there is no OS error
 /// to map (e.g. `fs.io_error_from_errno` would need a platform-aware errno
@@ -254,6 +263,7 @@ pub type ReadFile {
 
 impl ReadFile {
     /// Read the remaining bytes, leaving the cursor at EOF on success.
+    #[io_timeout]
     pub fn read(self) -> Result<bytes, IoError> {
         unsafe {
             let data = hew_file_read_remaining(self);
@@ -276,6 +286,7 @@ pub type WriteFile {
 }
 
 impl WriteFile {
+    #[io_timeout]
     pub fn write(self, data: bytes) -> Result<(), IoError> {
         match unsafe {
             hew_file_write_handle(self, data)
@@ -294,6 +305,7 @@ impl WriteFile {
 
 /// Acquire read authority over a file. Call this in the trusted launcher and
 /// pass the returned value to the component that needs it.
+#[io_timeout]
 pub fn open_read(path: string) -> Result<ReadFile, IoError> {
     unsafe {
         let file = hew_file_open_read(path);
@@ -303,6 +315,7 @@ pub fn open_read(path: string) -> Result<ReadFile, IoError> {
 
 /// Create or truncate a file and acquire write authority over it. The returned
 /// resource writes only that opened file; construction is an ambient operation.
+#[io_timeout]
 pub fn open_write(path: string) -> Result<WriteFile, IoError> {
     unsafe {
         let file = hew_file_open_write(path);
@@ -319,12 +332,14 @@ pub type ReadDir {
 
 impl ReadDir {
     /// Read a whole child file through an independently owned read handle.
+    #[io_timeout]
     pub fn read(self, path: string) -> bytes fails IoError {
         let file = self.open_read(path)?;
         file.read()?
     }
 
     /// Open a read-only child file whose owner survives this directory's close.
+    #[io_timeout]
     pub fn open_read(self, path: string) -> Result<ReadFile, IoError> {
         unsafe {
             let file = hew_dir_read_open_file(self, path);
@@ -357,12 +372,14 @@ pub type WriteDir {
 
 impl WriteDir {
     /// Create or truncate a child file and write its complete contents.
+    #[io_timeout]
     pub fn write(self, path: string, data: bytes) fails IoError {
         let file = self.open_write(path)?;
         file.write(data)?;
     }
 
     /// Create or truncate a child file without acquiring read authority.
+    #[io_timeout]
     pub fn open_write(self, path: string) -> Result<WriteFile, IoError> {
         unsafe {
             let file = hew_dir_write_open_file(self, path);
@@ -419,6 +436,7 @@ pub fn open_write_dir(path: string) -> Result<WriteDir, IoError> {
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn read(file_path: string) -> string fails IoError {
     let data = read_bytes(file_path)?;
     match utf8.decode(data) {
@@ -430,6 +448,7 @@ pub fn read(file_path: string) -> string fails IoError {
 /// Write a string to a file, creating or overwriting it.
 ///
 /// Returns `Ok(())` on success.
+#[io_timeout]
 pub fn write(file_path: string, content: string) -> Result<(), IoError> {
     write_bytes(file_path, content.to_bytes())
 }
@@ -437,12 +456,12 @@ pub fn write(file_path: string, content: string) -> Result<(), IoError> {
 /// Append a string to the end of a file.
 ///
 /// Creates the file if it does not exist.
-pub fn append(file_path: string, content: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_file_append(file_path, content)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+#[io_timeout]
+pub fn append(file_path: string, content: string) fails IoError {
+    if unsafe {
+        hew_file_append(file_path, content)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
@@ -460,26 +479,27 @@ pub fn append(file_path: string, content: string) -> Result<(), IoError> {
 /// ```
 pub fn exists(path: string) -> bool {
     unsafe {
-        hew_file_exists(path) != 0
+        hew_file_exists(path).expect("the file-system predicate runs on the blocking pool") != 0
     }
 }
 
 /// Delete a file.
 ///
 /// Returns `Err(IoError.NotFound(_))` when the path is missing.
-pub fn delete(file_path: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_file_delete(file_path)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+#[io_timeout]
+pub fn delete(file_path: string) fails IoError {
+    if unsafe {
+        hew_file_delete(file_path)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
 /// Returns the size of a file in bytes.
+#[io_timeout]
 pub fn size(path: string) -> i64 fails IoError {
     let size = unsafe {
-        hew_file_size(path)
+        hew_file_size(path)?
     };
     if size < 0 {
         return error last_io_error();
@@ -501,22 +521,26 @@ pub fn size(path: string) -> i64 fails IoError {
 ///     println(data.len());
 /// }
 /// ```
-pub fn read_bytes(file_path: string) -> Result<bytes, IoError> {
+#[io_timeout]
+pub fn read_bytes(file_path: string) -> bytes fails IoError {
     // Keep open and read in one offload. A cancelled caller can resume
     // while the job still owns the path and any late result.
     unsafe {
-        let data = hew_file_read_bytes(file_path);
-        if hew_stream_has_error() { .Err(last_io_error()) } else { .Ok(data) }
+        let data = hew_file_read_bytes(file_path)?;
+        if hew_stream_has_error() {
+            return error last_io_error();
+        }
+        data
     }
 }
 
 /// Write a `bytes` value to a file, creating or overwriting it.
-pub fn write_bytes(file_path: string, data: bytes) -> Result<(), IoError> {
-    match unsafe {
-        hew_file_write_bytes(file_path, data)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+#[io_timeout]
+pub fn write_bytes(file_path: string, data: bytes) fails IoError {
+    if unsafe {
+        hew_file_write_bytes(file_path, data)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
@@ -525,8 +549,8 @@ pub fn write_bytes(file_path: string, data: bytes) -> Result<(), IoError> {
 pub enum CommitError {
     /// The target is untouched and the staging file is removed.
     NotCommitted(IoError);
-    /// The new content is visible but its durability is unproven: the
-    /// directory sync after the rename failed or is unsupported.
+    /// The rename may have completed. The directory sync failed, or the
+    /// caller stopped waiting before the job reported its result.
     Uncertain(IoError);
 }
 
@@ -566,13 +590,24 @@ impl Error for CommitError {}
 ///     }
 /// }
 /// ```
-pub fn write_atomic(path: string, data: bytes) -> Result<(), CommitError> {
+#[io_timeout]
+pub fn write_atomic(path: string, data: bytes) fails CommitError {
     match unsafe {
         hew_file_write_atomic(path, data)
     } {
-        0 => .Ok(()),
-        1 => .Err(CommitError.NotCommitted(last_io_error())),
-        _ => .Err(CommitError.Uncertain(last_io_error())),
+        .Ok(0) => {}
+        .Ok(1) => return error CommitError.NotCommitted(last_io_error()),
+        .Ok(_) => return error CommitError.Uncertain(last_io_error()),
+        .Err(failure) => {
+            // A detached worker may still rename the file. A refused or
+            // unclaimed job can never reach the staging directory.
+            if unsafe {
+                hew_stream_last_offload_started()
+            } {
+                return error CommitError.Uncertain(IoError.from(failure));
+            }
+            return error CommitError.NotCommitted(IoError.from(failure));
+        }
     }
 }
 
@@ -644,9 +679,10 @@ fn metadata_from(raw: RawMetadata) -> Metadata fails IoError {
 }
 
 /// Describe the file `path` names, following symbolic links.
+#[io_timeout]
 pub fn metadata(path: string) -> Metadata fails IoError {
     metadata_from(unsafe {
-        hew_fs_metadata(path)
+        hew_fs_metadata(path)?
     })?
 }
 
@@ -666,9 +702,10 @@ pub fn metadata(path: string) -> Metadata fails IoError {
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn symlink_metadata(path: string) -> Metadata fails IoError {
     metadata_from(unsafe {
-        hew_fs_symlink_metadata(path)
+        hew_fs_symlink_metadata(path)?
     })?
 }
 
@@ -687,9 +724,10 @@ pub fn current_owner() -> Option<i64> {
 /// is `IoError.AlreadyExists`; a mode bit the system declines (set-group-ID
 /// for a group the user is not in) is `IoError.PermissionDenied`.
 /// `IoError.Unsupported` on Windows and WASI.
+#[io_timeout]
 pub fn create_new(path: string, data: bytes, mode: i64) fails IoError {
     if unsafe {
-        hew_fs_create_new(path, data, mode)
+        hew_fs_create_new(path, data, mode)?
     } != 0 {
         return error last_io_error();
     }
@@ -709,6 +747,7 @@ pub fn create_new(path: string, data: bytes, mode: i64) fails IoError {
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn create_private(path: string, data: bytes) fails IoError {
     create_new(path, data, 0o600)?
 }
@@ -716,9 +755,10 @@ pub fn create_private(path: string, data: bytes) fails IoError {
 /// Create the directory `path`, whose parent must exist, with exactly the
 /// permission bits `mode` whatever the umask. `IoError.Unsupported` on
 /// Windows and WASI.
+#[io_timeout]
 pub fn mkdir_mode(path: string, mode: i64) fails IoError {
     if unsafe {
-        hew_fs_mkdir_mode(path, mode)
+        hew_fs_mkdir_mode(path, mode)?
     } != 0 {
         return error last_io_error();
     }
@@ -726,6 +766,7 @@ pub fn mkdir_mode(path: string, mode: i64) fails IoError {
 
 /// Create the directory `path` usable by its owner alone (mode `0o700`); see
 /// `mkdir_mode`.
+#[io_timeout]
 pub fn mkdir_private(path: string) fails IoError {
     mkdir_mode(path, 0o700)?
 }
@@ -742,9 +783,10 @@ fn read_checked(data: bytes) -> bytes fails IoError {
 /// Read a regular file of at most `limit` bytes without following a final
 /// symbolic link. A link, a directory or a device fails, and a larger file
 /// fails rather than being truncated.
+#[io_timeout]
 pub fn read_nofollow(path: string, limit: i64) -> bytes fails IoError {
     read_checked(unsafe {
-        hew_fs_read_nofollow(path, limit)
+        hew_fs_read_nofollow(path, limit)?
     })?
 }
 
@@ -753,9 +795,10 @@ pub fn read_nofollow(path: string, limit: i64) -> bytes fails IoError {
 /// `IoError.PermissionDenied`. The checks read the file that was opened, so a
 /// file swapped in after them is never read. `IoError.Unsupported` on
 /// Windows and WASI.
+#[io_timeout]
 pub fn read_private(path: string, limit: i64) -> bytes fails IoError {
     read_checked(unsafe {
-        hew_fs_read_private(path, limit)
+        hew_fs_read_private(path, limit)?
     })?
 }
 
@@ -831,9 +874,10 @@ type RawSpace {
 
 /// The capacity of the file system holding `path`.
 /// WASI preview1 returns `IoError.Unsupported`.
+#[io_timeout]
 pub fn space(path: string) -> Space fails IoError {
     let raw = unsafe {
-        hew_fs_space(path)
+        hew_fs_space(path)?
     };
     if raw.status != 0 {
         return error last_io_error();
@@ -846,24 +890,24 @@ pub fn space(path: string) -> Space fails IoError {
 ///
 /// Fails if any parent directory does not exist. Use `mkdir_all` to create
 /// parent directories automatically.
-pub fn mkdir(dir_path: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_fs_mkdir(dir_path)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+#[io_timeout]
+pub fn mkdir(dir_path: string) fails IoError {
+    if unsafe {
+        hew_fs_mkdir(dir_path)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
 /// Create a directory and all its parent components.
 ///
 /// Create a directory and all its parent components.
-pub fn mkdir_all(dir_path: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_fs_mkdir_all(dir_path)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+#[io_timeout]
+pub fn mkdir_all(dir_path: string) fails IoError {
+    if unsafe {
+        hew_fs_mkdir_all(dir_path)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
@@ -883,39 +927,43 @@ pub fn mkdir_all(dir_path: string) -> Result<(), IoError> {
 ///     }
 /// }
 /// ```
-pub fn list_dir(dir_path: string) -> Result<Vec<string>, IoError> {
+#[io_timeout]
+pub fn list_dir(dir_path: string) -> Vec<string> fails IoError {
     unsafe {
-        let entries = hew_fs_list_dir(dir_path);
-        if hew_stream_has_error() { .Err(last_io_error()) } else { .Ok(entries) }
+        let entries = hew_fs_list_dir(dir_path)?;
+        if hew_stream_has_error() {
+            return error last_io_error();
+        }
+        entries
     }
 }
 
 /// Rename or move a file or directory.
 ///
-pub fn rename(from: string, to: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_fs_rename(from, to)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+#[io_timeout]
+pub fn rename(from: string, to: string) fails IoError {
+    if unsafe {
+        hew_fs_rename(from, to)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
 /// Copy a file.
 ///
-pub fn copy(from: string, to: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_fs_copy(from, to)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+#[io_timeout]
+pub fn copy(from: string, to: string) fails IoError {
+    if unsafe {
+        hew_fs_copy(from, to)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
 /// Check whether a path is a directory.
 pub fn is_dir(path: string) -> bool {
     unsafe {
-        hew_fs_is_dir(path) != 0
+        hew_fs_is_dir(path).expect("the file-system predicate runs on the blocking pool") != 0
     }
 }
 
@@ -1021,6 +1069,8 @@ extern "C" {
     fn hew_file_read_stream_is_valid(stream: FileReadStream) -> bool;
     fn hew_stream_has_error() -> bool;
     fn hew_stream_last_error() -> string;
+    #[runtime_capability(value)]
+    fn hew_stream_last_offload_started() -> bool;
     fn hew_stream_last_errno() -> i32; // INTERNAL-ABI: OS errno from thread-local; 0 when none recorded
     fn hew_stream_last_error_kind() -> i32; // INTERNAL-ABI: canonical cross-platform error-kind tag; 0 when none
     fn hew_errno_kind(errno: i32) -> i32; // INTERNAL-ABI: canonical tag for a raw errno in the running target's errno space

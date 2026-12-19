@@ -35,6 +35,12 @@ MUTATIONS = [
         "durations_cannot_overflow_into_unlimited_time",
     ),
     (
+        "reporting negative time after expiry",
+        "saturating_sub(now).max(0)",
+        "saturating_sub(now)",
+        "expiry_is_exact_and_cannot_reverse_as_time_advances",
+    ),
+    (
         "missing the exact expiry instant",
         "remaining <= 0",
         "remaining < 0",

@@ -64,6 +64,7 @@ async function run(bytecode, options = {}) {
   return await runBytecode(bytecode, {
     fixtureId: "v1-test",
     traceId: "trace:v1-test",
+    directoryRoots: options.directoryRoots,
     replay: {
       seed: options.seed ?? 3,
       step_budget: options.stepBudget ?? 10_000,
@@ -1168,4 +1169,202 @@ test("v1: recursion past the frame limit fails with StackOverflow", async () => 
     trace.final_state.stderr.join(""),
     "hew: failure: StackOverflow (215)\n",
   );
+});
+
+function deadlineCall(symbol, dst, to, args = []) {
+  return {
+    op: "extern.call",
+    extern: symbol,
+    args: args.map((value) => ({ value, decision: "copy" })),
+    result: dst === null ? null : { value: dst, own: "none" },
+    result_shape: null,
+    normal: { to, args: [] },
+    unwind: null,
+    span: null,
+  };
+}
+
+test("v1: virtual expiry leaves the next stdin line unread and reports TimedOut", async () => {
+  const trace = await run(
+    pkg({
+      runtime_families: [
+        PRINT_LN,
+        { id: 1, family: "I64ToString" },
+        { id: 2, family: "FileRead", detail: "LastErrorKind" },
+        { id: 3, family: "BytesDecodeUtf8Lossy" },
+      ],
+      externs: [
+        { id: 0, symbol: "hew_io_deadline_enter" },
+        { id: 1, symbol: "hew_io_deadline_leave" },
+      ],
+      suspend_kinds: ["NativeIo"],
+      functions: [
+        fn(0, "main", [
+          block(
+            0,
+            [{ op: "const.int", dst: 0, value: "0", ty: "i64", span: null }],
+            deadlineCall(0, 7, 1, [0]),
+          ),
+          block(1, [], readLineTerm(1, 2)),
+          block(2, [], deadlineCall(1, null, 3, [7])),
+          block(3, [], {
+            ...toStringCall2(0, 2, 4),
+            family: 2,
+            args: [],
+          }),
+          block(4, [], toStringCall2(2, 3, 5)),
+          block(5, [], printTerm(3, 6)),
+          block(6, [], readLineTerm(4, 7)),
+          block(7, [], { ...decodeTerm(4, 5, 8), family: 3 }),
+          block(8, [], printTerm(5, 9)),
+          block(9, [], RETURN_UNIT),
+        ]),
+      ],
+    }),
+    { inputs: [{ kind: "stdin", data: "available" }] },
+  );
+  assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
+  assert.equal(stdout(trace), "4\navailable\n");
+});
+
+test("v1: deadline_remaining reports virtual nanoseconds of the earliest scope", async () => {
+  const trace = await run(
+    pkg({
+      runtime_families: [PRINT_LN, { id: 1, family: "I64ToString" }],
+      externs: [{ id: 0, symbol: "hew_deadline_remaining" }],
+      functions: [
+        fn(0, "main", [
+          block(
+            0,
+            [
+              { op: "const.int", dst: 0, value: "50", ty: "i64", span: null },
+              { op: "const.int", dst: 1, value: "80", ty: "i64", span: null },
+              {
+                op: "task_scope.enter",
+                scope: 0,
+                parent: null,
+                duration: 0,
+                span: null,
+              },
+              {
+                op: "task_scope.enter",
+                scope: 1,
+                parent: 0,
+                duration: 1,
+                span: null,
+              },
+            ],
+            deadlineCall(0, 2, 1),
+          ),
+          block(1, [], toStringCall2(2, 3, 2)),
+          block(2, [], printTerm(3, 3)),
+          block(
+            3,
+            [
+              { op: "task_scope.close", scope: 1, span: null },
+              { op: "task_scope.close", scope: 0, span: null },
+            ],
+            deadlineCall(0, 4, 4),
+          ),
+          block(4, [], toStringCall2(4, 5, 5)),
+          block(5, [], printTerm(5, 6)),
+          block(6, [], RETURN_UNIT),
+        ]),
+      ],
+    }),
+  );
+  assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
+  assert.equal(stdout(trace), "50\n-1\n");
+});
+
+test("v1: positive file deadline waits for host promise without advancing virtual time", async () => {
+  const savedStorage = Object.getOwnPropertyDescriptor(
+    globalThis.navigator,
+    "storage",
+  );
+  const root = {
+    kind: "directory",
+    name: "root",
+    async resolve(target) {
+      return target === root ? [] : null;
+    },
+    async getFileHandle(name) {
+      assert.equal(name, "note.txt");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return {
+        kind: "file",
+        name,
+        async getFile() {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return new Blob(["from-host"]);
+        },
+      };
+    },
+  };
+  Object.defineProperty(globalThis.navigator, "storage", {
+    configurable: true,
+    value: {
+      async getDirectory() {
+        return root;
+      },
+    },
+  });
+  try {
+    const trace = await run(
+      pkg({
+        strings: ["note.txt"],
+        runtime_families: [
+          PRINT_LN,
+          { id: 1, family: "BytesDecodeUtf8Lossy" },
+        ],
+        externs: [
+          { id: 0, symbol: "hew_io_deadline_enter" },
+          { id: 1, symbol: "hew_io_deadline_leave" },
+          { id: 2, symbol: "hew_file_read_bytes" },
+        ],
+        functions: [
+          fn(0, "main", [
+            block(
+              0,
+              [
+                {
+                  op: "const.int",
+                  dst: 0,
+                  value: "3600000000000",
+                  ty: "i64",
+                  span: null,
+                },
+                { op: "const.str", dst: 1, str: 0, span: null },
+              ],
+              deadlineCall(0, 2, 1, [0]),
+            ),
+            block(1, [], {
+              op: "extern.call",
+              extern: 2,
+              args: [{ value: 1, decision: "borrow" }],
+              result: { value: 3, own: "owned" },
+              result_shape: null,
+              normal: { to: 2, args: [] },
+              unwind: null,
+              span: null,
+            }),
+            block(2, [], deadlineCall(1, null, 3, [2])),
+            block(3, [], decodeTerm(3, 4, 4)),
+            block(4, [], printTerm(4, 5)),
+            block(5, [], RETURN_UNIT),
+          ]),
+        ],
+      }),
+      { directoryRoots: { read: root } },
+    );
+    assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
+    assert.equal(stdout(trace), "from-host\n");
+    assert.equal(trace.final_state.virtual_clock.current_ms, 0);
+  } finally {
+    if (savedStorage) {
+      Object.defineProperty(globalThis.navigator, "storage", savedStorage);
+    } else {
+      delete globalThis.navigator.storage;
+    }
+  }
 });

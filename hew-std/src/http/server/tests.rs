@@ -687,6 +687,10 @@ fn a_stalled_body_times_out() {
         request.body(),
         Err("http.request.body: request body read deadline exceeded".to_owned())
     );
+    assert_eq!(
+        hew_http_last_listen_errno(),
+        i64::from(library::TIMED_OUT_ERRNO)
+    );
     let mut status = [0; 12];
     client.read_exact(&mut status).unwrap();
     assert_eq!(&status, b"HTTP/1.1 408");

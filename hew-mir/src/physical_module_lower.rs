@@ -363,6 +363,7 @@ fn lower_physical_with_inventory(
                 })
             };
             Ok(PhysicalOffload {
+                observes_deadline: signature.observes_deadline(&module.defs),
                 failure_domain: signature.failure_domain,
                 symbol: signature.symbol.clone(),
                 params: signature

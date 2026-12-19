@@ -140,6 +140,7 @@ pub mod wasm_capability_ids {
     pub const GENERATORS: WasmCapabilityId = WasmCapabilityId("generators");
     pub const HTTP_CLIENT: WasmCapabilityId = WasmCapabilityId("http-client");
     pub const HTTP_SERVER: WasmCapabilityId = WasmCapabilityId("http-server");
+    pub const IO_DEADLINES: WasmCapabilityId = WasmCapabilityId("io-deadlines");
     pub const JWT: WasmCapabilityId = WasmCapabilityId("jwt");
     pub const LAYOUT_HASHMAP_HASHSET: WasmCapabilityId = WasmCapabilityId("layout-hashmap-hashset");
     pub const LINK_MONITOR: WasmCapabilityId = WasmCapabilityId("link-monitor");
@@ -291,8 +292,6 @@ pub const DETERMINISTIC_FUNCTION_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "std.process.Child.kill", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.net.dns.resolve", capability: WasmCapabilityId("dns") },
     HostOperation { identity: "std.net.dns.lookup_host", capability: WasmCapabilityId("dns") },
-    HostOperation { identity: "std.net.dns.resolve_timed", capability: WasmCapabilityId("dns") },
-    HostOperation { identity: "std.net.dns.lookup_host_timed", capability: WasmCapabilityId("dns") },
     HostOperation { identity: "std.net.cluster.snapshot", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.net.cluster.watch", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.net.cluster.wait_registered", capability: WasmCapabilityId("distributed") },
@@ -427,8 +426,6 @@ pub const GENERATE_FUNCTION_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "std.process.Child.kill", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.net.dns.resolve", capability: WasmCapabilityId("dns") },
     HostOperation { identity: "std.net.dns.lookup_host", capability: WasmCapabilityId("dns") },
-    HostOperation { identity: "std.net.dns.resolve_timed", capability: WasmCapabilityId("dns") },
-    HostOperation { identity: "std.net.dns.lookup_host_timed", capability: WasmCapabilityId("dns") },
     HostOperation { identity: "std.os.env", capability: WasmCapabilityId("process-context") },
     HostOperation { identity: "std.os.set_env", capability: WasmCapabilityId("process-context") },
     HostOperation { identity: "std.os.remove_env", capability: WasmCapabilityId("process-context") },

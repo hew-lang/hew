@@ -5,7 +5,9 @@ extern "C" {
 
 fn main() {
     let outcome = scope within 50ms {
-        unsafe { hew_sleep_ns(9223372036854775807) };
+        let _ = unsafe {
+            hew_sleep_ns(9223372036854775807)
+        };
         "completed"
     } handle failure {
         match failure {

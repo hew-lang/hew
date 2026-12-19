@@ -8,8 +8,7 @@ actor Client {
     var complete: i64;
 
     receive fn fetch(unused: i64) {
-        let _ = client.set_timeout(5000ms);
-        let response = client.get(url).expect("HTTP request succeeds");
+        let response = client.get(url, timeout: 5s).expect("HTTP request succeeds");
         for _ in 0..frames {
             let checksum = response.body().expect("body decodes").len() + response.content_type().expect("read content type").expect("content type is present").len() + response.header("Content-Type").expect("read header").expect("header is present").len();
             println(checksum);

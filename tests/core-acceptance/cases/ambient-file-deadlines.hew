@@ -1,0 +1,12 @@
+import std.fs;
+
+fn main() {
+    match fs.read("missing", timeout: 0ns) {
+        .Err(fs.IoError.TimedOut(_)) => println("read timed out"),
+        _ => println("unexpected read"),
+    }
+    match fs.open_read("missing", timeout: 0ns) {
+        .Err(fs.IoError.TimedOut(_)) => println("open timed out"),
+        _ => println("unexpected open"),
+    }
+}

@@ -184,14 +184,12 @@ pub(crate) unsafe fn claim_message(
         }
         return true;
     };
-    if state.deadline.expired() {
-        if channel.is_null() {
-            state.withdraw();
-        } else {
-            // SAFETY: the caller retains the reply channel throughout expiry.
-            // Preserve reply-versus-expiry ordering under the existing reply lock.
-            unsafe { crate::reply_channel::native::expire_native_request(channel) };
-        }
+    // A one-way send spent its budget on admission. Only a completion
+    // request can expire while queued.
+    if !channel.is_null() && state.deadline.expired() {
+        // SAFETY: the caller retains the reply channel throughout expiry.
+        // Preserve reply-versus-expiry ordering under the existing reply lock.
+        unsafe { crate::reply_channel::native::expire_native_request(channel) };
     }
     match state.claim() {
         Ok(claimed) => claimed,
@@ -204,7 +202,7 @@ pub(crate) unsafe fn claim_message(
     }
 }
 
-/// Read the envelope's immutable inherited budget without a reply-channel loan.
+/// The budget for admission. Only a completion call also lends it to the handler.
 /// # Safety
 /// The envelope is null or retained through the read.
 pub(crate) unsafe fn message_deadline(
@@ -214,4 +212,23 @@ pub(crate) unsafe fn message_deadline(
     unsafe { envelope.as_ref() }
         .and_then(|envelope| envelope.request.as_ref())
         .map_or_else(RequestDeadline::default, |state| state.deadline)
+}
+
+#[test]
+fn admitted_one_way_send_outlives_its_admission_deadline() {
+    use std::ptr;
+    use std::sync::Arc;
+    let _runtime = crate::runtime_test_guard();
+    // SAFETY: the fixture owns this empty envelope through the dispatch claim.
+    unsafe {
+        let envelope = crate::mailbox::hew_msg_envelope_new(ptr::null_mut(), 0, None);
+        assert!(!envelope.is_null());
+        (*envelope).request = Some(Arc::new(RequestState::new(
+            RequestDeadline::from_raw(0),
+            crate::platform::host_io::RemoteAdmissionSlot::NONE,
+        )));
+        let claimed = claim_message(envelope, ptr::null_mut());
+        crate::mailbox::hew_msg_envelope_release(envelope);
+        assert!(claimed, "a one-way message was already admitted");
+    }
 }

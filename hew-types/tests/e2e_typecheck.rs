@@ -2320,6 +2320,44 @@ fn smtp_one_shot_helpers_typecheck() {
 }
 
 #[test]
+fn io_timeouts_apply_to_operations_with_typed_failures() {
+    let output = typecheck_inline(
+        r#"
+        import std.fs;
+        import std.io;
+        import std.net;
+        import std.net.dns;
+        import std.net.http.server as http;
+        import std.net.quic;
+        import std.net.smtp;
+        import std.net.tls;
+        import std.net.websocket;
+        import std.stream;
+
+        fn requests(file: fs.ReadFile, conn: net.Connection, req: http.Request,
+                    quic_stream: quic.QUICStream, secure: tls.TlsStream, ws: websocket.Conn) {
+            let _ = fs.read("file", timeout: 1s);
+            let _ = file.read(timeout: 1s);
+            let _ = io.read_line(timeout: 1s);
+            let _ = net.connect("127.0.0.1:9", timeout: 1s);
+            let _ = conn.send(b"data", timeout: 1s);
+            let _ = req.body("utf-8", timeout: 1s);
+            let _ = dns.resolve("localhost", timeout: 1s);
+            let _ = smtp.connect("localhost", 25, "", "", timeout: 1s);
+            let _ = quic_stream.recv(timeout: 1s);
+            let _ = secure.write(b"data", timeout: 1s);
+            let _ = ws.recv(timeout: 1s);
+        }
+
+        fn main() {
+            let _ = stream.open("file", timeout: 1s);
+        }
+        "#,
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}
+
+#[test]
 fn http_client_module_helpers_typecheck_natively() {
     let output = typecheck_inline(
         r#"
@@ -2327,7 +2365,7 @@ fn http_client_module_helpers_typecheck_natively() {
 
         fn main() {
             let headers: Vec<(string, string)> = Vec.new();
-            let _ = client.set_timeout(250ms);
+            let _ = client.get("https://example.com", timeout: 2s);
             let _body = client.request_string("GET", "https://example.com", "", headers);
         }
         "#,
@@ -2350,7 +2388,7 @@ fn http_client_module_helpers_rejected_on_wasm() {
             import {import};
             fn main() {{
                 let headers: Vec<(string, string)> = Vec.new();
-                let _ = {module}.set_timeout(250ms);
+                let _ = {module}.get("https://example.com", timeout: 2s);
                 let _body = {module}.request_string("GET", "https://example.com", "", headers);
                 let _request = {module}.request;
             }}
@@ -2361,10 +2399,10 @@ fn http_client_module_helpers_rejected_on_wasm() {
 
     assert_http_client_wasm_rejections(
         r#"
-        import std.net.http.client.{request_string, set_timeout};
+        import std.net.http.client.{request_string, get};
         fn main() {
             let headers: Vec<(string, string)> = Vec.new();
-            let _ = set_timeout(250ms);
+            let _ = get("https://example.com", timeout: 2s);
             let _body = request_string("GET", "https://example.com", "", headers);
             let _request = request_string;
         }

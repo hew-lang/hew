@@ -35,30 +35,56 @@ pub struct Delivery {
 #[derive(Debug, Default)]
 struct DeliveryState {
     settled: bool,
+    timed_out: bool,
     finishing: Vec<Weak<HewAsyncIo>>,
 }
 
 impl Delivery {
     /// Complete `finish` once the library is done with the content.
     pub(crate) fn settle(&self, finish: &Arc<HewAsyncIo>) {
-        let mut state = self.state.lock_or_recover();
-        if !state.settled {
-            state.finishing.push(Arc::downgrade(finish));
-            return;
+        let timed_out = {
+            let mut state = self.state.lock_or_recover();
+            if !state.settled {
+                state.finishing.push(Arc::downgrade(finish));
+                return;
+            }
+            state.timed_out
+        };
+        if timed_out {
+            finish.complete(Err(crate::async_io::IoFailure::timed_out()));
+        } else {
+            finish.complete(Ok(IoValue::Count(0)));
         }
-        drop(state);
-        finish.complete(Ok(IoValue::Count(0)));
     }
 
     /// Nothing waits for the content any longer.
     pub(crate) fn release(&self) {
         let finishing = {
             let mut state = self.state.lock_or_recover();
+            if state.settled {
+                return;
+            }
             state.settled = true;
             std::mem::take(&mut state.finishing)
         };
         for finish in finishing.iter().filter_map(Weak::upgrade) {
             finish.complete(Ok(IoValue::Count(0)));
+        }
+    }
+
+    /// Delivery did not start before its deadline; fail waiting and future finishes.
+    pub(crate) fn fail_timed_out(&self) {
+        let finishing = {
+            let mut state = self.state.lock_or_recover();
+            if state.settled {
+                return;
+            }
+            state.settled = true;
+            state.timed_out = true;
+            std::mem::take(&mut state.finishing)
+        };
+        for finish in finishing.iter().filter_map(Weak::upgrade) {
+            finish.complete(Err(crate::async_io::IoFailure::timed_out()));
         }
     }
 }
@@ -70,6 +96,13 @@ pub struct DeliveryReceipt {
     delivery: Arc<Delivery>,
     /// Keep the source live until this receipt and the reader have woken their waiters.
     _source: Arc<HostSource>,
+}
+
+impl DeliveryReceipt {
+    /// Report deadline expiry to any waiting or subsequent `finish()`.
+    pub fn fail_timed_out(self) {
+        self.delivery.fail_timed_out();
+    }
 }
 
 impl Drop for DeliveryReceipt {

@@ -2071,6 +2071,11 @@ pub fn lower_program(
             .map_or_else(Arc::default, |normalized| {
                 Arc::clone(&normalized.source_origins)
             }),
+        io_timeouts: ctx
+            .checked_sites
+            .iter()
+            .filter_map(|(site, key)| type_check_output.io_timeouts.contains(key).then_some(*site))
+            .collect(),
         checked_sites: ctx.checked_sites,
         indexed_place_operations: ctx.indexed_place_operations,
         items,

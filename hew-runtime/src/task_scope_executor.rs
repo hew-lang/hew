@@ -288,6 +288,7 @@ impl Driver {
                     .clone_from(&self.value_owner);
                 let (invocation, result, carrier) = {
                     let mut task = checked(self.task).lock_or_recover();
+                    (*self.state).execution().io_deadline.set(task.io_deadline);
                     let carrier = task
                         .invocation
                         .as_ref()

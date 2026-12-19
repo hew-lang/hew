@@ -109,6 +109,25 @@ impl Drop for OffloadEnv {
     }
 }
 
+impl HewAsyncIo {
+    /// Serialize entry to foreign code with the terminal transition. A timeout
+    /// that wins before this point guarantees the job will never run.
+    pub(crate) fn begin_offload(&self) -> bool {
+        use crate::util::MutexExt as _;
+        let state = self.state.lock_or_recover();
+        if !matches!(*state, super::State::Pending(_)) {
+            return false;
+        }
+        if self.cap.expired() {
+            drop(state);
+            self.complete(Err(super::IoFailure::timed_out()));
+            return false;
+        }
+        self.cleanup.lock_or_recover().offload_started = true;
+        true
+    }
+}
+
 /// Run an `#[offload]` extern call without blocking the calling worker.
 ///
 /// `env` came from `hew_alloc(size, align)` and holds the call's owned
@@ -132,6 +151,7 @@ pub unsafe extern "C" fn hew_async_offload(
     size: usize,
     align: usize,
     waker: *const HewWaker,
+    deadline_aware: i32,
 ) -> *const HewAsyncIo {
     let layout =
         Layout::from_size_align(size.max(1), align).expect("compiler-laid offload environment");
@@ -143,13 +163,25 @@ pub unsafe extern "C" fn hew_async_offload(
         result_live: false,
         error: CarriedError::default(),
     };
-    // SAFETY: the start entrypoint lends the waker for this call.
-    let operation = unsafe { HewAsyncIo::new(waker) };
+    // Only the standard library's infallible predicates have no error carrier.
+    let operation = if deadline_aware != 0 {
+        // SAFETY: the start entrypoint lends the waker for this call.
+        let operation = unsafe { HewAsyncIo::new(waker) };
+        if !operation.admit() {
+            return Arc::into_raw(operation);
+        }
+        operation
+    } else {
+        // SAFETY: the same borrowed descriptor is live through construction.
+        unsafe { HewAsyncIo::unbounded(waker) }
+    };
     match crate::platform::host_io::try_submit_offload_job(&operation, env) {
         Ok(()) | Err(None) => return Arc::into_raw(operation),
         Err(Some(mut env)) => {
-            env.run();
-            operation.complete(Ok(IoValue::Offload(env)));
+            if operation.begin_offload() {
+                env.run();
+                operation.complete(Ok(IoValue::Offload(env)));
+            }
         }
     }
     Arc::into_raw(operation)

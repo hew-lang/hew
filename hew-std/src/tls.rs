@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
+use hew_runtime::async_io::library::SocketCancellation;
 use hew_runtime::bytes::{hew_bytes_from_static, BytesTriple};
 use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hew_runtime::transport::{AttachCallback, NativeActorToken, NativeAttachment};
@@ -409,6 +410,20 @@ pub(crate) fn client_config(trust: Trust<'_>) -> Result<Arc<rustls::ClientConfig
     }
 }
 
+/// Bound the socket APIs by the operation budget, including time already
+/// spent in the pool queue. Retries and redirects share this same instant.
+pub(crate) fn connection_deadline(
+    handshake: Option<Duration>,
+    cancellation: Option<&SocketCancellation>,
+) -> Option<Instant> {
+    let now = Instant::now();
+    handshake
+        .into_iter()
+        .chain(cancellation.and_then(SocketCancellation::remaining))
+        .min()
+        .map(|limit| now.checked_add(limit).unwrap_or(now))
+}
+
 /// The time left before `deadline`, or `TimedOut` once it has passed.
 fn remaining(deadline: Option<Instant>, stage: &str) -> Result<Option<Duration>, ConnectFailure> {
     let Some(deadline) = deadline else {
@@ -427,14 +442,28 @@ pub(crate) fn connect_tcp(
     host: &str,
     port: u16,
     deadline: Option<Instant>,
+    cancellation: Option<&SocketCancellation>,
 ) -> Result<TcpStream, ConnectFailure> {
     use std::net::ToSocketAddrs;
+    let check_active = |stage| {
+        if cancellation.is_some_and(SocketCancellation::is_explicitly_cancelled) {
+            return Err(ConnectFailure::from_io(
+                stage,
+                &io::ErrorKind::Interrupted.into(),
+            ));
+        }
+        if cancellation.is_some_and(SocketCancellation::is_timed_out) {
+            return Err(ConnectFailure::timed_out(stage));
+        }
+        remaining(deadline, stage)
+    };
+    let _ = check_active("resolve")?;
     let addresses = (host, port)
         .to_socket_addrs()
         .map_err(|err| ConnectFailure::from_io("resolve", &err))?;
     let mut last = ConnectFailure::invalid(format!("{host} resolved to no address"));
     for address in addresses {
-        let attempt = match remaining(deadline, "connect")? {
+        let attempt = match check_active("connect")? {
             Some(left) => TcpStream::connect_timeout(&address, left),
             None => TcpStream::connect(address),
         };
@@ -479,13 +508,13 @@ fn connect_tls(
     trust: Trust<'_>,
     handshake_ms: i64,
     io_ms: i64,
-    cancellation: Option<&hew_runtime::async_io::library::SocketCancellation>,
+    cancellation: Option<&SocketCancellation>,
 ) -> Result<HewTlsStream, ConnectFailure> {
+    let deadline = connection_deadline(io_timeout(handshake_ms), cancellation);
     let server_name = ServerName::try_from(host.to_string())
         .map_err(|err| ConnectFailure::invalid(format!("server name {host:?}: {err}")))?;
     let config = client_config(trust)?;
-    let deadline = io_timeout(handshake_ms).map(|limit| Instant::now() + limit);
-    let mut tcp = connect_tcp(host, port, deadline)?;
+    let mut tcp = connect_tcp(host, port, deadline, cancellation)?;
     if let Some(cancellation) = cancellation {
         cancellation
             .bind(&tcp)
@@ -739,7 +768,7 @@ fn connect_validated(
     pem: &[u8],
     handshake_ms: i64,
     io_ms: i64,
-    cancellation: Option<&hew_runtime::async_io::library::SocketCancellation>,
+    cancellation: Option<&SocketCancellation>,
 ) -> Result<HewTlsStream, ConnectFailure> {
     let trust = match trust {
         TLS_TRUST_BUNDLED => Some(Trust::Bundled),

@@ -135,6 +135,9 @@ pub unsafe extern "C" fn hew_async_sink_finish(
     };
     // SAFETY: the borrowed waker is valid through submission.
     let operation = unsafe { HewAsyncIo::new(waker) };
+    if !operation.admit() {
+        return Arc::into_raw(operation);
+    }
     // SAFETY: the caller's loan survives mandatory finish drain.
     if unsafe { crate::platform::host_io::start_async_sink_finish(sink_ref, &operation, waker) } {
         return Arc::into_raw(operation);

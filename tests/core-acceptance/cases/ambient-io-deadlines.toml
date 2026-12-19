@@ -1,0 +1,11 @@
+[[case]]
+id = "ambient-io-deadlines"
+intent = "A non-waiting helper sees the lexical deadline. An expired write emits nothing and restores the enclosing budget."
+source = "cases/ambient-io-deadlines.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "true\ntrue\ntimed out\nrestored\ntrue\n"
+exit = 0

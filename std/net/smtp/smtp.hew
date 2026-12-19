@@ -45,6 +45,7 @@ trait ConnMethods {
 
 impl ConnMethods for Conn {
     /// Send a plain-text email.
+    #[io_timeout]
     fn send(self, from: string, to: string, subject: string, body: string) fails SmtpError {
         let n: i32 = unsafe {
             hew_smtp_send(self, from, to, subject, body)
@@ -54,6 +55,7 @@ impl ConnMethods for Conn {
         }
     }
     /// Send an HTML email.
+    #[io_timeout]
     fn send_html(self, from: string, to: string, subject: string, html: string) fails SmtpError {
         let n: i32 = unsafe {
             hew_smtp_send_html(self, from, to, subject, html)
@@ -191,6 +193,7 @@ fn send_error() -> SmtpError {
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn connect(host: string, port: i64, username: string, password: string) -> Conn fails SmtpError {
     let conn = unsafe {
         hew_smtp_connect(host, port, username, password)
@@ -222,6 +225,7 @@ pub fn connect(host: string, port: i64, username: string, password: string) -> C
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn connect_tls(host: string, port: i64, username: string, password: string) -> Conn fails SmtpError {
     let conn = unsafe {
         hew_smtp_connect_tls(host, port, username, password)
@@ -237,6 +241,7 @@ pub fn connect_tls(host: string, port: i64, username: string, password: string) 
 
 /// Connect with the same STARTTLS path as `connect(...)`, send one plain-text
 /// email, and close the connection.
+#[io_timeout]
 pub fn send(host: string, port: i64, username: string, password: string, from: string, to: string, subject: string, body: string) fails SmtpError {
     let n: i32 = unsafe {
         hew_smtp_send_once(host, port, username, password, from, to, subject, body)
@@ -248,6 +253,7 @@ pub fn send(host: string, port: i64, username: string, password: string, from: s
 
 /// Connect with the same STARTTLS path as `connect(...)`, send one HTML email,
 /// and close the connection.
+#[io_timeout]
 pub fn send_html(host: string, port: i64, username: string, password: string, from: string, to: string, subject: string, html: string) fails SmtpError {
     let n: i32 = unsafe {
         hew_smtp_send_html_once(host, port, username, password, from, to, subject, html)

@@ -103,6 +103,9 @@ export interface ShimHost extends WasmBridgeOptions {
     randomError?: number;
   };
   monotonicTimeNanos(): bigint;
+  deadlineRemaining(): bigint;
+  enterIoDeadline(duration: bigint): bigint;
+  leaveIoDeadline(previous: bigint): void;
   fileError(
     operation: "HasError" | "LastErrorKind" | "LastErrno" | "LastError",
   ): VmValue;
@@ -526,6 +529,29 @@ export function resolveExtern(entry: {
   );
 }
 
+/** Offloads own their arguments and can only return plain data. A producer
+ * that acquires a resource needs NativeIo's checked release slot instead. */
+export function resolveOffload(entry: {
+  symbol: string;
+  native_capability?: string | null;
+}) {
+  const endpoint = resolveExtern(entry);
+  if (endpoint.kind === "ordinary" || endpoint.kind === "refused")
+    return endpoint;
+  if (endpoint.kind === "directory") {
+    switch (endpoint.operation.action) {
+      case "wholeFile":
+      case "exists":
+      case "isDirectory":
+      case "isFile":
+      case "mkdirAll":
+      case "delete":
+        return endpoint;
+    }
+  }
+  return refused(entry.symbol);
+}
+
 type SuspendTerm = Extract<import("./package.js").TermV1, { op: "suspend" }>;
 const SUSPENSION_ROUTES = {
   GeneratorNext: "GeneratorNext",
@@ -549,7 +575,7 @@ const SUSPENSION_ROUTES = {
   CallClosure: refused("CallClosure"),
   Timeout: refused("Timeout"),
   ScopeDeadline: refused("ScopeDeadline"),
-  Offload: refused("Offload"),
+  Offload: "Offload",
 } as const satisfies { [K in SuspendTerm["kind"]]: K | Refused };
 
 type ExecutableSuspension = Extract<
@@ -1842,6 +1868,14 @@ function popBack(_host: ShimHost, args: VmValue[]): VmValue {
 }
 
 const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
+  hew_deadline_remaining: (host) =>
+    int(saturatingI64(host.deadlineRemaining())),
+  hew_io_deadline_enter: (host, args) =>
+    int(host.enterIoDeadline(integer(args, 0))),
+  hew_io_deadline_leave: (host, args) => {
+    host.leaveIoDeadline(integer(args, 0));
+    return UNIT;
+  },
   hew_deque_push_front: (_host, args) => {
     const queue = deque(args);
     queue.items.set(--queue.front, integer(args, 1));

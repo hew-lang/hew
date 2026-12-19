@@ -615,6 +615,7 @@ pub mod actor_observe;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod duplex;
 pub mod execution_context;
+pub mod io_deadline;
 pub mod read_slot;
 pub mod reply_channel;
 pub mod request_deadline;

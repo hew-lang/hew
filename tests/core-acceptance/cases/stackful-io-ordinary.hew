@@ -16,9 +16,9 @@ extern "C" {
 }
 
 fn read_pipe(fifo: string) -> string {
-    unsafe {
+    (unsafe {
         hew_file_read(fifo)
-    }
+    }).expect("read the pipe")
 }
 
 fn sizes(paths: Vec<string>, i: i64) -> i64 {

@@ -2127,14 +2127,18 @@
     },
     "OffloadDetail": {
       "properties": {
-        "function": {
+        "endpoint": {
+          "description": "The checked external operation, indexed in the package's extern table.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "observes_deadline": {
+          "type": "boolean"
         }
       },
-      "required": ["function"],
+      "required": ["endpoint", "observes_deadline"],
       "type": "object"
     },
     "OpV1": {
@@ -8822,6 +8826,18 @@
               "type": "integer"
             },
             "LinkErrorNoContext": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "OffloadFailed": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "OffloadTimedOut": {
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,

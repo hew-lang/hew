@@ -561,16 +561,14 @@ trait ConnectionMethods {
 impl ConnectionMethods for Connection {
     /// Receive the next chunk, an orderly EOF or a transport error.
     fn recv(self) -> Option<bytes> fails fs.IoError {
-        unsafe {
-            let data = hew_tcp_read(self);
-            // Success clears the error slot. A timeout can have no OS errno.
-            if hew_stream_has_error() {
-                let kind = hew_stream_last_error_kind() as i64;
-                let errno = hew_stream_last_errno() as i64;
-                let detail = hew_stream_last_error();
-                return error fs.io_error_from_detail(kind, errno, detail);
-            }
-            if data.is_empty() { .None } else { .Some(data) }
+        // Borrow one read without splitting or closing the connection. Both
+        // forms use the same transport result and managed error payload.
+        let input = unsafe {
+            hew_tcp_read_stream(self)
+        };
+        match input.recv() {
+            .Some(item) => .Some(item?),
+            .None => .None,
         }
     }
     /// Send raw bytes. `Closed` means the peer is gone; `WriteTimedOut(n)` means
@@ -751,7 +749,7 @@ extern "C" {
     fn hew_tcp_accept(listener: Listener) -> Connection;
     fn hew_tcp_connect(addr: string) -> Connection;
     fn hew_tcp_connect_timeout(host: string, port: i32, timeout_ms: i32) -> Connection;
-    fn hew_tcp_read(conn: Connection) -> bytes;
+    fn hew_tcp_read_stream(conn: Connection) -> Stream<Result<bytes, fs.IoError>>;
     // Returns the byte count written (>= 0) on success, or -1 on failure with
     // the OS errno recorded in the shared thread-local (read via
     // hew_stream_last_errno). The Hew side maps the errno to a SendError.
@@ -769,7 +767,6 @@ extern "C" {
     fn hew_tcp_listener_local_port(ln: Listener) -> i32;
     fn hew_listener_is_valid(ln: Listener) -> bool;
     fn hew_connection_is_valid(conn: Connection) -> bool;
-    fn hew_stream_has_error() -> bool;
     fn hew_stream_last_error() -> string;
     fn hew_stream_last_errno() -> i32; // INTERNAL-ABI: OS errno from thread-local; 0 when none recorded
     fn hew_stream_last_error_kind() -> i32; // INTERNAL-ABI: canonical error-kind tag; read before the errno

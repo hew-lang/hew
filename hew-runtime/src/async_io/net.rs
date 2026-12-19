@@ -296,10 +296,24 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
         advance_stream_read(operation, &net.slot, stream);
         return;
     }
-    let attempt = attempt(&net.slot, &mut net.action.lock_or_recover());
+    let (attempt, reading) = {
+        let mut action = net.action.lock_or_recover();
+        (
+            attempt(&net.slot, &mut action),
+            matches!(*action, Action::Read),
+        )
+    };
     match attempt {
         Attempt::Done(result) => operation.complete(result),
         Attempt::Blocked { progressed } => {
+            // A ready item, failure or EOF wins even at an expired deadline.
+            // Arm the timer only once a nonblocking read would have to wait.
+            if reading
+                && !operation.has_deadline()
+                && !operation.arm_reader_deadline(net.slot.timeout(net.direction))
+            {
+                return;
+            }
             match net.slot.wait(net.direction, operation) {
                 Ok(true) => {}
                 Ok(false) => return,
@@ -328,6 +342,9 @@ fn advance_stream_read(
     stream: super::file::StreamLoan,
 ) {
     if !slot.watch_ready() {
+        if !operation.has_deadline() && !operation.arm_reader_deadline(None) {
+            return;
+        }
         match slot.wait(Direction::Read, operation) {
             Ok(_) => return,
             Err(error) if slot.is_closed() => {
@@ -337,6 +354,7 @@ fn advance_stream_read(
             Err(_) => {}
         }
     }
+    operation.clear_deadline();
     super::file::read_stream(operation, stream);
 }
 
@@ -433,8 +451,6 @@ unsafe fn start_on(
     waker: *const HewWaker,
     stream_owner: Option<Option<crate::owned_value_budget::ValueOwner>>,
 ) -> *const HewAsyncIo {
-    let reading = matches!(action, Action::Read) || stream_owner.is_some();
-    let timeout = reading.then(|| slot.timeout(direction)).flatten();
     let admitted = admit(&slot, &action, direction);
     let net = NetOp {
         slot,
@@ -446,7 +462,6 @@ unsafe fn start_on(
     // SAFETY: the caller borrows a valid descriptor through this call.
     let operation = unsafe { HewAsyncIo::with_net(waker, Some(net), stream_owner) };
     match admitted {
-        Ok(()) if reading && !operation.arm_reader_deadline(timeout) => {}
         Ok(()) => advance(&operation),
         Err(error) => operation.complete(Err(error)),
     }

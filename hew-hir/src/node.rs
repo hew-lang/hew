@@ -1047,6 +1047,7 @@ impl HirExprKind {
                 for arm in std::mem::take(&mut select.arms) {
                     pending.push(arm.body);
                     let (HirSelectArmKind::StreamNext { stream: value }
+                    | HirSelectArmKind::ConnectionReceive { call: value }
                     | HirSelectArmKind::Call { call: value }
                     | HirSelectArmKind::TaskAwait { task: value }
                     | HirSelectArmKind::AfterTimer { duration: value }) = arm.kind;
@@ -1989,6 +1990,8 @@ pub enum HirSelectArmKind {
     /// `pat from <stream>.recv()`: binds `Option<T>`, `None` once every sink
     /// has finished.
     StreamNext { stream: Box<HirExpr> },
+    /// Borrow the connection now and run this receive only if selected.
+    ConnectionReceive { call: Box<HirExpr> },
     /// `pat from <actor>.<method>(<args>)`: an ask; binds the complete
     /// checked `Result`.
     Call { call: Box<HirExpr> },

@@ -17,7 +17,6 @@ fn serve(consume listener: net.Listener, requests: i64) {
             .Err(.Cancelled(_)) => return,
             .Err(error) => panic(f"accept: {error}"),
         };
-        let (input, output) = conn.split();
         var raw = "";
         var reads = 0;
         var done = false;
@@ -26,21 +25,21 @@ fn serve(consume listener: net.Listener, requests: i64) {
             let incoming = if reads == 0 {
                 select {
                     _ from os.wait_for_shutdown() => return,
-                    data from input.recv() => data,
+                    data from conn.recv() => data,
                 }
             } else {
-                input.recv()
+                conn.recv()
             };
             let chunk = match incoming {
-                .Some(.Ok(data)) => utf8.decode(data) handle error {
+                .Ok(.Some(data)) => utf8.decode(data) handle error {
                     println(f"invalid UTF-8: {error}");
                     return;
                 },
-                .Some(.Err(error)) => {
+                .Err(error) => {
                     println(f"read failed: {error}");
                     return;
                 }
-                .None => "",
+                .Ok(.None) => "",
             };
             reads = reads + 1;
             if (chunk).is_empty() {
@@ -66,9 +65,8 @@ fn serve(consume listener: net.Listener, requests: i64) {
             .Ok(.None) => codec.response_text(400, "incomplete request"),
             .Err(error) => codec.response_text(error.status(), "rejected"),
         }.expect("valid response fields");
-        let _ = output.send(reply.to_bytes());
-        output.close();
-        input.close();
+        let _ = conn.send(reply.to_bytes());
+        conn.close();
     }
     let _ = listener.close();
 }

@@ -931,9 +931,18 @@ pub unsafe extern "C" fn hew_stream_operation_release_begin(
 /// # Safety
 /// The exclusive source loan survives this operation and its producer drain.
 pub(crate) unsafe fn read_content(stream: *mut HewStream) -> Result<Option<Vec<u8>>, IoFailure> {
-    let _ = crate::stream::take_last_error();
     // SAFETY: the producer owns the exclusive heap-handle loan.
-    let item = unsafe { (*stream).inner.next() };
+    let stream = unsafe { &mut *stream };
+    if std::mem::take(&mut stream.timeout_pending) {
+        return Err(IoFailure::read_timeout());
+    }
+    let _ = crate::stream::take_last_error();
+    let deadline = crate::request_deadline::RequestDeadline::current();
+    let started_in_time = !deadline.expired();
+    let item = stream.inner.next();
+    // A synchronous host read cannot be interrupted once it starts. A
+    // completed chunk has advanced the file cursor and must be delivered.
+    stream.timeout_pending = item.is_some() && started_in_time && deadline.expired();
     match IoFailure::take_recorded() {
         Some(failure) => Err(failure),
         None => Ok(item),
@@ -1641,58 +1650,54 @@ mod tests {
     }
 
     #[test]
-    fn expired_transport_read_leaves_the_file_untouched_and_publishes_eof() {
-        use std::io::{Seek, Write};
+    fn wasi_read_crossing_the_deadline_preserves_the_chunk_then_times_out() {
+        use crate::async_io::{
+            file_wasi, hew_async_io_free, take_managed_stream_item, take_read_failure,
+        };
+        use crate::deterministic::{
+            hew_simtime_advance_ms, hew_simtime_disable, hew_simtime_enable,
+        };
+
+        #[derive(Debug)]
+        struct HostRead;
+        impl super::super::StreamBacking for HostRead {
+            fn next(&mut self) -> Option<Vec<u8>> {
+                hew_simtime_advance_ms(10);
+                Some(b"chunk".to_vec())
+            }
+            fn close(&mut self) {}
+            fn is_closed(&self) -> bool {
+                false
+            }
+        }
+
         let _runtime = crate::runtime_test_guard();
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(b"unread").unwrap();
-        file.rewind().unwrap();
-        let stream = super::super::file_stream(file.try_clone().unwrap(), 6);
-        let (signal, _notifications) = mpsc::channel();
-        let signal = Arc::new(signal);
-        let wake = waker(&signal);
-        let layout = &super::super::sender::BYTES;
-        let _context = crate::execution_context::TestExecutionContext::install(
+        let stream = super::super::into_stream_ptr(HostRead);
+        hew_simtime_enable(0);
+        let context = crate::execution_context::TestExecutionContext::install(
             crate::execution_context::HewExecutionContext {
-                request_deadline: crate::request_deadline::RequestDeadline::from_raw(0),
+                request_deadline: crate::request_deadline::RequestDeadline::from_raw(10_000_000),
                 ..Default::default()
             },
         );
-        // SAFETY: the source and descriptor owner survive both read operations.
+        // SAFETY: the synchronous host read is the sole borrower at each take.
         unsafe {
-            let operation = hew_stream_read_start_native(
-                stream,
-                &raw const wake,
-                layout,
-                std::ptr::null_mut(),
-                layout,
-            );
-            assert_eq!(hew_stream_read_poll_native(operation), 4);
-            assert_eq!(
-                hew_stream_cleanup_status_native(operation, &raw const wake),
-                1
-            );
-            let mut code = -1_i64;
-            assert_eq!(
-                hew_stream_read_take_native(operation, (&raw mut code).cast()),
-                super::super::TransportPayload::TimedOut as i32
-            );
-            assert_eq!(code, 0);
-            hew_stream_operation_free_native(operation);
-            let mut fault = std::ptr::null_mut();
-            assert_eq!(
-                hew_stream_read_ready_native(
-                    stream,
-                    layout,
-                    (&raw mut code).cast(),
-                    &raw mut fault
-                ),
-                2
-            );
-            assert!(fault.is_null());
+            let first = file_wasi::start_stream_read(stream, std::ptr::null(), None);
+            let (status, chunk) = take_managed_stream_item(first);
+            hew_async_io_free(first);
+            drop(context);
+            let next = file_wasi::start_stream_read(stream, std::ptr::null(), None);
+            let error = take_read_failure(&*next);
+            hew_async_io_free(next);
             super::super::hew_stream_close(stream);
+            hew_simtime_disable();
+            assert_eq!(status, 1);
+            assert_eq!(&**chunk.unwrap(), b"chunk");
+            assert_eq!(
+                error.unwrap().kind,
+                crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+            );
         }
-        assert_eq!(file.stream_position().unwrap(), 0);
     }
 
     #[test]

@@ -1627,7 +1627,9 @@ mod tests {
             import std.process;
             import std.stream;
             fn tcp(consume conn: net.Connection) {
-                let _: Result<Option<bytes>, fs.IoError> = conn.recv();
+                let _: Result<Option<bytes>, fs.IoError> = select {
+                    item from conn.recv() => item,
+                };
                 let (input, output) = conn.split();
                 let _: Option<Result<bytes, fs.IoError>> = input.try_recv();
                 output.finish();
@@ -1650,6 +1652,14 @@ mod tests {
         ]))
         .check_program(&parsed.program);
         assert!(output.errors.is_empty(), "{:?}", output.errors);
+        assert!(output
+            .select_sources
+            .values()
+            .flatten()
+            .any(|source| matches!(
+                source,
+                crate::check::CheckedSelectSource::ConnectionReceive { .. }
+            )));
     }
 
     #[test]
@@ -1691,10 +1701,8 @@ mod tests {
             "net.Connection.close should rewrite to hew_tcp_close"
         );
 
-        // `recv`/`send` wrap `hew_tcp_read`/`hew_tcp_write` with errno
-        // classification and a trap on unexpected failure — not a trivial
-        // single-call passthrough — so they must retain their source-level
-        // validation and error handling rather than aliasing the raw symbol.
+        // The direct receive transposes a typed stream item, and send
+        // classifies write errors. Both wrappers must run in full.
         let rewrites_recv_or_send = info.handle_methods.iter().any(|m| {
             m.type_name == "net.Connection" && matches!(m.method_name.as_str(), "recv" | "send")
         });

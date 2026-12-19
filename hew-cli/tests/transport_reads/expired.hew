@@ -1,0 +1,65 @@
+import std.fs;
+import std.net;
+import std.stream;
+
+actor Reader {
+    receive fn read(gate: Stream<i64>) {
+        let listener = net.listen("127.0.0.1:0").expect("listen");
+        let address = f"127.0.0.1:{listener.local_port()}";
+        let direct = net.connect(address).expect("direct");
+        let peer = listener.accept().expect("accept");
+        peer.send(b"d").expect("send");
+        peer.finish();
+        let (input, output) = net.connect(address).expect("split").split();
+        let other = listener.accept().expect("accept");
+        other.send(b"s").expect("send");
+        other.finish();
+        let (pending, sink) = net.connect(address).expect("pending").split();
+        let idle = listener.accept().expect("accept");
+        gate.recv().expect("release");
+        select {
+            item from direct.recv() => assert(item.expect("read").expect("data") == b"d"),
+            _ from gate.recv() => panic("unexpected gate item"),
+        };
+        assert(direct.recv().expect("EOF").is_none());
+        assert(input.try_recv().expect("item").expect("bytes") == b"s");
+        select {
+            item from input.recv() => assert(item.is_none()),
+            _ from gate.recv() => panic("unexpected gate item"),
+        };
+        match idle.recv() {
+            .Err(fs.IoError.TimedOut(code)) => assert(code == 0),
+            _ => panic("idle connection must time out"),
+        }
+        match pending.try_recv() {
+            .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
+            _ => panic("pending read must time out"),
+        }
+        assert(pending.recv().is_none());
+        idle.close();
+        output.close();
+        sink.close();
+    }
+
+    receive fn ping() {
+        println("alive");
+    }
+}
+
+fn main() {
+    let reader = spawn Reader;
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    scope within 10ms {
+        let _ = reader.read(gate);
+    } handle failure {
+        match failure {
+            .Deadline { message } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    release.send(1).expect("release");
+    reader.ping().expect("ping");
+    release.close();
+    stop(reader);
+    stopped(reader);
+}

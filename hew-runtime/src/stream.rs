@@ -227,6 +227,9 @@ pub struct HewStream {
     closed: bool,
     // This counts future deliveries, not bytes addressable by the host.
     remaining: Option<u64>,
+    /// A synchronous host call returned bytes while its deadline passed.
+    /// Return those bytes first, then report the deadline on the next pull.
+    timeout_pending: bool,
     /// The suspending channel core when this stream is the read half of
     /// an in-memory pipe; `None` for every other backing. Shared by `Arc` with
     /// the paired sink so `await stream.recv()` can park + be woken by the
@@ -525,6 +528,12 @@ pub(crate) fn file_stream(file: fs::File, chunk_size: usize) -> *mut HewStream {
     into_stream_ptr(stream)
 }
 
+/// A regular file supplies data or EOF. A directory admitted by the host
+/// reports its read error immediately, even when observed through select.
+fn file_read_is_immediate(kind: fs::FileType) -> bool {
+    kind.is_file() || kind.is_dir()
+}
+
 /// A file stream's own duplicate of its descriptor, on the reactor. A receive
 /// waits here, where its caller may cancel it, and
 /// holds a pool thread only for a read that does not wait.
@@ -542,7 +551,7 @@ impl DescriptorWatch {
         let kind = file.metadata().ok().map(|metadata| metadata.file_type());
         // kqueue does not report the end of a FIFO there.
         let watched = |kind: fs::FileType| {
-            !(kind.is_file() || cfg!(target_vendor = "apple") && kind.is_fifo())
+            !(file_read_is_immediate(kind) || cfg!(target_vendor = "apple") && kind.is_fifo())
         };
         if !kind.is_none_or(watched) {
             return None;
@@ -598,14 +607,14 @@ impl StreamBacking for FileReadStream {
         (unsafe { GetFileType(handle) } == FILE_TYPE_PIPE).then_some(handle as usize)
     }
 
-    /// Only a regular file answers its next read at once. A FIFO, a device or
-    /// a terminal opens like a file, but its next read can wait indefinitely.
+    /// A FIFO, device or terminal can wait indefinitely once its buffer drains.
     fn select_readiness(&self) -> SelectReadiness {
-        if self
-            .reader
-            .get_ref()
-            .metadata()
-            .is_ok_and(|metadata| metadata.is_file())
+        if !self.reader.buffer().is_empty()
+            || self
+                .reader
+                .get_ref()
+                .metadata()
+                .is_ok_and(|metadata| file_read_is_immediate(metadata.file_type()))
         {
             SelectReadiness::Ready
         } else {
@@ -663,6 +672,7 @@ fn into_boxed_stream_ptr(backing: Box<dyn StreamBacking>) -> *mut HewStream {
         inner: backing,
         closed: false,
         remaining: None,
+        timeout_pending: false,
         channel: None,
     }))
 }
@@ -823,8 +833,8 @@ mod native_backings {
 
     // ── TCP read backing ──────────────────────────────────────────────────────
     //
-    // A `StreamBacking` that reads from a cloned `TcpStream` handle. Created
-    // exclusively by `hew_tcp_stream_from_conn` — never directly by user code.
+    // A split half owns its clone. A direct receive borrows the handle for
+    // one pull, so releasing that view must leave the connection usable.
     //
     // Thread-safety: the struct is `Send` (TcpStream is Send). It is NOT `Sync`;
     // at most one reader exists at any point.
@@ -837,19 +847,23 @@ mod native_backings {
     #[derive(Debug)]
     pub(super) struct TcpStreamBacking {
         pub(super) connection: i32,
+        pub(super) owned: bool,
     }
 
     impl TcpStreamBacking {
         pub(super) fn new(stream: TcpStream) -> Self {
             Self {
                 connection: crate::transport::tcp_register_owned_stream(stream),
+                owned: true,
             }
         }
     }
 
     impl Drop for TcpStreamBacking {
         fn drop(&mut self) {
-            crate::transport::tcp_release_conn(self.connection);
+            if self.owned {
+                crate::transport::tcp_release_conn(self.connection);
+            }
         }
     }
 
@@ -1621,7 +1635,19 @@ use native_backings::{
     tcp_sink_write_pending, TcpStreamBacking,
 };
 
-/// Bridge a live TCP connection into a `(Stream<bytes>, Sink<bytes>)` pair.
+/// Lend a connection to the ordinary typed stream read for one receive.
+/// The caller owns the fresh view and keeps the connection alive until the
+/// view is released. No descriptor is cloned or transferred.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub extern "C" fn hew_tcp_read_stream(connection: std::ffi::c_int) -> *mut HewStream {
+    into_stream_ptr(TcpStreamBacking {
+        connection,
+        owned: false,
+    })
+}
+
+/// Split a live connection into a typed read stream and a byte sink.
 ///
 /// Clones the underlying socket twice (once for the read backing, once for
 /// the write backing) via the existing `tcp_clone_stream` helper so the
@@ -3781,7 +3807,7 @@ mod tests {
     }
 
     /// Select treats a file stream as ready only when its next read cannot
-    /// wait: a regular file. A FIFO or a device opens the same way and refuses.
+    /// wait. A FIFO or a device opens the same way and refuses.
     #[cfg(unix)]
     #[test]
     fn file_stream_select_readiness_follows_the_file_type() {
@@ -3790,6 +3816,10 @@ mod tests {
         let readiness = |file: fs::File| FileReadStream::new(file).select_readiness();
         let dir = tempfile::tempdir().unwrap();
         let regular = dir.path().join("regular.bin");
+        assert_eq!(
+            readiness(fs::File::open(dir.path()).unwrap()),
+            SelectReadiness::Ready
+        );
         std::fs::write(&regular, b"data").unwrap();
         assert_eq!(
             readiness(fs::File::open(&regular).unwrap()),

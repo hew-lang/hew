@@ -1,0 +1,41 @@
+import std.net;
+import std.stream;
+
+fn check(reset: bool) {
+    let socket = net.connect("ADDRESS").expect("socket");
+    let barrier = net.connect("ADDRESS").expect("barrier");
+    let (send, ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+
+    // The peer sends the first byte, then waits for our acknowledgement.
+    select {
+        _ from ready.recv() => panic("pipe is empty"),
+        result from socket.recv() => assert(result.expect("read").expect("byte") == b"a"),
+    };
+    send.send(1).expect("pending");
+    select {
+        _ from socket.recv() => panic("peer is waiting"),
+        item from ready.recv() => assert(item == .Some(1)),
+    };
+    socket.send(b"x").expect("ack");
+
+    // The peer writes to the barrier only after sending the data and FIN
+    // or resetting the socket. The pipe wins the tie in source order.
+    assert(barrier.recv().expect("barrier").expect("signal") == b"!");
+    send.send(2).expect("ready");
+    select {
+        item from ready.recv() => assert(item == .Some(2)),
+        _ from socket.recv() => panic("pipe was ready first"),
+    };
+    if reset {
+        assert(socket.recv().is_err());
+    } else {
+        assert(socket.recv().expect("read").expect("lost bytes") == b"bbbb");
+        assert(socket.recv().expect("EOF").is_none());
+    }
+}
+
+fn main() {
+    check(false);
+    check(true);
+    println("preserved");
+}

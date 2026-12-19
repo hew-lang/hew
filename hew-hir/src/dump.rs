@@ -760,6 +760,7 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
             for arm in &select.arms {
                 let kind_label = match &arm.kind {
                     crate::node::HirSelectArmKind::StreamNext { .. } => "stream-next",
+                    crate::node::HirSelectArmKind::ConnectionReceive { .. } => "connection-receive",
                     crate::node::HirSelectArmKind::Call { call } => {
                         if matches!(&call.kind, HirExprKind::ActorAsk { .. }) {
                             "actor-ask"

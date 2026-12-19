@@ -78,12 +78,11 @@ pub(super) unsafe fn try_read(
     out: *mut c_void,
     fault: &mut *mut HewFault,
 ) -> i32 {
-    let result = if crate::request_deadline::RequestDeadline::current().expired() {
-        Poll::Ready(Err(IoFailure::read_timeout()))
-    } else {
-        // SAFETY: the stream is exclusively borrowed through this poll.
-        unsafe { read_now(stream) }
-    };
+    // SAFETY: the stream is exclusively borrowed through this poll.
+    let mut result = unsafe { read_now(stream) };
+    if result.is_pending() && crate::request_deadline::RequestDeadline::current().expired() {
+        result = Poll::Ready(Err(IoFailure::read_timeout()));
+    }
     match result {
         Poll::Pending => 0,
         Poll::Ready(Ok(None)) => {

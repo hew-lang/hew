@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "task_scope_select.rs"]
 mod select;
+#[cfg(not(target_arch = "wasm32"))]
+pub use select::hew_checked_task_select_add_connection;
 pub use select::{
     hew_checked_task_select_add_actor, hew_checked_task_select_add_stream,
     hew_checked_task_select_add_task, hew_checked_task_select_arm_timer,

@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1356u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1358u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1356] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1358] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -1622,6 +1622,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1356] = {
      "HewActorCall, )\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_checked_task_select_add_connection",
+     "{\"native\": \"fn hew_checked_task_select_add_connection( *mut "
+     "HewCheckedTaskSelect, i32, )\"}",
+     "native", "non-declarable", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_checked_task_select_add_stream",
      "{\"native\": \"fn hew_checked_task_select_add_stream( *mut "
      "HewCheckedTaskSelect, *mut HewStream, )\", \"wasm32-wasip1\": \"fn "
@@ -6832,6 +6837,10 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1356] = {
     {"hew_tcp_read", "{\"native\": \"fn hew_tcp_read( c_int) -> BytesTriple\"}",
      "native", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
+    {"hew_tcp_read_stream",
+     "{\"native\": \"fn hew_tcp_read_stream( c_int) -> *mut HewStream\"}",
+     "native", "stable", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_FRESH, "hew_stream_close"},
     {"hew_tcp_set_read_timeout",
      "{\"native\": \"fn hew_tcp_set_read_timeout( c_int, c_int) -> c_int\"}",
      "native", "stable", "not-applicable", "not-applicable",

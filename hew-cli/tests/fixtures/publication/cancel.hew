@@ -24,7 +24,10 @@ fn cancel_after_poll() -> i64 {
 fn main() {
     let ledger = spawn Ledger;
     let lease = Node.publish("ledger", ledger, visibility: .Local).expect("publish");
-    let answer = await race [acquire(), cancel_after_poll()];
+    let answer = select {
+        value from acquire() => value,
+        value from cancel_after_poll() => value,
+    };
     assert(answer == 42);
     assert(unsafe {
         released_grants()

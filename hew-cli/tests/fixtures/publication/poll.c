@@ -6,8 +6,8 @@ static void *held;
 static int releases;
 extern int32_t __real_hew_remote_call_poll(void *);
 extern void __real_hew_remote_call_free(void *);
-// Hold the first completed acquisition between poll and take. Another
-// race branch can win only after this grant belongs to the operation.
+// Hold the first completed acquisition between poll and take. The other
+// select arm can win only after this grant belongs to the operation.
 int32_t __wrap_hew_remote_call_poll(void *op) {
     int32_t status = __real_hew_remote_call_poll(op);
     pthread_mutex_lock(&lock);

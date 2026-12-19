@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1355u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1356u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1355] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1356] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -6218,10 +6218,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1355] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_stream_read_start_native",
      "{\"native\": \"fn hew_stream_read_start_native( *mut HewStream, *const "
-     "HewWaker, *const HewValueLayout, *mut HewCoroState, ) -> *mut "
-     "HewNativeStream\", \"wasm32-wasip1\": \"fn hew_stream_read_start_native( "
-     "*mut HewStream, *const HewWaker, *const HewValueLayout, *mut "
-     "HewCoroState, ) -> *mut HewNativeStream\"}",
+     "HewWaker, *const HewValueLayout, *mut HewCoroState, *const "
+     "HewValueLayout, ) -> *mut HewNativeStream\", \"wasm32-wasip1\": \"fn "
+     "hew_stream_read_start_native( *mut HewStream, *const HewWaker, *const "
+     "HewValueLayout, *mut HewCoroState, *const HewValueLayout, ) -> *mut "
+     "HewNativeStream\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_stream_read_take_native",
@@ -6273,6 +6274,14 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1355] = {
      "\"wasm32-wasip1\": \"fn hew_stream_try_next_layout( *mut HewStream, *mut "
      "c_void, *const HewValueLayout, *mut *mut HewFault, ) -> i32\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_stream_try_read_native",
+     "{\"native\": \"fn hew_stream_try_read_native( *mut HewStream, *mut "
+     "c_void, *const HewValueLayout, *mut *mut HewFault, *const "
+     "HewValueLayout, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_stream_try_read_native( *mut HewStream, *mut c_void, *const "
+     "HewValueLayout, *mut *mut HewFault, *const HewValueLayout, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_stream_try_send_layout",
      "{\"native\": \"fn hew_stream_try_send_layout( *mut HewSink, *const "

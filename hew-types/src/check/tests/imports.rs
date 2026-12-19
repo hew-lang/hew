@@ -2607,22 +2607,17 @@ fn stdlib_import_keeps_stream_open_stream_typed_after_fs_import() {
             .expect("std.fs.IoError should be declared in stdlib"),
     );
 
-    // The element type is the bare builtin identity: `Stream<bytes>` is
-    // written unqualified inside its own declaring module, unlike a
-    // user-declared type, which always carries its module owner.
+    let io_error = Ty::named_head(
+        crate::TypeHead::Nominal(crate::NominalHead::new(io_error_id, "std.fs.IoError")),
+        vec![],
+    );
     assert_eq!(
         stream_open.return_type,
         Ty::result(
-            Ty::Named {
-                args: vec![Ty::Bytes],
-                head: crate::TypeHead::Builtin(BuiltinType::Stream)
-            },
-            Ty::named_head(
-                crate::TypeHead::Nominal(crate::NominalHead::new(io_error_id, "std.fs.IoError")),
-                vec![],
-            ),
+            Ty::stream(Ty::result(Ty::Bytes, io_error.clone())),
+            io_error,
         ),
-        "std::stream import should keep open() typed as Result<std.stream.Stream<bytes>, std.fs.IoError>"
+        "opening and reading must expose the same std.fs.IoError identity"
     );
 }
 

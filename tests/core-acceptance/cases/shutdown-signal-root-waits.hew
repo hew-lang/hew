@@ -26,13 +26,15 @@ fn main() {
     println("call refused");
     client.send("late".to_bytes()).expect("send on an open connection");
     match conn.recv() {
-        .Some(data) => println(f"recv {data.len()} bytes"),
-        .None => println("recv end"),
+        .Ok(.Some(data)) => println(f"recv {data.len()} bytes"),
+        .Ok(.None) => println("recv end"),
+        .Err(error) => panic(f"socket read failed: {error}"),
     }
     conn.close();
     match client.recv() {
-        .Some(_) => println("client data"),
-        .None => println("client end"),
+        .Ok(.Some(_)) => println("client data"),
+        .Ok(.None) => println("client end"),
+        .Err(error) => panic(f"socket read failed: {error}"),
     }
     client.close();
     match child.wait() {

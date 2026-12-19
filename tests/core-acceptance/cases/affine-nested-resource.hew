@@ -1,11 +1,13 @@
+import std.fs;
+
 import std.stream;
 
 enum Source {
-    File(Stream<string>, string);
+    File(Stream<Result<string, fs.IoError>>, string);
     Missing;
 }
 
-fn open(path: string) -> Stream<string> {
+fn open(path: string) -> Stream<Result<string, fs.IoError>> {
     match stream.open(path) {
         .Ok(input) => input.lines(),
         .Err(_) => panic("fixture open failed"),
@@ -19,7 +21,7 @@ fn read(consume source: Result<Source, string>) -> string {
             input.close();
             label + " early"
         }
-        .Ok(.File(input, label)) => label + ":" + input.collect(),
+        .Ok(.File(input, label)) => label + ":" + input.collect().expect("read file"),
         .Ok(.Missing) => "missing",
         .Err(reason) => reason,
     }

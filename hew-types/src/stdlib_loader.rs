@@ -1619,10 +1619,44 @@ mod tests {
     }
 
     #[test]
+    fn transport_methods_use_the_same_io_error_for_all_sources() {
+        let parsed = parse(
+            r"
+            import std.fs;
+            import std.net;
+            import std.process;
+            import std.stream;
+            fn tcp(consume conn: net.Connection) {
+                let _: Result<Option<bytes>, fs.IoError> = conn.recv();
+                let (input, output) = conn.split();
+                let _: Option<Result<bytes, fs.IoError>> = input.try_recv();
+                output.finish();
+            }
+            fn pipes(child: process.Child) fails process.ProcessError {
+                let out = child.stdout()?;
+                let err = child.stderr()?;
+                let _: Option<Result<bytes, fs.IoError>> = out.recv();
+                let _: Option<Result<bytes, fs.IoError>> = err.recv();
+            }
+            fn lines(path: string) -> string fails fs.IoError {
+                let input = stream.open(path)?;
+                input.chunks(4).lines().collect()?
+            }
+            ",
+        );
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let output = crate::Checker::new(crate::module_registry::ModuleRegistry::new(vec![
+            test_root(),
+        ]))
+        .check_program(&parsed.program);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+    }
+
+    #[test]
     fn imported_network_text_reads_preserve_validation_errors() {
         // `net.Connection` no longer carries its own text-read wrappers
         // (`read_string`/`try_read_string`/`ReadStringError`) — a caller
-        // decodes the `bytes` a `Stream<bytes>` yields itself. QUIC's
+        // decodes the bytes of each successful read. QUIC's
         // `recv_string` retains both transport and UTF-8 decoding failures.
         let parsed = parse(
             r"

@@ -7,7 +7,12 @@ actor Pump {
     let conn: net.Connection;
     let target: AttachedInput;
     receive fn run() {
-        while let .Some(data) = conn.recv() {
+        loop {
+            let data = match conn.recv() {
+                .Ok(.Some(data)) => data,
+                .Ok(.None) => break,
+                .Err(error) => panic(f"pump read failed: {error}"),
+            };
             if let .Err(_) = target.on_data(data) {
                 break;
             }

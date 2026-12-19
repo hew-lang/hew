@@ -1378,6 +1378,7 @@ non-declarable = [
   "hew_stream_set_last_error",
   "hew_stream_set_last_error_with_errno",
   "hew_stream_take_error_fault",
+  "hew_stream_try_read_native",
   "hew_stream_write_committed_native",
   "hew_stream_write_poll_native",
   "hew_stream_write_start_native",

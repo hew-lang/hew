@@ -427,6 +427,12 @@ impl HewCheckedTaskSelect {
                                 *waits_on = core.start_actor_read(waker).map(|actor| vec![actor]);
                                 core.poll_recv_ready(waker) != 0
                             }
+                            // SAFETY: the selection retains the borrowed stream.
+                            None if unsafe { (**stream).is_transport() }
+                                && deadline.observe(waker) =>
+                            {
+                                true
+                            }
                             None if readable.is_null() => {
                                 if self.invocation.is_null()
                                     && matches!(

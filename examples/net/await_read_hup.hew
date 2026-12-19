@@ -1,6 +1,6 @@
 //! TCP connection-failure and end-of-stream example using `conn.recv()`.
 //! A failed connection follows the error arm; a connected peer that closes
-//! yields `None`. These are distinct outcomes.
+//! yields `Ok(None)`. These are distinct outcomes.
 
 import std.net;
 
@@ -8,7 +8,7 @@ actor Reader {
     receive fn go(unused: i64) {
 
         // Nothing listens here: the connect fails, or a peer that hangs up
-        // after connecting ends the stream with `None`.
+        // after connecting ends the stream with `Ok(None)`.
         let conn = match net.connect("127.0.0.1:9") {
             .Ok(conn) => conn,
             .Err(_) => {
@@ -17,8 +17,12 @@ actor Reader {
             }
         };
         match conn.recv() {
-            .Some(body) => println(f"read {body.len()} bytes"),
-            .None => println("end of stream"),
+            .Ok(.Some(body)) => println(f"read {body.len()} bytes"),
+            .Err(error) => {
+                println(f"read failed: {error}");
+                return;
+            }
+            .Ok(.None) => println("end of stream"),
         }
         let _ = conn.close();
     }

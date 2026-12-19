@@ -237,6 +237,9 @@ unsafe fn submit(
             .native
             .socket_cancel = Some(Arc::clone(caller));
     }
+    if matches!(request, Ok(FileRequest::StreamRead(..))) && !operation.arm_reader_deadline(None) {
+        return Arc::into_raw(operation);
+    }
     match (pool, request) {
         (_, Err(error)) => operation.complete(Err(error)),
         (None, Ok(request)) => {

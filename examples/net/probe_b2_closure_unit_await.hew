@@ -15,7 +15,9 @@ actor Reader {
             .Err(_) => panic(f"network setup failed"),
         };
         let read_once = move || {
-            let _ = conn.recv();
+            if let .Err(error) = conn.recv() {
+                println(f"read failed: {error}");
+            }
             let _ = conn.close();
         };
         read_once();

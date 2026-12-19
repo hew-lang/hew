@@ -2,6 +2,8 @@
 // to an actor call, and the losing watch reads nothing: every byte sent later
 // arrives through the next receive. A readable connection wins with exactly
 // the bytes sent, and a closed peer wins with the end of the stream.
+import std.fs;
+
 import std.net;
 
 actor Clock {
@@ -10,9 +12,10 @@ actor Clock {
     }
 }
 
-fn show(data: Option<bytes>) -> string {
+fn show(data: Option<Result<bytes, fs.IoError>>) -> string {
     match data {
-        .Some(chunk) => f"{chunk.len()} bytes",
+        .Some(.Err(error)) => panic(f"read failed: {error}"),
+        .Some(.Ok(chunk)) => f"{chunk.len()} bytes",
         .None => "end of stream",
     }
 }

@@ -41,7 +41,7 @@ fn delayed(program: string) {
     // EOF releases the child only after all losing reads have completed.
     input.finish();
     let data = select {
-        value from output.recv() => value.expect("delayed data"),
+        value from output.recv() => value.expect("delayed data").expect("read stdout"),
         after 5s => panic("delayed output did not wake"),
     };
     println(f"delayed data: {data == "late".to_bytes()}");
@@ -64,7 +64,8 @@ fn buffered_exit(program: string) {
             after 5s => panic("buffered output did not wake"),
         };
         match next {
-            .Some(chunk) => {
+            .Some(.Err(error)) => panic(f"read failed: {error}"),
+            .Some(.Ok(chunk)) => {
                 bytes = bytes + chunk.len();
             }
             .None => break,
@@ -83,7 +84,8 @@ fn streamed_exit(program: string) {
             after 5s => panic("streamed output did not wake"),
         };
         match next {
-            .Some(chunk) => data.append(chunk),
+            .Some(.Err(error)) => panic(f"read failed: {error}"),
+            .Some(.Ok(chunk)) => data.append(chunk),
             .None => break,
         }
     }
@@ -125,7 +127,8 @@ fn early_eof(program: string) -> bool {
             after 1s => panic("an unrelated child retained the output writer"),
         };
         match next {
-            .Some(chunk) => data.append(chunk),
+            .Some(.Err(error)) => panic(f"read failed: {error}"),
+            .Some(.Ok(chunk)) => data.append(chunk),
             .None => break,
         }
     }
@@ -156,7 +159,8 @@ fn stderr_output(program: string) {
             after 5s => panic("stderr did not wake"),
         };
         match next {
-            .Some(chunk) => data.append(chunk),
+            .Some(.Err(error)) => panic(f"read failed: {error}"),
+            .Some(.Ok(chunk)) => data.append(chunk),
             .None => break,
         }
     }

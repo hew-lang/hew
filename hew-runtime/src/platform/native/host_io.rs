@@ -866,10 +866,9 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
         Ok((
             StreamAsyncIo(io),
             StreamIoFields {
-                yields: ReadYield::Content,
                 write_prefix,
                 content: Some(content_view),
-                read_content: None,
+                ..StreamIoFields::EMPTY
             },
         ))
     })())

@@ -1,6 +1,8 @@
+import std.fs;
+
 import std.stream;
 
-fn open() -> Stream<string> {
+fn open() -> Stream<Result<string, fs.IoError>> {
     match stream.open("resource-read.bin") {
         .Ok(input) => input.lines(),
         .Err(_) => panic("fixture open failed"),

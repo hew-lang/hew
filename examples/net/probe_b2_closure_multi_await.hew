@@ -4,6 +4,8 @@
 
 import std.encoding.utf8;
 
+import std.fs;
+
 import std.net.{Listener};
 
 extern "C" {
@@ -19,27 +21,16 @@ actor Reader {
             .Ok(conn) => conn,
             .Err(_) => panic(f"network setup failed"),
         };
-        let read_twice = move || {
-            let first_bytes = match conn.recv() {
-                .Some(data) => data,
-                .None => "".to_bytes(),
-            };
-            let second_bytes = match conn.recv() {
-                .Some(data) => data,
-                .None => "".to_bytes(),
-            };
-            let first = utf8.decode(first_bytes);
-            let second = utf8.decode(second_bytes);
+        let read_twice = move || -> (string, string) fails fs.IoError {
+            let first_bytes = conn.recv()? ?? bytes.new();
+            let second_bytes = conn.recv()? ?? bytes.new();
             let _ = conn.close();
+            let first = utf8.decode(first_bytes).map_err(|error| fs.IoError.InvalidUtf8(error))?;
+            let second = utf8.decode(second_bytes).map_err(|error| fs.IoError.InvalidUtf8(error))?;
             (first, second)
         };
-        let (first_result, second_result) = read_twice();
-        let first = first_result handle error {
-            println(f"invalid UTF-8: {error}");
-            return;
-        };
-        let second = second_result handle error {
-            println(f"invalid UTF-8: {error}");
+        let (first, second) = read_twice() handle error {
+            println(f"read failed: {error}");
             return;
         };
         let body = f"{first}|{second}";

@@ -14,6 +14,8 @@ import std.encoding.utf8;
 
 import std.io;
 
+import std.fs;
+
 import std.net;
 
 import std.os;
@@ -21,7 +23,7 @@ import std.os;
 import std.stream;
 
 actor ChatReader {
-    let input: stream.Stream<bytes>;
+    let input: stream.Stream<Result<bytes, fs.IoError>>;
     let done: stream.Sink<string>;
     /// The terminal path publishes completion and returns. `main` remains in
     /// its stdin loop until `/quit`, then closes the sink, waits for this
@@ -30,7 +32,7 @@ actor ChatReader {
         var reading = true;
         while reading {
             match input.recv() {
-                .Some(chunk) => {
+                .Some(.Ok(chunk)) => {
                     let msg = utf8.decode(chunk) handle error {
                         done.send(f"[client] invalid UTF-8: {error}").expect("send");
                         return;
@@ -42,10 +44,11 @@ actor ChatReader {
                         println(msg);
                     }
                 }
+                .Some(.Err(error)) => {
+                    let _ = done.send(f"[client] read failed: {error}");
+                    return;
+                }
                 .None => {
-                    // The pipe surface reports one terminal `None` for peer
-                    // EOF; a transport failure traps instead, so this arm is
-                    // the clean end of the server's stream.
                     done.send("[client] server stream ended").expect("send");
                     reading = false;
                 }

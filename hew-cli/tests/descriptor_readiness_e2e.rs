@@ -320,8 +320,9 @@ fn main() {
         watch.close();
         server.send("hi".to_bytes()).expect("send");
         match await reader {
-            .Some(data) => data.len(),
-            .None => -1,
+            .Ok(.Some(data)) => data.len(),
+            .Ok(.None) => -1,
+            .Err(error) => panic(to_string(error)),
         }
     } handle failure {
         -2

@@ -30,7 +30,19 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         )?;
                     }
                 }
-                if let PhysicalTerminator::StreamNext { element, .. } = &block.terminator {
+                if let PhysicalTerminator::StreamNext {
+                    element, transport, ..
+                } = &block.terminator
+                {
+                    if let Some(bytes) = transport {
+                        self.emit_value_descriptor(
+                            &format!(
+                                "{}_bytes",
+                                stream_descriptor_symbol(function.callable, block.id)
+                            ),
+                            bytes,
+                        )?;
+                    }
                     self.emit_value_descriptor(
                         &stream_descriptor_symbol(function.callable, block.id),
                         element,
@@ -423,6 +435,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         witness: PointerValue<'ctx>,
         result: StorageId,
         option: PhysicalVariantId,
+        content: PointerValue<'ctx>,
         normal: &PhysicalEdge,
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
@@ -430,18 +443,22 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let fault_out = self
             .value_emitter()
             .entry_scratch(pointer.into(), "stream.try_next.fault")?;
+        let mut args = vec![handle.into(), slot.into(), witness.into(), fault_out.into()];
+        let symbol = if content.is_null() {
+            "hew_stream_try_next_layout"
+        } else {
+            args.push(content.into());
+            "hew_stream_try_read_native"
+        };
         let take = get_or_declare_external(
             self.llvm,
-            "hew_stream_try_next_layout",
-            self.ctx.i32_type().fn_type(&[pointer.into(); 4], false),
+            symbol,
+            self.ctx
+                .i32_type()
+                .fn_type(&vec![pointer.into(); args.len()], false),
         )?;
-        let status = suspend::call_value(
-            &self.builder,
-            take,
-            &[handle.into(), slot.into(), witness.into(), fault_out.into()],
-            "stream.try_next.status",
-        )?
-        .into_int_value();
+        let status = suspend::call_value(&self.builder, take, &args, "stream.try_next.status")?
+            .into_int_value();
         let fault = self
             .builder
             .build_load(pointer, fault_out, "stream.try_next.failure")
@@ -484,6 +501,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(taken, some, none)
             .llvm_ctx("dispatch non-parking stream receive outcome")?;
         self.builder.position_at_end(some);
+        if !content.is_null() {
+            self.wrap_transport_item(slot, option, status)?;
+        }
         let value = self
             .value_emitter()
             .load_value(slot, element, "stream.element")?;
@@ -670,6 +690,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let PhysicalTerminator::StreamNext {
             park,
             stream,
+            transport,
             element,
             result,
             normal,
@@ -707,9 +728,22 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let slot = self
             .value_emitter()
             .entry_scratch(element_ty, "stream.element.slot")?;
+        let content = if transport.is_some() {
+            self.llvm
+                .get_global(&format!(
+                    "{}_bytes",
+                    stream_descriptor_symbol(self.function.callable, block.id)
+                ))
+                .ok_or_else(|| {
+                    CodegenError::FailClosed("stream content witness was not emitted".into())
+                })?
+                .as_pointer_value()
+        } else {
+            pointer.const_null()
+        };
         if !park {
             return self.emit_stream_try_next(
-                handle, slot, element, witness, result, option.id, normal, unwind,
+                handle, slot, element, witness, result, option.id, content, normal, unwind,
             );
         }
         self.emit_stream_ready(block, handle, slot, element, witness, option.id)?;
@@ -720,7 +754,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let start = get_or_declare_external(
             self.llvm,
             "hew_stream_read_start_native",
-            pointer.fn_type(&[pointer.into(); 4], false),
+            pointer.fn_type(&[pointer.into(); 5], false),
         )?;
         let request = suspend::call_value(
             &self.builder,
@@ -730,6 +764,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 waker.into(),
                 witness.into(),
                 wait.state().into(),
+                content.into(),
             ],
             "stream.read.operation",
         )?
@@ -781,6 +816,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     (self.ctx.i32_type().const_zero(), pending),
                     (self.ctx.i32_type().const_int(1, false), some),
                     (self.ctx.i32_type().const_int(2, false), none),
+                    (
+                        self.ctx.i32_type().const_int(4, false),
+                        if transport.is_some() { some } else { failed },
+                    ),
                 ],
             )
             .llvm_ctx("dispatch stream receive outcome")?;
@@ -819,7 +858,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder
             .build_switch(
                 taken,
-                invalid,
+                if transport.is_some() {
+                    accepted
+                } else {
+                    invalid
+                },
                 &[
                     (self.ctx.i32_type().const_int(1, false), accepted),
                     (self.ctx.i32_type().const_int(3, false), refused),
@@ -833,6 +876,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder.position_at_end(absent);
         self.leave(&mut join, NONE)?;
         self.builder.position_at_end(accepted);
+        if transport.is_some() {
+            self.wrap_transport_item(slot, option.id, taken)?;
+        }
         self.leave(&mut join, SOME)?;
         self.builder.position_at_end(none);
         self.finish_stream(request, waker, cancelled)?;
@@ -1150,6 +1196,94 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder.position_at_end(unwind_block);
         self.emit_edge(unwind)?;
         self.stack_wait.set(None);
+        Ok(())
+    }
+}
+
+impl<'ctx> FunctionEmitter<'_, 'ctx> {
+    /// A pipe or generator has already initialized the whole Result. A
+    /// transport moved only its active payload into the same scratch space.
+    fn wrap_transport_item(
+        &self,
+        slot: PointerValue<'ctx>,
+        option: PhysicalVariantId,
+        status: IntValue<'ctx>,
+    ) -> CodegenResult<()> {
+        use hew_mir::RuntimeVariantRole as Role;
+        use hew_runtime::stream::TransportPayload as Payload;
+        let emitter = self.value_emitter();
+        let variant = |ty: &ResolvedTy| {
+            self.module
+                .variant_glue
+                .iter()
+                .find(|glue| glue.ty == *ty)
+                .ok_or_else(|| CodegenError::FailClosed("missing transport variant recipe".into()))
+        };
+        let tag = |glue: &PhysicalVariantGlue, role| {
+            glue.runtime_tag(role)
+                .ok_or_else(|| CodegenError::FailClosed("missing transport variant role".into()))
+        };
+        let result = variant(&emitter.variant_glue(option)?.variants[0].fields[0].ty)?;
+        let ok = tag(result, Role::ResultOk)?;
+        let err = tag(result, Role::ResultErr)?;
+        let error = variant(&result.variants[err as usize].fields[0].ty)?;
+        let layout = |ty: &ResolvedTy| {
+            self.module
+                .target
+                .layout(ty)
+                .ok_or_else(|| CodegenError::FailClosed("missing transport payload layout".into()))
+        };
+        let cases = [
+            (Payload::Bytes, None),
+            (Payload::Message, Some(Role::IoErrorMessage)),
+            (Payload::TimedOut, Some(Role::IoErrorTimedOut)),
+            (Payload::Cancelled, Some(Role::IoErrorCancelled)),
+            (Payload::NotFound, Some(Role::IoErrorNotFound)),
+            (
+                Payload::PermissionDenied,
+                Some(Role::IoErrorPermissionDenied),
+            ),
+            (Payload::AlreadyExists, Some(Role::IoErrorAlreadyExists)),
+            (Payload::Unsupported, Some(Role::IoErrorUnsupported)),
+        ];
+        let done = self
+            .ctx
+            .append_basic_block(self.value, "stream.result.complete");
+        let invalid = self
+            .ctx
+            .append_basic_block(self.value, "stream.result.invalid");
+        let mut branches = vec![(self.ctx.i32_type().const_int(1, false), done)];
+        for (kind, _) in cases {
+            branches.push((
+                self.ctx.i32_type().const_int(kind as u64, false),
+                self.ctx
+                    .append_basic_block(self.value, "stream.result.payload"),
+            ));
+        }
+        self.builder
+            .build_switch(status, invalid, &branches)
+            .llvm_ctx("dispatch stream payload")?;
+        self.builder.position_at_end(invalid);
+        self.reject_invalid_task_state()?;
+        for ((_, role), (_, block)) in cases.into_iter().zip(&branches[1..]) {
+            self.builder.position_at_end(*block);
+            if let Some(role) = role {
+                let index = tag(error, role)?;
+                let ty = &error.variants[index as usize].fields[0].ty;
+                let payload = emitter.load_value(slot, layout(ty)?, "stream.error.payload")?;
+                self.write_variant_value(slot, index, &[payload], error.id)?;
+                let value = emitter.load_value(slot, layout(&error.ty)?, "stream.error")?;
+                self.write_variant_value(slot, err, &[value], result.id)?;
+            } else {
+                let bytes =
+                    emitter.load_value(slot, layout(&ResolvedTy::Bytes)?, "stream.bytes")?;
+                self.write_variant_value(slot, ok, &[bytes], result.id)?;
+            }
+            self.builder
+                .build_unconditional_branch(done)
+                .llvm_ctx("finish stream item")?;
+        }
+        self.builder.position_at_end(done);
         Ok(())
     }
 }

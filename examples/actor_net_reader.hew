@@ -8,6 +8,8 @@
 // immediately and several peers are read at once.
 import std.encoding.utf8;
 
+import std.fs;
+
 import std.net;
 
 import std.os;
@@ -15,23 +17,27 @@ import std.os;
 import std.stream.{Sink, Stream};
 
 actor ServerReader {
-    let input: Stream<bytes>;
+    let input: Stream<Result<bytes, fs.IoError>>;
     let sink: Sink<bytes>;
     let name: string;
     receive fn start() {
         var reading = true;
         while reading {
-            let next: Option<bytes> = select {
+            let next: Option<Result<bytes, fs.IoError>> = select {
                 _ from os.wait_for_shutdown() => .None,
                 chunk from input.recv() => chunk,
             };
             match next {
-                .Some(chunk) => {
+                .Some(.Ok(chunk)) => {
                     let msg = utf8.decode(chunk) handle error {
                         println(f"[{name}] invalid UTF-8: {error}");
                         break;
                     };
                     println(f"[{name}] {msg}");
+                }
+                .Some(.Err(error)) => {
+                    println(f"read failed: {error}");
+                    break;
                 }
                 .None => {
                     reading = false;

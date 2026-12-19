@@ -241,6 +241,21 @@ pub(crate) fn accept_now(slot: &Slot) -> io::Result<Option<c_int>> {
     })
 }
 
+/// Try a single read without registering a waiter or consuming a losing arm.
+pub(crate) fn read_now(handle: i32) -> std::task::Poll<Result<Option<Vec<u8>>, IoFailure>> {
+    use std::task::Poll;
+    let slot = crate::reactor::lookup(handle).ok_or_else(|| IoFailure::invalid("closed stream"))?;
+    admit(&slot, &Action::Read, Direction::Read)?;
+    match attempt(&slot, &mut Action::Read) {
+        Attempt::Blocked { .. } => Poll::Pending,
+        Attempt::Done(Ok(IoValue::Bytes(data))) => {
+            Poll::Ready(Ok((!data.is_empty()).then_some(data)))
+        }
+        Attempt::Done(Err(error)) => Poll::Ready(Err(error)),
+        Attempt::Done(Ok(_)) => unreachable!("read produces bytes"),
+    }
+}
+
 impl NetOp {
     pub(super) fn finish_sink(&self) -> Option<IoFailure> {
         let pending = match &mut *self.action.lock_or_recover() {
@@ -418,6 +433,8 @@ unsafe fn start_on(
     waker: *const HewWaker,
     stream_owner: Option<Option<crate::owned_value_budget::ValueOwner>>,
 ) -> *const HewAsyncIo {
+    let reading = matches!(action, Action::Read) || stream_owner.is_some();
+    let timeout = reading.then(|| slot.timeout(direction)).flatten();
     let admitted = admit(&slot, &action, direction);
     let net = NetOp {
         slot,
@@ -429,6 +446,7 @@ unsafe fn start_on(
     // SAFETY: the caller borrows a valid descriptor through this call.
     let operation = unsafe { HewAsyncIo::with_net(waker, Some(net), stream_owner) };
     match admitted {
+        Ok(()) if reading && !operation.arm_reader_deadline(timeout) => {}
         Ok(()) => advance(&operation),
         Err(error) => operation.complete(Err(error)),
     }

@@ -140,6 +140,14 @@ impl ReadDeadline {
         {
             return false;
         }
+        self.observe(waker)
+    }
+
+    pub(crate) fn observe(&mut self, waker: &crate::wake::OwnedWaker) -> bool {
+        let deadline = crate::request_deadline::RequestDeadline::current();
+        if deadline.raw() < 0 {
+            return false;
+        }
         if deadline.expired() {
             return true;
         }

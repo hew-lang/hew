@@ -18957,8 +18957,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_stream_read_start_native( *mut HewStream, *const HewWaker, *const HewValueLayout, *mut HewCoroState, ) -> *mut HewNativeStream",
-        "wasm32-wasip1": "fn hew_stream_read_start_native( *mut HewStream, *const HewWaker, *const HewValueLayout, *mut HewCoroState, ) -> *mut HewNativeStream"
+        "native": "fn hew_stream_read_start_native( *mut HewStream, *const HewWaker, *const HewValueLayout, *mut HewCoroState, *const HewValueLayout, ) -> *mut HewNativeStream",
+        "wasm32-wasip1": "fn hew_stream_read_start_native( *mut HewStream, *const HewWaker, *const HewValueLayout, *mut HewCoroState, *const HewValueLayout, ) -> *mut HewNativeStream"
       },
       "symbol": "hew_stream_read_start_native"
     },
@@ -19090,6 +19090,21 @@
         "wasm32-wasip1": "fn hew_stream_try_next_layout( *mut HewStream, *mut c_void, *const HewValueLayout, *mut *mut HewFault, ) -> i32"
       },
       "symbol": "hew_stream_try_next_layout"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_stream_try_read_native( *mut HewStream, *mut c_void, *const HewValueLayout, *mut *mut HewFault, *const HewValueLayout, ) -> i32",
+        "wasm32-wasip1": "fn hew_stream_try_read_native( *mut HewStream, *mut c_void, *const HewValueLayout, *mut *mut HewFault, *const HewValueLayout, ) -> i32"
+      },
+      "symbol": "hew_stream_try_read_native"
     },
     {
       "availability": [

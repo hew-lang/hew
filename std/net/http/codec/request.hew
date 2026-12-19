@@ -22,11 +22,15 @@
 //!         var done = false;
 //!         while !done {
 //!             let chunk = match conn.recv() {
-//!                 .Some(data) => utf8.decode(data) handle error {
+//!                 .Ok(.Some(data)) => utf8.decode(data) handle error {
 //!                     println(f"invalid UTF-8: {error}");
 //!                     return;
 //!                 },
-//!                 .None => "",
+//!                 .Err(error) => {
+//!                     println(f"read failed: {error}");
+//!                     return;
+//!                 }
+//!                 .Ok(.None) => "",
 //!             };    // suspends the worker
 //!             reads = reads + 1;
 //!             if (chunk).is_empty() {

@@ -48,7 +48,7 @@ actor Handler {{
         let conn = listener.accept().expect("accept");
         listener.close();
         println("HANDLER_WAITING");
-        let data = match conn.recv() {{ .Some(data) => data, .None => panic("connection closed"), }};
+        let data = match conn.recv() {{ .Ok(.Some(data)) => data, .Ok(.None) => panic("connection closed"), .Err(error) => panic(to_string(error)), }};
         let request = utf8.decode(data) handle error {{
             panic("invalid utf8");
         }};
@@ -1630,7 +1630,7 @@ fn close_preserves_fifo_stdin_and_child_transfers() {
         (
             "FIFO",
             r#"let input = stream.open("PATH").expect("open").lines();"#,
-            r#"input.recv().expect("line")"#,
+            r#"input.recv().expect("line").expect("read succeeded")"#,
             "handler run: waiting on a stream",
         ),
         (
@@ -1642,7 +1642,7 @@ fn close_preserves_fifo_stdin_and_child_transfers() {
             let child = process.start(cmd).expect("start");
             let input = child.stdout().expect("stdout").lines();
 "#,
-            r#"input.recv().expect("line")"#,
+            r#"input.recv().expect("line").expect("read succeeded")"#,
             "handler run: waiting on a stream",
         ),
         (
@@ -1899,7 +1899,8 @@ fn answer(path: string) {{
     let input = stream.open(path).expect("open");
     for _ in 0..{ROUNDS} {{
         match input.recv() {{
-            .Some(_) => println("pong"),
+            .Some(.Ok(_)) => println("pong"),
+            .Some(.Err(error)) => panic(to_string(error)),
             .None => panic("ended"),
         }}
     }}

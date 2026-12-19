@@ -367,7 +367,7 @@ actor EchoServer {{
     receive fn connect_send_and_read(unused: i64) {{
         let conn = match net.connect("{addr}") {{ .Ok(value) => value, .Err(error) => panic("network operation failed"), }};
         conn.send("client-ping:r319".to_bytes()).expect("send");
-        let reply = match conn.recv() {{ .Some(data) => utf8.decode(data).expect("client read is valid UTF-8"), .None => panic("client read hit end of data"), }};
+        let reply = match conn.recv() {{ .Ok(.Some(data)) => utf8.decode(data).expect("client read is valid UTF-8"), .Ok(.None) => panic("client read hit end of data"), .Err(error) => panic(to_string(error)), }};
         println(f"client-read={{reply}}");
         conn.close();
     }}
@@ -383,7 +383,7 @@ fn main() {{
         let _client_turn = fork client.connect_send_and_read(0);
 
         let conn = listener.accept().expect("accept");
-        let request = match conn.recv() {{ .Some(data) => utf8.decode(data).expect("server read is valid UTF-8"), .None => panic("server read hit end of data"), }};
+        let request = match conn.recv() {{ .Ok(.Some(data)) => utf8.decode(data).expect("server read is valid UTF-8"), .Ok(.None) => panic("server read hit end of data"), .Err(error) => panic(to_string(error)), }};
         println(f"server-read={{request}}");
         conn.send("tcp-echo:hew-net-r319".to_bytes()).expect("send");
         conn.close();

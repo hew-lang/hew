@@ -2,6 +2,8 @@
 // The trigger keeps the fault and suspended read paths observable.
 import std.encoding.utf8;
 
+import std.fs;
+
 import std.net.{Listener};
 
 extern "C" {
@@ -16,20 +18,16 @@ actor Reader {
             .Ok(conn) => conn,
             .Err(_) => panic(f"network setup failed"),
         };
-        let read_once = move || {
+        let read_once = move || -> string fails fs.IoError {
             if trigger >= 0 {
                 panic("reader crashed mid suspending-closure await");
             }
-            let data = match conn.recv() {
-                .Some(data) => data,
-                .None => "".to_bytes(),
-            };
-            let decoded = utf8.decode(data);
+            let data = conn.recv()? ?? bytes.new();
             let _ = conn.close();
-            decoded
+            utf8.decode(data).map_err(|error| fs.IoError.InvalidUtf8(error))?
         };
         let body = read_once() handle error {
-            println(f"invalid UTF-8: {error}");
+            println(f"read failed: {error}");
             return -1;
         };
         println(f"reader-received: {body}");

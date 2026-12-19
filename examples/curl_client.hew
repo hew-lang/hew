@@ -129,12 +129,16 @@ fn main() {
     var reading = true;
     while reading {
         match conn.recv() {
-            .Some(chunk_bytes) => {
+            .Ok(.Some(chunk_bytes)) => {
                 total_bytes = total_bytes + chunk_bytes.len();
                 response_bytes.append(chunk_bytes);
                 print(f"  Progress: {total_bytes} bytes received");
             }
-            .None => {
+            .Err(error) => {
+                println(f"read failed: {error}");
+                return;
+            }
+            .Ok(.None) => {
                 reading = false;
             }
         }

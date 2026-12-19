@@ -28,6 +28,7 @@ actor Server {
             .Err(.Cancelled(_)) => return,
             .Err(error) => panic(f"accept: {error}"),
         };
+        let (input, output) = conn.split();
         var raw = "";
         var reads = 0;
         var done = false;
@@ -36,16 +37,20 @@ actor Server {
             let incoming = if reads == 0 {
                 select {
                     _ from os.wait_for_shutdown() => return,
-                    data from conn.recv() => data,
+                    data from input.recv() => data,
                 }
             } else {
-                conn.recv()
+                input.recv()
             };
             let chunk = match incoming {
-                .Some(data) => utf8.decode(data) handle error {
+                .Some(.Ok(data)) => utf8.decode(data) handle error {
                     println(f"invalid UTF-8: {error}");
                     return;
                 },
+                .Some(.Err(error)) => {
+                    println(f"read failed: {error}");
+                    return;
+                }
                 .None => "",
             };
             reads = reads + 1;
@@ -71,8 +76,9 @@ actor Server {
             .Ok(.None) => codec.response_text(400, "incomplete request"),
             .Err(error) => codec.response_text(error.status(), "rejected"),
         }.expect("valid response fields");
-        let _ = conn.send(reply.to_bytes());
-        let _ = conn.close();
+        let _ = output.send(reply.to_bytes());
+        output.close();
+        input.close();
         let _ = listener.close();
     }
 }
@@ -93,11 +99,15 @@ actor Client {
         while !done {
             // `None` is the peer's end of stream; an empty chunk ends the loop.
             let chunk = match conn.recv() {
-                .Some(data) => utf8.decode(data) handle error {
+                .Ok(.Some(data)) => utf8.decode(data) handle error {
                     println(f"invalid UTF-8: {error}");
                     return;
                 },
-                .None => "",
+                .Err(error) => {
+                    println(f"read failed: {error}");
+                    return;
+                }
+                .Ok(.None) => "",
             };
             reads = reads + 1;
             if (chunk).is_empty() {

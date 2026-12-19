@@ -56,6 +56,24 @@ impl Drop for Deadline {
 }
 
 impl HewAsyncIo {
+    /// Incoming request expiry is a read error. The cancellation token
+    /// independently owns lexical scope cancellation.
+    pub(super) fn arm_reader_deadline(self: &Arc<Self>, socket_timeout: Option<Duration>) -> bool {
+        let deadline = crate::request_deadline::RequestDeadline::current().raw();
+        let Ok(expiry) = u64::try_from(deadline) else {
+            return true;
+        };
+        let now = crate::clock::runtime_now_ns();
+        let duration = Duration::from_nanos(expiry.saturating_sub(now));
+        let wheel = crate::timer_periodic::global_wheel();
+        if let Some(timeout) = socket_timeout.filter(|timeout| *timeout < duration) {
+            self.set_deadline_on_wheel(timeout, || timed_out("TCP read"), now, wheel);
+        } else {
+            self.set_deadline_on_wheel(duration, IoFailure::read_timeout, now, wheel);
+        }
+        self.is_pending()
+    }
+
     /// Complete with `failure` after `duration` unless the operation finishes
     /// first. Replaces any earlier deadline; completion removes it.
     pub(super) fn set_deadline(self: &Arc<Self>, duration: Duration, failure: fn() -> IoFailure) {

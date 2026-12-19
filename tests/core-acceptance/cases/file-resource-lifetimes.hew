@@ -3,11 +3,11 @@ import std.fs;
 import std.stream;
 
 type Reader {
-    input: Stream<string>;
+    input: Stream<Result<string, fs.IoError>>;
     label: string;
 }
 
-fn open(path: string) -> Stream<string> {
+fn open(path: string) -> Stream<Result<string, fs.IoError>> {
     match stream.open(path) {
         .Ok(input) => input.lines(),
         .Err(_) => panic("fixture open failed"),
@@ -29,7 +29,7 @@ fn main() -> i64 {
         .Err(_) => return 1,
     }
     let collected = open("resource-collect.bin");
-    println(collected.collect());
+    println(collected.collect().expect("read file"));
     let closed = open("resource-close.bin");
     closed.close();
     {
@@ -41,11 +41,11 @@ fn main() -> i64 {
     };
     {
         let input = open("resource-capture-drop.bin");
-        let _uncalled: fn[once, suspends]() -> string = move || input.collect();
+        let _uncalled: fn[once, suspends]() -> Result<string, fs.IoError> = move || input.collect();
     };
     let input = open("resource-capture-call.bin");
-    let once: fn[once, suspends]() -> string = move || input.collect();
-    println(once());
+    let once: fn[once, suspends]() -> Result<string, fs.IoError> = move || input.collect();
+    println(once().expect("read captured file"));
     println("released");
     0
 }

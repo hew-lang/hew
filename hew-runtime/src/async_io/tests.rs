@@ -1828,3 +1828,26 @@ fn an_empty_fifo_writer_is_a_real_eof_for_a_reader_opened_first() {
         crate::file_resources::hew_file_read_close(reader);
     }
 }
+
+#[test]
+fn transport_deadline_is_distinct_from_eof_and_managed_faults() {
+    // SAFETY: each operation retains its creator through the take and has no waker.
+    unsafe {
+        for (result, expected) in [
+            (Ok(IoValue::ManagedStreamItem(None)), 2),
+            (Err(IoFailure::managed(hew_cabi::managed::HEAP_EXCEEDED)), 3),
+            (Err(deadline::timed_out("stream read")), 4),
+        ] {
+            let operation = HewAsyncIo::new(ptr::null());
+            operation.complete(result);
+            let request = Arc::as_ptr(&operation);
+            assert_eq!(take_managed_stream_item(request).0, expected);
+            if expected == 4 {
+                assert_eq!(
+                    hew_async_io_error_kind(request),
+                    crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+                );
+            }
+        }
+    }
+}

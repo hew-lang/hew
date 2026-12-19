@@ -2650,3 +2650,175 @@ fn main() {
     );
   }
 });
+
+test("select observes an exhausted take without starting or resuming its generator", async () => {
+  const source = `import std.stream;
+
+gen fn rows() -> i64 {
+    println("first");
+    yield 1;
+    println("second");
+    yield 2;
+}
+
+fn main() {
+    let empty = stream.from_generator(rows()).take(0);
+    select {
+        item from empty.recv() => assert(item.is_none()),
+    };
+    empty.close();
+
+    let one = stream.from_generator(rows()).take(1);
+    assert(one.recv().expect("first") == 1);
+    select {
+        item from one.recv() => assert(item.is_none()),
+    };
+    one.close();
+}`;
+  const { bytecode, diagnostics } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.ok(bytecode, JSON.stringify(diagnostics));
+  const trace = await runForResult(bytecode, { ...wasmBridges });
+  assert.equal(trace.result, "ok");
+  assert.equal(trace.final_state.stdout.join(""), "first\n");
+});
+
+test("deferred actor stream reads release mailbox waiter credits", async () => {
+  const source = `import std.stream;
+
+actor Source {
+    mailbox 1 waiters 1;
+
+    receive fn hold(consume ready: Sink<i64>, consume gate: Stream<i64>) {
+        ready.send(1).expect("ready");
+        ready.close();
+        let _ = gate.recv();
+        gate.close();
+    }
+
+    receive fn fill() {}
+
+    receive fn ping() -> i64 {
+        7
+    }
+
+    receive gen fn rows() -> i64 fails string {
+        yield 42;
+    }
+}
+
+actor Reader {
+    receive fn expire_stream(
+        source: Source,
+        consume ready: Sink<i64>,
+        consume gate: Stream<i64>,
+    ) {
+        let rows = source.rows();
+        match rows.recv().expect("timed out") {
+            .Err(ActorError.TimedOut) => println("expired"),
+            _ => panic("expected TimedOut"),
+        }
+        ready.send(1).expect("ready");
+        ready.close();
+        let _ = gate.recv();
+        gate.close();
+        rows.close();
+    }
+}
+
+fn check_single_waiter_credit(source: Source) {
+    select {
+        first from source.ping() => panic("first caller did not park"),
+        second from source.ping() => match second {
+            .Err(ActorError.Rejected(failure)) => assert(failure.reason == SendError.Full),
+            _ => panic("expected Full"),
+        }
+    };
+}
+
+fn main() {
+    let source = spawn Source;
+    let reader = spawn Reader;
+    let (go, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let (ready, entered): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
+    mailbox(source).hold(ready, gate).expect("hold");
+    let _ = entered.recv().expect("entered");
+    entered.close();
+    mailbox(source).fill().expect("fill");
+
+    let rows = source.rows();
+    // Nonblocking try_recv must not leak the sole waiter credit.
+    assert(rows.try_recv().is_none());
+    check_single_waiter_credit(source);
+
+    // A losing timed select must release the waiter credit too.
+    select {
+        _ from rows.recv() => panic("unadmitted stream became ready"),
+        after 1ms => {}
+    };
+    check_single_waiter_credit(source);
+
+    // A ready earlier select arm must not start a later actor stream arm.
+    let (fast_tx, fast_rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("fast");
+    fast_tx.send(1).expect("fast send");
+    fast_tx.close();
+    select {
+        v from fast_rx.recv() => assert(v.expect("fast") == 1),
+        _ from rows.recv() => panic("later arm won over ready arm"),
+    };
+    fast_rx.close();
+    check_single_waiter_credit(source);
+
+    // Cancelling a blocked stream read must release the waiter credit.
+    scope within 1ms {
+        let _ = rows.recv();
+    } handle failure {
+        match failure {
+            .Deadline { message } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    check_single_waiter_credit(source);
+    rows.close();
+
+    // Expiring a stream read via an incoming request deadline must release
+    // the waiter credit even while the stream handle remains open.
+    let (exp_go, exp_gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("exp_gate");
+    let (exp_ready, exp_entered): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("exp_ready");
+    scope within 10ms {
+        let _ = reader.expire_stream(source, exp_ready, exp_gate);
+    } handle failure {
+        match failure {
+            .Deadline { message } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    let _ = exp_entered.recv().expect("expired observed");
+    exp_entered.close();
+    check_single_waiter_credit(source);
+    exp_go.send(1).expect("exp_go");
+    exp_go.close();
+
+    go.send(1).expect("go");
+    go.close();
+    println(source.ping().expect("ping"));
+    stop(reader);
+    stopped(reader);
+    stop(source);
+    stopped(source);
+}`;
+  const { bytecode, diagnostics } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.ok(bytecode, JSON.stringify(diagnostics));
+  const trace = await runForResult(bytecode, { ...wasmBridges });
+  assert.equal(trace.result, "ok");
+  assert.equal(trace.final_state.stdout.join(""), "expired\n7\n");
+});

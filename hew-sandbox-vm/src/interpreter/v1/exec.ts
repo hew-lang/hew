@@ -4704,7 +4704,10 @@ class ExecutorV1 {
           act,
           term,
           () => {
-            if (producer) producer.reading = false;
+            if (producer) {
+              producer.reading = false;
+              this.pipes.pauseStart(stream);
+            }
             cancelDeadline?.();
             cancelWait();
           },
@@ -4902,21 +4905,30 @@ class ExecutorV1 {
             wake({ kind: "i64", value: BigInt(sources.length) }),
           );
         }
-        sources.forEach((value) => {
-          if (value.kind === "stream") {
+        for (const value of sources) {
+          let armReady = false;
+          if (value.kind === "stream" && value.remaining === 0n) {
+            armReady = true;
+          } else if (value.kind === "stream") {
             const adapter = this.generatorStreams.get(value.channelId);
             if (adapter) {
+              this.pollGeneratorStream(adapter);
               adapter.observers.add(choose);
               unwatch.push(() => adapter.observers.delete(choose));
+              armReady =
+                adapter.pending !== null ||
+                adapter.generator.done ||
+                adapter.closed;
             } else {
               const producer = this.actorStreams.get(
                 this.pipes.identity(value),
               );
-              if (producer && value.remaining !== 0n) {
+              if (producer) {
                 producer.reader = this.waitOwner(act.context);
                 producer.reading = true;
                 unwatch.push(() => {
                   producer.reading = false;
+                  this.pipes.pauseStart(value);
                 });
                 if (
                   deadline !== undefined &&
@@ -4927,6 +4939,7 @@ class ExecutorV1 {
                 if (!expired(value)) this.pipes.start(value);
               }
               unwatch.push(this.pipes.observe(value, choose));
+              armReady = this.pipes.readable(value) || expired(value);
             }
           } else {
             const task = this.taskFor(value);
@@ -4935,8 +4948,10 @@ class ExecutorV1 {
               const index = task.changed.indexOf(choose);
               if (index >= 0) task.changed.splice(index, 1);
             });
+            armReady = task.done;
           }
-        });
+          if (armReady && term.detail.order !== "completion") break;
+        }
         choose();
         return;
       }
@@ -7340,8 +7355,13 @@ class ExecutorV1 {
           payload!,
           admit,
           () => {
+            removeWait();
+            removeWait = () => {};
+          },
+          () => {
             withdrawn = true;
             removeWait();
+            removeWait = () => {};
           },
           () => {
             stream.acknowledged = true;

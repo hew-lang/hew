@@ -34,7 +34,13 @@ export interface FileSource {
 }
 
 interface Pipe {
-  pendingStart?: { payload: VmValue; start: () => void; withdraw: () => void };
+  pendingStart?: {
+    payload: VmValue;
+    started: boolean;
+    start: () => void;
+    pause: () => void;
+    withdraw: () => void;
+  };
   acknowledge?: () => void;
   terminalResult?: {
     bound: boolean;
@@ -211,20 +217,28 @@ export class Pipes {
     sink: VmValue,
     payload: VmValue,
     start: () => void,
+    pause: () => void,
     withdraw: () => void,
     acknowledge: () => void,
   ): void {
     const pipe = this.get(sink).pipe;
-    pipe.pendingStart = { payload, start, withdraw };
+    pipe.pendingStart = { payload, started: false, start, pause, withdraw };
     pipe.acknowledge = acknowledge;
   }
 
   start(value: VmValue): void {
     const pending = this.get(value).pipe.pendingStart;
-    if (pending && !this.get(value).pipe.readExpired) {
-      const admit = pending.start;
-      pending.start = () => {};
-      admit();
+    if (pending && !pending.started && !this.get(value).pipe.readExpired) {
+      pending.started = true;
+      pending.start();
+    }
+  }
+
+  pauseStart(value: VmValue): void {
+    const pending = this.get(value).pipe.pendingStart;
+    if (pending && pending.started) {
+      pending.started = false;
+      pending.pause();
     }
   }
 

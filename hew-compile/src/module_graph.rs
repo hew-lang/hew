@@ -169,7 +169,7 @@ pub fn inject_implicit_imports(items: &mut Vec<Spanned<Item>>, source: &str) {
             items.push((
                 Item::Import(ImportDecl {
                     path: hew_parser::ast::Path::from_spellings(path),
-                    spec: None,
+                    spec: Some(hew_parser::ast::ImportSpec::Names(Vec::new())),
                     selection_trailing_comma: false,
                     module_alias: None,
                     file_path: None,
@@ -225,13 +225,37 @@ fn inject_prelude_module_loads(
     }
 }
 
+const MAX_INTERPOLATION_SCAN_DEPTH: usize = 256;
+
 fn source_contains_regex_literal(source: &str) -> bool {
     // Regex literals always begin with the `re"` token prefix.
     if !source.contains("re\"") {
         return false;
     }
-    hew_lexer::Lexer::new(source)
-        .any(|(token, _)| matches!(token, hew_lexer::Token::RegexLiteral(_)))
+    tokens_contain_regex_literal(hew_lexer::Lexer::new(source), 0)
+}
+
+fn fragment_contains_regex_literal(fragment: &str, depth: usize) -> bool {
+    if depth >= MAX_INTERPOLATION_SCAN_DEPTH || !fragment.contains("re\"") {
+        return false;
+    }
+    tokens_contain_regex_literal(hew_lexer::lex_fragment(fragment).into_iter(), depth)
+}
+
+fn tokens_contain_regex_literal<'src>(
+    mut tokens: impl Iterator<Item = (hew_lexer::Token<'src>, hew_lexer::Span)>,
+    depth: usize,
+) -> bool {
+    tokens.any(|(token, _)| match token {
+        hew_lexer::Token::RegexLiteral(_) => true,
+        hew_lexer::Token::InterpolatedString(raw) if raw.contains("re\"") => {
+            let mut errors = Vec::new();
+            hew_parser::parser::interpolation_spans(raw, 0, &mut errors)
+                .into_iter()
+                .any(|span| fragment_contains_regex_literal(&raw[span], depth + 1))
+        }
+        _ => false,
+    })
 }
 
 /// Render a module-graph [`CycleError`](hew_parser::module::CycleError) into a
@@ -812,4 +836,103 @@ fn extract_module_info(
     }
 
     imports
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{import_segments, inject_implicit_imports, source_contains_regex_literal};
+
+    #[test]
+    fn source_contains_regex_literal_detects_interpolated_regexes_with_parser_parity() {
+        // Positive cases: regex literals inside single and nested f-string interpolations.
+        assert!(source_contains_regex_literal(
+            r#"fn main() { println(f"{re"[0-9]+".is_match("123")}"); }"#
+        ));
+        assert!(source_contains_regex_literal(
+            r#"fn main() { println(f"{f"{re"[0-9]+"}"}"); }"#
+        ));
+        assert!(source_contains_regex_literal(
+            r#"fn main() { println(f"\" {re"x"}"); }"#
+        ));
+        assert!(source_contains_regex_literal(
+            r#"fn main() { println(f"\\{re"x"}"); }"#
+        ));
+        assert!(source_contains_regex_literal(
+            r#"fn main() { println(f"\u{1F600}{re"x"}"); }"#
+        ));
+        assert!(source_contains_regex_literal(
+            r#"fn main() { println(f"{re"[0-9]+":?}"); }"#
+        ));
+        assert!(source_contains_regex_literal(
+            r#"fn main() { println(f"{re"a{1,2}".is_match("aa")}"); }"#
+        ));
+        assert!(source_contains_regex_literal(
+            r#"fn main() { println(f"héllo {re"x"}"); }"#
+        ));
+        assert!(source_contains_regex_literal(
+            r#"fn main() { println(f"{{foo}} {re"x"}"); }"#
+        ));
+
+        // Negative cases: literal text, doubled braces, comments, and strings.
+        assert!(!source_contains_regex_literal(
+            r#"fn main() { println(f"re\"[0-9]+\""); }"#
+        ));
+        assert!(!source_contains_regex_literal(
+            r#"fn main() { println(f"{{re\"[0-9]+\"}}"); }"#
+        ));
+        assert!(!source_contains_regex_literal(
+            r#"fn main() { println(f"{{re"[0-9]+"}}"); }"#
+        ));
+        assert!(!source_contains_regex_literal(
+            r#"fn main() { println(f"{ /* re"x" */ 1 }"); }"#
+        ));
+        assert!(!source_contains_regex_literal(
+            "fn main() { println(f\"{ // re\"x\"\n 1 }\"); }"
+        ));
+        assert!(!source_contains_regex_literal(
+            r#"fn main() { println(f"{ "re\"x\"" }"); }"#
+        ));
+        assert!(!source_contains_regex_literal(
+            r#"fn main() { println(f"{ r"re" }"); }"#
+        ));
+        assert!(!source_contains_regex_literal(
+            r#"fn main() { println(f"{ b"re\"x\"" }"); }"#
+        ));
+        assert!(!source_contains_regex_literal(
+            r#"fn main() { println(f"\{re\"x\"}"); }"#
+        ));
+        assert!(!source_contains_regex_literal(
+            r#"fn main() { println(f"\u{re"x"}"); }"#
+        ));
+        assert!(!source_contains_regex_literal(
+            r#"fn main() { let s = "re\"x\""; let r = r"re"; let b = b"re\"x\""; /* re"x" */ // re"x" }"#
+        ));
+    }
+
+    #[test]
+    fn inject_implicit_imports_adds_regex_for_fstring_interpolation_only() {
+        let with_regex = r#"fn main() { println(f"{re"[0-9]+".is_match("123")}"); }"#;
+        let mut parsed = hew_parser::parse(with_regex);
+        inject_implicit_imports(&mut parsed.program.items, with_regex);
+        assert!(
+            parsed.program.items.iter().any(|(item, _)| matches!(
+                item,
+                hew_parser::ast::Item::Import(decl)
+                    if import_segments(&decl.path) == ["std", "text", "regex"]
+            )),
+            "f-string interpolation containing re\"...\" must inject std.text.regex"
+        );
+
+        let literal_only = r#"fn main() { println(f"re\"[0-9]+\""); }"#;
+        let mut parsed = hew_parser::parse(literal_only);
+        inject_implicit_imports(&mut parsed.program.items, literal_only);
+        assert!(
+            parsed
+                .program
+                .items
+                .iter()
+                .all(|(item, _)| !matches!(item, hew_parser::ast::Item::Import(_))),
+            "literal re\"...\" text inside an f-string must not inject std.text.regex"
+        );
+    }
 }

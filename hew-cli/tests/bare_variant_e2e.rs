@@ -450,3 +450,85 @@ fn machine_events_do_not_capture_other_bindings() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "West\nNorth\n-1\n");
 }
+
+/// Modifying on-disk `HEW_STD` receiver modules (`std/string.hew`,
+/// `std/option.hew`, `std/result.hew`, `std/io.hew`) by prepending a leading
+/// comment shifts every declaration span relative to the compiler-embedded
+/// copies. Both `hew check` and `hew run` must honour the on-disk spans without
+/// rejecting stdlib impls as duplicates, and f-string regex interpolations must
+/// trigger the implicit `std.text.regex` import end to end.
+#[test]
+fn modified_hew_std_receiver_modules_and_fstring_regex_check_and_run() {
+    let dir = tempdir();
+    let std_copy = dir.path().join("custom").join("std");
+    copy_tree(&repo_root().join("std"), &std_copy);
+
+    for rel in ["string.hew", "option.hew", "result.hew", "io.hew"] {
+        let file = std_copy.join(rel);
+        let original = std::fs::read_to_string(&file).expect("read std receiver file");
+        std::fs::write(&file, format!("// shifted HEW_STD {rel}\n{original}"))
+            .expect("write shifted std receiver file");
+    }
+
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).expect("create project directory");
+    let source = r#"import std.io;
+
+fn main() {
+    let text = "42";
+    let parsed = text.to_int().expect("parse int");
+    let opt = Option.Some(parsed).expect("some");
+    let res: Result<i64, string> = Result.Ok(opt);
+    let val = res.expect("ok");
+    let buf: bytes = b"abc";
+    let matched = f"{re"[0-9]+".is_match("123")}";
+    let nested = f"{f"{re"[a-z]+".is_match("abc")}"}";
+    println(f"{text.len()} {val} {buf.len()} {matched} {nested}");
+}
+"#;
+    let user = write_source(&project, "main.hew", source);
+
+    let check_out = hew_command()
+        .args(["check", user.to_str().expect("UTF-8 path")])
+        .current_dir(&project)
+        .env("HEW_STD", &std_copy)
+        .output()
+        .expect("hew check must run");
+    assert!(
+        check_out.status.success(),
+        "hew check with modified HEW_STD receiver modules failed:\n{}",
+        strip_ansi(&String::from_utf8_lossy(&check_out.stderr))
+    );
+
+    let run_out = hew_command()
+        .args(["run", user.to_str().expect("UTF-8 path")])
+        .current_dir(&project)
+        .env("HEW_STD", &std_copy)
+        .output()
+        .expect("hew run must run");
+    assert!(
+        run_out.status.success(),
+        "hew run with modified HEW_STD receiver modules failed:\n{}",
+        strip_ansi(&String::from_utf8_lossy(&run_out.stderr))
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout),
+        "2 42 3 true true\n"
+    );
+
+    // Direct checking of each modified stdlib receiver file must also succeed.
+    for rel in ["string.hew", "option.hew", "result.hew", "io.hew"] {
+        let file = std_copy.join(rel);
+        let direct_out = hew_command()
+            .args(["check", file.to_str().expect("UTF-8 path")])
+            .current_dir(&project)
+            .env("HEW_STD", &std_copy)
+            .output()
+            .expect("hew check on std receiver file must run");
+        assert!(
+            direct_out.status.success(),
+            "direct hew check on modified {rel} failed:\n{}",
+            strip_ansi(&String::from_utf8_lossy(&direct_out.stderr))
+        );
+    }
+}

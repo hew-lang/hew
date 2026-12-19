@@ -17,33 +17,22 @@ use crate::BuiltinType;
 use hew_parser::ast::Ident;
 use hew_parser::ast::WireMetadata;
 
-pub(super) struct CachedStdlibReceiverModule {
+#[derive(Debug)]
+pub(in crate::check) struct CachedStdlibReceiverModule {
     extra_types: Vec<(usize, Spanned<Item>)>,
     impl_items: Vec<(usize, Spanned<Item>)>,
 }
 
 impl CachedStdlibReceiverModule {
-    pub(super) fn parse(
-        module_short: &str,
-        source: &str,
+    pub(super) fn from_items(
+        items: &[Spanned<Item>],
         receiver_names: &[&str],
         extra_type_names: &[&str],
-    ) -> Option<Self> {
-        let parsed = hew_parser::parse(source);
-        debug_assert!(
-            parsed.errors.is_empty(),
-            "std/{module_short}.hew failed to parse: {:?}",
-            parsed.errors
-        );
-        if !parsed.errors.is_empty() {
-            return None;
-        }
+    ) -> Self {
         let extra_types = if extra_type_names.is_empty() {
             Vec::new()
         } else {
-            parsed
-                .program
-                .items
+            items
                 .iter()
                 .enumerate()
                 .filter(|(_, (item, _))| {
@@ -55,10 +44,8 @@ impl CachedStdlibReceiverModule {
                 .map(|(ordinal, spanned)| (ordinal, spanned.clone()))
                 .collect()
         };
-        let impl_items = parsed
-            .program
-            .items
-            .into_iter()
+        let impl_items = items
+            .iter()
             .enumerate()
             .filter(|(_, (item, _))| {
                 let Item::Impl(id) = item else {
@@ -74,11 +61,34 @@ impl CachedStdlibReceiverModule {
                         .any(|receiver| ident.name.as_str() == *receiver)
                 })
             })
+            .map(|(ordinal, spanned)| (ordinal, spanned.clone()))
             .collect();
-        Some(Self {
+        Self {
             extra_types,
             impl_items,
-        })
+        }
+    }
+
+    pub(super) fn parse(
+        module_short: &str,
+        source: &str,
+        receiver_names: &[&str],
+        extra_type_names: &[&str],
+    ) -> Option<Self> {
+        let parsed = hew_parser::parse(source);
+        debug_assert!(
+            parsed.errors.is_empty(),
+            "std/{module_short}.hew failed to parse: {:?}",
+            parsed.errors
+        );
+        if !parsed.errors.is_empty() {
+            return None;
+        }
+        Some(Self::from_items(
+            &parsed.program.items,
+            receiver_names,
+            extra_type_names,
+        ))
     }
 }
 
@@ -205,6 +215,11 @@ impl Checker {
             );
         }
         if !extra_type_names.is_empty() {
+            let item_sources = self
+                .module_item_sources
+                .get(&module_full_path)
+                .cloned()
+                .unwrap_or_default();
             let fallback_file = self
                 .defs
                 .module_for_path(&module_full_path)
@@ -212,10 +227,27 @@ impl Checker {
                 .and_then(|src| self.file_span_indices.path_index(src))
                 .unwrap_or_else(|| self.allocate_embedded_file_index(&module_full_path));
             let saved_idx = std::mem::replace(&mut self.current_module_idx, fallback_file);
+            let saved_source_path = self.current_item_source.clone();
+            let saved_ordinal = self.current_item_ordinal;
+            let mut files: Vec<crate::ModuleId> = item_sources
+                .iter()
+                .filter_map(|source| self.defs.module_for_source(source))
+                .collect();
+            files.push(identity_module);
+            let has_source_declarations = files
+                .iter()
+                .any(|&file| self.defs.module_has_source_declarations(file));
+            if has_source_declarations {
+                self.declare_minted_items_in_scope(&files, identity_module);
+            }
             for (item_ordinal, (item, span)) in &cached.extra_types {
+                let file = item_sources
+                    .get(*item_ordinal)
+                    .and_then(|source| self.defs.module_for_source(source))
+                    .unwrap_or(identity_module);
                 if self.item_needs_mint_in_scope(identity_module, item) {
                     self.mint_item_declaration_identities(
-                        Some(identity_module),
+                        Some(file),
                         Some(identity_module),
                         crate::check::NominalNamespace::Owned,
                         *item_ordinal,
@@ -224,7 +256,7 @@ impl Checker {
                     );
                 }
             }
-            self.declare_minted_items_in_scope(&[identity_module], identity_module);
+            self.declare_minted_items_in_scope(&files, identity_module);
             let saved_module = self.current_module.replace(module_full_path.clone());
             let saved_origin = self
                 .registration_origin_module
@@ -235,7 +267,14 @@ impl Checker {
                 self.local_type_defs.insert((*name).to_string());
                 self.source_type_defs.insert((*name).to_string());
             }
-            for (_, (item, _)) in &cached.extra_types {
+            for (item_ordinal, (item, _)) in &cached.extra_types {
+                self.current_item_ordinal = *item_ordinal;
+                self.current_item_source = item_sources.get(*item_ordinal).cloned();
+                self.current_module_idx = self
+                    .current_item_source
+                    .as_ref()
+                    .and_then(|source| self.file_span_indices.path_index(source))
+                    .unwrap_or(fallback_file);
                 if let Item::TypeDecl(td) = item {
                     self.pre_register_type_decl(td);
                     if let Some(source_def) = self
@@ -255,6 +294,8 @@ impl Checker {
             self.source_type_defs = saved_source;
             self.registration_origin_module = saved_origin;
             self.current_module = saved_module;
+            self.current_item_ordinal = saved_ordinal;
+            self.current_item_source = saved_source_path;
             self.current_module_idx = saved_idx;
         }
         if !cached.impl_items.is_empty() {
@@ -686,6 +727,7 @@ impl Checker {
             .unwrap_or_default();
         let importer_source = self.current_item_source.clone();
         let importer_file = self.current_module_idx;
+        let saved_item_ordinal = self.current_item_ordinal;
         let fallback_file = self
             .defs
             .module_for_path(module_full_path)
@@ -703,12 +745,15 @@ impl Checker {
             .is_some_and(|source| self.module_registry.is_std_source(source, module_full_path));
         let saved_is_canonical_std =
             std::mem::replace(&mut self.current_module_is_canonical_std, canonical_std);
-        if self.defs.module_has_source_declarations(identity_module) {
-            let mut files: Vec<crate::ModuleId> = item_sources
-                .iter()
-                .filter_map(|source| self.defs.module_for_source(source))
-                .collect();
-            files.push(identity_module);
+        let mut files: Vec<crate::ModuleId> = item_sources
+            .iter()
+            .filter_map(|source| self.defs.module_for_source(source))
+            .collect();
+        files.push(identity_module);
+        let has_source_declarations = files
+            .iter()
+            .any(|&file| self.defs.module_has_source_declarations(file));
+        if has_source_declarations {
             self.declare_minted_items_in_scope(&files, identity_module);
             for &(item_ordinal, (ref item, ref span)) in items {
                 let file = item_sources
@@ -744,8 +789,12 @@ impl Checker {
             }
         } else {
             for &(item_ordinal, (ref item, ref span)) in items {
+                let file = item_sources
+                    .get(item_ordinal)
+                    .and_then(|source| self.defs.module_for_source(source))
+                    .unwrap_or(identity_module);
                 self.mint_item_declaration_identities(
-                    Some(identity_module),
+                    Some(file),
                     Some(identity_module),
                     crate::check::NominalNamespace::Owned,
                     item_ordinal,
@@ -758,6 +807,7 @@ impl Checker {
             .registration_origin_module
             .replace(module_full_path.to_string());
         for &(index, (ref item, ref span)) in items {
+            self.current_item_ordinal = index;
             self.current_item_source = item_sources.get(index).cloned();
             self.current_module_idx = self
                 .current_item_source
@@ -830,6 +880,7 @@ impl Checker {
         // Pass 1a-prep: Insert trait shells and type aliases before any trait
         // bounds, type bodies, or signatures resolve.
         for &(index, (ref item, ref span)) in items {
+            self.current_item_ordinal = index;
             self.current_item_source = item_sources.get(index).cloned();
             self.current_module_idx = self
                 .current_item_source
@@ -861,6 +912,7 @@ impl Checker {
             }
         }
         for &(index, (ref item, ref span)) in items {
+            self.current_item_ordinal = index;
             self.current_item_source = item_sources.get(index).cloned();
             self.current_module_idx = self
                 .current_item_source
@@ -880,6 +932,7 @@ impl Checker {
 
         // Pass 1a: Complete traits (supers + methods), types, machines, and actors.
         for &(index, (ref item, ref span)) in items {
+            self.current_item_ordinal = index;
             self.current_item_source = item_sources.get(index).cloned();
             self.current_module_idx = self
                 .current_item_source
@@ -1071,6 +1124,7 @@ impl Checker {
         }
         // Pass 1b: Register function and constant signatures (after types and traits exist).
         for &(index, (ref item, ref span)) in items {
+            self.current_item_ordinal = index;
             self.current_item_source = item_sources.get(index).cloned();
             self.current_module_idx = self
                 .current_item_source
@@ -1147,6 +1201,7 @@ impl Checker {
             StdlibBarePublication::Import(_) => SourceImplOrigin::Source,
         };
         for &(index, (ref item, ref span)) in items {
+            self.current_item_ordinal = index;
             self.current_item_source = item_sources.get(index).cloned();
             self.current_module_idx = self
                 .current_item_source
@@ -1263,6 +1318,7 @@ impl Checker {
         // Registration itself uses the source leaf as temporary assembly state;
         // only the full owner survives this pass.
         for &(index, (ref item, _)) in items {
+            self.current_item_ordinal = index;
             self.current_item_source = item_sources.get(index).cloned();
             self.current_module_idx = self
                 .current_item_source
@@ -1327,6 +1383,7 @@ impl Checker {
         self.local_type_defs = saved_local_type_defs;
         self.source_type_defs = saved_source_type_defs;
         self.registration_origin_module = saved_registration_origin;
+        self.current_item_ordinal = saved_item_ordinal;
         self.current_item_source = importer_source;
         self.current_module_idx = importer_file;
         self.current_module_is_canonical_std = saved_is_canonical_std;

@@ -438,3 +438,292 @@ fn same_named_traits_from_distinct_modules_remain_distinct() {
     let output = common::isolated_checker().check_program(&program);
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }
+
+fn assert_shifted_receiver_identities(
+    output: &TypeCheckOutput,
+    leaf: &str,
+    items: &[Spanned<Item>],
+    embedded_source: &str,
+) {
+    let module_path = format!("std.{leaf}");
+    let module = output
+        .defs
+        .module_for_path(&module_path)
+        .expect("canonical stdlib module identity");
+    let impl_spans: Vec<Span> = items
+        .iter()
+        .filter_map(|(item, span)| matches!(item, Item::Impl(_)).then_some(span.clone()))
+        .collect();
+    assert!(!impl_spans.is_empty(), "{module_path} must declare impls");
+    for span in &impl_spans {
+        let occurrence =
+            DeclarationOccurrence::new(Some(module), span, DeclarationKind::ImplBlock, 0);
+        assert!(
+            output.defs.declaration(occurrence).is_some(),
+            "{module_path} shifted impl span {span:?} must be recorded as canonical identity"
+        );
+    }
+    for (item, _) in items {
+        let Item::Impl(block) = item else { continue };
+        for method in &block.methods {
+            let occurrence = DeclarationOccurrence::new(
+                Some(module),
+                &method.fn_span,
+                DeclarationKind::ImplMethod,
+                0,
+            );
+            assert!(
+                output.defs.declaration(occurrence).is_some(),
+                "{module_path} shifted impl method `{}` must keep its canonical identity",
+                method.name
+            );
+        }
+    }
+    let embedded = common::parse_program(embedded_source);
+    for (item, span) in &embedded.items {
+        if matches!(item, Item::Impl(_)) && !impl_spans.contains(span) {
+            let stale =
+                DeclarationOccurrence::new(Some(module), span, DeclarationKind::ImplBlock, 0);
+            assert!(
+                output.defs.declaration(stale).is_none(),
+                "{module_path} must not mint stale embedded impl span {span:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shifted_canonical_stdlib_receiver_modules_do_not_conflict_with_embedded_seeds() {
+    const PREFIX: &str = "// shifted on-disk HEW_STD receiver module\n";
+    let sources = [
+        (
+            "builtins",
+            "std/builtins.hew",
+            include_str!("../../../std/builtins.hew"),
+        ),
+        (
+            "string",
+            "std/string.hew",
+            include_str!("../../../std/string.hew"),
+        ),
+        ("io", "std/io.hew", include_str!("../../../std/io.hew")),
+        (
+            "option",
+            "std/option.hew",
+            include_str!("../../../std/option.hew"),
+        ),
+        (
+            "result",
+            "std/result.hew",
+            include_str!("../../../std/result.hew"),
+        ),
+    ];
+    let root_id = ModulePath::root();
+    let mut graph = ModuleGraph::new(root_id.clone());
+    let mut topo_order = Vec::new();
+    let mut shifted_sources = Vec::new();
+
+    for (leaf, rel_path, embedded_source) in sources {
+        let shifted = format!("{PREFIX}{embedded_source}");
+        let parsed = common::parse_program(&shifted);
+        let module_id = ModulePath::new(["std", leaf]);
+        graph
+            .add_module(Module {
+                id: module_id.clone(),
+                items: parsed.items.clone(),
+                imports: vec![],
+                source_paths: vec![common::repo_root().join(rel_path)],
+                doc: None,
+            })
+            .expect("shifted canonical stdlib module");
+        topo_order.push(module_id);
+        shifted_sources.push((leaf, parsed.items, embedded_source));
+    }
+
+    let root_source = "fn main() {\n\
+        let s: string = \"42\";\n\
+        let _len = s.len();\n\
+        let _parsed = s.to_int().expect(\"parse\");\n\
+        let _opt = Option.Some(_parsed).expect(\"some\");\n\
+        let _res: Result<i64, string> = Result.Ok(_opt);\n\
+        let _val = _res.expect(\"ok\");\n\
+        let _b: bytes = b\"hi\";\n\
+        let _blen = _b.len();\n\
+    }";
+    let root_parsed = common::parse_program(root_source);
+    graph
+        .add_module(Module {
+            id: root_id.clone(),
+            items: root_parsed.items.clone(),
+            imports: vec![],
+            source_paths: vec![],
+            doc: None,
+        })
+        .expect("root module");
+    topo_order.push(root_id);
+    graph.topo_order = topo_order;
+
+    let program = Program {
+        expansions: hew_parser::macro_syntax::ExpansionMap::default(),
+        items: root_parsed.items,
+        module_graph: Some(graph),
+        module_doc: None,
+    };
+    let output = common::checker().check_program(&program);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+
+    // Each receiver module's impl blocks and methods must keep their shifted
+    // on-disk spans, without minting duplicate embedded-span occurrences.
+    for (leaf, items, embedded_source) in shifted_sources.iter().skip(1) {
+        assert_shifted_receiver_identities(&output, leaf, items, embedded_source);
+    }
+}
+
+#[test]
+fn emptied_canonical_stdlib_receiver_module_does_not_resurrect_embedded_impls() {
+    let root_id = ModulePath::root();
+    let option_id = ModulePath::new(["std", "option"]);
+    let mut graph = ModuleGraph::new(root_id.clone());
+    graph
+        .add_module(Module {
+            id: option_id.clone(),
+            items: vec![],
+            imports: vec![],
+            source_paths: vec![common::repo_root().join("std/option.hew")],
+            doc: None,
+        })
+        .expect("empty canonical std.option");
+    let root_parsed = common::parse_program("fn main() { let _ = Option.Some(1).is_some(); }");
+    graph
+        .add_module(Module {
+            id: root_id.clone(),
+            items: root_parsed.items.clone(),
+            imports: vec![],
+            source_paths: vec![],
+            doc: None,
+        })
+        .expect("root module");
+    graph.topo_order = vec![option_id, root_id];
+    let program = Program {
+        expansions: hew_parser::macro_syntax::ExpansionMap::default(),
+        items: root_parsed.items,
+        module_graph: Some(graph),
+        module_doc: None,
+    };
+    let output = common::checker().check_program(&program);
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|err| matches!(err.kind, TypeErrorKind::UndefinedMethod)),
+        "an intentionally emptied canonical std.option must not resurrect embedded methods: {:#?}",
+        output.errors
+    );
+}
+
+#[test]
+fn directory_canonical_stdlib_receiver_module_preserves_peer_identities() {
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let root_dir =
+        std::env::temp_dir().join(format!("hew-types-dir-receiver-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root_dir);
+    let dir = TempDirGuard(root_dir);
+    let option_dir = dir.0.join("std").join("option");
+    std::fs::create_dir_all(&option_dir).expect("create std/option directory");
+    std::fs::write(
+        dir.0.join("std").join("builtins.hew"),
+        include_str!("../../../std/builtins.hew"),
+    )
+    .expect("write builtins marker");
+    let entry_path = option_dir.join("option.hew");
+    let peer_path = option_dir.join("peer.hew");
+    let shifted = format!(
+        "// peer-owned Option impls\n{}",
+        include_str!("../../../std/option.hew")
+    );
+    std::fs::write(&entry_path, "// declaration-free entry\n").expect("write entry");
+    std::fs::write(&peer_path, &shifted).expect("write peer");
+
+    let root_id = ModulePath::root();
+    let option_id = ModulePath::new(["std", "option"]);
+    let peer_parsed = common::parse_program(&shifted);
+    let item_count = peer_parsed.items.len();
+
+    let mut graph = ModuleGraph::new(root_id.clone());
+    graph.item_sources.insert(
+        "std.option".to_string(),
+        vec![peer_path.clone(); item_count],
+    );
+    graph
+        .add_module(Module {
+            id: option_id.clone(),
+            items: peer_parsed.items.clone(),
+            imports: vec![],
+            source_paths: vec![entry_path.clone(), peer_path.clone()],
+            doc: None,
+        })
+        .expect("directory canonical std.option");
+    let root_parsed = common::parse_program("fn main() { let _ = Option.Some(1).is_some(); }");
+    graph
+        .add_module(Module {
+            id: root_id.clone(),
+            items: root_parsed.items.clone(),
+            imports: vec![],
+            source_paths: vec![],
+            doc: None,
+        })
+        .expect("root module");
+    graph.topo_order = vec![option_id, root_id];
+    let program = Program {
+        expansions: hew_parser::macro_syntax::ExpansionMap::default(),
+        items: root_parsed.items,
+        module_graph: Some(graph),
+        module_doc: None,
+    };
+    let output = common::checker_with_roots(vec![dir.0.clone()]).check_program(&program);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+
+    let entry_module = output
+        .defs
+        .module_for_source(&entry_path)
+        .expect("entry file module");
+    let peer_module = output
+        .defs
+        .module_for_source(&peer_path)
+        .expect("peer file module");
+    let (_, impl_span) = peer_parsed
+        .items
+        .iter()
+        .find(|(item, _)| matches!(item, Item::Impl(_)))
+        .expect("std.option declares an impl");
+    assert!(
+        output
+            .defs
+            .declaration(DeclarationOccurrence::new(
+                Some(peer_module),
+                impl_span,
+                DeclarationKind::ImplBlock,
+                0,
+            ))
+            .is_some(),
+        "peer-owned impl must keep its peer file identity"
+    );
+    assert!(
+        output
+            .defs
+            .declaration(DeclarationOccurrence::new(
+                Some(entry_module),
+                impl_span,
+                DeclarationKind::ImplBlock,
+                0,
+            ))
+            .is_none(),
+        "declaration-free entry file must not duplicate the peer impl identity"
+    );
+}

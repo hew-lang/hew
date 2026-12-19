@@ -25,6 +25,8 @@ mod traits;
 mod type_members;
 mod type_publication;
 
+pub(in crate::check) use type_publication::CachedStdlibReceiverModule;
+
 /// Whether a stdlib Hew-source registration publishes its types' bare names
 /// into the importer's scope, passed to `register_stdlib_hew_items`.
 ///

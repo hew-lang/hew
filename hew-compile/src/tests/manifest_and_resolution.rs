@@ -797,6 +797,62 @@ fn given_std_roots_are_the_canonical_std() {
         .expect("the program lowers against the given std");
 }
 
+#[test]
+fn modified_given_std_receiver_modules_check_and_lower() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let toolchain = dir.path().join("toolchain");
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("hew-compile lives below the repository root");
+    copy_tree(&repo_root.join("std"), &toolchain.join("std"));
+    for rel in ["string.hew", "option.hew", "result.hew", "io.hew"] {
+        let path = toolchain.join("std").join(rel);
+        let original = fs::read_to_string(&path).expect("read copied std receiver file");
+        fs::write(&path, format!("// shifted {rel}\n{original}"))
+            .expect("write shifted std receiver file");
+    }
+    let project_dir = dir.path().join("project");
+    fs::create_dir(&project_dir).expect("create project");
+    let input = write_source(
+        &project_dir,
+        "main.hew",
+        r#"import std.io;
+
+fn main() {
+    let parsed = "42".to_int().expect("parse");
+    let opt = Option.Some(parsed).expect("some");
+    let res: Result<i64, string> = Result.Ok(opt);
+    let val = res.expect("ok");
+    let buf: bytes = b"abc";
+    println(f"{val} {buf.len()} {re"[0-9]+".is_match("123")}");
+}
+"#,
+    );
+    let options = FrontendOptions {
+        project_dir: Some(project_dir),
+        module_search_paths: Some(vec![toolchain]),
+        ..Default::default()
+    };
+
+    let state = run_file_frontend_to_typecheck(&input, &options)
+        .unwrap_or_else(|failure| panic!("{}: {:#?}", failure.message, failure.diagnostics));
+    let tco = state
+        .typecheck_result
+        .tco
+        .as_ref()
+        .expect("checked program");
+    for leaf in ["string", "option", "result", "io"] {
+        assert!(
+            tco.canonical_std_modules
+                .contains(&hew_parser::module::ModulePath::new(["std", leaf])),
+            "modified std.{leaf} must remain canonical"
+        );
+    }
+    Session::from_frontend_options(&options)
+        .lower_program(&state.program, tco)
+        .expect("modified std receiver modules must lower cleanly");
+}
+
 /// A given std whose `std/builtins.hew` lacks a declaration the prelude
 /// publishes is refused with a diagnostic naming that file, not a panic.
 /// The control is the same copy with the shipped builtins intact.

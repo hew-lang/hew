@@ -3401,6 +3401,7 @@ impl Checker {
             in_stdlib_registration: self.in_stdlib_registration.clone(),
             allow_prelude_redeclaration: self.allow_prelude_redeclaration,
             selected_builtin_program: self.selected_builtin_program.clone(),
+            selected_receiver_modules: self.selected_receiver_modules.clone(),
             has_checked_program: self.has_checked_program.clone(),
             finalization_memo: self.finalization_memo.fork(),
             wasm_reject_spans: self.wasm_reject_spans.clone(),

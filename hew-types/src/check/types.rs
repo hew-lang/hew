@@ -4636,6 +4636,11 @@ pub struct Checker {
     pub(crate) allow_prelude_redeclaration: bool,
     /// The compilation's one builtin AST, including nested builtin checking.
     pub(super) selected_builtin_program: Option<std::sync::Arc<hew_parser::ast::Program>>,
+    /// Canonical receiver stdlib modules (`std.string`, `std.io`, `std.option`,
+    /// `std.result`) selected from the program's module graph so on-disk `HEW_STD`
+    /// edits share exact declaration spans and ordinals with `collect_declarations`.
+    pub(super) selected_receiver_modules:
+        HashMap<&'static str, std::sync::Arc<super::registration::CachedStdlibReceiverModule>>,
     /// Whether this checker has completed its first `check_program` entry.
     /// Caller-seeded configuration remains available to the first program;
     /// every later program starts from structurally fresh program-owned state.
@@ -5130,6 +5135,7 @@ impl Checker {
             in_stdlib_registration: false,
             allow_prelude_redeclaration: false,
             selected_builtin_program: None,
+            selected_receiver_modules: HashMap::new(),
             must_use_types: HashSet::new(),
             has_checked_program: false,
             finalization_memo: super::dependency_analysis::FinalizationMemo::default(),

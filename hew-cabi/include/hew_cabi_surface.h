@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1362u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1364u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1362] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1364] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -794,9 +794,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1362] = {
      "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_offload",
      "{\"native\": \"fn hew_async_offload( OffloadRun, OffloadRelease, *mut "
-     "u8, usize, usize, *const HewWaker, ) -> *const HewAsyncIo\", "
+     "u8, usize, usize, *const HewWaker, i32, ) -> *const HewAsyncIo\", "
      "\"wasm32-wasip1\": \"fn hew_async_offload( OffloadRun, OffloadRelease, "
-     "*mut u8, usize, usize, *const HewWaker, ) -> *const HewAsyncIo\"}",
+     "*mut u8, usize, usize, *const HewWaker, i32, ) -> *const HewAsyncIo\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_quic_accept",
@@ -2129,6 +2129,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1362] = {
      "\"fn hew_de_variant_end( *mut c_void)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_deadline_remaining",
+     "{\"native\": \"fn hew_deadline_remaining() -> i64\", \"wasm32-wasip1\": "
+     "\"fn hew_deadline_remaining() -> i64\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_dealloc",
      "{\"native\": \"fn hew_dealloc( *mut u8, u64, u64)\", \"wasm32-wasip1\": "
      "\"fn hew_dealloc( *mut u8, u64, u64)\"}",
@@ -3883,9 +3888,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1362] = {
      "HewHttpServer)\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_http_set_timeout", "{\"native\": \"fn hew_http_set_timeout( i32)\"}",
-     "native", "stable-stdlib", "not-applicable", "not-applicable",
-     HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_i64_to_string",
      "{\"native\": \"fn hew_i64_to_string( i64) -> *mut HewString\", "
      "\"wasm32-wasip1\": \"fn hew_i64_to_string( i64) -> *mut HewString\"}",
@@ -3918,6 +3920,16 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1362] = {
      "\"wasm32-wasip1\": \"fn hew_int_to_string( i32) -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_io_deadline_enter",
+     "{\"native\": \"fn hew_io_deadline_enter( i64) -> i64\", "
+     "\"wasm32-wasip1\": \"fn hew_io_deadline_enter( i64) -> i64\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_io_deadline_leave",
+     "{\"native\": \"fn hew_io_deadline_leave( i64)\", \"wasm32-wasip1\": \"fn "
+     "hew_io_deadline_leave( i64)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_io_watch_readable",
      "{\"native\": \"fn hew_io_watch_readable( i32) -> *mut HewStreamPair\"}",
      "native", "stable", "not-applicable", "no-in-signature-extent",

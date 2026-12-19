@@ -1,0 +1,11 @@
+[[case]]
+id = "ambient-offload-deadlines"
+intent = "An interceptor sees its request budget and a user offload reports expiry through ? for scalar and owned results."
+source = "cases/ambient-offload-deadlines.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "scalar timed out\nstring timed out\n42\n"
+exit = 0

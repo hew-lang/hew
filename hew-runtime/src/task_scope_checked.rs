@@ -52,6 +52,8 @@ static COMPLETION_ORDER: AtomicU64 = AtomicU64::new(1);
 )]
 pub(super) struct CheckedTaskState {
     invocation: Option<Box<CheckedTaskInvocation>>,
+    /// Captured when arguments are prepared, before adoption or scheduling.
+    io_deadline: crate::request_deadline::RequestDeadline,
     layout: *const HewValueLayout,
     provider_layout: *const HewValueLayout,
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
@@ -552,6 +554,7 @@ unsafe fn spawn_invocation(
                     .map_or(ptr::null(), |layout| layout.code_owner),
             ),
             invocation: Some(Box::new(invocation)),
+            io_deadline: crate::request_deadline::RequestDeadline::io_cap(),
             layout,
             provider_layout,
             value_owner: (*scope).value_owner.clone(),

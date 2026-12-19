@@ -1312,10 +1312,14 @@ pub(crate) fn verify_terminator(
                     ));
                 }
             }
-            match (result, &offload.result) {
-                (None, None) => {}
-                (Some(result), Some(declared)) if slot(*result)?.ty == declared.recipe.ty => {}
-                _ => return Err(PhysicalError::new("offload result differs from its extern")),
+            let inner = offload
+                .result
+                .as_ref()
+                .map_or(&ResolvedTy::Unit, |slot| &slot.recipe.ty);
+            if !matches!(result, Some(out) if slot(*out)?.ty == hew_sir::offload_result(inner)) {
+                return Err(PhysicalError::new(
+                    "offload outcome differs from its extern",
+                ));
             }
             edge(normal)?;
             edge(cancel)?;

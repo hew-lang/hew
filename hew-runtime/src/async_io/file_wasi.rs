@@ -27,7 +27,7 @@ pub(crate) unsafe fn start_stream_read(
     let operation = Arc::new(unsafe {
         HewAsyncIo::pending(waker, Some(super::content::ReadOwnership::new(owner)))
     });
-    let deadline = crate::request_deadline::RequestDeadline::current();
+    let deadline = operation.cap;
     // SAFETY: no other reader can advance the stream during this host call.
     let result = unsafe { crate::stream::native::read_content(stream, deadline) };
     operation.complete(result.map(IoValue::StreamItem));
@@ -46,6 +46,9 @@ pub unsafe extern "C" fn hew_async_file_read(
 ) -> *const HewAsyncIo {
     // SAFETY: the caller lends the descriptor through construction.
     let operation = unsafe { HewAsyncIo::new(waker) };
+    if !operation.admit() {
+        return Arc::into_raw(operation);
+    }
     // SAFETY: the caller retains its file loan through this submission.
     let result = unsafe { file.as_ref() }
         .ok_or_else(|| IoFailure::invalid("closed read resource"))
@@ -72,6 +75,9 @@ pub unsafe extern "C" fn hew_async_file_write(
 ) -> *const HewAsyncIo {
     // SAFETY: the caller lends the descriptor through construction.
     let operation = unsafe { HewAsyncIo::new(waker) };
+    if !operation.admit() {
+        return Arc::into_raw(operation);
+    }
     // SAFETY: the caller retains both loans through this submission.
     let result = match (unsafe { file.as_ref() }, unsafe { data.as_ref() }) {
         (Some(file), Some(data)) => {

@@ -49,6 +49,19 @@ impl Outgoing {
         Self::Whole(receipt)
     }
 
+    /// Recheck after any wait for the request body, before giving the
+    /// response to the connection. Expiry may take the receipt's lock.
+    pub(super) fn can_start(&self) -> bool {
+        let Self::Whole(receipt) = self else {
+            return true;
+        };
+        let operation = receipt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        operation.is_some_and(|operation| operation.can_start())
+    }
+
     pub(super) fn complete(self, result: Result<(), String>) {
         if let Self::Whole(receipt) = self {
             let operation = receipt

@@ -8,6 +8,76 @@ use crate::{KnownDecl, ResolvedTy};
 use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
 
+/// Public wrappers around operations with a deadline error channel. Only
+/// declarations from the installed standard library can admit the option.
+#[must_use]
+pub fn accepts_io_timeout(defs: &crate::DefTable, id: crate::DefId) -> bool {
+    let Some(module) = defs.module(id).filter(|m| defs.is_standard_library(*m)) else {
+        return false;
+    };
+    let name = defs.name(id);
+    let name = name.as_str();
+    match defs.module_path(module) {
+        "std.stream" => name == "open",
+        "std.fs" => matches!(
+            name,
+            "open_read"
+                | "open_write"
+                | "read"
+                | "write"
+                | "read_bytes"
+                | "write_bytes"
+                | "append"
+                | "delete"
+                | "size"
+                | "write_atomic"
+                | "metadata"
+                | "symlink_metadata"
+                | "create_new"
+                | "create_private"
+                | "mkdir_mode"
+                | "mkdir_private"
+                | "read_nofollow"
+                | "read_private"
+                | "space"
+                | "mkdir"
+                | "mkdir_all"
+                | "list_dir"
+                | "rename"
+                | "copy"
+        ),
+        "std.io" => matches!(name, "read_line" | "read_all" | "write" | "write_err"),
+        "std.net" => matches!(name, "accept" | "connect" | "send"),
+        "std.net.http.client" => matches!(
+            name,
+            "get" | "get_string" | "post" | "post_string" | "request" | "request_string"
+        ),
+        "std.net.http.server" => matches!(
+            name,
+            "body" | "accept" | "respond" | "respond_text" | "respond_json" | "respond_stream"
+        ),
+        "std.net.dns" => matches!(name, "lookup_host" | "resolve"),
+        "std.net.tls" => matches!(name, "connect" | "read" | "write"),
+        "std.net.websocket" => matches!(
+            name,
+            "connect" | "accept" | "send_text" | "send_binary" | "recv"
+        ),
+        "std.net.quic" => matches!(
+            name,
+            "connect"
+                | "accept"
+                | "open_stream"
+                | "accept_stream"
+                | "send"
+                | "recv"
+                | "send_string"
+                | "recv_string"
+        ),
+        "std.net.smtp" => matches!(name, "connect" | "connect_tls" | "send" | "send_html"),
+        _ => false,
+    }
+}
+
 /// Source resource identity; the selected extern additionally proves provenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IoHandleKind {

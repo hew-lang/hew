@@ -1,0 +1,55 @@
+import std.io;
+import std.fs;
+
+actor Worker {
+    var complete: bool = false;
+
+    var notices: i64 = 0;
+
+    receive fn notify() {
+        assert(deadline_remaining().is_none());
+        notices += 1;
+    }
+
+    receive fn work() {
+        mailbox(self).notify().expect("admitted before expiry");
+        scope within 80ms {
+            assert(deadline_remaining().expect("incoming deadline") == 50ms);
+            sleep(50ms);
+            assert(deadline_remaining().expect("expired") == 0ns);
+            match io.write("late", timeout: 90ms) {
+                .Err(fs.IoError.TimedOut(_)) => {}
+                _ => panic("an expired request wrote output"),
+            }
+            match mailbox(self).notify() {
+                .Err(ActorError.Rejected(failure)) => assert(failure.reason == SendError.TimedOut),
+                _ => panic("the expired request admitted another notification"),
+            }
+            complete = true;
+        } handle failure {
+            panic("the request cancelled its handler");
+        };
+    }
+
+    receive fn finished() -> bool {
+        assert(deadline_remaining().is_none());
+        complete && notices == 1
+    }
+}
+
+fn main() {
+    sleep(100ms);
+    let worker = spawn Worker;
+    scope within 50ms {
+        let _ = worker.work();
+    } handle failure {
+        match failure {
+            .Deadline { message } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    assert(worker.finished().expect("worker resumed"));
+    io.write("complete", timeout: 1s).expect("independent write");
+    stop(worker);
+    stopped(worker);
+}

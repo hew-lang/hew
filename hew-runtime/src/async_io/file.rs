@@ -191,7 +191,7 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
             return;
         }
     };
-    if !operation.is_pending() {
+    if !operation.can_start() {
         request.discard();
         return;
     }
@@ -249,6 +249,11 @@ unsafe fn submit(
         {
             return Arc::into_raw(operation);
         }
+    } else if !operation.admit() {
+        if let Ok(request) = request {
+            request.discard();
+        }
+        return Arc::into_raw(operation);
     }
     match (pool, request) {
         (_, Err(error)) => operation.complete(Err(error)),

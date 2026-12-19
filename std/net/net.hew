@@ -209,6 +209,15 @@ impl Display for NetError {
 
 impl Error for NetError {}
 
+impl From<OffloadError> for NetError {
+    fn from(value: OffloadError) -> NetError {
+        match value {
+            .TimedOut => NetError.TimedOut(0),
+            .Failed => NetError.Message("the blocking operation failed"),
+        }
+    }
+}
+
 // Canonical error-kind tags mirrored from `hew-runtime/src/stream_error.rs`.
 const IO_ERROR_KIND_TIMED_OUT: i32 = 4;
 
@@ -224,8 +233,8 @@ const IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE: i32 = 10;
 
 // ── Scalar and endpoint validation ────────────────────────────────────
 //
-// Every native networking entry point below narrows an `i64` to the `i32`
-// its C ABI declares. Narrowing first and validating afterwards is not
+// Networking entry points with a 32-bit ABI narrow an `i64` to the `i32`
+// their C ABI declares. Narrowing first and validating afterwards is not
 // validation: `2^32 + 500` narrows to `500`, so an unrepresentable timeout
 // silently becomes a plausible one, and a port of `2^32 + 80` becomes `80`.
 // These helpers are the single authority every such call site runs first,

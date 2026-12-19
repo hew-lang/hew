@@ -132,6 +132,7 @@ pub unsafe extern "C" fn hew_async_offload(
     size: usize,
     align: usize,
     waker: *const HewWaker,
+    deadline_aware: i32,
 ) -> *const HewAsyncIo {
     let layout =
         Layout::from_size_align(size.max(1), align).expect("compiler-laid offload environment");
@@ -143,8 +144,18 @@ pub unsafe extern "C" fn hew_async_offload(
         result_live: false,
         error: CarriedError::default(),
     };
-    // SAFETY: the start entrypoint lends the waker for this call.
-    let operation = unsafe { HewAsyncIo::new(waker) };
+    // Only the standard library's infallible predicates have no error carrier.
+    let operation = if deadline_aware != 0 {
+        // SAFETY: the start entrypoint lends the waker for this call.
+        let operation = unsafe { HewAsyncIo::new(waker) };
+        if !operation.admit() {
+            return Arc::into_raw(operation);
+        }
+        operation
+    } else {
+        // SAFETY: the same borrowed descriptor is live through construction.
+        unsafe { HewAsyncIo::unbounded(waker) }
+    };
     match crate::platform::host_io::try_submit_offload_job(&operation, env) {
         Ok(()) | Err(None) => return Arc::into_raw(operation),
         Err(Some(mut env)) => {

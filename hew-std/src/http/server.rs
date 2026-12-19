@@ -496,7 +496,11 @@ impl RequestBody {
 }
 
 /// A body read's answer: the request that holds the body, or why it has none.
-struct ReadBody(Result<Arc<Inner>, String>);
+enum ReadBody {
+    Complete(Arc<Inner>),
+    TimedOut,
+    Failed(String),
+}
 
 async fn read_body(
     inner: Arc<Inner>,
@@ -504,6 +508,9 @@ async fn read_body(
     timeout: Duration,
     operation: LibraryOperation<ReadBody>,
 ) {
+    if !operation.can_start() {
+        return;
+    }
     let interrupted = Arc::new(Notify::new());
     let notify = Arc::clone(&interrupted);
     operation.on_interrupt(move |_| notify.notify_one());
@@ -514,28 +521,28 @@ async fn read_body(
     };
     let Some(exchange) = slot.as_mut() else {
         drop(slot);
-        operation.complete(ReadBody(Err(
-            "http.request.body: request is unavailable".to_owned()
-        )));
+        operation.complete(ReadBody::Failed(
+            "http.request.body: request is unavailable".to_owned(),
+        ));
         return;
     };
     let outcome = tokio::select! {
         biased;
-        outcome = exchange.body.read(&inner, limit, timeout) => Some(outcome),
         () = interrupted.notified() => None,
+        outcome = exchange.body.read(&inner, limit, timeout) => Some(outcome),
     };
     let error = match outcome {
         Some(Ok(())) if inner.wire.aborted() => {
             slot.take();
             drop(slot);
-            operation.complete(ReadBody(Err(
-                "http.request.body: connection closed".to_owned()
-            )));
+            operation.complete(ReadBody::Failed(
+                "http.request.body: connection closed".to_owned(),
+            ));
             return;
         }
         Some(Ok(())) => {
             drop(slot);
-            operation.complete(ReadBody(Ok(inner)));
+            operation.complete(ReadBody::Complete(inner));
             return;
         }
         // The request is as it was: a later read continues where this one was.
@@ -543,17 +550,20 @@ async fn read_body(
         Some(Err(error)) => error,
     };
     let exchange = slot.take().expect("the exchange this read holds");
-    let (detail, refusal) = match error {
+    let (answer, refusal) = match error {
         BodyError::TooLarge => (
-            format!("http.request.body: exceeds {limit} bytes"),
+            ReadBody::Failed(format!("http.request.body: exceeds {limit} bytes")),
             Some((StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large")),
         ),
         BodyError::TimedOut => (
-            "http.request.body: request body read deadline exceeded".to_owned(),
+            ReadBody::TimedOut,
             Some((StatusCode::REQUEST_TIMEOUT, "Request Timeout")),
         ),
         // The client observes a closed connection.
-        BodyError::Failed(error) => (format!("http.request.body: {error}"), None),
+        BodyError::Failed(error) => (
+            ReadBody::Failed(format!("http.request.body: {error}")),
+            None,
+        ),
     };
     if let Some((status, text)) = refusal {
         let wire = Arc::clone(&inner.wire);
@@ -562,7 +572,7 @@ async fn read_body(
             .send(plain_response(status, text, Outgoing::Unwatched, wire));
     }
     drop(slot);
-    operation.complete(ReadBody(Err(detail)));
+    operation.complete(answer);
 }
 
 // ---------------------------------------------------------------------------
@@ -584,6 +594,9 @@ async fn send_response(
         outgoing.complete(Err("http.respond: request already responded to".to_owned()));
         return;
     };
+    if !outgoing.can_start() {
+        return;
+    }
     let (status, content_type) = head;
     let body = Body::new(content, outgoing, Arc::clone(&inner.wire));
     let mut response = Response::new(body);
@@ -991,22 +1004,21 @@ pub unsafe extern "C" fn hew_async_http_request_body(
     req: *const HewHttpRequest,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
-    // SAFETY: the caller lends the handle until its shared state is retained.
-    let read = unsafe { req.as_ref() }.and_then(|request| {
-        Some((
-            Arc::clone(request.inner.as_ref()?),
-            request.max_body_size,
-            request.request_body_timeout,
-            runtime().ok()?,
-        ))
-    });
-    // SAFETY: the caller lends the descriptor; the operation retains the rest.
+    // SAFETY: the descriptor and request remain live through admission.
     unsafe {
         start_operation(waker, OperationKind::Socket, |operation| {
+            let read = req.as_ref().and_then(|request| {
+                Some((
+                    Arc::clone(request.inner.as_ref()?),
+                    request.max_body_size,
+                    request.request_body_timeout,
+                    runtime().ok()?,
+                ))
+            });
             let Some((inner, limit, timeout, runtime)) = read else {
-                operation.complete(ReadBody(Err(
-                    "http.request.body: request is unavailable".to_owned()
-                )));
+                operation.complete(ReadBody::Failed(
+                    "http.request.body: request is unavailable".to_owned(),
+                ));
                 return;
             };
             runtime.spawn(read_body(inner, limit, timeout, operation));
@@ -1028,14 +1040,24 @@ pub unsafe extern "C" fn hew_async_http_take_body(
     // SAFETY: the caller owns the matching operation and its output storage.
     unsafe {
         *out = std::ptr::null_mut();
-        if let Some(ReadBody(body)) = take_library_result::<ReadBody>(operation) {
-            let body = body.map(|inner| std::mem::take(&mut *inner.read()));
-            match body.map(|body| string_from_utf8(&body)) {
-                Ok(Ok(text)) => *out = text,
-                Ok(Err(_)) => crate::http::client::set_http_last_error(
-                    "http.request.body: body is not valid UTF-8",
+        if let Some(answer) = take_library_result::<ReadBody>(operation) {
+            match answer {
+                ReadBody::Complete(inner) => {
+                    let body = std::mem::take(&mut *inner.read());
+                    match string_from_utf8(&body) {
+                        Ok(text) => *out = text,
+                        Err(_) => crate::http::client::set_http_last_error(
+                            "http.request.body: body is not valid UTF-8",
+                        ),
+                    }
+                }
+                ReadBody::TimedOut => crate::http::client::set_http_last_error_classified(
+                    crate::http::client::HTTP_ERR_TIMED_OUT,
+                    0,
+                    i64::from(library::TIMED_OUT_ERRNO),
+                    "http.request.body: request body read deadline exceeded",
                 ),
-                Err(detail) => crate::http::client::set_http_last_error(detail),
+                ReadBody::Failed(detail) => crate::http::client::set_http_last_error(detail),
             }
             return 1;
         }
@@ -1116,22 +1138,19 @@ pub unsafe extern "C" fn hew_async_http_respond(
     body: *const HewString,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
-    // SAFETY: the caller lends all three handles through submission.
-    let prepared = unsafe {
-        response_head(status, content_type).and_then(|head| {
-            let request = req.as_mut().ok_or("http.respond: invalid request")?;
-            let inner = request
-                .inner
-                .take()
-                .ok_or("http.respond: request already responded to")?;
-            let runtime = runtime().map_err(|error| format!("http.respond: {error}"))?;
-            let body = Bytes::copy_from_slice(string_as_bytes(body));
-            Ok((head, inner, body, runtime))
-        })
-    };
-    // SAFETY: the caller lends the descriptor; the operation owns the rest.
+    // SAFETY: the descriptor and all inputs remain live through admission.
     unsafe {
         start_operation(waker, OperationKind::Socket, |operation| {
+            let prepared = response_head(status, content_type).and_then(|head| {
+                let request = req.as_mut().ok_or("http.respond: invalid request")?;
+                let inner = request
+                    .inner
+                    .take()
+                    .ok_or("http.respond: request already responded to")?;
+                let runtime = runtime().map_err(|error| format!("http.respond: {error}"))?;
+                let body = Bytes::copy_from_slice(string_as_bytes(body));
+                Ok((head, inner, body, runtime))
+            });
             let (head, inner, body, runtime) = match prepared {
                 Ok(prepared) => prepared,
                 Err(detail) => return operation.complete(Responded(Err(detail))),

@@ -5,6 +5,7 @@ import {
   errorOf as browserIoError,
   isFileAcquisition,
   type BrowserIoError,
+  type BrowserIoResult,
   type DirectoryOperation,
 } from "./browser-directory.js";
 import { wallTimeMillis } from "./crypto.js";
@@ -121,6 +122,7 @@ import {
   CODEC_REGISTRATION,
   decodeUtf8Checked,
   resolveExtern,
+  resolveOffload,
   resolveRuntime,
   resolveSuspension,
   type ShimHost,
@@ -212,6 +214,8 @@ interface FrameContext {
   task?: boolean;
   retainsTransferableFrame?: boolean;
   fileError?: BrowserIoError | null;
+  /** Absolute operation cap, independent of lexical cancellation. */
+  ioDeadline?: bigint;
   jwtError?: number;
   jwtErrorDetail?: string;
   passwordErrorKind?: number;
@@ -993,6 +997,29 @@ class ExecutorV1 {
           BigInt(Math.round((millis % 1) * 1_000_000))
         );
       },
+      deadlineRemaining: () => {
+        const at = this.requestDeadline(this.current);
+        return at === undefined
+          ? -1n
+          : BigInt(
+              Math.max(
+                0,
+                Math.round((at - this.trace.virtualTimeMs) * 1_000_000),
+              ),
+            );
+      },
+      enterIoDeadline: (duration) => {
+        const context = this.current.context;
+        const previous = context.ioDeadline;
+        const at =
+          this.host.monotonicTimeNanos() + (duration < 0n ? 0n : duration);
+        const upper = previous ?? 0x7fff_ffff_ffff_ffffn;
+        context.ioDeadline = at < upper ? at : upper;
+        return previous ?? -1n;
+      },
+      leaveIoDeadline: (previous) => {
+        this.current.context.ioDeadline = previous < 0n ? undefined : previous;
+      },
       calendarBridge: options.calendarBridge,
       codecBridge: options.codecBridge,
       regexBridge: options.regexBridge,
@@ -1299,6 +1326,7 @@ class ExecutorV1 {
           cancel: undefined,
           pendingCancellation: undefined,
           requestDeadline: undefined,
+          ioDeadline: undefined,
         }
       : parentContext;
     const env = new Map<number, Ref>();
@@ -2705,6 +2733,8 @@ class ExecutorV1 {
             !!act.context.generator || act.context.retainsTransferableFrame,
           rcOwner: act.rcOwner,
           requestDeadline: this.requestDeadline(act),
+          ioDeadline:
+            op.op === "task.invoke" ? act.context.ioDeadline : undefined,
           returned: (value, released) => {
             releaseReturn = released;
             if (dynamicEntry?.receiver_handback && dynamicReceiver) {
@@ -4521,6 +4551,93 @@ class ExecutorV1 {
     return true;
   }
 
+  /** Capture once, before the adapter opens a file or starts a transfer. */
+  private ioDeadline(act: Activation): number {
+    const cap = act.context.ioDeadline;
+    return Math.min(
+      this.requestDeadline(act) ?? Infinity,
+      cap === undefined ? Infinity : Number(cap) / 1_000_000,
+    );
+  }
+
+  /** Do not release a borrowed owner until its producer has become quiescent.
+   * Cancellation still follows the scope edge. A request or operation timeout
+   * instead resumes with the operation's own error carrier. */
+  private awaitIo(
+    act: Activation,
+    term: Extract<TermV1, { op: "suspend" }>,
+    deadline: number,
+    submit: (stopped: () => boolean) => Promise<BrowserIoResult>,
+    timeout: () => VmValue,
+    success: (value: VmValue) => VmValue,
+  ): void {
+    const wake = this.park(act, term);
+    const cancel = act.context.cancel!;
+    let stopped = act.context.pendingCancellation ?? this.scopeDeadline(act);
+    if (stopped) {
+      cancel(stopped);
+      return;
+    }
+    let expired = deadline <= this.trace.virtualTimeMs;
+    if (expired) {
+      wake(timeout());
+      return;
+    }
+    // Offloads own their arguments and return plain data. They can finish
+    // after the caller resumes without writing to its error slot or frame.
+    const copied = term.kind === "Offload";
+    const removeTimer =
+      deadline === Infinity
+        ? undefined
+        : this.scheduler.at(deadline, () => {
+            expired = true;
+            if (copied) {
+              act.context.cancel = cancel;
+              wake(timeout());
+            }
+          });
+    act.context.cancel = (
+      fault = { kind: "panic", message: "task cancelled", cancelled: true },
+    ) => {
+      stopped ??= fault;
+      if (copied) {
+        removeTimer?.();
+        act.context.cancel = cancel;
+        cancel(stopped);
+      }
+    };
+    this.scheduler.submitHost(
+      act.context.id,
+      submit(() => !!stopped || this.terminating || expired),
+      (outcome) => {
+        if (copied && (stopped || expired)) return;
+        removeTimer?.();
+        act.context.cancel = cancel;
+        if (stopped || expired) {
+          const fault = stopped;
+          this.closeValueAsync(
+            outcome.value,
+            null,
+            (releaseFault) => {
+              if (fault || releaseFault)
+                cancel(combineFaults(fault ?? null, releaseFault)!);
+              else wake(timeout());
+            },
+            act.context.actor,
+            act.rcOwner,
+            act,
+          );
+          return;
+        }
+        act.context.fileError = outcome.error;
+        wake(success(outcome.value));
+      },
+      (error) => {
+        throw error;
+      },
+    );
+  }
+
   private suspend(
     act: Activation,
     input: Extract<TermV1, { op: "suspend" }>,
@@ -5015,56 +5132,79 @@ class ExecutorV1 {
         checkWait();
         return;
       }
+      case "Offload": {
+        const deadline = term.detail.observes_deadline
+          ? this.ioDeadline(act)
+          : Infinity;
+        const args = term.inputs.map((operand) => this.boundary(act, operand));
+        const endpoint = resolveOffload(
+          this.pkg.externs[term.detail.endpoint]!,
+        );
+        const success = (value: VmValue) =>
+          this.variant(term.result_shape, "ResultOk", [value]);
+        const timeout = () =>
+          this.variant(term.result_shape, "ResultErr", [
+            this.variant(term.error_shape, "OffloadTimedOut"),
+          ]);
+        if (endpoint.kind === "directory") {
+          this.awaitIo(
+            act,
+            term,
+            deadline,
+            (stopped) => {
+              const result = this.directories.call(
+                endpoint.operation,
+                args,
+                null,
+                stopped,
+              );
+              if (!(result instanceof Promise))
+                throw new Error("offload requires a directory operation");
+              return result;
+            },
+            timeout,
+            success,
+          );
+        } else if (endpoint.kind === "ordinary") {
+          const wake = this.park(act, term);
+          const stopped =
+            act.context.pendingCancellation ?? this.scopeDeadline(act);
+          if (stopped) act.context.cancel!(stopped);
+          else if (deadline <= this.trace.virtualTimeMs) wake(timeout());
+          else wake(success(endpoint.shim(this.host, args, null, null)));
+        } else throw new Error("unavailable offload after admission");
+        return;
+      }
       case "NativeIo": {
         if (
           term.detail.operation === "FileRead" ||
           term.detail.operation === "FileWrite" ||
           isFileAcquisition(term.detail.operation)
         ) {
+          const deadline = this.ioDeadline(act);
+          const operation = term.detail.operation;
           const args = term.inputs.map((operand) =>
             this.boundary(act, operand),
           );
-          const wake = this.park(act, term);
-          const cancel = act.context.cancel!;
-          let stopped: Fault | null =
-            act.context.pendingCancellation ?? this.scopeDeadline(act) ?? null;
-          act.context.cancel = (
-            fault = {
-              kind: "panic",
-              message: "task cancelled",
-              cancelled: true,
+          this.awaitIo(
+            act,
+            term,
+            deadline,
+            (stopped) =>
+              this.directories.io(
+                operation,
+                args,
+                stopped,
+                term.detail.result_resource,
+              ),
+            () => {
+              act.context.fileError = { kind: 4, message: "I/O timed out" };
+              return this.directories.failedIo(
+                operation,
+                term.detail.result_resource,
+              );
             },
-          ) => {
-            stopped ??= fault;
-          };
-          this.scheduler.submitHost(
-            act.context.id,
-            this.directories.io(
-              term.detail.operation,
-              args,
-              () => stopped !== null || this.terminating,
-              term.detail.result_resource,
-            ),
-            (outcome) => {
-              // The producer is quiescent. Restore park's latch so cancellation
-              // between readiness and frame resumption still retires the result.
-              act.context.cancel = cancel;
-              act.context.fileError = outcome.error;
-              if (stopped) {
-                const fault = stopped;
-                this.closeValueAsync(
-                  outcome.value,
-                  null,
-                  (releaseFault) => cancel(combineFaults(fault, releaseFault)!),
-                  act.context.actor,
-                  act.rcOwner,
-                  act,
-                );
-              } else wake(outcome.value);
-            },
-            (error) => {
-              throw error;
-            },
+            (value) => value,
           );
           return;
         }
@@ -5104,6 +5244,11 @@ class ExecutorV1 {
         if (term.detail.operation !== "StdinReadLine") {
           const exhaustive: never = term.detail.operation;
           throw new Error(`unknown native I/O handler ${String(exhaustive)}`);
+        }
+        if (this.ioDeadline(act) <= this.trace.virtualTimeMs) {
+          act.context.fileError = { kind: 4, message: "I/O timed out" };
+          this.park(act, term)(bytesValue([]));
+          return;
         }
         // The record is the raw line,
         // so the records concatenate to the stdin the program consumed.
@@ -7476,10 +7621,17 @@ class ExecutorV1 {
               },
             ]),
           ]);
+        // Admission borrows the sender's budget. Once admitted, a one-way
+        // message has no request expiry and owns its fields until dispatch.
+        const deadline = this.requestDeadline(act);
+        let removeTimer: (() => void) | undefined;
         let wake: ((complete: () => void) => void) | null = null;
         let withdrawn = false;
         let removeWait = () => {};
         const finish = (value: VmValue) => {
+          withdrawn = true;
+          removeWait();
+          removeTimer?.();
           if (wake) wake(() => this.completeShim(act, term, value));
           else this.completeShim(act, term, value);
         };
@@ -7487,6 +7639,10 @@ class ExecutorV1 {
           if (withdrawn) return;
           if (this.refusesRootCall(act.context, target!)) {
             finish(rejected("LocalShutdown"));
+            return;
+          }
+          if (deadline !== undefined && deadline <= this.trace.virtualTimeMs) {
+            finish(rejected("TimedOut"));
             return;
           }
           const admitted = this.admissionTarget(target!, act.context.actor);
@@ -7509,6 +7665,7 @@ class ExecutorV1 {
           };
           const status = this.admitActorMessage(actor, message);
           if (status === "trapped") {
+            removeTimer?.();
             // The receiver faulted before its queue acquired the payload.
             // Return the whole request without running sender cleanup here.
             finish(rejected("Backpressure"));
@@ -7528,9 +7685,12 @@ class ExecutorV1 {
               return;
             }
             removeWait = withdraw;
+            if (deadline !== undefined)
+              removeTimer ??= this.scheduler.at(deadline, submit);
             wake ??= this.parkCall(act, term, (done) => {
               withdrawn = true;
               removeWait();
+              removeTimer?.();
               this.closeValueAsync(
                 payload,
                 this.pipeFault(act),
@@ -7898,7 +8058,11 @@ class ExecutorV1 {
 
   private requestDeadline(act: Activation): number | undefined {
     let deadline = act.context.requestDeadline;
-    for (let frame: Activation | null = act; frame; frame = frame.caller) {
+    for (
+      let frame: Activation | null = act;
+      frame?.context === act.context;
+      frame = frame.caller
+    ) {
       for (const group of frame.scopes.values()) {
         if (group.expiresAt !== undefined)
           deadline = Math.min(deadline ?? Infinity, group.expiresAt);
@@ -12232,6 +12396,8 @@ function actorErrorRole(reason: string): RuntimeVariantRole {
 
 function sendErrorRole(reason: string): RuntimeVariantRole {
   switch (reason) {
+    case "TimedOut":
+      return "SendErrorTimedOut";
     case "MessageTooLarge":
       return "SendErrorMessageTooLarge";
     case "Full":

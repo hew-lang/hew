@@ -160,7 +160,7 @@ impl HewAsyncIo {
     }
 
     /// Complete with `failure` after `duration` unless the operation finishes
-    /// first. Replaces any earlier deadline; completion removes it.
+    /// first. An inactivity timer may restart only beneath the captured cap.
     pub(super) fn set_deadline(self: &Arc<Self>, duration: Duration, failure: fn() -> IoFailure) {
         let wheel = crate::timer_periodic::global_wheel();
         // SAFETY: the process monotonic clock has no preconditions.
@@ -179,6 +179,9 @@ impl HewAsyncIo {
         wheel: *mut HewTimerWheel,
         from_reader: bool,
     ) {
+        let duration = u64::try_from(self.cap.raw()).map_or(duration, |expiry| {
+            duration.min(Duration::from_nanos(expiry.saturating_sub(now_ns)))
+        });
         if duration.is_zero() {
             self.complete_deadline_expiry(failure, from_reader);
             return;
@@ -227,6 +230,7 @@ impl HewAsyncIo {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn has_deadline(&self) -> bool {
         self.native.deadline.lock_or_recover().is_some()
     }
@@ -248,6 +252,43 @@ mod tests {
 
     fn timeout() -> IoFailure {
         timed_out("deadline probe")
+    }
+
+    #[test]
+    fn ambient_cap_stops_a_write_despite_recent_progress() {
+        use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+        let _runtime = crate::runtime_test_guard();
+        let (ready, waker) = Readiness::new();
+        // SAFETY: the test retains the private wheel through operation release.
+        unsafe {
+            let wheel = hew_timer_wheel_new();
+            let now = timer_wheel_cursor_ms(wheel) * 1_000_000;
+            let cap = now + 50_000_000;
+            let _context = TestExecutionContext::install(HewExecutionContext {
+                request_deadline: crate::request_deadline::RequestDeadline::from_raw(
+                    i64::try_from(cap).unwrap(),
+                ),
+                ..HewExecutionContext::default()
+            });
+            let operation = HewAsyncIo::new(waker.descriptor());
+            let inactivity = Duration::from_millis(40);
+            operation.set_deadline_on_wheel(inactivity, timeout, now, wheel, false);
+            operation.set_deadline_on_wheel(inactivity, timeout, now + 30_000_000, wheel, false);
+            crate::timer_wheel::timer_wheel_tick_at(
+                wheel,
+                crate::timer_deadline::Deadline::from_nanos(cap - 1),
+            );
+            assert!(operation.is_pending());
+            crate::timer_wheel::timer_wheel_tick_at(
+                wheel,
+                crate::timer_deadline::Deadline::from_nanos(cap),
+            );
+            let status = operation.state.lock_or_recover().status();
+            drop(operation);
+            hew_timer_wheel_free(wheel);
+            assert_eq!(status, AsyncIoStatus::Error);
+            assert!(ready.take_ready());
+        }
     }
 
     #[test]

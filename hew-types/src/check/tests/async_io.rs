@@ -123,7 +123,7 @@ extern "C" {
     fn slow_lookup(key: string, attempt: i64) -> string;
     fn fast_lookup(key: string) -> string;
 }
-fn offloaded() -> string { unsafe { slow_lookup("key", 1) } }
+fn offloaded() -> Result<string, OffloadError> { unsafe { slow_lookup("key", 1) } }
 fn direct() -> string { unsafe { fast_lookup("key") } }
 fn main() {}
 "#,
@@ -301,7 +301,7 @@ extern "C" {
     #[offload]
     fn hew_sleep_ns(ns: i64);
 }
-fn parked() { unsafe { hew_sleep_ns(1) } }
+fn parked() -> Result<(), OffloadError> { unsafe { hew_sleep_ns(1) } }
 fn main() {}
 "#,
     );
@@ -525,4 +525,62 @@ fn service_arguments_are_checked_where_a_wrapper_selects_the_actor() {
         );
         assert_eq!(output.errors[0].span, start..start + call.len());
     }
+}
+
+#[test]
+fn deadline_remaining_is_available_without_suspension() {
+    let output = check_source(
+        "#[nowait] fn budget() -> Option<duration> { deadline_remaining() } fn main() {}",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
+fn offload_exposes_timeout_through_the_result() {
+    let output = check_source(
+        r#"
+        extern "C" { #[offload] fn lookup() -> i64; }
+        fn read() -> i64 fails OffloadError { (unsafe { lookup(timeout: 2s) })? }
+        fn main() {}
+    "#,
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
+fn operation_timeout_requires_one_named_duration_and_an_io_declaration() {
+    use crate::error::TypeErrorKind;
+    for (call, refusal) in [
+        ("ordinary(1, timeout: 1s)", TypeErrorKind::NamedArgUnknown),
+        (
+            "read(1, timeout: 1s, timeout: 2s)",
+            TypeErrorKind::NamedArgDuplicate,
+        ),
+    ] {
+        let output = check_source(&format!(
+            r#"
+            extern "C" {{ #[offload] fn read(key: i64) -> i64; }}
+            fn ordinary(key: i64) -> i64 {{ key }}
+            fn main() {{ let _ = unsafe {{ {call} }}; }}
+            "#
+        ));
+        assert!(
+            output.errors.iter().any(|e| e.kind == refusal),
+            "{call}: {:?}",
+            output.errors
+        );
+    }
+    let output = check_source(
+        r#"
+        extern "C" { #[offload] fn read(key: i64) -> i64; }
+        fn main() { let _ = unsafe { read(1, timeout: "seconds") }; }
+        "#,
+    );
+    assert!(
+        output.errors.iter().any(
+            |e| matches!(&e.kind, TypeErrorKind::Mismatch {expected, ..} if expected == "duration")
+        ),
+        "{:?}",
+        output.errors
+    );
 }

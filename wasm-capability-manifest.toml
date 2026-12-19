@@ -225,6 +225,15 @@ runtime_status = "Cooperative coroutine suspension, including within actor handl
 categories = ["runtime", "scheduler"]
 
 [[feature]]
+id = "io-deadlines"
+label = "Ambient I/O deadlines"
+prose_label = "`deadline_remaining()` and per-operation `timeout:`"
+checker = "pass"
+runtime = "cooperative"
+runtime_status = "Files and standard I/O use the earlier of the request deadline, the enclosing scope and the operation timeout. The browser VM uses virtual time. WASI checks expiry before and after synchronous host I/O. The native-only network and readiness operations below retain their capability refusals with a timeout."
+categories = ["runtime", "io"]
+
+[[feature]]
 id = "timers-every"
 label = "Timer operations"
 prose_label = "`#[every(duration)]` periodic handlers"

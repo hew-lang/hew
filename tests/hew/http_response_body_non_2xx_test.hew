@@ -17,8 +17,7 @@ actor Client {
     var body: string;
 
     receive fn fetch(unused: i64) {
-        assert(client.set_timeout(3000ms).is_ok());
-        let resp = client.get(url).expect("HTTP request succeeds");
+        let resp = client.get(url, timeout: 3s).expect("HTTP request succeeds");
         status = resp.status();
         body = resp.body().expect("HTTP body decodes");
         resp.close();

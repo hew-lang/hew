@@ -12,7 +12,7 @@ use super::{
     send_shared, set_ws_last_error, tls, websocket_config_from_env, ws_errno_of, ActiveCallGuard,
     BytesTriple, ConnectError, ConnectOptions, HewString, HewWsAcceptResult, HewWsConn,
     HewWsConnInner, HewWsServer, Received, SendCompletion, RECV_BINARY, RECV_CLOSED, RECV_FAILED,
-    RECV_TEXT, RECV_TIMED_OUT, WS_INVALID_ARGUMENT,
+    RECV_TEXT, RECV_TIMED_OUT, WS_INVALID_ARGUMENT, WS_TIMED_OUT,
 };
 use hew_cabi::string::string_as_str;
 use std::sync::Arc;
@@ -290,9 +290,14 @@ unsafe fn record_operation_failure(operation: *const HewAsyncIo, fallback: &str)
     if status != AsyncIoStatus::Error as i32 {
         return false;
     }
-    let errno = hew_runtime::stream_error::take_last_errno();
+    let (kind, errno) = hew_runtime::stream_error::take_last_error_kind_and_errno();
+    let errno = if kind == hew_runtime::stream_error::IO_ERROR_KIND_TIMED_OUT {
+        WS_TIMED_OUT
+    } else {
+        i64::from(errno)
+    };
     set_ws_last_error(
-        i64::from(errno),
+        errno,
         hew_runtime::stream_error::take_last_error().unwrap_or_else(|| fallback.to_owned()),
     );
     true
@@ -410,4 +415,19 @@ pub unsafe extern "C" fn hew_async_ws_take_accept(
             0
         }
     }
+}
+
+#[test]
+fn expired_websocket_connect_reports_timeout() {
+    use std::ptr;
+    // SAFETY: null strings and bytes mean empty inputs. The adapter matches the job.
+    unsafe {
+        let operation = crate::test_operation::Pending::expired(|waker| {
+            hew_async_ws_connect(ptr::null(), ptr::null(), 0, ptr::null(), 0, 0, waker)
+        });
+        assert!(operation
+            .take(ptr::null_mut(), hew_async_ws_take_connect)
+            .is_null());
+    }
+    assert_eq!(super::hew_ws_last_errno(), WS_TIMED_OUT);
 }

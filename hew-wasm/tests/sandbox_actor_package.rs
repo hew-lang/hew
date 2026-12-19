@@ -4200,3 +4200,35 @@ fn main() {
     );
     assert_eq!(exit_code(&trace), 0);
 }
+
+#[test]
+fn ambient_io_deadlines_match_native_output() {
+    assert_native_manifest("ambient-io-deadlines", hew_compile::SourceSet::in_memory());
+}
+
+#[test]
+fn ambient_io_deadline_uses_virtual_time_and_never_cancels_the_claimed_handler() {
+    let trace = execute(include_str!(
+        "../../tests/core-acceptance/cases/ambient-request-deadline.hew"
+    ));
+    assert_eq!(stdout(&trace), "complete");
+    assert_eq!(trace["final_state"]["virtual_clock"]["current_ms"], 150);
+}
+
+#[test]
+fn operation_timeout_cannot_grant_a_native_resolver_to_the_vm() {
+    let trace = execute_expected(
+        r#"
+import std.net.dns;
+fn main() {
+    println("must not execute");
+    let _ = dns.resolve("example.invalid", timeout: 0ns);
+}
+"#,
+        "sandbox_rejected",
+    );
+    assert!(stdout(&trace).is_empty());
+    let rejection = &trace["final_state"]["sandbox_rejections"][0];
+    assert_eq!(rejection["category"], "native_only", "{rejection}");
+    assert_eq!(rejection["capability"], "hew_dns_resolve", "{rejection}");
+}

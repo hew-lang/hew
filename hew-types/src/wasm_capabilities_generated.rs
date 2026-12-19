@@ -140,6 +140,7 @@ pub mod wasm_capability_ids {
     pub const GENERATORS: WasmCapabilityId = WasmCapabilityId("generators");
     pub const HTTP_CLIENT: WasmCapabilityId = WasmCapabilityId("http-client");
     pub const HTTP_SERVER: WasmCapabilityId = WasmCapabilityId("http-server");
+    pub const IO_DEADLINES: WasmCapabilityId = WasmCapabilityId("io-deadlines");
     pub const JWT: WasmCapabilityId = WasmCapabilityId("jwt");
     pub const LAYOUT_HASHMAP_HASHSET: WasmCapabilityId = WasmCapabilityId("layout-hashmap-hashset");
     pub const LINK_MONITOR: WasmCapabilityId = WasmCapabilityId("link-monitor");

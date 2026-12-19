@@ -219,6 +219,15 @@ impl Display for IoError {
 
 impl Error for IoError {}
 
+impl From<OffloadError> for IoError {
+    fn from(value: OffloadError) -> IoError {
+        match value {
+            .TimedOut => IoError.TimedOut(0),
+            .Failed => IoError.Message("the blocking operation failed"),
+        }
+    }
+}
+
 /// Construct an `IoError.TimedOut(0)` value without a platform-specific
 /// errno. Useful for in-process deadline expiry where there is no OS error
 /// to map (e.g. `fs.io_error_from_errno` would need a platform-aware errno
@@ -437,12 +446,11 @@ pub fn write(file_path: string, content: string) -> Result<(), IoError> {
 /// Append a string to the end of a file.
 ///
 /// Creates the file if it does not exist.
-pub fn append(file_path: string, content: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_file_append(file_path, content)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+pub fn append(file_path: string, content: string) fails IoError {
+    if unsafe {
+        hew_file_append(file_path, content)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
@@ -460,26 +468,25 @@ pub fn append(file_path: string, content: string) -> Result<(), IoError> {
 /// ```
 pub fn exists(path: string) -> bool {
     unsafe {
-        hew_file_exists(path) != 0
+        hew_file_exists(path).expect("the file-system predicate runs on the blocking pool") != 0
     }
 }
 
 /// Delete a file.
 ///
 /// Returns `Err(IoError.NotFound(_))` when the path is missing.
-pub fn delete(file_path: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_file_delete(file_path)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+pub fn delete(file_path: string) fails IoError {
+    if unsafe {
+        hew_file_delete(file_path)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
 /// Returns the size of a file in bytes.
 pub fn size(path: string) -> i64 fails IoError {
     let size = unsafe {
-        hew_file_size(path)
+        hew_file_size(path)?
     };
     if size < 0 {
         return error last_io_error();
@@ -501,22 +508,24 @@ pub fn size(path: string) -> i64 fails IoError {
 ///     println(data.len());
 /// }
 /// ```
-pub fn read_bytes(file_path: string) -> Result<bytes, IoError> {
+pub fn read_bytes(file_path: string) -> bytes fails IoError {
     // Keep open and read in one offload. A cancelled caller can resume
     // while the job still owns the path and any late result.
     unsafe {
-        let data = hew_file_read_bytes(file_path);
-        if hew_stream_has_error() { .Err(last_io_error()) } else { .Ok(data) }
+        let data = hew_file_read_bytes(file_path)?;
+        if hew_stream_has_error() {
+            return error last_io_error();
+        }
+        data
     }
 }
 
 /// Write a `bytes` value to a file, creating or overwriting it.
-pub fn write_bytes(file_path: string, data: bytes) -> Result<(), IoError> {
-    match unsafe {
-        hew_file_write_bytes(file_path, data)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+pub fn write_bytes(file_path: string, data: bytes) fails IoError {
+    if unsafe {
+        hew_file_write_bytes(file_path, data)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
@@ -525,8 +534,8 @@ pub fn write_bytes(file_path: string, data: bytes) -> Result<(), IoError> {
 pub enum CommitError {
     /// The target is untouched and the staging file is removed.
     NotCommitted(IoError);
-    /// The new content is visible but its durability is unproven: the
-    /// directory sync after the rename failed or is unsupported.
+    /// The rename may have completed. The directory sync failed, or the
+    /// caller stopped waiting before the job reported its result.
     Uncertain(IoError);
 }
 
@@ -541,6 +550,14 @@ impl Display for CommitError {
 }
 
 impl Error for CommitError {}
+
+// A detached write may still finish, so the caller cannot assume the
+// target was left untouched.
+impl From<OffloadError> for CommitError {
+    fn from(value: OffloadError) -> CommitError {
+        CommitError.Uncertain(IoError.from(value))
+    }
+}
 
 /// Replace `path` with `data` so readers see the old content or the new,
 /// never a mix, and the new content survives a crash once this returns `Ok`.
@@ -566,13 +583,13 @@ impl Error for CommitError {}
 ///     }
 /// }
 /// ```
-pub fn write_atomic(path: string, data: bytes) -> Result<(), CommitError> {
+pub fn write_atomic(path: string, data: bytes) fails CommitError {
     match unsafe {
-        hew_file_write_atomic(path, data)
+        hew_file_write_atomic(path, data)?
     } {
-        0 => .Ok(()),
-        1 => .Err(CommitError.NotCommitted(last_io_error())),
-        _ => .Err(CommitError.Uncertain(last_io_error())),
+        0 => {}
+        1 => return error CommitError.NotCommitted(last_io_error()),
+        _ => return error CommitError.Uncertain(last_io_error()),
     }
 }
 
@@ -646,7 +663,7 @@ fn metadata_from(raw: RawMetadata) -> Metadata fails IoError {
 /// Describe the file `path` names, following symbolic links.
 pub fn metadata(path: string) -> Metadata fails IoError {
     metadata_from(unsafe {
-        hew_fs_metadata(path)
+        hew_fs_metadata(path)?
     })?
 }
 
@@ -668,7 +685,7 @@ pub fn metadata(path: string) -> Metadata fails IoError {
 /// ```
 pub fn symlink_metadata(path: string) -> Metadata fails IoError {
     metadata_from(unsafe {
-        hew_fs_symlink_metadata(path)
+        hew_fs_symlink_metadata(path)?
     })?
 }
 
@@ -689,7 +706,7 @@ pub fn current_owner() -> Option<i64> {
 /// `IoError.Unsupported` on Windows and WASI.
 pub fn create_new(path: string, data: bytes, mode: i64) fails IoError {
     if unsafe {
-        hew_fs_create_new(path, data, mode)
+        hew_fs_create_new(path, data, mode)?
     } != 0 {
         return error last_io_error();
     }
@@ -718,7 +735,7 @@ pub fn create_private(path: string, data: bytes) fails IoError {
 /// Windows and WASI.
 pub fn mkdir_mode(path: string, mode: i64) fails IoError {
     if unsafe {
-        hew_fs_mkdir_mode(path, mode)
+        hew_fs_mkdir_mode(path, mode)?
     } != 0 {
         return error last_io_error();
     }
@@ -744,7 +761,7 @@ fn read_checked(data: bytes) -> bytes fails IoError {
 /// fails rather than being truncated.
 pub fn read_nofollow(path: string, limit: i64) -> bytes fails IoError {
     read_checked(unsafe {
-        hew_fs_read_nofollow(path, limit)
+        hew_fs_read_nofollow(path, limit)?
     })?
 }
 
@@ -755,7 +772,7 @@ pub fn read_nofollow(path: string, limit: i64) -> bytes fails IoError {
 /// Windows and WASI.
 pub fn read_private(path: string, limit: i64) -> bytes fails IoError {
     read_checked(unsafe {
-        hew_fs_read_private(path, limit)
+        hew_fs_read_private(path, limit)?
     })?
 }
 
@@ -833,7 +850,7 @@ type RawSpace {
 /// WASI preview1 returns `IoError.Unsupported`.
 pub fn space(path: string) -> Space fails IoError {
     let raw = unsafe {
-        hew_fs_space(path)
+        hew_fs_space(path)?
     };
     if raw.status != 0 {
         return error last_io_error();
@@ -846,24 +863,22 @@ pub fn space(path: string) -> Space fails IoError {
 ///
 /// Fails if any parent directory does not exist. Use `mkdir_all` to create
 /// parent directories automatically.
-pub fn mkdir(dir_path: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_fs_mkdir(dir_path)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+pub fn mkdir(dir_path: string) fails IoError {
+    if unsafe {
+        hew_fs_mkdir(dir_path)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
 /// Create a directory and all its parent components.
 ///
 /// Create a directory and all its parent components.
-pub fn mkdir_all(dir_path: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_fs_mkdir_all(dir_path)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+pub fn mkdir_all(dir_path: string) fails IoError {
+    if unsafe {
+        hew_fs_mkdir_all(dir_path)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
@@ -883,39 +898,40 @@ pub fn mkdir_all(dir_path: string) -> Result<(), IoError> {
 ///     }
 /// }
 /// ```
-pub fn list_dir(dir_path: string) -> Result<Vec<string>, IoError> {
+pub fn list_dir(dir_path: string) -> Vec<string> fails IoError {
     unsafe {
-        let entries = hew_fs_list_dir(dir_path);
-        if hew_stream_has_error() { .Err(last_io_error()) } else { .Ok(entries) }
+        let entries = hew_fs_list_dir(dir_path)?;
+        if hew_stream_has_error() {
+            return error last_io_error();
+        }
+        entries
     }
 }
 
 /// Rename or move a file or directory.
 ///
-pub fn rename(from: string, to: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_fs_rename(from, to)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+pub fn rename(from: string, to: string) fails IoError {
+    if unsafe {
+        hew_fs_rename(from, to)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
 /// Copy a file.
 ///
-pub fn copy(from: string, to: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_fs_copy(from, to)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
+pub fn copy(from: string, to: string) fails IoError {
+    if unsafe {
+        hew_fs_copy(from, to)?
+    } != 0 {
+        return error last_io_error();
     }
 }
 
 /// Check whether a path is a directory.
 pub fn is_dir(path: string) -> bool {
     unsafe {
-        hew_fs_is_dir(path) != 0
+        hew_fs_is_dir(path).expect("the file-system predicate runs on the blocking pool") != 0
     }
 }
 

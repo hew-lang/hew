@@ -1135,7 +1135,7 @@ impl Builder<'_, '_> {
     ) -> Result<(), SirLoweringError> {
         let saved = self.control_state();
         let entry = self.seat_state();
-        let park = self.scope_park(action.scope);
+        let park = self.scope_park(Some(action.scope));
         let dynamic = action.run_flags.filter(|_| !failure);
         if dynamic.is_some() && self.drain != super::Drain::FaultPending {
             // No step of this drain can have parked a fault yet, so the

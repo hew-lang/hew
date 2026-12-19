@@ -25,7 +25,7 @@ against these contracts for every representable input:
   the specification uses 128-bit arithmetic. The result remains finite and
   never precedes `now`; nonpositive durations expire immediately.
 - **Observation:** absence has no remaining duration and never expires. A
-  finite expiry has the exact signed remaining duration and is expired exactly
+  finite expiry has remaining duration `max(expiry - now, 0)` and is expired exactly
   when `expiry <= now`, including equality. Remaining time cannot increase,
   and expiry cannot reverse, when the clock advances.
 
@@ -57,10 +57,10 @@ failure. The values appear in declaration order:
 | `durations_cannot_overflow_into_unlimited_time`       | `now`, `duration`                           |
 | `expiry_is_exact_and_cannot_reverse_as_time_advances` | Raw deadline, `now`, `later`                |
 
-The target also requires five deliberate defects to produce assertion failures
+The target also requires six deliberate defects to produce assertion failures
 and concrete counterexamples: choosing the later bound, discarding an inherited
 bound, wrapping addition, accepting a negative duration without clamping it,
-and expiring strictly after the deadline instead of at it. Compilation errors
+returning negative remaining time and expiring strictly after the deadline. Compilation errors
 or a failed solver invocation alone do not count as detecting a defect.
 If a refactor changes a mutation site, the witness script asks for its update.
 

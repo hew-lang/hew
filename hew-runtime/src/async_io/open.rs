@@ -323,14 +323,17 @@ unsafe fn start(
     {
         // Preview 1 has no descriptor duplication. Open under the caller's
         // borrowed directory while this synchronous host call retains its grant.
+        // SAFETY: the caller lends the descriptor through this submission.
+        let operation = unsafe { HewAsyncIo::new(waker) };
+        if !operation.admit() {
+            return Arc::into_raw(operation);
+        }
         let opened = path.and_then(|path| match (directory, mode) {
             (Some(dir), Mode::Write) => dir.create(path),
             (Some(dir), _) => dir.open(path),
             (None, Mode::Write) => File::create(path),
             (None, _) => File::open(path),
         });
-        // SAFETY: the caller lends the descriptor through this submission.
-        let operation = unsafe { HewAsyncIo::new(waker) };
         operation.complete(
             opened
                 .map(IoValue::OpenedFile)

@@ -486,6 +486,8 @@ pub struct TypeCheckOutput {
     /// named arguments bind in an order other than the one written. A call
     /// absent here binds its arguments to parameters in source order.
     pub call_argument_slots: HashMap<SpanKey, Vec<usize>>,
+    /// Calls whose final bound slot is an operation option.
+    pub io_timeouts: HashSet<SpanKey>,
     pub call_default_arguments: HashMap<SpanKey, Vec<CheckedDefaultArgument>>,
     /// Where each key of a checked `spawn` or supervisor child takes its
     /// value, keyed by the spawn expression or child declaration. One slot
@@ -3987,6 +3989,8 @@ pub struct Checker {
     pub(super) probing_projection_arguments: bool,
     /// See [`TypeCheckOutput::call_argument_slots`].
     pub(super) call_argument_slots: HashMap<SpanKey, Vec<usize>>,
+    /// Calls whose final bound slot is an operation option.
+    pub(super) io_timeouts: HashSet<SpanKey>,
     pub(super) call_default_arguments: HashMap<SpanKey, Vec<CheckedDefaultArgument>>,
     pub(super) next_default_span: usize,
     /// See [`TypeCheckOutput::spawn_argument_slots`].
@@ -4988,6 +4992,7 @@ impl Checker {
             deferred_argument_projections: None,
             probing_projection_arguments: false,
             call_argument_slots: HashMap::new(),
+            io_timeouts: HashSet::new(),
             call_default_arguments: HashMap::new(),
             next_default_span: 0,
             spawn_argument_slots: HashMap::new(),

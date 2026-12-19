@@ -1361,6 +1361,10 @@ fn expected_runtime_roles(
             (Role::SendErrorTimedOut, "TimedOut"),
             (Role::SendErrorWriteTimedOut, "WriteTimedOut"),
         ],
+        head if *head == KnownDecl::OffloadError.head() => &[
+            (Role::OffloadTimedOut, "TimedOut"),
+            (Role::OffloadFailed, "Failed"),
+        ],
         head if *head == KnownDecl::Caller.head() => &[
             (Role::CallerActor, "Actor"),
             (Role::CallerTask, "Task"),
@@ -2462,7 +2466,7 @@ struct Builder<'hir, 'service> {
     /// returns its owner through these indexed slots on every outgoing path.
     indexed_receiver_loans: HashMap<ValueId, (ValueId, writable::Writeback)>,
     /// The fault park each deferred action's cleanup scope uses.
-    scope_parks: BTreeMap<crate::DeferScopeId, crate::FaultParkId>,
+    scope_parks: BTreeMap<Option<crate::DeferScopeId>, crate::FaultParkId>,
     /// A stream producer body: the caller's sink it yields into and the
     /// element type each yield transfers.
     stream_sink: Option<(ValueId, ResolvedTy)>,

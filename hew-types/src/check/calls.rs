@@ -965,8 +965,53 @@ impl Checker {
             Some(GenericCallee::Method { receiver, .. }) => *receiver,
             _ => super::types::MethodReceiver::TypeArguments(&[]),
         };
-        let (freshened_params, freshened_ret, resolved_type_args) =
+        let (mut freshened_params, mut freshened_ret, resolved_type_args) =
             self.instantiate_fn_sig_for_method_call(sig, type_args, span, receiver);
+        let declaration = match &callee {
+            Some(GenericCallee::Function { declaration }) => Some(*declaration),
+            Some(GenericCallee::Method { declaration, .. }) => {
+                declaration.or_else(|| sig.impl_method.as_ref().map(|m| m.declaration))
+            }
+            None => None,
+        };
+        let offload = declaration.is_some_and(|id| self.extern_table.is_offload(id));
+        if offload {
+            freshened_ret = Ty::result(
+                freshened_ret,
+                Ty::Named {
+                    head: crate::KnownDecl::OffloadError.head(),
+                    args: vec![],
+                },
+            );
+        }
+        // Bind an operation option in a separate final slot. It is never a
+        // parameter of the source callable or part of the foreign ABI.
+        let mut names;
+        let arg_application = match arg_application {
+            SignatureArgApplication::FunctionLike {
+                param_names,
+                arity_context,
+            } if args
+                .iter()
+                .any(|a| a.name().is_some_and(|n| n.name.as_str() == "timeout"))
+                && !param_names.iter().any(|n| n == "timeout")
+                && (offload
+                    || declaration.is_some_and(|id| {
+                        crate::runtime_call::accepts_io_timeout(&self.defs, id)
+                    })) =>
+            {
+                self.io_timeouts
+                    .insert(SpanKey::in_module(span, self.current_module_idx));
+                names = param_names.to_vec();
+                names.push("timeout".into());
+                freshened_params.push(Ty::Duration);
+                SignatureArgApplication::FunctionLike {
+                    param_names: &names,
+                    arity_context,
+                }
+            }
+            application => application,
+        };
 
         // A contextual result constrains fresh generic parameters before
         // arguments are checked. Otherwise a literal argument is published at

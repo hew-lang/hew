@@ -56,6 +56,7 @@ export const DIRECTORY_OPERATIONS = {
   },
   hew_path_exists: { action: "exists", access: "read", fromRoot: true },
   hew_file_exists: { action: "exists", access: "read", fromRoot: true },
+  hew_fs_is_dir: { action: "isDirectory", access: "read", fromRoot: true },
   hew_path_is_file: { action: "isFile", access: "read", fromRoot: true },
   hew_path_is_dir: { action: "isDirectory", access: "read", fromRoot: true },
   hew_glob: {
@@ -208,6 +209,10 @@ function ownerOf(
   return value.owner;
 }
 
+function checkActive(cancelled: () => boolean): void {
+  if (cancelled()) throw new DOMException("operation cancelled", "AbortError");
+}
+
 /** Resolve actual entries in order. A child starts a new confinement boundary;
  * parent components never recover the parent's authority. FSA exposes no symlink
  * traversal primitive: each lookup stays beneath its concrete directory handle. */
@@ -215,9 +220,11 @@ async function directory(
   root: FileSystemDirectoryHandle,
   parts: string[],
   create = false,
+  cancelled: () => boolean = () => false,
 ): Promise<FileSystemDirectoryHandle> {
   const stack = [root];
   for (const part of parts) {
+    checkActive(cancelled);
     if (!part || part === ".") continue;
     if (part === "..") {
       if (stack.length === 1)
@@ -270,11 +277,13 @@ async function fileAt(
   parent: FileSystemDirectoryHandle,
   parts: string[],
   create: boolean,
+  cancelled: () => boolean = () => false,
 ): Promise<FileSystemFileHandle> {
   const name = parts.pop()!;
   if (!name || name === "." || name === "..")
     throw new Error("file path must name a regular file");
-  const target = await directory(parent, parts);
+  const target = await directory(parent, parts, false, cancelled);
+  checkActive(cancelled);
   return target.getFileHandle(name, { create });
 }
 
@@ -333,6 +342,7 @@ export class BrowserDirectories {
     operation: Extract<DirectoryOperation, { action: "file" | "stream" }>,
     args: VmValue[],
     resource?: number | null,
+    cancelled?: () => boolean,
   ): Promise<BrowserIoResult>;
   call(
     operation: DirectoryOperation,
@@ -412,12 +422,12 @@ export class BrowserDirectories {
       return UNIT;
     }
     if (operation.action === "mkdirAll" || operation.action === "delete")
-      return this.changePath(operation.action, args[0]);
+      return this.changePath(operation.action, args[0], cancelled);
     if (resource == null)
       throw new Error(
         "filesystem acquisition has no compiler-selected owner slot",
       );
-    return this.acquire(operation, args, resource);
+    return this.acquire(operation, args, resource, cancelled);
   }
 
   private async inspect(
@@ -466,6 +476,7 @@ export class BrowserDirectories {
   private async changePath(
     action: "mkdirAll" | "delete",
     path: VmValue | undefined,
+    cancelled: () => boolean,
   ): Promise<BrowserIoResult> {
     try {
       const root = this.roots.write;
@@ -473,15 +484,16 @@ export class BrowserDirectories {
         throw new DOMException("no write directory", "NotAllowedError");
       const parts = pathOf(path).split("/");
       if (action === "mkdirAll") {
-        await directory(root, parts, true);
+        await directory(root, parts, true, cancelled);
       } else {
         // fs.delete removes a file only. Retain the typed handle throughout.
-        const file = await fileAt(root, parts, false);
+        const file = await fileAt(root, parts, false, cancelled);
         if (!("remove" in file) || typeof file.remove !== "function")
           throw new DOMException(
             "file removal unavailable",
             "NotSupportedError",
           );
+        checkActive(cancelled);
         await file.remove();
       }
       return { value: { kind: "i64", value: 0n }, error: null };
@@ -494,17 +506,9 @@ export class BrowserDirectories {
     operation: DirectoryOperation,
     args: VmValue[],
     resource: number,
+    cancelled: () => boolean,
   ): Promise<BrowserIoResult> {
-    let owner: BrowserFsOwner =
-      operation.action === "file"
-        ? {
-            access: operation.access,
-            handle: null,
-            cursor: 0,
-            closed: false,
-            tail: Promise.resolve(),
-          }
-        : { access: operation.access, handle: null, closed: false };
+    let owner = this.invalidOwner(operation);
     try {
       const direct = requiresRoot(operation);
       const path = pathOf(args[direct ? 0 : 1]);
@@ -518,7 +522,13 @@ export class BrowserDirectories {
         );
       const parts = path.split("/");
       if (operation.action === "file" || operation.action === "stream") {
-        const file = await fileAt(parent, parts, operation.access === "write");
+        const file = await fileAt(
+          parent,
+          parts,
+          operation.access === "write",
+          cancelled,
+        );
+        checkActive(cancelled);
         if (operation.action === "stream") {
           let cursor = 0;
           const value = this.pipes.fromSource(async () => {
@@ -544,6 +554,7 @@ export class BrowserDirectories {
           // publishes writes on close, so close this truncation before resuming.
           const writer = await file.createWritable();
           try {
+            checkActive(cancelled);
             await writer.close();
           } catch (error) {
             await writer.abort().catch(() => {});
@@ -564,6 +575,29 @@ export class BrowserDirectories {
         return { value: this.pipes.fromSource(null), error: errorOf(error) };
       return this.owned(resource, owner, errorOf(error));
     }
+  }
+
+  private invalidOwner(operation: DirectoryOperation): BrowserFsOwner {
+    const owner = { access: operation.access, handle: null, closed: false };
+    return operation.action === "file"
+      ? { ...owner, cursor: 0, tail: Promise.resolve() }
+      : owner;
+  }
+
+  // NativeIo uses a raw ABI carrier and the stream error slot. A failed
+  // acquisition still has the compiler-selected close slot and no live handle.
+  failedIo(
+    operation: "FileRead" | "FileWrite" | FileAcquisition,
+    resource?: number | null,
+  ): VmValue {
+    if (operation === "FileRead") return transferFailure("read");
+    if (operation === "FileWrite") return transferFailure("write");
+    if (operation === "StreamOpenFile") return this.pipes.fromSource(null);
+    return this.owned(
+      resource!,
+      this.invalidOwner(FILE_ACQUISITIONS[operation]),
+      null,
+    ).value;
   }
 
   private owned(
@@ -587,7 +621,8 @@ export class BrowserDirectories {
     resultResource?: number | null,
   ): Promise<BrowserIoResult> {
     const acquisition = fileAcquisition(operation);
-    if (acquisition) return this.call(acquisition, args, resultResource);
+    if (acquisition)
+      return this.call(acquisition, args, resultResource, cancelled);
     const access = operation === "FileRead" ? "read" : "write";
     let owner: BrowserFileOwner;
     try {
@@ -627,7 +662,9 @@ export class BrowserDirectories {
             this.roots[access]!,
             pathOf(args[0]).split("/"),
             access === "write",
+            cancelled,
           );
+      checkActive(cancelled);
       if (!handle || owner?.closed) throw new Error("closed file owner");
       if (access === "read") {
         const file = await handle.getFile();
@@ -635,6 +672,7 @@ export class BrowserDirectories {
         const bytes = new Uint8Array(
           await file.slice(owner?.cursor ?? 0).arrayBuffer(),
         );
+        checkActive(cancelled);
         if (owner) owner.cursor += bytes.length;
         return {
           value: bytesValue(bytes),
@@ -657,6 +695,7 @@ export class BrowserDirectories {
           return { value: fallback, error: null };
         }
         if (owner) await writer.seek(owner.cursor);
+        checkActive(cancelled);
         await writer.write(bytes);
         if (cancelled()) {
           await writer.abort();

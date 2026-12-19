@@ -1320,7 +1320,8 @@ impl Builder<'_, '_> {
         let result_ty = self.ty(&expr.ty);
         // An actor method's first parameter is the caller's own state seat.
         let seats = usize::from(actor.is_some());
-        if args.len() + seats != signature.params.len()
+        let timed = self.service.module.io_timeouts.contains(&expr.site);
+        if args.len() + seats != signature.params.len() + usize::from(timed)
             || !crate::call_boundary_types_match(&result_ty, &signature.return_ty)
         {
             let name = match target {
@@ -1369,6 +1370,15 @@ impl Builder<'_, '_> {
                 }
             }
         }
+        // Use the normal argument evaluation order even if the option was
+        // written before another named argument. Remove it before invocation.
+        if timed {
+            signature.params.push(SemAbiParam {
+                ty: ResolvedTy::Duration,
+                passing: SemParamPassing::ReadOnly,
+                caller_visible_projection: false,
+            });
+        }
         let mut lowered_args = self.lower_user_arguments_with_prefix(
             args,
             evaluation_order,
@@ -1376,6 +1386,18 @@ impl Builder<'_, '_> {
             &mut loans,
             prelowered_receiver.map(|(value, _)| (0, value)),
         )?;
+        let timeout = if timed {
+            signature.params.pop();
+            Some(
+                lowered_args
+                    .pop()
+                    .ok_or("missing operation timeout")?
+                    .operand
+                    .value,
+            )
+        } else {
+            None
+        };
         if let Some(actor) = actor {
             if self.callable.kind != SemCallableKind::HewActor(actor) {
                 return Err("actor method is entered only from its own actor's bodies".into());
@@ -1424,11 +1446,19 @@ impl Builder<'_, '_> {
                 return Err("a prepared ordinary call cannot borrow actor state".into());
             }
             retained_loans.extend(loans);
-            return self
-                .start_prepared_call(expr, scope, callee, signature, lowered_args, retained_loans)
-                .map(Some);
+            let previous = self.enter_io_deadline(timeout)?;
+            let task = self.start_prepared_call(
+                expr,
+                scope,
+                callee,
+                signature,
+                lowered_args,
+                retained_loans,
+            )?;
+            self.leave_io_deadline(previous)?;
+            return Ok(Some(task));
         }
-        self.finish_user_call(
+        self.finish_call_with_timeout(
             callee,
             signature,
             lowered_args,
@@ -1436,6 +1466,7 @@ impl Builder<'_, '_> {
             &intermediates,
             value_required,
             None,
+            timeout,
         )
     }
 
@@ -1949,6 +1980,35 @@ impl Builder<'_, '_> {
         value_required: bool,
         handback: Option<FaultHandback>,
     ) -> Result<Option<ValueId>, SirLoweringError> {
+        self.finish_call_with_timeout(
+            callee,
+            signature,
+            lowered_args,
+            loans,
+            intermediates,
+            value_required,
+            handback,
+            None,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "normal and fault continuations share one ownership and deadline boundary"
+    )]
+    fn finish_call_with_timeout(
+        &mut self,
+        callee: PreparedCallee,
+        signature: SemSignature,
+        lowered_args: Vec<crate::BoundaryOperand>,
+        loans: &[ValueId],
+        intermediates: &[ValueId],
+        value_required: bool,
+        handback: Option<FaultHandback>,
+        timeout: Option<ValueId>,
+    ) -> Result<Option<ValueId>, SirLoweringError> {
+        let previous = self.enter_io_deadline(timeout)?;
         for argument in &lowered_args {
             if argument.decision == crate::BoundaryDecision::Move {
                 self.owned_live.remove(&argument.operand.value);
@@ -2066,6 +2126,7 @@ impl Builder<'_, '_> {
         // Ending an indexed receiver loan returns the element on each edge.
         // Both edges must start with the original open path.
         let before_handback = self.control_state();
+        self.unwind_io_deadline(previous)?;
         self.end_call_loans(loans)?;
         if let (Some(handback), Some(receiver)) = (handback, returned_receiver) {
             if receiver.own == OwnKind::Owned {
@@ -2088,6 +2149,7 @@ impl Builder<'_, '_> {
         };
         self.current = normal_block;
         self.owned_live = live_at_call;
+        self.leave_io_deadline(previous)?;
         // A successful result already owns its value before argument cleanup.
         // Cooperative cleanup may fail, so its unwind edge must release that
         // result along with the caller's other live values.
@@ -2202,6 +2264,9 @@ impl Builder<'_, '_> {
                 ..
             } => {
                 self.lower_actor_attachment_runtime(expr, *family, endpoints, args, value_required)
+            }
+            CallTarget::Builtin { endpoint } if endpoint == "deadline_remaining" => {
+                self.lower_deadline_remaining(expr)
             }
             CallTarget::Builtin { endpoint } if endpoint == "sleep" => {
                 self.lower_sleep(expr, args)?;
@@ -3299,7 +3364,8 @@ impl Builder<'_, '_> {
                     .push(hew_types::CallableParameter::borrowed(self.ty(&arg.ty)));
             }
         }
-        if signature.params.len() != args.len() {
+        let timed = signature.offload && self.service.module.io_timeouts.contains(&expr.site);
+        if signature.params.len() + usize::from(timed) != args.len() {
             return Err(format!(
                 "extern `{endpoint}` declares {} parameters, called with {}",
                 signature.params.len(),
@@ -3310,7 +3376,12 @@ impl Builder<'_, '_> {
         if signature.result == ResolvedTy::Never {
             return Err(format!("extern `{endpoint}` cannot be declared to never return").into());
         }
-        if self.ty(&expr.ty) != signature.result {
+        let result_ty = if signature.offload {
+            crate::offload_result(&signature.result)
+        } else {
+            signature.result.clone()
+        };
+        if self.ty(&expr.ty) != result_ty {
             return Err(format!(
                 "extern `{endpoint}` returns `{}`, used as `{}`",
                 signature.result.user_facing(),
@@ -3343,7 +3414,7 @@ impl Builder<'_, '_> {
         Self::verify_extern_declaration_ownership(&signature, &obligations, result_owned)?;
         if signature.offload {
             let order = evaluation_sequence(evaluation_order, args.len());
-            return self.lower_offload_call(expr.site, signature, args, &order, value_required);
+            return self.lower_offload_call(expr.site, &signature, args, &order, result_ty);
         }
         let read_only = decisions
             .iter()
@@ -3459,44 +3530,36 @@ impl Builder<'_, '_> {
     fn lower_offload_call(
         &mut self,
         site: hew_hir::SiteId,
-        signature: crate::ExternSignature,
+        signature: &crate::ExternSignature,
         args: &[HirExpr],
         order: &[usize],
-        value_required: bool,
+        result_ty: ResolvedTy,
     ) -> Result<Option<ValueId>, SirLoweringError> {
-        let function = self.service.request_offload(&signature)?;
-        let inputs = self.lower_offload_inputs(&signature, args, order)?;
-        let live = self.owned_live.clone();
-        let (result, normal, continuation) = if signature.result == ResolvedTy::Unit {
-            (
-                CallResult::Unit,
-                Edge {
-                    target: self.new_block(Vec::new()),
-                    args: Vec::new(),
-                },
-                None,
-            )
+        self.service.require_variant_shape(&result_ty)?;
+        let function = self.service.request_offload(signature)?;
+        let mut inputs = self.lower_offload_inputs(signature, args, order)?;
+        let timeout = if inputs.len() > signature.params.len() {
+            inputs.pop().map(|arg| arg.operand.value)
         } else {
-            let own = OwnKind::of_ty(&signature.result, self.service.checked_facts.rows())?;
-            let raw = self.fresh_value();
-            let continuation = self.fresh_value();
-            let normal = self.new_block(vec![BlockArg {
-                value: continuation,
-                ty: signature.result.clone(),
+            None
+        };
+        let previous = self.enter_io_deadline(timeout)?;
+        let live = self.owned_live.clone();
+        let own = OwnKind::of_ty(&result_ty, self.service.checked_facts.rows())?;
+        let raw = self.fresh_value();
+        let value = self.fresh_value();
+        let result = CallResult::Value(ValueDef {
+            id: raw,
+            ty: result_ty.clone(),
+            own,
+        });
+        let normal = Edge {
+            target: self.new_block(vec![BlockArg {
+                value,
+                ty: result_ty.clone(),
                 own,
-            }]);
-            (
-                CallResult::Value(ValueDef {
-                    id: raw,
-                    ty: signature.result.clone(),
-                    own,
-                }),
-                Edge {
-                    target: normal,
-                    args: vec![Operand { value: raw }],
-                },
-                Some((continuation, own)),
-            )
+            }]),
+            args: vec![Operand { value: raw }],
         };
         let cancel = self.new_block(Vec::new());
         let unwind = self.new_block(Vec::new());
@@ -3521,24 +3584,16 @@ impl Builder<'_, '_> {
         for cleanup in [cancel, unwind] {
             self.current = cleanup;
             self.owned_live = live.clone();
+            self.unwind_io_deadline(previous)?;
             self.finish_fault_exit()?;
         }
         self.current = normal_target;
         self.owned_live = live;
-        match continuation {
-            Some((value, own)) => {
-                if own == OwnKind::Owned {
-                    self.owned_live.insert(value, signature.result);
-                }
-                Ok(Some(value))
-            }
-            None if value_required => Err(format!(
-                "unit-valued extern `{}` cannot produce an SSA value",
-                signature.symbol
-            )
-            .into()),
-            None => Ok(None),
+        self.leave_io_deadline(previous)?;
+        if own == OwnKind::Owned {
+            self.owned_live.insert(value, result_ty);
         }
+        Ok(Some(value))
     }
 
     /// Each input becomes an independent owner moved into the job (or a copy
@@ -3553,7 +3608,10 @@ impl Builder<'_, '_> {
         for &index in order {
             let argument = &args[index];
             let own = OwnKind::of_ty(
-                &signature.params[index].ty,
+                signature
+                    .params
+                    .get(index)
+                    .map_or(&ResolvedTy::Duration, |param| &param.ty),
                 self.service.checked_facts.rows(),
             )?;
             let (value, decision) = if own == OwnKind::Owned {

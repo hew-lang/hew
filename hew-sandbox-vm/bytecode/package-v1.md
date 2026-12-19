@@ -147,10 +147,15 @@ validator reads at load; it carries no verdict.
 
 ### `suspend_kinds`
 
-Every suspension or structural poll kind the instruction stream reaches. A suspension is
-not a call, so it appears in neither of the tables above; this list keeps
-load-time admission a walk of the package's own manifest rather than a scan of
-the instruction stream.
+Every suspension or structural poll kind the instruction stream reaches.
+The VM checks this list and each required host registration at load time.
+
+`Offload` retains the suspension's cancellation and unwind edges. Its
+`detail.endpoint` indexes `externs`. The VM uses the checked `result_shape`
+and `error_shape` tags to return `Ok(value)` or `Err(OffloadError.TimedOut)`.
+`detail.observes_deadline` excludes infallible file predicates. Standard I/O
+and file operations start with the earliest request, scope or per-call expiry
+on the virtual clock. A borrowed operation drains before its owner resumes.
 
 `Safepoint` carries the SIR scheduling budget in `detail.budget`. It has no
 inputs, a unit result, one resume edge, a cancellation cleanup edge and no
@@ -180,7 +185,7 @@ the callee's `self` parameter under it.
 
 ### `externs`
 
-One entry per declared C-ABI symbol an `extern.call` names, with the declared
+One entry per C-ABI symbol an `extern.call` or `Offload` names, with the declared
 signature's per-operand ownership already applied to the instruction's
 `boundary` args. `symbol` is the declared identity from the `extern`
 declaration, not a name the emitter invented. `native_capability`, present

@@ -2,7 +2,10 @@
 
 use crate::SirLoweringError;
 
-use super::{Builder, CallResult, Edge, HirExpr, Operand, OwnKind, SemTerminator};
+use super::{
+    Builder, CallResult, CallUnwind, Edge, HirExpr, MatchExit, OpId, Operand, OwnKind, Provenance,
+    ResolvedTy, SemTerminator, ValueId,
+};
 use crate::{BlockArg, BoundaryDecision, BoundaryOperand, SemOpKind, SuspendKind, ValueDef};
 use hew_types::runtime_call::AsyncIoOp;
 
@@ -121,5 +124,215 @@ impl Builder<'_, '_> {
                 .map(Some);
         }
         Ok(Some(value))
+    }
+}
+
+impl Builder<'_, '_> {
+    /// These scalar operations share the runtime's monotonic clock and the
+    /// installed invocation. No hidden argument crosses the source ABI.
+    fn deadline_call(
+        &mut self,
+        symbol: &str,
+        input: Option<(ValueId, ResolvedTy)>,
+        ty: ResolvedTy,
+    ) -> Result<Option<ValueId>, SirLoweringError> {
+        let declaration = self
+            .service
+            .module
+            .defs
+            .lookup_builtin_callable(hew_types::Symbol::intern(symbol))
+            .ok_or("deadline operation has no compiler identity")?;
+        let params = input
+            .iter()
+            .map(|(_, ty)| hew_types::CallableParameter::borrowed(ty.clone()))
+            .collect();
+        let args = input
+            .into_iter()
+            .map(|(value, _)| BoundaryOperand {
+                operand: Operand { value },
+                decision: BoundaryDecision::Copy,
+            })
+            .collect();
+        let (result, normal, value) = if ty == ResolvedTy::Unit {
+            (
+                CallResult::Unit,
+                Edge {
+                    target: self.new_block(vec![]),
+                    args: vec![],
+                },
+                None,
+            )
+        } else {
+            self.service.require_type_facts(&ty)?;
+            let raw = self.fresh_value();
+            let value = self.fresh_value();
+            let target = self.new_block(vec![BlockArg {
+                value,
+                ty: ty.clone(),
+                own: OwnKind::None,
+            }]);
+            (
+                CallResult::Value(ValueDef {
+                    id: raw,
+                    ty: ty.clone(),
+                    own: OwnKind::None,
+                }),
+                Edge {
+                    target,
+                    args: vec![Operand { value: raw }],
+                },
+                Some(value),
+            )
+        };
+        let id = OpId(self.ops);
+        self.ops += 1;
+        let target = normal.target;
+        self.set_terminator(SemTerminator::ExternCall {
+            id,
+            signature: Box::new(crate::ExternSignature {
+                failure_domain: hew_types::CallableFailureDomain::Abort,
+                declaration,
+                symbol: symbol.into(),
+                params,
+                result: ty,
+                runtime_capability: Some(hew_types::ExternRuntimeCapability::Ambient),
+                offload: false,
+                c_variadic: None,
+            }),
+            args,
+            result,
+            normal,
+            unwind: CallUnwind::NotApplicable,
+        })?;
+        self.current = target;
+        Ok(value)
+    }
+
+    pub(super) fn enter_io_deadline(
+        &mut self,
+        timeout: Option<ValueId>,
+    ) -> Result<Option<ValueId>, SirLoweringError> {
+        let Some(timeout) = timeout else {
+            return Ok(None);
+        };
+        self.deadline_call(
+            "hew_io_deadline_enter",
+            Some((timeout, ResolvedTy::Duration)),
+            ResolvedTy::I64,
+        )
+    }
+
+    /// A foreign call cannot run with a pending fault. Use the compiler
+    /// cleanup park to preserve it across the infallible cap restoration.
+    pub(super) fn unwind_io_deadline(
+        &mut self,
+        previous: Option<ValueId>,
+    ) -> Result<(), SirLoweringError> {
+        if previous.is_none() {
+            return Ok(());
+        }
+        let park = self.scope_park(None);
+        let body = self.new_block(vec![]);
+        self.set_terminator(SemTerminator::EnterDefer {
+            defer: None,
+            park,
+            body: Edge {
+                target: body,
+                args: vec![],
+            },
+        })?;
+        self.current = body;
+        self.leave_io_deadline(previous)?;
+        let next = self.new_block(vec![]);
+        self.set_terminator(SemTerminator::FinishDefer {
+            defer: None,
+            park,
+            next: Edge {
+                target: next,
+                args: vec![],
+            },
+        })?;
+        self.current = next;
+        // As with a deferred action on the fault path, both continuations
+        // rejoin the same bounded cleanup ladder.
+        let resume = self.new_block(vec![]);
+        let edge = Edge {
+            target: resume,
+            args: vec![],
+        };
+        self.set_terminator(SemTerminator::CleanupDispatch {
+            normal: edge.clone(),
+            fault: edge,
+        })?;
+        self.current = resume;
+        Ok(())
+    }
+
+    pub(super) fn leave_io_deadline(
+        &mut self,
+        previous: Option<ValueId>,
+    ) -> Result<(), SirLoweringError> {
+        if let Some(previous) = previous {
+            self.deadline_call(
+                "hew_io_deadline_leave",
+                Some((previous, ResolvedTy::I64)),
+                ResolvedTy::Unit,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn lower_deadline_remaining(
+        &mut self,
+        expr: &HirExpr,
+    ) -> Result<Option<ValueId>, SirLoweringError> {
+        let ty = self.ty(&expr.ty);
+        let shape = self.service.require_variant_shape(&ty)?;
+        let descriptor = &self.service.variant_shapes[shape.0 as usize];
+        let some = descriptor
+            .runtime_tag(crate::RuntimeVariantRole::OptionSome)
+            .ok_or("missing Option.Some")?;
+        let none = descriptor
+            .runtime_tag(crate::RuntimeVariantRole::OptionNone)
+            .ok_or("missing Option.None")?;
+        let remaining = self
+            .deadline_call("hew_deadline_remaining", None, ResolvedTy::Duration)?
+            .ok_or("missing remaining duration")?;
+        let zero = self.emit_typed(
+            Provenance::Site(expr.site),
+            &ResolvedTy::Duration,
+            SemOpKind::ConstDuration(0),
+        )?;
+        let present = self.emit_typed(
+            Provenance::Site(expr.site),
+            &ResolvedTy::Bool,
+            SemOpKind::Binary {
+                op: hew_parser::ast::BinaryOp::GreaterEqual,
+                lhs: Operand { value: remaining },
+                rhs: Operand { value: zero },
+            },
+        )?;
+        let absent = self.branch_candidate_test(present)?;
+        let value = self.emit_variant_make(
+            shape,
+            some,
+            &ty,
+            &[BlockArg {
+                value: remaining,
+                ty: ResolvedTy::Duration,
+                own: OwnKind::None,
+            }],
+        )?;
+        let found = MatchExit {
+            state: self.control_state(),
+            result: Some(Operand { value }),
+        };
+        self.restore_control_state(&absent);
+        let value = self.emit_variant_make(shape, none, &ty, &[])?;
+        let missing = MatchExit {
+            state: self.control_state(),
+            result: Some(Operand { value }),
+        };
+        self.merge_match_exits(vec![found, missing], &ty)
     }
 }

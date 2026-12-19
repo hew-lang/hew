@@ -1,9 +1,10 @@
 //! Connection producers own the address, DNS work and any undelivered socket.
 
+use crate::request_deadline::RequestDeadline;
 use std::ffi::c_void;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hew_cabi::string::{string_as_str, HewString};
 
@@ -29,7 +30,6 @@ impl Address {
 
 struct ConnectJob {
     address: Address,
-    deadline: Option<Instant>,
     operation: IoProducer,
 }
 
@@ -44,11 +44,11 @@ impl ConnectJob {
             "no addresses resolved",
         );
         for address in addresses {
-            if !self.operation.is_pending() {
+            if !self.operation.can_start() {
                 return Err(connect_timed_out());
             }
-            let result = if let Some(deadline) = self.deadline {
-                let remaining = deadline.saturating_duration_since(Instant::now());
+            let result = if let Some(ns) = self.operation.cap.remaining() {
+                let remaining = Duration::from_nanos(ns.cast_unsigned());
                 if remaining.is_zero() {
                     return Err(connect_timed_out());
                 }
@@ -76,7 +76,7 @@ fn connect_timed_out() -> IoFailure {
 unsafe extern "C" fn run_connect_job(context: *mut c_void) {
     // SAFETY: successful pool admission transfers this unique job to one call.
     let job = unsafe { Box::from_raw(context.cast::<ConnectJob>()) };
-    if !job.operation.is_pending() {
+    if !job.operation.can_start() {
         return;
     }
     if let Some(detach) = crate::blocking_pool::Detach::current() {
@@ -92,10 +92,15 @@ unsafe fn submit(
     pool: Option<*mut HewBlockingPool>,
     waker: *const HewWaker,
     address: Result<Address, IoFailure>,
-    timeout: Option<Duration>,
+    timeout: RequestDeadline,
 ) -> *const HewAsyncIo {
     // SAFETY: the entrypoint lends its descriptor through this call.
-    let operation = unsafe { HewAsyncIo::new(waker) };
+    let mut initial = unsafe { HewAsyncIo::pending(waker, None) };
+    initial.cap = initial.cap.earlier(timeout);
+    let operation = Arc::new(initial);
+    if !operation.admit() {
+        return Arc::into_raw(operation);
+    }
     match (pool, address) {
         (_, Err(error)) => operation.complete(Err(error)),
         _ if crate::shutdown::refuses_new_root_work() => {
@@ -105,14 +110,9 @@ unsafe fn submit(
             "asynchronous TCP connect requires an installed runtime",
         ))),
         (Some(pool), Ok(address)) => {
-            let deadline = timeout.map(|duration| Instant::now() + duration);
-            if let Some(timeout) = timeout {
-                operation.set_deadline(timeout, connect_timed_out);
-            }
-            if operation.is_pending() {
+            if operation.can_start() {
                 let job = Box::new(ConnectJob {
                     address,
-                    deadline,
                     operation: IoProducer::new(Arc::clone(&operation)),
                 });
                 // SAFETY: the admitted job owns its address and any socket. A
@@ -155,7 +155,7 @@ pub unsafe extern "C" fn hew_async_tcp_connect(
             shared_blocking_pool_opt(),
             waker,
             owned_address(address).map(Address::Endpoint),
-            None,
+            RequestDeadline::default(),
         )
     }
 }
@@ -171,6 +171,11 @@ pub unsafe extern "C" fn hew_async_tcp_connect_timeout(
     timeout_ms: i32,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
+    let timeout = if timeout_ms < 0 {
+        RequestDeadline::default()
+    } else {
+        RequestDeadline::after(i64::from(timeout_ms) * 1_000_000)
+    };
     // SAFETY: copy the borrowed host before producer admission.
     let address = unsafe { owned_address(host) }.and_then(|host| {
         let port =
@@ -180,7 +185,6 @@ pub unsafe extern "C" fn hew_async_tcp_connect_timeout(
         }
         Ok(Address::Host(host, port))
     });
-    let timeout = u64::try_from(timeout_ms).ok().map(Duration::from_millis);
     // SAFETY: the request owns its host and submission retains the waker.
     unsafe { submit(shared_blocking_pool_opt(), waker, address, timeout) }
 }

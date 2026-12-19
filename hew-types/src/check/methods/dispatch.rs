@@ -406,6 +406,13 @@ impl Checker {
                 return self.check_mailbox_setter(method, explicit_type_args.is_some(), args, span);
             }
             if looks_like_module_call {
+                let missing_member = || {
+                    if canonical_owner == "std.net.http.client" && method == "set_timeout" {
+                        format!("`{name}.set_timeout` was removed. Pass `timeout:` on the request, for example `{name}.get(url, timeout: 2s)`")
+                    } else {
+                        format!("no function `{method}` in module `{name}`")
+                    }
+                };
                 self.record_method_call_receiver_kind(
                     span,
                     MethodCallReceiverKind::ModuleBinding {
@@ -535,11 +542,7 @@ impl Checker {
                         } else {
                             TypeErrorKind::PathMemberNotFound
                         };
-                        self.report_error(
-                            kind,
-                            span,
-                            format!("no function `{method}` in module `{name}`"),
-                        );
+                        self.report_error(kind, span, missing_member());
                         return Ty::Error;
                     }
                 }
@@ -604,11 +607,7 @@ impl Checker {
                     let (expr, sp) = arg.expr();
                     self.synthesize(expr, sp);
                 }
-                self.report_error(
-                    TypeErrorKind::PathMemberNotFound,
-                    span,
-                    format!("no function `{method}` in module `{name}`"),
-                );
+                self.report_error(TypeErrorKind::PathMemberNotFound, span, missing_member());
                 return Ty::Error;
             }
 

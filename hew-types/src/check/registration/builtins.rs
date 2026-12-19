@@ -254,6 +254,15 @@ impl Checker {
         // no bare spelling for them.
 
         // I/O and system
+        // Private operation identities have no source binding.
+        for operation in [
+            "hew_deadline_remaining",
+            "hew_io_deadline_enter",
+            "hew_io_deadline_leave",
+        ] {
+            self.defs.builtin_callable(operation);
+        }
+        self.register_builtin_fn("deadline_remaining", vec![], Ty::option(Ty::Duration));
         self.register_builtin_fn("sleep", vec![Ty::Duration], Ty::Unit);
         for view in ["mailbox", "policy"] {
             self.register_builtin_fn(
@@ -842,6 +851,7 @@ impl Checker {
             "Visibility",
             "Publication",
             "ScopeFailure",
+            "OffloadError",
         ]
         .into_iter()
         .chain(

@@ -1781,14 +1781,17 @@ const schema19 = {
     Nonfinite: { enum: ["nan", "inf", "-inf"], type: "string" },
     OffloadDetail: {
       properties: {
-        function: {
+        endpoint: {
+          description:
+            "The checked external operation, indexed in the package's extern table.",
           format: "uint32",
           maximum: 4294967295,
           minimum: 0,
           type: "integer",
         },
+        observes_deadline: { type: "boolean" },
       },
-      required: ["function"],
+      required: ["endpoint", "observes_deadline"],
       type: "object",
     },
     OpV1: {
@@ -6446,6 +6449,18 @@ const schema19 = {
               type: "integer",
             },
             LinkErrorNoContext: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            OffloadFailed: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            OffloadTimedOut: {
               format: "uint32",
               maximum: 4294967295,
               minimum: 0,
@@ -37012,14 +37027,17 @@ validate237.evaluated = {
 };
 const schema73 = {
   properties: {
-    function: {
+    endpoint: {
+      description:
+        "The checked external operation, indexed in the package's extern table.",
       format: "uint32",
       maximum: 4294967295,
       minimum: 0,
       type: "integer",
     },
+    observes_deadline: { type: "boolean" },
   },
-  required: ["function"],
+  required: ["endpoint", "observes_deadline"],
   type: "object",
 };
 function validate241(
@@ -37044,7 +37062,11 @@ function validate241(
   if (errors === 0) {
     if (data && typeof data == "object" && !Array.isArray(data)) {
       let missing0;
-      if (data.function === undefined && (missing0 = "function")) {
+      if (
+        (data.endpoint === undefined && (missing0 = "endpoint")) ||
+        (data.observes_deadline === undefined &&
+          (missing0 = "observes_deadline"))
+      ) {
         validate241.errors = [
           {
             instancePath,
@@ -37056,8 +37078,8 @@ function validate241(
         ];
         return false;
       } else {
-        if (data.function !== undefined) {
-          let data0 = data.function;
+        if (data.endpoint !== undefined) {
+          let data0 = data.endpoint;
           const _errs1 = errors;
           if (
             !(
@@ -37069,8 +37091,8 @@ function validate241(
           ) {
             validate241.errors = [
               {
-                instancePath: instancePath + "/function",
-                schemaPath: "#/properties/function/type",
+                instancePath: instancePath + "/endpoint",
+                schemaPath: "#/properties/endpoint/type",
                 keyword: "type",
                 params: { type: "integer" },
                 message: "must be integer",
@@ -37083,8 +37105,8 @@ function validate241(
               if (data0 > 4294967295 || isNaN(data0)) {
                 validate241.errors = [
                   {
-                    instancePath: instancePath + "/function",
-                    schemaPath: "#/properties/function/maximum",
+                    instancePath: instancePath + "/endpoint",
+                    schemaPath: "#/properties/endpoint/maximum",
                     keyword: "maximum",
                     params: { comparison: "<=", limit: 4294967295 },
                     message: "must be <= 4294967295",
@@ -37095,8 +37117,8 @@ function validate241(
                 if (data0 < 0 || isNaN(data0)) {
                   validate241.errors = [
                     {
-                      instancePath: instancePath + "/function",
-                      schemaPath: "#/properties/function/minimum",
+                      instancePath: instancePath + "/endpoint",
+                      schemaPath: "#/properties/endpoint/minimum",
                       keyword: "minimum",
                       params: { comparison: ">=", limit: 0 },
                       message: "must be >= 0",
@@ -37106,6 +37128,29 @@ function validate241(
                 }
               }
             }
+          }
+          var valid0 = _errs1 === errors;
+        } else {
+          var valid0 = true;
+        }
+        if (valid0) {
+          if (data.observes_deadline !== undefined) {
+            const _errs3 = errors;
+            if (typeof data.observes_deadline !== "boolean") {
+              validate241.errors = [
+                {
+                  instancePath: instancePath + "/observes_deadline",
+                  schemaPath: "#/properties/observes_deadline/type",
+                  keyword: "type",
+                  params: { type: "boolean" },
+                  message: "must be boolean",
+                },
+              ];
+              return false;
+            }
+            var valid0 = _errs3 === errors;
+          } else {
+            var valid0 = true;
           }
         }
       }
@@ -37126,7 +37171,7 @@ function validate241(
   return errors === 0;
 }
 validate241.evaluated = {
-  props: { function: true },
+  props: { endpoint: true, observes_deadline: true },
   dynamicProps: false,
   dynamicItems: false,
 };
@@ -77468,6 +77513,18 @@ const schema121 = {
           minimum: 0,
           type: "integer",
         },
+        OffloadFailed: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+        OffloadTimedOut: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
         OptionNone: {
           format: "uint32",
           maximum: 4294967295,
@@ -82790,11 +82847,11 @@ function validate349(
                                                                                                                 valid2
                                                                                                               ) {
                                                                                                                 if (
-                                                                                                                  data4.OptionNone !==
+                                                                                                                  data4.OffloadFailed !==
                                                                                                                   undefined
                                                                                                                 ) {
                                                                                                                   let data50 =
-                                                                                                                    data4.OptionNone;
+                                                                                                                    data4.OffloadFailed;
                                                                                                                   const _errs101 =
                                                                                                                     errors;
                                                                                                                   if (
@@ -82818,9 +82875,9 @@ function validate349(
                                                                                                                         {
                                                                                                                           instancePath:
                                                                                                                             instancePath +
-                                                                                                                            "/runtime_tags/OptionNone",
+                                                                                                                            "/runtime_tags/OffloadFailed",
                                                                                                                           schemaPath:
-                                                                                                                            "#/properties/runtime_tags/properties/OptionNone/type",
+                                                                                                                            "#/properties/runtime_tags/properties/OffloadFailed/type",
                                                                                                                           keyword:
                                                                                                                             "type",
                                                                                                                           params:
@@ -82856,9 +82913,9 @@ function validate349(
                                                                                                                             {
                                                                                                                               instancePath:
                                                                                                                                 instancePath +
-                                                                                                                                "/runtime_tags/OptionNone",
+                                                                                                                                "/runtime_tags/OffloadFailed",
                                                                                                                               schemaPath:
-                                                                                                                                "#/properties/runtime_tags/properties/OptionNone/maximum",
+                                                                                                                                "#/properties/runtime_tags/properties/OffloadFailed/maximum",
                                                                                                                               keyword:
                                                                                                                                 "maximum",
                                                                                                                               params:
@@ -82885,9 +82942,9 @@ function validate349(
                                                                                                                               {
                                                                                                                                 instancePath:
                                                                                                                                   instancePath +
-                                                                                                                                  "/runtime_tags/OptionNone",
+                                                                                                                                  "/runtime_tags/OffloadFailed",
                                                                                                                                 schemaPath:
-                                                                                                                                  "#/properties/runtime_tags/properties/OptionNone/minimum",
+                                                                                                                                  "#/properties/runtime_tags/properties/OffloadFailed/minimum",
                                                                                                                                 keyword:
                                                                                                                                   "minimum",
                                                                                                                                 params:
@@ -82915,11 +82972,11 @@ function validate349(
                                                                                                                   valid2
                                                                                                                 ) {
                                                                                                                   if (
-                                                                                                                    data4.OptionSome !==
+                                                                                                                    data4.OffloadTimedOut !==
                                                                                                                     undefined
                                                                                                                   ) {
                                                                                                                     let data51 =
-                                                                                                                      data4.OptionSome;
+                                                                                                                      data4.OffloadTimedOut;
                                                                                                                     const _errs103 =
                                                                                                                       errors;
                                                                                                                     if (
@@ -82943,9 +83000,9 @@ function validate349(
                                                                                                                           {
                                                                                                                             instancePath:
                                                                                                                               instancePath +
-                                                                                                                              "/runtime_tags/OptionSome",
+                                                                                                                              "/runtime_tags/OffloadTimedOut",
                                                                                                                             schemaPath:
-                                                                                                                              "#/properties/runtime_tags/properties/OptionSome/type",
+                                                                                                                              "#/properties/runtime_tags/properties/OffloadTimedOut/type",
                                                                                                                             keyword:
                                                                                                                               "type",
                                                                                                                             params:
@@ -82981,9 +83038,9 @@ function validate349(
                                                                                                                               {
                                                                                                                                 instancePath:
                                                                                                                                   instancePath +
-                                                                                                                                  "/runtime_tags/OptionSome",
+                                                                                                                                  "/runtime_tags/OffloadTimedOut",
                                                                                                                                 schemaPath:
-                                                                                                                                  "#/properties/runtime_tags/properties/OptionSome/maximum",
+                                                                                                                                  "#/properties/runtime_tags/properties/OffloadTimedOut/maximum",
                                                                                                                                 keyword:
                                                                                                                                   "maximum",
                                                                                                                                 params:
@@ -83010,9 +83067,9 @@ function validate349(
                                                                                                                                 {
                                                                                                                                   instancePath:
                                                                                                                                     instancePath +
-                                                                                                                                    "/runtime_tags/OptionSome",
+                                                                                                                                    "/runtime_tags/OffloadTimedOut",
                                                                                                                                   schemaPath:
-                                                                                                                                    "#/properties/runtime_tags/properties/OptionSome/minimum",
+                                                                                                                                    "#/properties/runtime_tags/properties/OffloadTimedOut/minimum",
                                                                                                                                   keyword:
                                                                                                                                     "minimum",
                                                                                                                                   params:
@@ -83040,11 +83097,11 @@ function validate349(
                                                                                                                     valid2
                                                                                                                   ) {
                                                                                                                     if (
-                                                                                                                      data4.ResultErr !==
+                                                                                                                      data4.OptionNone !==
                                                                                                                       undefined
                                                                                                                     ) {
                                                                                                                       let data52 =
-                                                                                                                        data4.ResultErr;
+                                                                                                                        data4.OptionNone;
                                                                                                                       const _errs105 =
                                                                                                                         errors;
                                                                                                                       if (
@@ -83068,9 +83125,9 @@ function validate349(
                                                                                                                             {
                                                                                                                               instancePath:
                                                                                                                                 instancePath +
-                                                                                                                                "/runtime_tags/ResultErr",
+                                                                                                                                "/runtime_tags/OptionNone",
                                                                                                                               schemaPath:
-                                                                                                                                "#/properties/runtime_tags/properties/ResultErr/type",
+                                                                                                                                "#/properties/runtime_tags/properties/OptionNone/type",
                                                                                                                               keyword:
                                                                                                                                 "type",
                                                                                                                               params:
@@ -83106,9 +83163,9 @@ function validate349(
                                                                                                                                 {
                                                                                                                                   instancePath:
                                                                                                                                     instancePath +
-                                                                                                                                    "/runtime_tags/ResultErr",
+                                                                                                                                    "/runtime_tags/OptionNone",
                                                                                                                                   schemaPath:
-                                                                                                                                    "#/properties/runtime_tags/properties/ResultErr/maximum",
+                                                                                                                                    "#/properties/runtime_tags/properties/OptionNone/maximum",
                                                                                                                                   keyword:
                                                                                                                                     "maximum",
                                                                                                                                   params:
@@ -83135,9 +83192,9 @@ function validate349(
                                                                                                                                   {
                                                                                                                                     instancePath:
                                                                                                                                       instancePath +
-                                                                                                                                      "/runtime_tags/ResultErr",
+                                                                                                                                      "/runtime_tags/OptionNone",
                                                                                                                                     schemaPath:
-                                                                                                                                      "#/properties/runtime_tags/properties/ResultErr/minimum",
+                                                                                                                                      "#/properties/runtime_tags/properties/OptionNone/minimum",
                                                                                                                                     keyword:
                                                                                                                                       "minimum",
                                                                                                                                     params:
@@ -83165,11 +83222,11 @@ function validate349(
                                                                                                                       valid2
                                                                                                                     ) {
                                                                                                                       if (
-                                                                                                                        data4.ResultOk !==
+                                                                                                                        data4.OptionSome !==
                                                                                                                         undefined
                                                                                                                       ) {
                                                                                                                         let data53 =
-                                                                                                                          data4.ResultOk;
+                                                                                                                          data4.OptionSome;
                                                                                                                         const _errs107 =
                                                                                                                           errors;
                                                                                                                         if (
@@ -83193,9 +83250,9 @@ function validate349(
                                                                                                                               {
                                                                                                                                 instancePath:
                                                                                                                                   instancePath +
-                                                                                                                                  "/runtime_tags/ResultOk",
+                                                                                                                                  "/runtime_tags/OptionSome",
                                                                                                                                 schemaPath:
-                                                                                                                                  "#/properties/runtime_tags/properties/ResultOk/type",
+                                                                                                                                  "#/properties/runtime_tags/properties/OptionSome/type",
                                                                                                                                 keyword:
                                                                                                                                   "type",
                                                                                                                                 params:
@@ -83231,9 +83288,9 @@ function validate349(
                                                                                                                                   {
                                                                                                                                     instancePath:
                                                                                                                                       instancePath +
-                                                                                                                                      "/runtime_tags/ResultOk",
+                                                                                                                                      "/runtime_tags/OptionSome",
                                                                                                                                     schemaPath:
-                                                                                                                                      "#/properties/runtime_tags/properties/ResultOk/maximum",
+                                                                                                                                      "#/properties/runtime_tags/properties/OptionSome/maximum",
                                                                                                                                     keyword:
                                                                                                                                       "maximum",
                                                                                                                                     params:
@@ -83260,9 +83317,9 @@ function validate349(
                                                                                                                                     {
                                                                                                                                       instancePath:
                                                                                                                                         instancePath +
-                                                                                                                                        "/runtime_tags/ResultOk",
+                                                                                                                                        "/runtime_tags/OptionSome",
                                                                                                                                       schemaPath:
-                                                                                                                                        "#/properties/runtime_tags/properties/ResultOk/minimum",
+                                                                                                                                        "#/properties/runtime_tags/properties/OptionSome/minimum",
                                                                                                                                       keyword:
                                                                                                                                         "minimum",
                                                                                                                                       params:
@@ -83290,11 +83347,11 @@ function validate349(
                                                                                                                         valid2
                                                                                                                       ) {
                                                                                                                         if (
-                                                                                                                          data4.SendErrorBackpressure !==
+                                                                                                                          data4.ResultErr !==
                                                                                                                           undefined
                                                                                                                         ) {
                                                                                                                           let data54 =
-                                                                                                                            data4.SendErrorBackpressure;
+                                                                                                                            data4.ResultErr;
                                                                                                                           const _errs109 =
                                                                                                                             errors;
                                                                                                                           if (
@@ -83318,9 +83375,9 @@ function validate349(
                                                                                                                                 {
                                                                                                                                   instancePath:
                                                                                                                                     instancePath +
-                                                                                                                                    "/runtime_tags/SendErrorBackpressure",
+                                                                                                                                    "/runtime_tags/ResultErr",
                                                                                                                                   schemaPath:
-                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorBackpressure/type",
+                                                                                                                                    "#/properties/runtime_tags/properties/ResultErr/type",
                                                                                                                                   keyword:
                                                                                                                                     "type",
                                                                                                                                   params:
@@ -83356,9 +83413,9 @@ function validate349(
                                                                                                                                     {
                                                                                                                                       instancePath:
                                                                                                                                         instancePath +
-                                                                                                                                        "/runtime_tags/SendErrorBackpressure",
+                                                                                                                                        "/runtime_tags/ResultErr",
                                                                                                                                       schemaPath:
-                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorBackpressure/maximum",
+                                                                                                                                        "#/properties/runtime_tags/properties/ResultErr/maximum",
                                                                                                                                       keyword:
                                                                                                                                         "maximum",
                                                                                                                                       params:
@@ -83385,9 +83442,9 @@ function validate349(
                                                                                                                                       {
                                                                                                                                         instancePath:
                                                                                                                                           instancePath +
-                                                                                                                                          "/runtime_tags/SendErrorBackpressure",
+                                                                                                                                          "/runtime_tags/ResultErr",
                                                                                                                                         schemaPath:
-                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorBackpressure/minimum",
+                                                                                                                                          "#/properties/runtime_tags/properties/ResultErr/minimum",
                                                                                                                                         keyword:
                                                                                                                                           "minimum",
                                                                                                                                         params:
@@ -83415,11 +83472,11 @@ function validate349(
                                                                                                                           valid2
                                                                                                                         ) {
                                                                                                                           if (
-                                                                                                                            data4.SendErrorCancelled !==
+                                                                                                                            data4.ResultOk !==
                                                                                                                             undefined
                                                                                                                           ) {
                                                                                                                             let data55 =
-                                                                                                                              data4.SendErrorCancelled;
+                                                                                                                              data4.ResultOk;
                                                                                                                             const _errs111 =
                                                                                                                               errors;
                                                                                                                             if (
@@ -83443,9 +83500,9 @@ function validate349(
                                                                                                                                   {
                                                                                                                                     instancePath:
                                                                                                                                       instancePath +
-                                                                                                                                      "/runtime_tags/SendErrorCancelled",
+                                                                                                                                      "/runtime_tags/ResultOk",
                                                                                                                                     schemaPath:
-                                                                                                                                      "#/properties/runtime_tags/properties/SendErrorCancelled/type",
+                                                                                                                                      "#/properties/runtime_tags/properties/ResultOk/type",
                                                                                                                                     keyword:
                                                                                                                                       "type",
                                                                                                                                     params:
@@ -83481,9 +83538,9 @@ function validate349(
                                                                                                                                       {
                                                                                                                                         instancePath:
                                                                                                                                           instancePath +
-                                                                                                                                          "/runtime_tags/SendErrorCancelled",
+                                                                                                                                          "/runtime_tags/ResultOk",
                                                                                                                                         schemaPath:
-                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorCancelled/maximum",
+                                                                                                                                          "#/properties/runtime_tags/properties/ResultOk/maximum",
                                                                                                                                         keyword:
                                                                                                                                           "maximum",
                                                                                                                                         params:
@@ -83510,9 +83567,9 @@ function validate349(
                                                                                                                                         {
                                                                                                                                           instancePath:
                                                                                                                                             instancePath +
-                                                                                                                                            "/runtime_tags/SendErrorCancelled",
+                                                                                                                                            "/runtime_tags/ResultOk",
                                                                                                                                           schemaPath:
-                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorCancelled/minimum",
+                                                                                                                                            "#/properties/runtime_tags/properties/ResultOk/minimum",
                                                                                                                                           keyword:
                                                                                                                                             "minimum",
                                                                                                                                           params:
@@ -83540,11 +83597,11 @@ function validate349(
                                                                                                                             valid2
                                                                                                                           ) {
                                                                                                                             if (
-                                                                                                                              data4.SendErrorClosed !==
+                                                                                                                              data4.SendErrorBackpressure !==
                                                                                                                               undefined
                                                                                                                             ) {
                                                                                                                               let data56 =
-                                                                                                                                data4.SendErrorClosed;
+                                                                                                                                data4.SendErrorBackpressure;
                                                                                                                               const _errs113 =
                                                                                                                                 errors;
                                                                                                                               if (
@@ -83568,9 +83625,9 @@ function validate349(
                                                                                                                                     {
                                                                                                                                       instancePath:
                                                                                                                                         instancePath +
-                                                                                                                                        "/runtime_tags/SendErrorClosed",
+                                                                                                                                        "/runtime_tags/SendErrorBackpressure",
                                                                                                                                       schemaPath:
-                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorClosed/type",
+                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorBackpressure/type",
                                                                                                                                       keyword:
                                                                                                                                         "type",
                                                                                                                                       params:
@@ -83606,9 +83663,9 @@ function validate349(
                                                                                                                                         {
                                                                                                                                           instancePath:
                                                                                                                                             instancePath +
-                                                                                                                                            "/runtime_tags/SendErrorClosed",
+                                                                                                                                            "/runtime_tags/SendErrorBackpressure",
                                                                                                                                           schemaPath:
-                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorClosed/maximum",
+                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorBackpressure/maximum",
                                                                                                                                           keyword:
                                                                                                                                             "maximum",
                                                                                                                                           params:
@@ -83635,9 +83692,9 @@ function validate349(
                                                                                                                                           {
                                                                                                                                             instancePath:
                                                                                                                                               instancePath +
-                                                                                                                                              "/runtime_tags/SendErrorClosed",
+                                                                                                                                              "/runtime_tags/SendErrorBackpressure",
                                                                                                                                             schemaPath:
-                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorClosed/minimum",
+                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorBackpressure/minimum",
                                                                                                                                             keyword:
                                                                                                                                               "minimum",
                                                                                                                                             params:
@@ -83665,11 +83722,11 @@ function validate349(
                                                                                                                               valid2
                                                                                                                             ) {
                                                                                                                               if (
-                                                                                                                                data4.SendErrorDead !==
+                                                                                                                                data4.SendErrorCancelled !==
                                                                                                                                 undefined
                                                                                                                               ) {
                                                                                                                                 let data57 =
-                                                                                                                                  data4.SendErrorDead;
+                                                                                                                                  data4.SendErrorCancelled;
                                                                                                                                 const _errs115 =
                                                                                                                                   errors;
                                                                                                                                 if (
@@ -83693,9 +83750,9 @@ function validate349(
                                                                                                                                       {
                                                                                                                                         instancePath:
                                                                                                                                           instancePath +
-                                                                                                                                          "/runtime_tags/SendErrorDead",
+                                                                                                                                          "/runtime_tags/SendErrorCancelled",
                                                                                                                                         schemaPath:
-                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorDead/type",
+                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorCancelled/type",
                                                                                                                                         keyword:
                                                                                                                                           "type",
                                                                                                                                         params:
@@ -83731,9 +83788,9 @@ function validate349(
                                                                                                                                           {
                                                                                                                                             instancePath:
                                                                                                                                               instancePath +
-                                                                                                                                              "/runtime_tags/SendErrorDead",
+                                                                                                                                              "/runtime_tags/SendErrorCancelled",
                                                                                                                                             schemaPath:
-                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorDead/maximum",
+                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorCancelled/maximum",
                                                                                                                                             keyword:
                                                                                                                                               "maximum",
                                                                                                                                             params:
@@ -83760,9 +83817,9 @@ function validate349(
                                                                                                                                             {
                                                                                                                                               instancePath:
                                                                                                                                                 instancePath +
-                                                                                                                                                "/runtime_tags/SendErrorDead",
+                                                                                                                                                "/runtime_tags/SendErrorCancelled",
                                                                                                                                               schemaPath:
-                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorDead/minimum",
+                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorCancelled/minimum",
                                                                                                                                               keyword:
                                                                                                                                                 "minimum",
                                                                                                                                               params:
@@ -83790,11 +83847,11 @@ function validate349(
                                                                                                                                 valid2
                                                                                                                               ) {
                                                                                                                                 if (
-                                                                                                                                  data4.SendErrorFull !==
+                                                                                                                                  data4.SendErrorClosed !==
                                                                                                                                   undefined
                                                                                                                                 ) {
                                                                                                                                   let data58 =
-                                                                                                                                    data4.SendErrorFull;
+                                                                                                                                    data4.SendErrorClosed;
                                                                                                                                   const _errs117 =
                                                                                                                                     errors;
                                                                                                                                   if (
@@ -83818,9 +83875,9 @@ function validate349(
                                                                                                                                         {
                                                                                                                                           instancePath:
                                                                                                                                             instancePath +
-                                                                                                                                            "/runtime_tags/SendErrorFull",
+                                                                                                                                            "/runtime_tags/SendErrorClosed",
                                                                                                                                           schemaPath:
-                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorFull/type",
+                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorClosed/type",
                                                                                                                                           keyword:
                                                                                                                                             "type",
                                                                                                                                           params:
@@ -83856,9 +83913,9 @@ function validate349(
                                                                                                                                             {
                                                                                                                                               instancePath:
                                                                                                                                                 instancePath +
-                                                                                                                                                "/runtime_tags/SendErrorFull",
+                                                                                                                                                "/runtime_tags/SendErrorClosed",
                                                                                                                                               schemaPath:
-                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorFull/maximum",
+                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorClosed/maximum",
                                                                                                                                               keyword:
                                                                                                                                                 "maximum",
                                                                                                                                               params:
@@ -83885,9 +83942,9 @@ function validate349(
                                                                                                                                               {
                                                                                                                                                 instancePath:
                                                                                                                                                   instancePath +
-                                                                                                                                                  "/runtime_tags/SendErrorFull",
+                                                                                                                                                  "/runtime_tags/SendErrorClosed",
                                                                                                                                                 schemaPath:
-                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorFull/minimum",
+                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorClosed/minimum",
                                                                                                                                                 keyword:
                                                                                                                                                   "minimum",
                                                                                                                                                 params:
@@ -83915,11 +83972,11 @@ function validate349(
                                                                                                                                   valid2
                                                                                                                                 ) {
                                                                                                                                   if (
-                                                                                                                                    data4.SendErrorInvalidMessage !==
+                                                                                                                                    data4.SendErrorDead !==
                                                                                                                                     undefined
                                                                                                                                   ) {
                                                                                                                                     let data59 =
-                                                                                                                                      data4.SendErrorInvalidMessage;
+                                                                                                                                      data4.SendErrorDead;
                                                                                                                                     const _errs119 =
                                                                                                                                       errors;
                                                                                                                                     if (
@@ -83943,9 +84000,9 @@ function validate349(
                                                                                                                                           {
                                                                                                                                             instancePath:
                                                                                                                                               instancePath +
-                                                                                                                                              "/runtime_tags/SendErrorInvalidMessage",
+                                                                                                                                              "/runtime_tags/SendErrorDead",
                                                                                                                                             schemaPath:
-                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorInvalidMessage/type",
+                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorDead/type",
                                                                                                                                             keyword:
                                                                                                                                               "type",
                                                                                                                                             params:
@@ -83981,9 +84038,9 @@ function validate349(
                                                                                                                                               {
                                                                                                                                                 instancePath:
                                                                                                                                                   instancePath +
-                                                                                                                                                  "/runtime_tags/SendErrorInvalidMessage",
+                                                                                                                                                  "/runtime_tags/SendErrorDead",
                                                                                                                                                 schemaPath:
-                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorInvalidMessage/maximum",
+                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorDead/maximum",
                                                                                                                                                 keyword:
                                                                                                                                                   "maximum",
                                                                                                                                                 params:
@@ -84010,9 +84067,9 @@ function validate349(
                                                                                                                                                 {
                                                                                                                                                   instancePath:
                                                                                                                                                     instancePath +
-                                                                                                                                                    "/runtime_tags/SendErrorInvalidMessage",
+                                                                                                                                                    "/runtime_tags/SendErrorDead",
                                                                                                                                                   schemaPath:
-                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorInvalidMessage/minimum",
+                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorDead/minimum",
                                                                                                                                                   keyword:
                                                                                                                                                     "minimum",
                                                                                                                                                   params:
@@ -84040,11 +84097,11 @@ function validate349(
                                                                                                                                     valid2
                                                                                                                                   ) {
                                                                                                                                     if (
-                                                                                                                                      data4.SendErrorLocalShutdown !==
+                                                                                                                                      data4.SendErrorFull !==
                                                                                                                                       undefined
                                                                                                                                     ) {
                                                                                                                                       let data60 =
-                                                                                                                                        data4.SendErrorLocalShutdown;
+                                                                                                                                        data4.SendErrorFull;
                                                                                                                                       const _errs121 =
                                                                                                                                         errors;
                                                                                                                                       if (
@@ -84068,9 +84125,9 @@ function validate349(
                                                                                                                                             {
                                                                                                                                               instancePath:
                                                                                                                                                 instancePath +
-                                                                                                                                                "/runtime_tags/SendErrorLocalShutdown",
+                                                                                                                                                "/runtime_tags/SendErrorFull",
                                                                                                                                               schemaPath:
-                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorLocalShutdown/type",
+                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorFull/type",
                                                                                                                                               keyword:
                                                                                                                                                 "type",
                                                                                                                                               params:
@@ -84106,9 +84163,9 @@ function validate349(
                                                                                                                                                 {
                                                                                                                                                   instancePath:
                                                                                                                                                     instancePath +
-                                                                                                                                                    "/runtime_tags/SendErrorLocalShutdown",
+                                                                                                                                                    "/runtime_tags/SendErrorFull",
                                                                                                                                                   schemaPath:
-                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorLocalShutdown/maximum",
+                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorFull/maximum",
                                                                                                                                                   keyword:
                                                                                                                                                     "maximum",
                                                                                                                                                   params:
@@ -84135,9 +84192,9 @@ function validate349(
                                                                                                                                                   {
                                                                                                                                                     instancePath:
                                                                                                                                                       instancePath +
-                                                                                                                                                      "/runtime_tags/SendErrorLocalShutdown",
+                                                                                                                                                      "/runtime_tags/SendErrorFull",
                                                                                                                                                     schemaPath:
-                                                                                                                                                      "#/properties/runtime_tags/properties/SendErrorLocalShutdown/minimum",
+                                                                                                                                                      "#/properties/runtime_tags/properties/SendErrorFull/minimum",
                                                                                                                                                     keyword:
                                                                                                                                                       "minimum",
                                                                                                                                                     params:
@@ -84165,11 +84222,11 @@ function validate349(
                                                                                                                                       valid2
                                                                                                                                     ) {
                                                                                                                                       if (
-                                                                                                                                        data4.SendErrorMessageTooLarge !==
+                                                                                                                                        data4.SendErrorInvalidMessage !==
                                                                                                                                         undefined
                                                                                                                                       ) {
                                                                                                                                         let data61 =
-                                                                                                                                          data4.SendErrorMessageTooLarge;
+                                                                                                                                          data4.SendErrorInvalidMessage;
                                                                                                                                         const _errs123 =
                                                                                                                                           errors;
                                                                                                                                         if (
@@ -84193,9 +84250,9 @@ function validate349(
                                                                                                                                               {
                                                                                                                                                 instancePath:
                                                                                                                                                   instancePath +
-                                                                                                                                                  "/runtime_tags/SendErrorMessageTooLarge",
+                                                                                                                                                  "/runtime_tags/SendErrorInvalidMessage",
                                                                                                                                                 schemaPath:
-                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorMessageTooLarge/type",
+                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorInvalidMessage/type",
                                                                                                                                                 keyword:
                                                                                                                                                   "type",
                                                                                                                                                 params:
@@ -84231,9 +84288,9 @@ function validate349(
                                                                                                                                                   {
                                                                                                                                                     instancePath:
                                                                                                                                                       instancePath +
-                                                                                                                                                      "/runtime_tags/SendErrorMessageTooLarge",
+                                                                                                                                                      "/runtime_tags/SendErrorInvalidMessage",
                                                                                                                                                     schemaPath:
-                                                                                                                                                      "#/properties/runtime_tags/properties/SendErrorMessageTooLarge/maximum",
+                                                                                                                                                      "#/properties/runtime_tags/properties/SendErrorInvalidMessage/maximum",
                                                                                                                                                     keyword:
                                                                                                                                                       "maximum",
                                                                                                                                                     params:
@@ -84260,9 +84317,9 @@ function validate349(
                                                                                                                                                     {
                                                                                                                                                       instancePath:
                                                                                                                                                         instancePath +
-                                                                                                                                                        "/runtime_tags/SendErrorMessageTooLarge",
+                                                                                                                                                        "/runtime_tags/SendErrorInvalidMessage",
                                                                                                                                                       schemaPath:
-                                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorMessageTooLarge/minimum",
+                                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorInvalidMessage/minimum",
                                                                                                                                                       keyword:
                                                                                                                                                         "minimum",
                                                                                                                                                       params:
@@ -84290,11 +84347,11 @@ function validate349(
                                                                                                                                         valid2
                                                                                                                                       ) {
                                                                                                                                         if (
-                                                                                                                                          data4.SendErrorPartition !==
+                                                                                                                                          data4.SendErrorLocalShutdown !==
                                                                                                                                           undefined
                                                                                                                                         ) {
                                                                                                                                           let data62 =
-                                                                                                                                            data4.SendErrorPartition;
+                                                                                                                                            data4.SendErrorLocalShutdown;
                                                                                                                                           const _errs125 =
                                                                                                                                             errors;
                                                                                                                                           if (
@@ -84318,9 +84375,9 @@ function validate349(
                                                                                                                                                 {
                                                                                                                                                   instancePath:
                                                                                                                                                     instancePath +
-                                                                                                                                                    "/runtime_tags/SendErrorPartition",
+                                                                                                                                                    "/runtime_tags/SendErrorLocalShutdown",
                                                                                                                                                   schemaPath:
-                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorPartition/type",
+                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorLocalShutdown/type",
                                                                                                                                                   keyword:
                                                                                                                                                     "type",
                                                                                                                                                   params:
@@ -84356,9 +84413,9 @@ function validate349(
                                                                                                                                                     {
                                                                                                                                                       instancePath:
                                                                                                                                                         instancePath +
-                                                                                                                                                        "/runtime_tags/SendErrorPartition",
+                                                                                                                                                        "/runtime_tags/SendErrorLocalShutdown",
                                                                                                                                                       schemaPath:
-                                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorPartition/maximum",
+                                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorLocalShutdown/maximum",
                                                                                                                                                       keyword:
                                                                                                                                                         "maximum",
                                                                                                                                                       params:
@@ -84385,9 +84442,9 @@ function validate349(
                                                                                                                                                       {
                                                                                                                                                         instancePath:
                                                                                                                                                           instancePath +
-                                                                                                                                                          "/runtime_tags/SendErrorPartition",
+                                                                                                                                                          "/runtime_tags/SendErrorLocalShutdown",
                                                                                                                                                         schemaPath:
-                                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorPartition/minimum",
+                                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorLocalShutdown/minimum",
                                                                                                                                                         keyword:
                                                                                                                                                           "minimum",
                                                                                                                                                         params:
@@ -84415,11 +84472,11 @@ function validate349(
                                                                                                                                           valid2
                                                                                                                                         ) {
                                                                                                                                           if (
-                                                                                                                                            data4.SendErrorRestarting !==
+                                                                                                                                            data4.SendErrorMessageTooLarge !==
                                                                                                                                             undefined
                                                                                                                                           ) {
                                                                                                                                             let data63 =
-                                                                                                                                              data4.SendErrorRestarting;
+                                                                                                                                              data4.SendErrorMessageTooLarge;
                                                                                                                                             const _errs127 =
                                                                                                                                               errors;
                                                                                                                                             if (
@@ -84443,9 +84500,9 @@ function validate349(
                                                                                                                                                   {
                                                                                                                                                     instancePath:
                                                                                                                                                       instancePath +
-                                                                                                                                                      "/runtime_tags/SendErrorRestarting",
+                                                                                                                                                      "/runtime_tags/SendErrorMessageTooLarge",
                                                                                                                                                     schemaPath:
-                                                                                                                                                      "#/properties/runtime_tags/properties/SendErrorRestarting/type",
+                                                                                                                                                      "#/properties/runtime_tags/properties/SendErrorMessageTooLarge/type",
                                                                                                                                                     keyword:
                                                                                                                                                       "type",
                                                                                                                                                     params:
@@ -84481,9 +84538,9 @@ function validate349(
                                                                                                                                                       {
                                                                                                                                                         instancePath:
                                                                                                                                                           instancePath +
-                                                                                                                                                          "/runtime_tags/SendErrorRestarting",
+                                                                                                                                                          "/runtime_tags/SendErrorMessageTooLarge",
                                                                                                                                                         schemaPath:
-                                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorRestarting/maximum",
+                                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorMessageTooLarge/maximum",
                                                                                                                                                         keyword:
                                                                                                                                                           "maximum",
                                                                                                                                                         params:
@@ -84510,9 +84567,9 @@ function validate349(
                                                                                                                                                         {
                                                                                                                                                           instancePath:
                                                                                                                                                             instancePath +
-                                                                                                                                                            "/runtime_tags/SendErrorRestarting",
+                                                                                                                                                            "/runtime_tags/SendErrorMessageTooLarge",
                                                                                                                                                           schemaPath:
-                                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorRestarting/minimum",
+                                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorMessageTooLarge/minimum",
                                                                                                                                                           keyword:
                                                                                                                                                             "minimum",
                                                                                                                                                           params:
@@ -84540,11 +84597,11 @@ function validate349(
                                                                                                                                             valid2
                                                                                                                                           ) {
                                                                                                                                             if (
-                                                                                                                                              data4.SendErrorStaleRef !==
+                                                                                                                                              data4.SendErrorPartition !==
                                                                                                                                               undefined
                                                                                                                                             ) {
                                                                                                                                               let data64 =
-                                                                                                                                                data4.SendErrorStaleRef;
+                                                                                                                                                data4.SendErrorPartition;
                                                                                                                                               const _errs129 =
                                                                                                                                                 errors;
                                                                                                                                               if (
@@ -84568,9 +84625,9 @@ function validate349(
                                                                                                                                                     {
                                                                                                                                                       instancePath:
                                                                                                                                                         instancePath +
-                                                                                                                                                        "/runtime_tags/SendErrorStaleRef",
+                                                                                                                                                        "/runtime_tags/SendErrorPartition",
                                                                                                                                                       schemaPath:
-                                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorStaleRef/type",
+                                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorPartition/type",
                                                                                                                                                       keyword:
                                                                                                                                                         "type",
                                                                                                                                                       params:
@@ -84606,9 +84663,9 @@ function validate349(
                                                                                                                                                         {
                                                                                                                                                           instancePath:
                                                                                                                                                             instancePath +
-                                                                                                                                                            "/runtime_tags/SendErrorStaleRef",
+                                                                                                                                                            "/runtime_tags/SendErrorPartition",
                                                                                                                                                           schemaPath:
-                                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorStaleRef/maximum",
+                                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorPartition/maximum",
                                                                                                                                                           keyword:
                                                                                                                                                             "maximum",
                                                                                                                                                           params:
@@ -84635,9 +84692,9 @@ function validate349(
                                                                                                                                                           {
                                                                                                                                                             instancePath:
                                                                                                                                                               instancePath +
-                                                                                                                                                              "/runtime_tags/SendErrorStaleRef",
+                                                                                                                                                              "/runtime_tags/SendErrorPartition",
                                                                                                                                                             schemaPath:
-                                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorStaleRef/minimum",
+                                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorPartition/minimum",
                                                                                                                                                             keyword:
                                                                                                                                                               "minimum",
                                                                                                                                                             params:
@@ -84665,11 +84722,11 @@ function validate349(
                                                                                                                                               valid2
                                                                                                                                             ) {
                                                                                                                                               if (
-                                                                                                                                                data4.SendErrorTimedOut !==
+                                                                                                                                                data4.SendErrorRestarting !==
                                                                                                                                                 undefined
                                                                                                                                               ) {
                                                                                                                                                 let data65 =
-                                                                                                                                                  data4.SendErrorTimedOut;
+                                                                                                                                                  data4.SendErrorRestarting;
                                                                                                                                                 const _errs131 =
                                                                                                                                                   errors;
                                                                                                                                                 if (
@@ -84693,9 +84750,9 @@ function validate349(
                                                                                                                                                       {
                                                                                                                                                         instancePath:
                                                                                                                                                           instancePath +
-                                                                                                                                                          "/runtime_tags/SendErrorTimedOut",
+                                                                                                                                                          "/runtime_tags/SendErrorRestarting",
                                                                                                                                                         schemaPath:
-                                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorTimedOut/type",
+                                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorRestarting/type",
                                                                                                                                                         keyword:
                                                                                                                                                           "type",
                                                                                                                                                         params:
@@ -84731,9 +84788,9 @@ function validate349(
                                                                                                                                                           {
                                                                                                                                                             instancePath:
                                                                                                                                                               instancePath +
-                                                                                                                                                              "/runtime_tags/SendErrorTimedOut",
+                                                                                                                                                              "/runtime_tags/SendErrorRestarting",
                                                                                                                                                             schemaPath:
-                                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorTimedOut/maximum",
+                                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorRestarting/maximum",
                                                                                                                                                             keyword:
                                                                                                                                                               "maximum",
                                                                                                                                                             params:
@@ -84760,9 +84817,9 @@ function validate349(
                                                                                                                                                             {
                                                                                                                                                               instancePath:
                                                                                                                                                                 instancePath +
-                                                                                                                                                                "/runtime_tags/SendErrorTimedOut",
+                                                                                                                                                                "/runtime_tags/SendErrorRestarting",
                                                                                                                                                               schemaPath:
-                                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorTimedOut/minimum",
+                                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorRestarting/minimum",
                                                                                                                                                               keyword:
                                                                                                                                                                 "minimum",
                                                                                                                                                               params:
@@ -84790,11 +84847,11 @@ function validate349(
                                                                                                                                                 valid2
                                                                                                                                               ) {
                                                                                                                                                 if (
-                                                                                                                                                  data4.SendErrorUnauthorized !==
+                                                                                                                                                  data4.SendErrorStaleRef !==
                                                                                                                                                   undefined
                                                                                                                                                 ) {
                                                                                                                                                   let data66 =
-                                                                                                                                                    data4.SendErrorUnauthorized;
+                                                                                                                                                    data4.SendErrorStaleRef;
                                                                                                                                                   const _errs133 =
                                                                                                                                                     errors;
                                                                                                                                                   if (
@@ -84818,9 +84875,9 @@ function validate349(
                                                                                                                                                         {
                                                                                                                                                           instancePath:
                                                                                                                                                             instancePath +
-                                                                                                                                                            "/runtime_tags/SendErrorUnauthorized",
+                                                                                                                                                            "/runtime_tags/SendErrorStaleRef",
                                                                                                                                                           schemaPath:
-                                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorUnauthorized/type",
+                                                                                                                                                            "#/properties/runtime_tags/properties/SendErrorStaleRef/type",
                                                                                                                                                           keyword:
                                                                                                                                                             "type",
                                                                                                                                                           params:
@@ -84856,9 +84913,9 @@ function validate349(
                                                                                                                                                             {
                                                                                                                                                               instancePath:
                                                                                                                                                                 instancePath +
-                                                                                                                                                                "/runtime_tags/SendErrorUnauthorized",
+                                                                                                                                                                "/runtime_tags/SendErrorStaleRef",
                                                                                                                                                               schemaPath:
-                                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorUnauthorized/maximum",
+                                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorStaleRef/maximum",
                                                                                                                                                               keyword:
                                                                                                                                                                 "maximum",
                                                                                                                                                               params:
@@ -84885,9 +84942,9 @@ function validate349(
                                                                                                                                                               {
                                                                                                                                                                 instancePath:
                                                                                                                                                                   instancePath +
-                                                                                                                                                                  "/runtime_tags/SendErrorUnauthorized",
+                                                                                                                                                                  "/runtime_tags/SendErrorStaleRef",
                                                                                                                                                                 schemaPath:
-                                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorUnauthorized/minimum",
+                                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorStaleRef/minimum",
                                                                                                                                                                 keyword:
                                                                                                                                                                   "minimum",
                                                                                                                                                                 params:
@@ -84915,11 +84972,11 @@ function validate349(
                                                                                                                                                   valid2
                                                                                                                                                 ) {
                                                                                                                                                   if (
-                                                                                                                                                    data4.SendErrorVersionMismatch !==
+                                                                                                                                                    data4.SendErrorTimedOut !==
                                                                                                                                                     undefined
                                                                                                                                                   ) {
                                                                                                                                                     let data67 =
-                                                                                                                                                      data4.SendErrorVersionMismatch;
+                                                                                                                                                      data4.SendErrorTimedOut;
                                                                                                                                                     const _errs135 =
                                                                                                                                                       errors;
                                                                                                                                                     if (
@@ -84943,9 +85000,9 @@ function validate349(
                                                                                                                                                           {
                                                                                                                                                             instancePath:
                                                                                                                                                               instancePath +
-                                                                                                                                                              "/runtime_tags/SendErrorVersionMismatch",
+                                                                                                                                                              "/runtime_tags/SendErrorTimedOut",
                                                                                                                                                             schemaPath:
-                                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorVersionMismatch/type",
+                                                                                                                                                              "#/properties/runtime_tags/properties/SendErrorTimedOut/type",
                                                                                                                                                             keyword:
                                                                                                                                                               "type",
                                                                                                                                                             params:
@@ -84981,9 +85038,9 @@ function validate349(
                                                                                                                                                               {
                                                                                                                                                                 instancePath:
                                                                                                                                                                   instancePath +
-                                                                                                                                                                  "/runtime_tags/SendErrorVersionMismatch",
+                                                                                                                                                                  "/runtime_tags/SendErrorTimedOut",
                                                                                                                                                                 schemaPath:
-                                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorVersionMismatch/maximum",
+                                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorTimedOut/maximum",
                                                                                                                                                                 keyword:
                                                                                                                                                                   "maximum",
                                                                                                                                                                 params:
@@ -85010,9 +85067,9 @@ function validate349(
                                                                                                                                                                 {
                                                                                                                                                                   instancePath:
                                                                                                                                                                     instancePath +
-                                                                                                                                                                    "/runtime_tags/SendErrorVersionMismatch",
+                                                                                                                                                                    "/runtime_tags/SendErrorTimedOut",
                                                                                                                                                                   schemaPath:
-                                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorVersionMismatch/minimum",
+                                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorTimedOut/minimum",
                                                                                                                                                                   keyword:
                                                                                                                                                                     "minimum",
                                                                                                                                                                   params:
@@ -85040,11 +85097,11 @@ function validate349(
                                                                                                                                                     valid2
                                                                                                                                                   ) {
                                                                                                                                                     if (
-                                                                                                                                                      data4.SendErrorWriteTimedOut !==
+                                                                                                                                                      data4.SendErrorUnauthorized !==
                                                                                                                                                       undefined
                                                                                                                                                     ) {
                                                                                                                                                       let data68 =
-                                                                                                                                                        data4.SendErrorWriteTimedOut;
+                                                                                                                                                        data4.SendErrorUnauthorized;
                                                                                                                                                       const _errs137 =
                                                                                                                                                         errors;
                                                                                                                                                       if (
@@ -85068,9 +85125,9 @@ function validate349(
                                                                                                                                                             {
                                                                                                                                                               instancePath:
                                                                                                                                                                 instancePath +
-                                                                                                                                                                "/runtime_tags/SendErrorWriteTimedOut",
+                                                                                                                                                                "/runtime_tags/SendErrorUnauthorized",
                                                                                                                                                               schemaPath:
-                                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorWriteTimedOut/type",
+                                                                                                                                                                "#/properties/runtime_tags/properties/SendErrorUnauthorized/type",
                                                                                                                                                               keyword:
                                                                                                                                                                 "type",
                                                                                                                                                               params:
@@ -85106,9 +85163,9 @@ function validate349(
                                                                                                                                                                 {
                                                                                                                                                                   instancePath:
                                                                                                                                                                     instancePath +
-                                                                                                                                                                    "/runtime_tags/SendErrorWriteTimedOut",
+                                                                                                                                                                    "/runtime_tags/SendErrorUnauthorized",
                                                                                                                                                                   schemaPath:
-                                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorWriteTimedOut/maximum",
+                                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorUnauthorized/maximum",
                                                                                                                                                                   keyword:
                                                                                                                                                                     "maximum",
                                                                                                                                                                   params:
@@ -85135,9 +85192,9 @@ function validate349(
                                                                                                                                                                   {
                                                                                                                                                                     instancePath:
                                                                                                                                                                       instancePath +
-                                                                                                                                                                      "/runtime_tags/SendErrorWriteTimedOut",
+                                                                                                                                                                      "/runtime_tags/SendErrorUnauthorized",
                                                                                                                                                                     schemaPath:
-                                                                                                                                                                      "#/properties/runtime_tags/properties/SendErrorWriteTimedOut/minimum",
+                                                                                                                                                                      "#/properties/runtime_tags/properties/SendErrorUnauthorized/minimum",
                                                                                                                                                                     keyword:
                                                                                                                                                                       "minimum",
                                                                                                                                                                     params:
@@ -85165,11 +85222,11 @@ function validate349(
                                                                                                                                                       valid2
                                                                                                                                                     ) {
                                                                                                                                                       if (
-                                                                                                                                                        data4.StartErrorFaulted !==
+                                                                                                                                                        data4.SendErrorVersionMismatch !==
                                                                                                                                                         undefined
                                                                                                                                                       ) {
                                                                                                                                                         let data69 =
-                                                                                                                                                          data4.StartErrorFaulted;
+                                                                                                                                                          data4.SendErrorVersionMismatch;
                                                                                                                                                         const _errs139 =
                                                                                                                                                           errors;
                                                                                                                                                         if (
@@ -85193,9 +85250,9 @@ function validate349(
                                                                                                                                                               {
                                                                                                                                                                 instancePath:
                                                                                                                                                                   instancePath +
-                                                                                                                                                                  "/runtime_tags/StartErrorFaulted",
+                                                                                                                                                                  "/runtime_tags/SendErrorVersionMismatch",
                                                                                                                                                                 schemaPath:
-                                                                                                                                                                  "#/properties/runtime_tags/properties/StartErrorFaulted/type",
+                                                                                                                                                                  "#/properties/runtime_tags/properties/SendErrorVersionMismatch/type",
                                                                                                                                                                 keyword:
                                                                                                                                                                   "type",
                                                                                                                                                                 params:
@@ -85231,9 +85288,9 @@ function validate349(
                                                                                                                                                                   {
                                                                                                                                                                     instancePath:
                                                                                                                                                                       instancePath +
-                                                                                                                                                                      "/runtime_tags/StartErrorFaulted",
+                                                                                                                                                                      "/runtime_tags/SendErrorVersionMismatch",
                                                                                                                                                                     schemaPath:
-                                                                                                                                                                      "#/properties/runtime_tags/properties/StartErrorFaulted/maximum",
+                                                                                                                                                                      "#/properties/runtime_tags/properties/SendErrorVersionMismatch/maximum",
                                                                                                                                                                     keyword:
                                                                                                                                                                       "maximum",
                                                                                                                                                                     params:
@@ -85260,9 +85317,9 @@ function validate349(
                                                                                                                                                                     {
                                                                                                                                                                       instancePath:
                                                                                                                                                                         instancePath +
-                                                                                                                                                                        "/runtime_tags/StartErrorFaulted",
+                                                                                                                                                                        "/runtime_tags/SendErrorVersionMismatch",
                                                                                                                                                                       schemaPath:
-                                                                                                                                                                        "#/properties/runtime_tags/properties/StartErrorFaulted/minimum",
+                                                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorVersionMismatch/minimum",
                                                                                                                                                                       keyword:
                                                                                                                                                                         "minimum",
                                                                                                                                                                       params:
@@ -85290,11 +85347,11 @@ function validate349(
                                                                                                                                                         valid2
                                                                                                                                                       ) {
                                                                                                                                                         if (
-                                                                                                                                                          data4.StartErrorFull !==
+                                                                                                                                                          data4.SendErrorWriteTimedOut !==
                                                                                                                                                           undefined
                                                                                                                                                         ) {
                                                                                                                                                           let data70 =
-                                                                                                                                                            data4.StartErrorFull;
+                                                                                                                                                            data4.SendErrorWriteTimedOut;
                                                                                                                                                           const _errs141 =
                                                                                                                                                             errors;
                                                                                                                                                           if (
@@ -85318,9 +85375,9 @@ function validate349(
                                                                                                                                                                 {
                                                                                                                                                                   instancePath:
                                                                                                                                                                     instancePath +
-                                                                                                                                                                    "/runtime_tags/StartErrorFull",
+                                                                                                                                                                    "/runtime_tags/SendErrorWriteTimedOut",
                                                                                                                                                                   schemaPath:
-                                                                                                                                                                    "#/properties/runtime_tags/properties/StartErrorFull/type",
+                                                                                                                                                                    "#/properties/runtime_tags/properties/SendErrorWriteTimedOut/type",
                                                                                                                                                                   keyword:
                                                                                                                                                                     "type",
                                                                                                                                                                   params:
@@ -85356,9 +85413,9 @@ function validate349(
                                                                                                                                                                     {
                                                                                                                                                                       instancePath:
                                                                                                                                                                         instancePath +
-                                                                                                                                                                        "/runtime_tags/StartErrorFull",
+                                                                                                                                                                        "/runtime_tags/SendErrorWriteTimedOut",
                                                                                                                                                                       schemaPath:
-                                                                                                                                                                        "#/properties/runtime_tags/properties/StartErrorFull/maximum",
+                                                                                                                                                                        "#/properties/runtime_tags/properties/SendErrorWriteTimedOut/maximum",
                                                                                                                                                                       keyword:
                                                                                                                                                                         "maximum",
                                                                                                                                                                       params:
@@ -85385,9 +85442,9 @@ function validate349(
                                                                                                                                                                       {
                                                                                                                                                                         instancePath:
                                                                                                                                                                           instancePath +
-                                                                                                                                                                          "/runtime_tags/StartErrorFull",
+                                                                                                                                                                          "/runtime_tags/SendErrorWriteTimedOut",
                                                                                                                                                                         schemaPath:
-                                                                                                                                                                          "#/properties/runtime_tags/properties/StartErrorFull/minimum",
+                                                                                                                                                                          "#/properties/runtime_tags/properties/SendErrorWriteTimedOut/minimum",
                                                                                                                                                                         keyword:
                                                                                                                                                                           "minimum",
                                                                                                                                                                         params:
@@ -85415,11 +85472,11 @@ function validate349(
                                                                                                                                                           valid2
                                                                                                                                                         ) {
                                                                                                                                                           if (
-                                                                                                                                                            data4.StartErrorStopping !==
+                                                                                                                                                            data4.StartErrorFaulted !==
                                                                                                                                                             undefined
                                                                                                                                                           ) {
                                                                                                                                                             let data71 =
-                                                                                                                                                              data4.StartErrorStopping;
+                                                                                                                                                              data4.StartErrorFaulted;
                                                                                                                                                             const _errs143 =
                                                                                                                                                               errors;
                                                                                                                                                             if (
@@ -85443,9 +85500,9 @@ function validate349(
                                                                                                                                                                   {
                                                                                                                                                                     instancePath:
                                                                                                                                                                       instancePath +
-                                                                                                                                                                      "/runtime_tags/StartErrorStopping",
+                                                                                                                                                                      "/runtime_tags/StartErrorFaulted",
                                                                                                                                                                     schemaPath:
-                                                                                                                                                                      "#/properties/runtime_tags/properties/StartErrorStopping/type",
+                                                                                                                                                                      "#/properties/runtime_tags/properties/StartErrorFaulted/type",
                                                                                                                                                                     keyword:
                                                                                                                                                                       "type",
                                                                                                                                                                     params:
@@ -85481,9 +85538,9 @@ function validate349(
                                                                                                                                                                       {
                                                                                                                                                                         instancePath:
                                                                                                                                                                           instancePath +
-                                                                                                                                                                          "/runtime_tags/StartErrorStopping",
+                                                                                                                                                                          "/runtime_tags/StartErrorFaulted",
                                                                                                                                                                         schemaPath:
-                                                                                                                                                                          "#/properties/runtime_tags/properties/StartErrorStopping/maximum",
+                                                                                                                                                                          "#/properties/runtime_tags/properties/StartErrorFaulted/maximum",
                                                                                                                                                                         keyword:
                                                                                                                                                                           "maximum",
                                                                                                                                                                         params:
@@ -85510,9 +85567,9 @@ function validate349(
                                                                                                                                                                         {
                                                                                                                                                                           instancePath:
                                                                                                                                                                             instancePath +
-                                                                                                                                                                            "/runtime_tags/StartErrorStopping",
+                                                                                                                                                                            "/runtime_tags/StartErrorFaulted",
                                                                                                                                                                           schemaPath:
-                                                                                                                                                                            "#/properties/runtime_tags/properties/StartErrorStopping/minimum",
+                                                                                                                                                                            "#/properties/runtime_tags/properties/StartErrorFaulted/minimum",
                                                                                                                                                                           keyword:
                                                                                                                                                                             "minimum",
                                                                                                                                                                           params:
@@ -85535,6 +85592,258 @@ function validate349(
                                                                                                                                                               errors;
                                                                                                                                                           } else {
                                                                                                                                                             var valid2 = true;
+                                                                                                                                                          }
+                                                                                                                                                          if (
+                                                                                                                                                            valid2
+                                                                                                                                                          ) {
+                                                                                                                                                            if (
+                                                                                                                                                              data4.StartErrorFull !==
+                                                                                                                                                              undefined
+                                                                                                                                                            ) {
+                                                                                                                                                              let data72 =
+                                                                                                                                                                data4.StartErrorFull;
+                                                                                                                                                              const _errs145 =
+                                                                                                                                                                errors;
+                                                                                                                                                              if (
+                                                                                                                                                                !(
+                                                                                                                                                                  typeof data72 ==
+                                                                                                                                                                    "number" &&
+                                                                                                                                                                  !(
+                                                                                                                                                                    data72 %
+                                                                                                                                                                    1
+                                                                                                                                                                  ) &&
+                                                                                                                                                                  !isNaN(
+                                                                                                                                                                    data72,
+                                                                                                                                                                  ) &&
+                                                                                                                                                                  isFinite(
+                                                                                                                                                                    data72,
+                                                                                                                                                                  )
+                                                                                                                                                                )
+                                                                                                                                                              ) {
+                                                                                                                                                                validate349.errors =
+                                                                                                                                                                  [
+                                                                                                                                                                    {
+                                                                                                                                                                      instancePath:
+                                                                                                                                                                        instancePath +
+                                                                                                                                                                        "/runtime_tags/StartErrorFull",
+                                                                                                                                                                      schemaPath:
+                                                                                                                                                                        "#/properties/runtime_tags/properties/StartErrorFull/type",
+                                                                                                                                                                      keyword:
+                                                                                                                                                                        "type",
+                                                                                                                                                                      params:
+                                                                                                                                                                        {
+                                                                                                                                                                          type: "integer",
+                                                                                                                                                                        },
+                                                                                                                                                                      message:
+                                                                                                                                                                        "must be integer",
+                                                                                                                                                                    },
+                                                                                                                                                                  ];
+                                                                                                                                                                return false;
+                                                                                                                                                              }
+                                                                                                                                                              if (
+                                                                                                                                                                errors ===
+                                                                                                                                                                _errs145
+                                                                                                                                                              ) {
+                                                                                                                                                                if (
+                                                                                                                                                                  typeof data72 ==
+                                                                                                                                                                    "number" &&
+                                                                                                                                                                  isFinite(
+                                                                                                                                                                    data72,
+                                                                                                                                                                  )
+                                                                                                                                                                ) {
+                                                                                                                                                                  if (
+                                                                                                                                                                    data72 >
+                                                                                                                                                                      4294967295 ||
+                                                                                                                                                                    isNaN(
+                                                                                                                                                                      data72,
+                                                                                                                                                                    )
+                                                                                                                                                                  ) {
+                                                                                                                                                                    validate349.errors =
+                                                                                                                                                                      [
+                                                                                                                                                                        {
+                                                                                                                                                                          instancePath:
+                                                                                                                                                                            instancePath +
+                                                                                                                                                                            "/runtime_tags/StartErrorFull",
+                                                                                                                                                                          schemaPath:
+                                                                                                                                                                            "#/properties/runtime_tags/properties/StartErrorFull/maximum",
+                                                                                                                                                                          keyword:
+                                                                                                                                                                            "maximum",
+                                                                                                                                                                          params:
+                                                                                                                                                                            {
+                                                                                                                                                                              comparison:
+                                                                                                                                                                                "<=",
+                                                                                                                                                                              limit: 4294967295,
+                                                                                                                                                                            },
+                                                                                                                                                                          message:
+                                                                                                                                                                            "must be <= 4294967295",
+                                                                                                                                                                        },
+                                                                                                                                                                      ];
+                                                                                                                                                                    return false;
+                                                                                                                                                                  } else {
+                                                                                                                                                                    if (
+                                                                                                                                                                      data72 <
+                                                                                                                                                                        0 ||
+                                                                                                                                                                      isNaN(
+                                                                                                                                                                        data72,
+                                                                                                                                                                      )
+                                                                                                                                                                    ) {
+                                                                                                                                                                      validate349.errors =
+                                                                                                                                                                        [
+                                                                                                                                                                          {
+                                                                                                                                                                            instancePath:
+                                                                                                                                                                              instancePath +
+                                                                                                                                                                              "/runtime_tags/StartErrorFull",
+                                                                                                                                                                            schemaPath:
+                                                                                                                                                                              "#/properties/runtime_tags/properties/StartErrorFull/minimum",
+                                                                                                                                                                            keyword:
+                                                                                                                                                                              "minimum",
+                                                                                                                                                                            params:
+                                                                                                                                                                              {
+                                                                                                                                                                                comparison:
+                                                                                                                                                                                  ">=",
+                                                                                                                                                                                limit: 0,
+                                                                                                                                                                              },
+                                                                                                                                                                            message:
+                                                                                                                                                                              "must be >= 0",
+                                                                                                                                                                          },
+                                                                                                                                                                        ];
+                                                                                                                                                                      return false;
+                                                                                                                                                                    }
+                                                                                                                                                                  }
+                                                                                                                                                                }
+                                                                                                                                                              }
+                                                                                                                                                              var valid2 =
+                                                                                                                                                                _errs145 ===
+                                                                                                                                                                errors;
+                                                                                                                                                            } else {
+                                                                                                                                                              var valid2 = true;
+                                                                                                                                                            }
+                                                                                                                                                            if (
+                                                                                                                                                              valid2
+                                                                                                                                                            ) {
+                                                                                                                                                              if (
+                                                                                                                                                                data4.StartErrorStopping !==
+                                                                                                                                                                undefined
+                                                                                                                                                              ) {
+                                                                                                                                                                let data73 =
+                                                                                                                                                                  data4.StartErrorStopping;
+                                                                                                                                                                const _errs147 =
+                                                                                                                                                                  errors;
+                                                                                                                                                                if (
+                                                                                                                                                                  !(
+                                                                                                                                                                    typeof data73 ==
+                                                                                                                                                                      "number" &&
+                                                                                                                                                                    !(
+                                                                                                                                                                      data73 %
+                                                                                                                                                                      1
+                                                                                                                                                                    ) &&
+                                                                                                                                                                    !isNaN(
+                                                                                                                                                                      data73,
+                                                                                                                                                                    ) &&
+                                                                                                                                                                    isFinite(
+                                                                                                                                                                      data73,
+                                                                                                                                                                    )
+                                                                                                                                                                  )
+                                                                                                                                                                ) {
+                                                                                                                                                                  validate349.errors =
+                                                                                                                                                                    [
+                                                                                                                                                                      {
+                                                                                                                                                                        instancePath:
+                                                                                                                                                                          instancePath +
+                                                                                                                                                                          "/runtime_tags/StartErrorStopping",
+                                                                                                                                                                        schemaPath:
+                                                                                                                                                                          "#/properties/runtime_tags/properties/StartErrorStopping/type",
+                                                                                                                                                                        keyword:
+                                                                                                                                                                          "type",
+                                                                                                                                                                        params:
+                                                                                                                                                                          {
+                                                                                                                                                                            type: "integer",
+                                                                                                                                                                          },
+                                                                                                                                                                        message:
+                                                                                                                                                                          "must be integer",
+                                                                                                                                                                      },
+                                                                                                                                                                    ];
+                                                                                                                                                                  return false;
+                                                                                                                                                                }
+                                                                                                                                                                if (
+                                                                                                                                                                  errors ===
+                                                                                                                                                                  _errs147
+                                                                                                                                                                ) {
+                                                                                                                                                                  if (
+                                                                                                                                                                    typeof data73 ==
+                                                                                                                                                                      "number" &&
+                                                                                                                                                                    isFinite(
+                                                                                                                                                                      data73,
+                                                                                                                                                                    )
+                                                                                                                                                                  ) {
+                                                                                                                                                                    if (
+                                                                                                                                                                      data73 >
+                                                                                                                                                                        4294967295 ||
+                                                                                                                                                                      isNaN(
+                                                                                                                                                                        data73,
+                                                                                                                                                                      )
+                                                                                                                                                                    ) {
+                                                                                                                                                                      validate349.errors =
+                                                                                                                                                                        [
+                                                                                                                                                                          {
+                                                                                                                                                                            instancePath:
+                                                                                                                                                                              instancePath +
+                                                                                                                                                                              "/runtime_tags/StartErrorStopping",
+                                                                                                                                                                            schemaPath:
+                                                                                                                                                                              "#/properties/runtime_tags/properties/StartErrorStopping/maximum",
+                                                                                                                                                                            keyword:
+                                                                                                                                                                              "maximum",
+                                                                                                                                                                            params:
+                                                                                                                                                                              {
+                                                                                                                                                                                comparison:
+                                                                                                                                                                                  "<=",
+                                                                                                                                                                                limit: 4294967295,
+                                                                                                                                                                              },
+                                                                                                                                                                            message:
+                                                                                                                                                                              "must be <= 4294967295",
+                                                                                                                                                                          },
+                                                                                                                                                                        ];
+                                                                                                                                                                      return false;
+                                                                                                                                                                    } else {
+                                                                                                                                                                      if (
+                                                                                                                                                                        data73 <
+                                                                                                                                                                          0 ||
+                                                                                                                                                                        isNaN(
+                                                                                                                                                                          data73,
+                                                                                                                                                                        )
+                                                                                                                                                                      ) {
+                                                                                                                                                                        validate349.errors =
+                                                                                                                                                                          [
+                                                                                                                                                                            {
+                                                                                                                                                                              instancePath:
+                                                                                                                                                                                instancePath +
+                                                                                                                                                                                "/runtime_tags/StartErrorStopping",
+                                                                                                                                                                              schemaPath:
+                                                                                                                                                                                "#/properties/runtime_tags/properties/StartErrorStopping/minimum",
+                                                                                                                                                                              keyword:
+                                                                                                                                                                                "minimum",
+                                                                                                                                                                              params:
+                                                                                                                                                                                {
+                                                                                                                                                                                  comparison:
+                                                                                                                                                                                    ">=",
+                                                                                                                                                                                  limit: 0,
+                                                                                                                                                                                },
+                                                                                                                                                                              message:
+                                                                                                                                                                                "must be >= 0",
+                                                                                                                                                                            },
+                                                                                                                                                                          ];
+                                                                                                                                                                        return false;
+                                                                                                                                                                      }
+                                                                                                                                                                    }
+                                                                                                                                                                  }
+                                                                                                                                                                }
+                                                                                                                                                                var valid2 =
+                                                                                                                                                                  _errs147 ===
+                                                                                                                                                                  errors;
+                                                                                                                                                              } else {
+                                                                                                                                                                var valid2 = true;
+                                                                                                                                                              }
+                                                                                                                                                            }
                                                                                                                                                           }
                                                                                                                                                         }
                                                                                                                                                       }

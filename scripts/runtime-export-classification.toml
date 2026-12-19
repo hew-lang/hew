@@ -665,7 +665,6 @@ stable-stdlib = [
   "hew_http_server_port",
   "hew_http_server_set_request_timeout_ms",
   "hew_http_server_stop_accepting",
-  "hew_http_set_timeout",
   "hew_json_array_len",
   "hew_json_clone",
   "hew_json_eq",
@@ -1077,6 +1076,7 @@ non-declarable = [
   "hew_de_unit",
   "hew_de_variant",
   "hew_de_variant_end",
+  "hew_deadline_remaining",
   "hew_dealloc",
   "hew_debug_current_actor",
   "hew_debug_dump_actors",
@@ -1205,6 +1205,8 @@ non-declarable = [
   "hew_host_value_release",
   "hew_host_value_storage",
   "hew_image_register",
+  "hew_io_deadline_enter",
+  "hew_io_deadline_leave",
   "hew_json_array_get_checked",
   "hew_json_array_new_checked",
   "hew_json_array_push_checked",
@@ -4247,13 +4249,6 @@ symbol = "hew_http_response_status"
 result = "none"
 params = ["borrow"]
 resource-param-types = ["std.net.http.client.Response"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_http_set_timeout"
-result = "none"
-params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 

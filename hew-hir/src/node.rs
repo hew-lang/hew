@@ -39,6 +39,8 @@ pub struct HirModule {
     pub source_origins: Arc<hew_types::check::SourceSpanOrigins>,
     /// Original checker identities for lowered source expressions.
     pub checked_sites: HashMap<SiteId, hew_types::SpanKey>,
+    /// The last bound operand at each of these sites is a checked duration.
+    pub io_timeouts: HashSet<SiteId>,
     /// Checker-selected storage protocols for indexed writable paths.
     pub indexed_place_operations: HashMap<SiteId, hew_types::WritableIndex>,
     pub items: Vec<HirItem>,

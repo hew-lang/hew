@@ -102,7 +102,7 @@ import {
   sharedOperation,
   type ValueProgram,
 } from "./value-operations.js";
-import { Pipes, type Pull } from "./pipes.js";
+import { Pipes, type FileSource } from "./pipes.js";
 import { Semaphores, type Acquisition } from "./semaphores.js";
 import { FrameScheduler } from "./scheduler.js";
 import { DeterministicIds } from "../../scheduler/ids.js";
@@ -4667,9 +4667,9 @@ class ExecutorV1 {
           this.receiveGeneratorStream(act, term, adapter, option);
           return;
         }
-        const pull = this.pipes.source(stream);
-        if (pull) {
-          this.receiveFileStream(act, term, stream, pull, wrap);
+        const source = this.pipes.source(stream);
+        if (source) {
+          this.receiveFileStream(act, term, stream, source, wrap);
           return;
         }
         if (term.result && term.result !== "never") {
@@ -5709,7 +5709,7 @@ class ExecutorV1 {
     act: Activation,
     term: Extract<TermV1, { op: "suspend"; kind: "StreamNext" }>,
     stream: Extract<VmValue, { kind: "stream" }>,
-    pull: Pull,
+    source: FileSource,
     wrap: (item: VmValue | null) => VmValue,
   ): void {
     const variant = (type?: number | null) => {
@@ -5729,6 +5729,7 @@ class ExecutorV1 {
     const io = variant(result.cases[err]?.[0]);
 
     let waiting = true;
+    let crossedDeadline = false;
     let advance: (() => void) | undefined;
     let eof = false;
     let cancelDeadline: (() => void) | undefined;
@@ -5742,8 +5743,12 @@ class ExecutorV1 {
       () => {
         // Cancellation and allocation failure take the unwind edge without
         // committing the cursor, consuming a take slot or publishing EOF.
-        if (advance) advance();
-        else this.pipes.finishSource(stream);
+        if (advance) {
+          advance();
+          // A deadline crossed during this pull follows the committed bytes.
+          // An already expired reader can still take each ready item or EOF.
+          source.timeoutPending = crossedDeadline;
+        } else this.pipes.finishSource(stream);
         if (!eof && stream.remaining !== undefined) stream.remaining--;
       },
     );
@@ -5756,21 +5761,45 @@ class ExecutorV1 {
       const error = this.variant(io.shape, role, [detail]);
       wake(wrap(this.variant(result.shape, "ResultErr", [error])));
     };
+    const expire = () =>
+      fail({ role: "IoErrorTimedOut", message: "reader deadline elapsed" });
+    if (source.timeoutPending) {
+      expire();
+      return;
+    }
     const deadline = act.context.requestDeadline;
+    const read = source.pull();
+    let timeout: Promise<undefined> | undefined;
     if (deadline !== undefined) {
-      const expire = () =>
-        fail({ role: "IoErrorTimedOut", message: "reader deadline elapsed" });
-      if (deadline <= this.trace.virtualTimeMs) {
-        expire();
-        return;
-      }
-      cancelDeadline = this.scheduler.at(deadline, expire);
+      const active = deadline > this.trace.virtualTimeMs;
+      // Virtual time can reach the deadline before a fulfilled snapshot's
+      // promise callbacks run. Let the current host turn drain its microtasks
+      // before timing out a still-pending pull. Only acceptance moves a cursor.
+      timeout = new Promise((resolve) => {
+        let channel: MessageChannel | undefined;
+        const cancel = this.scheduler.at(deadline, () => {
+          crossedDeadline = active;
+          channel = new MessageChannel();
+          channel.port1.onmessage = () => resolve(undefined);
+          channel.port2.postMessage(null);
+        });
+        cancelDeadline = () => {
+          cancel();
+          channel?.port1.close();
+          channel?.port2.close();
+          resolve(undefined);
+        };
+      });
     }
     this.scheduler.submitHost(
       act.context.id,
-      pull(),
+      timeout ? Promise.race([read, timeout]) : read,
       (item) => {
         if (!waiting) return;
+        if (item === undefined) {
+          expire();
+          return;
+        }
         advance = item?.accept;
         eof = item === null;
         wake(

@@ -28,7 +28,10 @@ interface Receiver {
 
 /** Regular files are always selectable. Only an accepted receive advances
  * a cursor. A cancelled read can therefore discard its snapshot. */
-export type Pull = () => Promise<{ value: VmValue; accept(): void } | null>;
+export interface FileSource {
+  pull(): Promise<{ value: VmValue; accept(): void } | null>;
+  timeoutPending: boolean;
+}
 
 interface Pipe {
   pendingStart?: { payload: VmValue; start: () => void; withdraw: () => void };
@@ -41,7 +44,7 @@ interface Pipe {
     declared: boolean;
   };
   readExpired?: boolean;
-  pull?: Pull;
+  source?: FileSource;
   capacity: number;
   queue: Envelope[];
   receiver?: Receiver;
@@ -102,19 +105,19 @@ export class Pipes {
   }
 
   // An on-demand source has a reader but no sending half or queued data.
-  fromSource(pull: Pull | null): VmValue {
+  fromSource(pull: FileSource["pull"] | null): VmValue {
     const pipe = this.empty(0);
-    if (pull) pipe.pull = pull;
+    if (pull) pipe.source = { pull, timeoutPending: false };
     return this.half(pipe, "stream", pull !== null);
   }
 
-  source(value: VmValue): Pull | undefined {
-    return this.get(value).pipe.pull;
+  source(value: VmValue): FileSource | undefined {
+    return this.get(value).pipe.source;
   }
 
   /** A delivered transport error or EOF ends this reader without another pull. */
   finishSource(value: VmValue): void {
-    this.get(value).pipe.pull = undefined;
+    this.get(value).pipe.source = undefined;
   }
 
   freePair(pair: VmValue): void {
@@ -315,7 +318,7 @@ export class Pipes {
         discarded.push(pending.payload);
       }
       this.acknowledge(half.pipe);
-      half.pipe.pull = undefined;
+      half.pipe.source = undefined;
       if (half.pipe.receiver) this.managedReceivers--;
       half.pipe.receiver = undefined;
       for (const item of half.pipe.queue.splice(0)) {

@@ -9829,7 +9829,10 @@ failure or the reader's deadline, then the end (§4.12).
 A file opened with `stream.open`, a socket read half and a child output pipe
 yield `Result<bytes, fs.IoError>`. A receive gives `Some(Ok(chunk))` for
 data, `None` at clean EOF and `Some(Err(error))` on failure. The reader's
-deadline gives `IoError.TimedOut`. Taking the error ends the stream. Later
+deadline gives `IoError.TimedOut` when the read would wait. Ready data or
+EOF wins over an expired deadline. If a synchronous file read crosses its
+deadline after reading a chunk, the chunk arrives first and the next read
+reports the timeout. Taking the error ends the stream. Later
 reads return `None` without polling the transport. An in-memory pipe carrying
 the same item type can send more items after an `Err`.
 
@@ -9862,7 +9865,9 @@ other socket write failure traps.
 `Stream<T>` is a select source. `item from input.recv() => ...` binds
 `Option<T>` and `None` is a normal winning value (§4.11.1). Observing a
 stream takes nothing: a losing arm leaves every element, and every byte
-of a socket, for the next receive. A regular file stream is ready at
+of a socket, for the next receive. A direct `Connection.recv()` arm also
+observes readiness only. The winner performs the read and binds
+`Result<Option<bytes>, fs.IoError>`. A regular file stream is ready at
 once, since its next read never waits.
 
 `_ from os.wait_for_shutdown() => ...` observes Close (§5.9.3) and binds unit.

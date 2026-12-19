@@ -19,11 +19,16 @@ use hew_codec::contract::{Comparison, Contract};
 use hew_codec::Format;
 use std::ffi::c_int;
 use std::ptr;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 use std::sync::{Arc, Weak};
 
 const GRANTED: u8 = 0;
 const NOT_FOUND: u8 = 1;
 const TYPE_MISMATCH: u8 = 2;
+const AT_CAPACITY: u8 = 3;
 
 fn frame(ctrl_kind: u64, payload: Vec<u8>) -> Option<Vec<u8>> {
     envelope::encode_control_frame(&ControlFrame {
@@ -38,6 +43,7 @@ fn answer(request_id: u64, outcome: Result<Vec<u8>, AskError>) -> Option<Vec<u8>
     let status = match outcome {
         Ok(_) => GRANTED,
         Err(AskError::Refused) => TYPE_MISMATCH,
+        Err(AskError::WorkerAtCapacity) => AT_CAPACITY,
         Err(_) => NOT_FOUND,
     };
     frame(
@@ -57,38 +63,68 @@ pub(crate) fn refuse(control: &ControlFrame) -> Option<Vec<u8>> {
 }
 
 fn issue(
-    manager: &HewConnMgr,
+    exports: &ServiceExports,
     peer: NodeSessionIdentity,
-    region: &str,
     request: &LookupRequest,
+    entry: &names::Entry,
+    location: crate::node_identity::Location,
+    pending: &Arc<AtomicBool>,
 ) -> Result<Vec<u8>, AskError> {
-    // An excluded peer cannot distinguish even a malformed contract from
-    // an absent name. Drop the retained target on every path.
-    let (actor, contract, publication) =
-        names::lookup_remote(&request.name, peer, region).ok_or(AskError::StaleRef)?;
-    let target = local_session(manager)
-        .ok_or(AskError::StaleRef)
-        .and_then(|session| actor_location(manager, actor, session));
-    local_handles::hew_actor_handle_release(actor);
-    let location = target?;
-    let contract = contract.ok_or(AskError::Refused)?;
+    // Validate the contract and check capacity only after visibility admission.
+    if !entry.authority.is_live() || !names::live(entry.handle) {
+        return Err(AskError::StaleRef);
+    }
+    let contract = entry.contract.as_ref().ok_or(AskError::Refused)?;
     let required = Contract::decode(&request.contract).map_err(|_| AskError::Refused)?;
     if contract.owner != required.owner
         || contract.compare(&required, Comparison::Admission).is_err()
     {
         return Err(AskError::Refused);
     }
-    let grant = manager.service_exports.grant(
+    let grant = exports.grant(
         peer,
         request.request_id,
         location,
         contract.projection(&required),
-        Some(publication),
-        true,
+        Some(entry.authority.clone()),
+        Some(pending),
     )?;
     #[cfg(test)]
-    manager.service_exports.lookup_issued.hit();
+    exports.lookup_issued.hit();
     envelope::encode_service_offer_payload(&grant).map_err(|_| AskError::EncodeFailed)
+}
+
+// Never hold the reader or watchdog on a transport write. Failed delivery
+// also returns a grant the recipient could not have acquired.
+fn send_answer(
+    exports: &Arc<ServiceExports>,
+    claim: SendClaim,
+    id: u64,
+    outcome: Result<Vec<u8>, AskError>,
+) {
+    let peer = claim.peer_session();
+    let issued = outcome.is_ok();
+    let Some(bytes) = answer(id, outcome) else {
+        if issued {
+            exports.release_lookup(peer, id);
+        }
+        return;
+    };
+    let owner = Arc::clone(exports);
+    if claim
+        .submit(
+            move || Some(bytes),
+            move |result| {
+                if issued && result.is_err() {
+                    owner.release_lookup(peer, id);
+                }
+            },
+        )
+        .is_err()
+        && issued
+    {
+        exports.release_lookup(peer, id);
+    }
 }
 
 pub(crate) fn handle_frame(
@@ -109,15 +145,40 @@ pub(crate) fn handle_frame(
             if request.request_id == 0 || claim.peer_session() != peer {
                 return;
             }
-            let outcome = issue(manager, peer, &claim.peer_region, &request);
-            let issued = outcome.is_ok();
-            if answer(request.request_id, outcome).is_none_or(|bytes| claim.send(&bytes) != 0)
-                && issued
-            {
-                manager
-                    .service_exports
-                    .release_lookup(peer, request.request_id);
-            }
+            let exports = Arc::clone(&manager.service_exports);
+            let id = request.request_id;
+            let Some(entry) = names::current(&request.name) else {
+                send_answer(&exports, claim, id, Err(AskError::StaleRef));
+                return;
+            };
+            let Some(pending) = exports.begin_lookup(peer, id) else {
+                return;
+            };
+            let target = local_session(manager)
+                .ok_or(AskError::StaleRef)
+                .and_then(|session| actor_location(manager, entry.handle, session));
+            let publication = Arc::clone(&entry);
+            entry.admit(
+                manager,
+                request.name.clone(),
+                peer.node_id,
+                Arc::clone(&claim.peer_region),
+                move |accepted| {
+                    let outcome =
+                        if accepted && !claim.publication_removed().load(Ordering::Acquire) {
+                            target.and_then(|location| {
+                                issue(&exports, peer, &request, &publication, location, &pending)
+                            })
+                        } else {
+                            Err(AskError::StaleRef)
+                        };
+                    exports.finish_lookup(peer, id, &pending);
+                    if pending.load(Ordering::Acquire) {
+                        return;
+                    }
+                    send_answer(&exports, claim, id, outcome);
+                },
+            );
         }
         envelope::CTRL_LOOKUP_RESULT => {
             let Ok(result) = LookupResult::decode(Format::Cbor, &control.payload) else {
@@ -132,6 +193,7 @@ pub(crate) fn handle_frame(
             };
             let error = match result.status {
                 GRANTED => AskError::None,
+                AT_CAPACITY if result.grant.is_empty() => AskError::WorkerAtCapacity,
                 TYPE_MISMATCH if result.grant.is_empty() => AskError::Refused,
                 _ => AskError::StaleRef,
             };
@@ -302,7 +364,11 @@ impl RemoteLookup {
                 continue;
             };
             if reply.status != ReplyStatus::Success {
-                if reply.ask_error == AskError::Refused {
+                if reply.ask_error == AskError::WorkerAtCapacity {
+                    error = AskError::WorkerAtCapacity;
+                } else if reply.ask_error == AskError::Refused
+                    && error != AskError::WorkerAtCapacity
+                {
                     error = AskError::Refused;
                 }
                 continue;
@@ -347,6 +413,7 @@ fn verify(
 
 pub(super) enum Lookup {
     Local(Option<HewLocalPidId>),
+    Filtered(Arc<names::Entry>, u32, Arc<Mutex<Option<bool>>>),
     Remote(RemoteLookup),
 }
 
@@ -354,6 +421,7 @@ impl Lookup {
     pub(super) fn ready(&self) -> bool {
         match self {
             Self::Local(_) => true,
+            Self::Filtered(_, _, admitted) => admitted.lock_or_recover().is_some(),
             Self::Remote(remote) => remote.ready(),
         }
     }
@@ -361,6 +429,13 @@ impl Lookup {
     pub(super) fn take(&mut self) -> Result<HewLocalPidId, AskError> {
         match self {
             Self::Local(token) => token.take().ok_or(AskError::StaleRef),
+            Self::Filtered(entry, ty, admitted) => {
+                if admitted.lock_or_recover().take() == Some(true) {
+                    entry.local(*ty)
+                } else {
+                    Err(AskError::StaleRef)
+                }
+            }
             Self::Remote(remote) => remote.take(),
         }
     }
@@ -395,8 +470,33 @@ pub unsafe extern "C" fn hew_node_lookup_new(
         }
         // SAFETY: generated code lends both buffers for synchronous setup.
         let name = unsafe { hew_cabi::string::string_as_str(name) };
-        if let Some(actor) = names::lookup_local(name, ty)? {
-            return Ok(Lookup::Local(Some(actor)));
+        if let Some(entry) = names::current(name) {
+            if !entry.filtered() {
+                return entry.local(ty).map(|actor| Lookup::Local(Some(actor)));
+            }
+            let result = Arc::new(Mutex::new(None));
+            let output = Arc::downgrade(&result);
+            // SAFETY: setup borrows a live waker.
+            let wake = unsafe { OwnedWaker::retain(&*waker) };
+            super::with_current_node_snapshot(|node| {
+                let node = node?;
+                // SAFETY: the current-node guard pins this manager.
+                let manager = unsafe { node.conn_mgr.as_ref() }?;
+                let peer = node.auth.node_identity()?;
+                let region = node
+                    .auth
+                    .admission()
+                    .map_or_else(Arc::default, |admission| Arc::from(admission.region()));
+                entry.admit(manager, name.into(), peer, region, move |accepted| {
+                    if let Some(result) = output.upgrade() {
+                        *result.lock_or_recover() = Some(accepted);
+                        wake.wake();
+                    }
+                });
+                Some(())
+            })
+            .ok_or(AskError::StaleRef)?;
+            return Ok(Lookup::Filtered(entry, ty, result));
         }
         if name.is_empty()
             || name.contains('\0')

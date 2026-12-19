@@ -11090,6 +11090,32 @@ chose. The registry records `A`'s contract beside the name; a lookup whose
 Instantiations of one generic actor are different types. `A` must be an actor
 type or an interface.
 
+A `.Filter` predicate runs once per lookup on a bounded admission worker on
+the publishing node. It must be sendable, return a Boolean without waiting
+and have no failure edge. Do any waiting before publishing and capture the
+result. A trap or an evaluation that exceeds the node's filter budget denies
+the lookup with `LookupError.NotFound`. The publisher abandons the result,
+records a local publication-filter event and continues serving requests.
+`std.net.cluster.watch()` signals the change. The publisher's
+`cluster.snapshot().filter_events` holds the latest 64 events in order.
+Each `PublicationFilterEvent` carries the publication `name`, the requesting
+`peer` in `NodeId.display()` form and a `reason` of `"trap"` or `"budget"`.
+
+The node reads these deployment settings once at startup.
+
+- `HEW_NODE_FILTER_BUDGET_MS` sets the per-evaluation budget in milliseconds
+  (default 50).
+- `HEW_NODE_GRANT_LIMIT` sets the maximum simultaneous grants per recipient
+  node identity (default 64, capped at 255). Lookup grants and explicit
+  session exports share the node's 256 slots. Opening another connection
+  does not increase a recipient's quota.
+
+Both settings accept positive 32-bit unsigned integers. Missing, malformed
+or zero values select the defaults. Only after visibility and type admission
+can a remote lookup return `LookupError.AtCapacity`, meaning the publication
+exists but the recipient or node has no free grant slot. An excluded peer
+still receives only `LookupError.NotFound`.
+
 The `Publication` is the publisher's control over what it granted. Closing it,
 or letting it leave scope, withdraws the name and revokes every handle that
 lookups through it produced: their later calls answer `ActorError.Dead`. An

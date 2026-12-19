@@ -10,12 +10,12 @@ use hew_codec::contract::Contract;
 use rustc_hash::FxHashMap;
 
 use super::AskError;
-use crate::envelope::NodeSessionIdentity;
 use crate::lifetime::local_handles::{
     admitted_actor, current_actor_role_root, current_handles, hew_actor_handle_release,
     hew_actor_handle_retain, mint_lookup, HewLocalPidId, PublicationAuthority,
 };
 use crate::node_identity::HewNodeId;
+use crate::node_identity::NodeId;
 use crate::util::MutexExt;
 
 enum Visibility {
@@ -51,7 +51,7 @@ impl Drop for PeerInfo {
 }
 
 impl Filter {
-    fn admits(&self, peer: HewNodeId, region: &str) -> bool {
+    fn admits(&self, peer: HewNodeId, region: &str) -> Option<bool> {
         // SAFETY: this monomorphic descriptor lives as long as its carrier.
         let descriptor = unsafe { &*self.0.descriptor };
         let mut info = PeerInfo {
@@ -74,22 +74,21 @@ impl Filter {
                 )
             };
             if status == 0 {
-                return accepted;
+                return Some(accepted);
             }
         }
         // SAFETY: a failed invocation hands its fault to this caller.
         unsafe { crate::fault::hew_fault_drop(fault.cast()) };
-        eprintln!("publication filter trapped for peer {peer:?}");
-        false
+        None
     }
 }
 
-struct Entry {
-    handle: HewLocalPidId,
+pub(super) struct Entry {
+    pub(super) handle: HewLocalPidId,
     ty: Box<[u32]>,
-    contract: Option<Contract>,
+    pub(super) contract: Option<Contract>,
     visibility: Visibility,
-    authority: PublicationAuthority,
+    pub(super) authority: PublicationAuthority,
 }
 
 impl Drop for Entry {
@@ -219,7 +218,7 @@ fn publish(name: &str, handle: HewLocalPidId) -> Changed {
             return None;
         }
         // SAFETY: the node is pinned and the owned name remains live.
-        unsafe { super::register_location(node, name.as_ptr(), location) }.1
+        unsafe { super::register_location(node, name.as_ptr(), location) }
     })
 }
 
@@ -232,7 +231,7 @@ fn withdraw(name: &str, handle: HewLocalPidId) -> Changed {
             return None;
         }
         // SAFETY: the read guard pins the node and the name is a live C string.
-        unsafe { super::remove_location(node, name.as_ptr(), Some(expected)) }.1
+        unsafe { super::remove_location(node, name.as_ptr(), expected) }
     })
 }
 
@@ -362,63 +361,62 @@ pub unsafe extern "C" fn hew_publication_close(publication: *mut HewPublication)
     }
 }
 
-pub(super) fn lookup_local(name: &str, ty: u32) -> Result<Option<HewLocalPidId>, AskError> {
-    let Some(entry) = current_handles().and_then(|handles| handles.names.current(name)) else {
-        return Ok(None);
-    };
-    if !live(entry.handle) || !entry.authority.is_live() {
-        return Err(AskError::StaleRef);
-    }
-    if let Visibility::Filter(filter) = &entry.visibility {
-        // Run user code after dropping the node guard, just as we do on a
-        // peer request. Without a node there is no admitted peer identity.
-        let identity = super::with_current_node_snapshot(|node| {
-            let auth = &node?.auth;
-            let region = auth
-                .admission()
-                .map(|admission| admission.region().to_owned());
-            Some((auth.node_identity()?, region.unwrap_or_default()))
-        });
-        if !identity
-            .is_some_and(|(peer, region)| filter.lock_or_recover().admits(peer.into(), &region))
-        {
-            return Err(AskError::StaleRef);
-        }
-    }
-    let grant = match entry.ty.as_ref() {
-        [actor, ..] if *actor == ty => entry.authority.clone(),
-        [_, interface, messages @ ..] if *interface == ty => entry.authority.project(messages),
-        _ => return Err(AskError::Refused),
-    };
-    entry
-        .authority
-        .claim(|| mint_lookup(entry.handle, grant))
-        .flatten()
-        .map(Some)
-        .ok_or(AskError::StaleRef)
+pub(super) fn current(name: &str) -> Option<Arc<Entry>> {
+    current_handles()?.names.current(name)
 }
 
-pub(super) fn lookup_remote(
-    name: &str,
-    peer: NodeSessionIdentity,
-    region: &str,
-) -> Option<(HewLocalPidId, Option<Contract>, PublicationAuthority)> {
-    let entry = current_handles()?.names.current(name)?;
-    match &entry.visibility {
-        Visibility::Local => return None,
-        Visibility::Filter(filter)
-            if !filter.lock_or_recover().admits(peer.node_id.into(), region) =>
-        {
-            return None
+impl Entry {
+    pub(super) fn filtered(&self) -> bool {
+        matches!(&self.visibility, Visibility::Filter(_))
+    }
+
+    pub(super) fn local(&self, ty: u32) -> Result<HewLocalPidId, AskError> {
+        if !live(self.handle) || !self.authority.is_live() {
+            return Err(AskError::StaleRef);
         }
-        _ => {}
+        let grant = match self.ty.as_ref() {
+            [actor, ..] if *actor == ty => self.authority.clone(),
+            [_, interface, messages @ ..] if *interface == ty => self.authority.project(messages),
+            _ => return Err(AskError::Refused),
+        };
+        self.authority
+            .claim(|| mint_lookup(self.handle, grant))
+            .flatten()
+            .ok_or(AskError::StaleRef)
     }
-    if !live(entry.handle) || !entry.authority.is_live() {
-        return None;
+
+    pub(super) fn admit(
+        self: &Arc<Self>,
+        manager: &crate::connection::HewConnMgr,
+        name: String,
+        peer: NodeId,
+        region: Arc<str>,
+        complete: impl FnOnce(bool) + Send + 'static,
+    ) {
+        if !self.filtered() {
+            return complete(self.advertised());
+        }
+        // SAFETY: the caller pins the manager and its observation hub.
+        let Some(registry) = (unsafe { manager.registry.as_ref() }) else {
+            return complete(false);
+        };
+        let entry = Arc::clone(self);
+        manager.service_exports.admission.submit(
+            registry.observer(),
+            peer,
+            name,
+            Box::new(move || {
+                let Visibility::Filter(filter) = &entry.visibility else {
+                    return Some(false);
+                };
+                // Captures are Send. Only one evaluation may borrow them.
+                let filter = filter.lock_or_recover();
+                if !entry.authority.is_live() {
+                    return Some(false);
+                }
+                filter.admits(peer.into(), &region)
+            }),
+            Box::new(complete),
+        );
     }
-    Some((
-        hew_actor_handle_retain(entry.handle),
-        entry.contract.clone(),
-        entry.authority.clone(),
-    ))
 }

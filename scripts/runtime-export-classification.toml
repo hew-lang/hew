@@ -385,6 +385,8 @@ stable = [
   "hew_node_snapshot_free",
   "hew_node_snapshot_local",
   "hew_node_snapshot_member",
+  "hew_node_snapshot_filter_count",
+  "hew_node_snapshot_filter_event",
   "hew_node_snapshot_registration",
   "hew_node_snapshot_valid",
   "hew_node_start",
@@ -6599,6 +6601,23 @@ params = ["borrow", "borrow"]
 resource-param-types = ["std.net.cluster.NativeSnapshot", ""]
 release-symbol = ""
 discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_node_snapshot_filter_count"
+result = "none"
+params = ["borrow"]
+resource-param-types = ["std.net.cluster.NativeSnapshot"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_node_snapshot_filter_event"
+result = "fresh"
+params = ["borrow", "borrow"]
+resource-param-types = ["std.net.cluster.NativeSnapshot", ""]
+release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
 
 [[ownership.contracts]]
 # Registration records transfer their fresh managed name field, as calendar

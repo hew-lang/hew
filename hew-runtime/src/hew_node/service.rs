@@ -211,6 +211,7 @@ struct ServiceState {
     /// before releasing the manager.
     manager: *const crate::connection::HewConnMgr,
     next_grant: u64,
+    pending: HashMap<(NodeSessionIdentity, u64), Arc<AtomicBool>>,
     exports: HashMap<u64, ExportRecord>,
     retractions: VecDeque<Retraction>,
     offers: VecDeque<QueuedOffer>,
@@ -350,6 +351,8 @@ impl ServiceState {
 
 pub(crate) struct ServiceExports {
     state: Mutex<ServiceState>,
+    recipient_limit: usize,
+    pub(super) admission: super::admission::Pool,
     #[cfg(test)]
     pub(super) lookup_issued: Arc<super::inbound::TestGate>,
     #[cfg(test)]
@@ -369,10 +372,15 @@ impl Default for ServiceExports {
             lookup_issued: Arc::default(),
             #[cfg(test)]
             lookup_released: Arc::default(),
+            recipient_limit: super::node_env_u32("HEW_NODE_GRANT_LIMIT")
+                .map_or(64, |value| value as usize)
+                .min(SERVICE_EXPORT_LIMIT - 1),
+            admission: super::admission::Pool::default(),
             state: Mutex::new(ServiceState {
                 closed: false,
                 manager: std::ptr::null(),
                 next_grant: 1,
+                pending: HashMap::new(),
                 exports: HashMap::new(),
                 retractions: VecDeque::new(),
                 offers: VecDeque::new(),
@@ -396,6 +404,9 @@ impl ServiceExports {
         let mut failed = Vec::new();
         {
             let mut state = self.state.lock_or_recover();
+            state
+                .pending
+                .retain(|(session, _), _| !superseded_by(*session, peer));
             state.exports.retain(|_, record| {
                 let current = !superseded_by(record.offer.recipient, peer);
                 if !current && record.awaiting_acknowledgement() {
@@ -468,6 +479,7 @@ impl ServiceExports {
         let failed = {
             let mut state = self.state.lock_or_recover();
             state.closed = true;
+            state.pending.clear();
             // Own every pending export, including one allocated before its
             // first send marks it session-scoped. Accepted offers already left
             // the reply table, so failing their request ID is harmless.
@@ -500,7 +512,7 @@ impl ServiceExports {
         location: Location,
         contract: Contract,
     ) -> Result<(ExportLease, ServiceOfferPayload), AskError> {
-        let offer = self.grant(recipient, request_id, location, contract, None, false)?;
+        let offer = self.grant(recipient, request_id, location, contract, None, None)?;
         Ok((
             ExportLease {
                 owner: Arc::downgrade(self),
@@ -510,6 +522,45 @@ impl ServiceExports {
         ))
     }
 
+    // Register before dispatch. A release can now overtake evaluation, so
+    // only this exact request may consume the pending slot and issue a grant.
+    pub(super) fn begin_lookup(
+        &self,
+        peer: NodeSessionIdentity,
+        request: u64,
+    ) -> Option<Arc<AtomicBool>> {
+        let mut state = self.state.lock_or_recover();
+        if state.closed
+            || state.pending.contains_key(&(peer, request))
+            || state.exports.values().any(|record| {
+                record.lookup
+                    && record.offer.request_id == request
+                    && record.offer.recipient == peer
+            })
+        {
+            return None;
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        state.pending.insert((peer, request), Arc::clone(&token));
+        Some(token)
+    }
+
+    pub(super) fn finish_lookup(
+        &self,
+        peer: NodeSessionIdentity,
+        request: u64,
+        token: &Arc<AtomicBool>,
+    ) {
+        let mut state = self.state.lock_or_recover();
+        if state
+            .pending
+            .get(&(peer, request))
+            .is_some_and(|pending| Arc::ptr_eq(token, pending))
+        {
+            state.pending.remove(&(peer, request));
+        }
+    }
+
     pub(super) fn grant(
         &self,
         recipient: NodeSessionIdentity,
@@ -517,7 +568,7 @@ impl ServiceExports {
         location: Location,
         contract: Contract,
         publication: Option<PublicationAuthority>,
-        lookup: bool,
+        pending: Option<&Arc<AtomicBool>>,
     ) -> Result<ServiceOfferPayload, AskError> {
         let (authority, dispatch) = export_metadata(location)?;
         let contract =
@@ -527,16 +578,26 @@ impl ServiceExports {
         if state.closed {
             return Err(AskError::LocalShutdown);
         }
-        if lookup
-            && state.exports.values().any(|record| {
-                record.lookup
-                    && record.offer.request_id == request_id
-                    && record.offer.recipient == recipient
-            })
-        {
-            return Err(AskError::Unauthorized);
+        let lookup = pending.is_some();
+        if let Some(token) = pending {
+            let key = (recipient, request_id);
+            if !state
+                .pending
+                .get(&key)
+                .is_some_and(|current| Arc::ptr_eq(current, token))
+            {
+                return Err(AskError::Cancelled);
+            }
+            state.pending.remove(&key);
         }
-        if state.exports.len() >= SERVICE_EXPORT_LIMIT {
+        if state.exports.len() >= SERVICE_EXPORT_LIMIT
+            || state
+                .exports
+                .values()
+                .filter(|record| record.offer.recipient.node_id == recipient.node_id)
+                .count()
+                >= self.recipient_limit
+        {
             return Err(AskError::WorkerAtCapacity);
         }
         let grant_id = state.next_grant;
@@ -578,6 +639,9 @@ impl ServiceExports {
     /// a locally issued export ID or a different session of that peer.
     pub(super) fn release_lookup(&self, peer: NodeSessionIdentity, request: u64) {
         let mut state = self.state.lock_or_recover();
+        if let Some(token) = state.pending.remove(&(peer, request)) {
+            token.store(true, Ordering::Release);
+        }
         state.exports.retain(|_, record| {
             !(record.lookup && record.offer.recipient == peer && record.offer.request_id == request)
         });
@@ -601,12 +665,13 @@ impl ServiceExports {
     }
 
     #[cfg(test)]
-    pub(super) fn has_lookup_for_test(&self, request: u64) -> bool {
+    pub(super) fn lookup_count_for_test(&self) -> usize {
         self.state
             .lock_or_recover()
             .exports
             .values()
-            .any(|record| record.lookup && record.offer.request_id == request)
+            .filter(|record| record.lookup)
+            .count()
     }
 
     /// Send an exported grant's offer and repeat it on each publication of the

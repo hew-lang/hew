@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1359u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1361u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1359] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1361] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -4816,6 +4816,16 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1359] = {
      "{\"native\": \"fn hew_node_snapshot_current() -> *mut HewNodeSnapshot\"}",
      "native", "stable", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_FRESH, "hew_node_snapshot_free"},
+    {"hew_node_snapshot_filter_count",
+     "{\"native\": \"fn hew_node_snapshot_filter_count( *const "
+     "HewNodeSnapshot) -> i64\"}",
+     "native", "stable", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_node_snapshot_filter_event",
+     "{\"native\": \"fn hew_node_snapshot_filter_event( *const "
+     "HewNodeSnapshot, i64, ) -> PublicationFilterEvent\"}",
+     "native", "stable", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_node_snapshot_free",
      "{\"native\": \"fn hew_node_snapshot_free( *mut HewNodeSnapshot)\"}",
      "native", "stable", "not-applicable", "no-in-signature-extent",

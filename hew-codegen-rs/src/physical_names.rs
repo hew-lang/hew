@@ -255,6 +255,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             status,
             handle,
             &[
+                (AskError::WorkerAtCapacity as u64, 7),
                 (AskError::Refused as u64, 6),
                 (AskError::Cancelled as u64, 3),
                 (AskError::LocalShutdown as u64, 4),

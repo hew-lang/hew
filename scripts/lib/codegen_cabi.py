@@ -13,6 +13,10 @@ RECORDS = {
     "duration": ("hew-runtime/src/duration.rs", "HewDuration"),
     "fs_metadata": ("hew-runtime/src/file_secure.rs", "HewFsMetadata"),
     "fs_space": ("hew-runtime/src/file_secure.rs", "HewFsSpace"),
+    "snapshot_filter_event": (
+        "hew-runtime/src/hew_node/observation.rs",
+        "PublicationFilterEvent",
+    ),
     "snapshot_member": ("hew-runtime/src/hew_node/observation.rs", "Member"),
     "snapshot_registration": (
         "hew-runtime/src/hew_node/observation.rs",

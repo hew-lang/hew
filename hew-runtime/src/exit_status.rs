@@ -151,14 +151,18 @@ pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) 
             settle_supervised_fault(joined, ruling);
         }
     }
-    let mut armed = ARMED_RESTARTS.lock_or_recover();
-    armed.retain(|restart| *restart != record);
-    // A record settled while its restart was being armed has nothing left to
-    // wait for, so it is only added while it is open.
-    if ruling == FaultRuling::ArmedForRestart && AUTHORITY.is_open(record) {
-        armed.push(record);
+    // The parent can arm its restart before the child acknowledges the
+    // escalation. Only a final ruling can retire the parent's work.
+    if settled {
+        ARMED_RESTARTS
+            .lock_or_recover()
+            .retain(|restart| *restart != record);
+    } else if ruling == FaultRuling::ArmedForRestart {
+        let mut armed = ARMED_RESTARTS.lock_or_recover();
+        if AUTHORITY.is_open(record) && !armed.contains(&record) {
+            armed.push(record);
+        }
     }
-    drop(armed);
     crate::program_end::idle_edge();
 }
 
@@ -865,6 +869,11 @@ mod tests {
         assert!(!has_armed_restarts(), "a ruling is still to come");
         settle_supervised_fault(record, FaultRuling::ArmedForRestart);
         assert!(has_armed_restarts());
+        assert!(crate::shutdown::work_remains());
+        // The parent can arm a replacement before the child returns from
+        // publishing the escalation. The child's acknowledgement comes last.
+        settle_supervised_fault(record, FaultRuling::Escalated);
+        assert!(has_armed_restarts(), "the parent still owns the restart");
         assert!(crate::shutdown::work_remains());
         settle_supervised_fault(record, FaultRuling::Handled);
         assert!(!has_armed_restarts());

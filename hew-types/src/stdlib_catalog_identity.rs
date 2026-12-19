@@ -32,8 +32,9 @@ pub fn builtin_authority(endpoint: &str) -> Option<crate::runtime_call::RuntimeA
         });
     }
     match endpoint {
-        "deadline_remaining" => Some(Ambient),
-        ASSERT | PANIC => Some(Value),
+        // A deadline is data supplied with the invocation. Reading the
+        // remaining budget grants no authority to acquire a resource.
+        ASSERT | PANIC | "deadline_remaining" => Some(Value),
         _ => None,
     }
 }

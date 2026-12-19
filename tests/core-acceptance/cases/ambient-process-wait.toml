@@ -1,0 +1,14 @@
+[[case]]
+id = "ambient-process-wait"
+intent = "An expired request returns a typed child wait timeout without reaping the child or losing the handler."
+source = "cases/ambient-process-wait.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver"]
+
+[case.env]
+HEW_IO_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "wait timed out\n"
+exit = 0

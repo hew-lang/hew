@@ -1,0 +1,51 @@
+import std.io;
+import std.os;
+import std.process;
+
+actor Waiter {
+    receive fn run(executable: string, expired: bool) {
+        var command = process.command(executable, ["child"]);
+        command.stdin = process.Stdio.Piped;
+        let child = process.start(command).expect("start");
+        // The driver advances past the request budget. The child is held by
+        // the open stdin pipe until this turn releases its owner.
+        if expired {
+            sleep(50ms);
+        }
+        let budget = deadline_remaining().expect("incoming deadline");
+        assert((budget == 0ns) == expired);
+        match child.wait() {
+            .Err(process.ProcessError.TimedOut(remaining)) => assert(remaining == budget),
+            _ => panic("expected an expired wait"),
+        }
+        assert(child.try_wait().expect("poll").is_none());
+        child.kill().expect("child is still running");
+    }
+
+    receive fn alive() -> bool {
+        true
+    }
+}
+
+fn main() {
+    let args = os.args();
+    if args.len() > 1 {
+        let _ = io.read_line();
+        return;
+    }
+    let waiter = spawn Waiter;
+    for phase in 0..2 {
+        scope within 20ms {
+            let _ = waiter.run(args.get(0).expect("program"), phase == 0);
+        } handle failure {
+            match failure {
+                .Deadline { message } => {}
+                .Fault { message } => panic(message),
+            }
+        };
+        assert(waiter.alive().expect("handler survived"));
+    }
+    stop(waiter);
+    stopped(waiter);
+    println("wait timed out");
+}

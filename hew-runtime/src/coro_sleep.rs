@@ -393,4 +393,183 @@ mod tests {
             hew_timer_wheel_free(wheel);
         }
     }
+
+    #[test]
+    fn sleep_arm_and_cancel_visit_constant_entries_on_private_wheel() {
+        use crate::timer_wheel::{BUCKET_VISITS, ENTRY_VISITS};
+
+        fn measure(n: usize, delay_ms: i64, absolute: bool) -> ([usize; 3], [usize; 3]) {
+            let (ready, waker) = Readiness::new();
+            let duration_ns = delay_ms * 1_000_000;
+            // SAFETY: this test exclusively owns the wheel and every sleep
+            // handle, and frees every sleep before the wheel and waker drop.
+            unsafe {
+                let wheel = hew_timer_wheel_new();
+                let base_ns = timer_wheel_cursor_ms(wheel) * 1_000_000;
+                let base_ns_i64 = i64::try_from(base_ns).expect("cursor fits i64");
+                let arm_sleep = || {
+                    if absolute {
+                        start_until_on_wheel(
+                            base_ns_i64 + duration_ns,
+                            base_ns_i64,
+                            waker.descriptor(),
+                            wheel,
+                        )
+                    } else {
+                        start_on_wheel(duration_ns, base_ns, waker.descriptor(), wheel)
+                    }
+                };
+
+                let tail_target = arm_sleep();
+                let mut background = Vec::with_capacity(n - 1);
+                for _ in 1..n {
+                    background.push(start_on_wheel(
+                        duration_ns,
+                        base_ns,
+                        waker.descriptor(),
+                        wheel,
+                    ));
+                }
+
+                ENTRY_VISITS.set(0);
+                BUCKET_VISITS.set(0);
+                let head_target = arm_sleep();
+                let arm_idx = ENTRY_VISITS.replace(0);
+                let arm_bucket = BUCKET_VISITS.replace(0);
+
+                assert_eq!(
+                    hew_coro_sleep_status(tail_target),
+                    CoroStatus::Pending as i32
+                );
+                assert_eq!(
+                    hew_coro_sleep_status(head_target),
+                    CoroStatus::Pending as i32
+                );
+                for &sleep in &background {
+                    assert_eq!(hew_coro_sleep_status(sleep), CoroStatus::Pending as i32);
+                }
+
+                ENTRY_VISITS.set(0);
+                BUCKET_VISITS.set(0);
+                hew_coro_sleep_free(tail_target);
+                let cancel_tail_idx = ENTRY_VISITS.replace(0);
+                let cancel_tail_bucket = BUCKET_VISITS.replace(0);
+
+                ENTRY_VISITS.set(0);
+                BUCKET_VISITS.set(0);
+                hew_coro_sleep_free(head_target);
+                let cancel_head_idx = ENTRY_VISITS.replace(0);
+                let cancel_head_bucket = BUCKET_VISITS.replace(0);
+
+                for sleep in background {
+                    hew_coro_sleep_free(sleep);
+                }
+                assert!(!ready.take_ready());
+                hew_timer_wheel_free(wheel);
+                (
+                    [arm_idx, cancel_tail_idx, cancel_head_idx],
+                    [arm_bucket, cancel_tail_bucket, cancel_head_bucket],
+                )
+            }
+        }
+
+        for absolute in [false, true] {
+            for delay_ms in [5, 500, 50_000] {
+                let small = measure(256, delay_ms, absolute);
+                let large = measure(1024, delay_ms, absolute);
+                assert_eq!(
+                    small, large,
+                    "private-wheel sleep (absolute={absolute}, delay_ms={delay_ms}) must be O(1)"
+                );
+                assert_eq!(small, ([1, 2, 2], [1, 2, 2]));
+            }
+        }
+    }
+
+    #[cfg(not(hew_protocol_host))]
+    #[test]
+    fn sleep_arm_and_cancel_visit_constant_entries_independent_of_pending_timers() {
+        use crate::timer_periodic::ProcessWheelGuard;
+        use crate::timer_wheel::{BUCKET_VISITS, ENTRY_VISITS};
+
+        fn measure(n: usize, delay_ms: i64, absolute: bool) -> ([usize; 3], [usize; 3]) {
+            let (ready, waker) = Readiness::new();
+            let duration_ns = delay_ms * 1_000_000;
+            // SAFETY: this test owns every sleep handle and frees them before
+            // the waker and process-wheel guard drop.
+            unsafe {
+                let deadline_ns = crate::clock::hew_instant_now().saturating_add(duration_ns);
+                let arm_sleep = || {
+                    if absolute {
+                        hew_coro_sleep_until_new(deadline_ns, waker.descriptor())
+                    } else {
+                        hew_coro_sleep_new(duration_ns, waker.descriptor())
+                    }
+                };
+
+                // Place the tail target first so `n - 1` same-bucket prepends
+                // bury it at the tail of its wheel bucket list.
+                let tail_target = arm_sleep();
+                let mut background = Vec::with_capacity(n - 1);
+                for _ in 1..n {
+                    background.push(hew_coro_sleep_new(duration_ns, waker.descriptor()));
+                }
+
+                ENTRY_VISITS.set(0);
+                BUCKET_VISITS.set(0);
+                let head_target = arm_sleep();
+                let arm_idx = ENTRY_VISITS.replace(0);
+                let arm_bucket = BUCKET_VISITS.replace(0);
+
+                assert_eq!(
+                    hew_coro_sleep_status(tail_target),
+                    CoroStatus::Pending as i32
+                );
+                assert_eq!(
+                    hew_coro_sleep_status(head_target),
+                    CoroStatus::Pending as i32
+                );
+                for &sleep in &background {
+                    assert_eq!(hew_coro_sleep_status(sleep), CoroStatus::Pending as i32);
+                }
+
+                ENTRY_VISITS.set(0);
+                BUCKET_VISITS.set(0);
+                hew_coro_sleep_free(tail_target);
+                let cancel_tail_idx = ENTRY_VISITS.replace(0);
+                let cancel_tail_bucket = BUCKET_VISITS.replace(0);
+
+                ENTRY_VISITS.set(0);
+                BUCKET_VISITS.set(0);
+                hew_coro_sleep_free(head_target);
+                let cancel_head_idx = ENTRY_VISITS.replace(0);
+                let cancel_head_bucket = BUCKET_VISITS.replace(0);
+
+                for sleep in background {
+                    hew_coro_sleep_free(sleep);
+                }
+                assert!(!ready.take_ready());
+                (
+                    [arm_idx, cancel_tail_idx, cancel_head_idx],
+                    [arm_bucket, cancel_tail_bucket, cancel_head_bucket],
+                )
+            }
+        }
+
+        let _guard = ProcessWheelGuard::new();
+        for absolute in [false, true] {
+            for delay_ms in [
+                ProcessWheelGuard::far_delay_ms(),
+                ProcessWheelGuard::OVERFLOW_DELAY_MS,
+            ] {
+                let small = measure(256, delay_ms, absolute);
+                let large = measure(1024, delay_ms, absolute);
+                assert_eq!(
+                    small, large,
+                    "sleep (absolute={absolute}, delay_ms={delay_ms}) must be O(1) in pending timers"
+                );
+                assert_eq!(small, ([1, 2, 2], [1, 2, 2]));
+            }
+        }
+    }
 }

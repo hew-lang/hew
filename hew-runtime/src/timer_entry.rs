@@ -10,6 +10,13 @@ pub(crate) use index::Index;
 #[cfg(test)]
 pub(crate) use index::ENTRY_VISITS;
 
+// Count bucket-list node touches (head insertions and neighbour pointer hops)
+// on the calling thread so O(1) tests also catch linear list scans.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BUCKET_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Bucket {
     Near(usize),
@@ -20,28 +27,79 @@ pub(super) enum Bucket {
 pub(super) type Live = Index<*mut HewTimerEntry>;
 
 /// A single timer entry stored inside the wheel.
-#[repr(C)]
-#[derive(Debug)]
-pub struct HewTimerEntry {
-    pub(super) deadline_ms: u64,
-    pub(super) generation: u64,
-    pub(super) cb: Option<HewTimerCb>,
-    pub(super) data: *mut c_void,
-    pub(super) cancelled: c_int,
-    pub(super) fraction_ns: u32,
-    pub(super) bucket: Bucket,
-    pub(super) prev: *mut HewTimerEntry,
-    pub(super) next: *mut HewTimerEntry,
-}
+mod node {
+    use super::{Bucket, Deadline, HewTimerCb};
+    use std::ffi::{c_int, c_void};
+    use std::ptr;
 
-impl HewTimerEntry {
-    pub(super) fn deadline(&self) -> Deadline {
-        Deadline {
-            millis: self.deadline_ms,
-            fraction_ns: self.fraction_ns,
+    #[repr(C)]
+    #[derive(Debug)]
+    pub struct HewTimerEntry {
+        pub(in super::super) deadline_ms: u64,
+        pub(in super::super) generation: u64,
+        pub(in super::super) cb: Option<HewTimerCb>,
+        pub(in super::super) data: *mut c_void,
+        pub(in super::super) cancelled: c_int,
+        pub(in super::super) fraction_ns: u32,
+        pub(in super::super) bucket: Bucket,
+        prev: *mut HewTimerEntry,
+        next: *mut HewTimerEntry,
+    }
+
+    impl HewTimerEntry {
+        pub(in super::super) fn new(
+            deadline: Deadline,
+            generation: u64,
+            cb: Option<HewTimerCb>,
+            data: *mut c_void,
+        ) -> Self {
+            Self {
+                deadline_ms: deadline.millis,
+                generation,
+                cb,
+                data,
+                cancelled: 0,
+                fraction_ns: deadline.fraction_ns,
+                bucket: Bucket::Overflow,
+                prev: ptr::null_mut(),
+                next: ptr::null_mut(),
+            }
+        }
+
+        pub(in super::super) fn deadline(&self) -> Deadline {
+            Deadline {
+                millis: self.deadline_ms,
+                fraction_ns: self.fraction_ns,
+            }
+        }
+
+        #[inline]
+        pub(in super::super) fn prev_entry(&self) -> *mut Self {
+            #[cfg(test)]
+            super::BUCKET_VISITS.set(super::BUCKET_VISITS.get() + 1);
+            self.prev
+        }
+
+        #[inline]
+        pub(in super::super) fn next_entry(&self) -> *mut Self {
+            #[cfg(test)]
+            super::BUCKET_VISITS.set(super::BUCKET_VISITS.get() + 1);
+            self.next
+        }
+
+        #[inline]
+        pub(in super::super) fn set_prev(&mut self, prev: *mut Self) {
+            self.prev = prev;
+        }
+
+        #[inline]
+        pub(in super::super) fn set_next(&mut self, next: *mut Self) {
+            self.next = next;
         }
     }
 }
+
+pub use node::HewTimerEntry;
 
 // SAFETY: Entries are only accessed under the wheel's Mutex.
 unsafe impl Send for HewTimerEntry {}
@@ -51,7 +109,7 @@ pub(super) fn free_entry_list(mut head: *mut HewTimerEntry) {
     while !head.is_null() {
         // SAFETY: each node was Box-allocated and is owned by the wheel.
         unsafe {
-            let next = (*head).next;
+            let next = (*head).next_entry();
             drop(Box::from_raw(head));
             head = next;
         }
@@ -72,13 +130,15 @@ unsafe impl Send for ExpiredEntry {}
 
 /// Link a newly allocated or detached node at the head of its bucket.
 pub(super) fn prepend(head: &mut *mut HewTimerEntry, entry: *mut HewTimerEntry, bucket: Bucket) {
+    #[cfg(test)]
+    BUCKET_VISITS.set(BUCKET_VISITS.get() + 1);
     // SAFETY: the wheel exclusively owns this node and the bucket under lock.
     unsafe {
         (*entry).bucket = bucket;
-        (*entry).prev = ptr::null_mut();
-        (*entry).next = *head;
+        (*entry).set_prev(ptr::null_mut());
+        (*entry).set_next(*head);
         if !head.is_null() {
-            (**head).prev = entry;
+            (**head).set_prev(entry);
         }
         *head = entry;
     }
@@ -98,14 +158,14 @@ pub(super) fn lookup(
 fn unlink(head: &mut *mut HewTimerEntry, cur: *mut HewTimerEntry) {
     // SAFETY: cur is linked in this bucket and the wheel lock covers both neighbours.
     unsafe {
-        let (prev, next) = ((*cur).prev, (*cur).next);
+        let (prev, next) = ((*cur).prev_entry(), (*cur).next_entry());
         if prev.is_null() {
             *head = next;
         } else {
-            (*prev).next = next;
+            (*prev).set_next(next);
         }
         if !next.is_null() {
-            (*next).prev = prev;
+            (*next).set_prev(prev);
         }
     }
 }
@@ -122,7 +182,7 @@ pub(super) fn collect_expired_entries_at(
     while !cur.is_null() {
         // SAFETY: the bucket belongs to the wheel under its lock.
         unsafe {
-            let next = (*cur).next;
+            let next = (*cur).next_entry();
             if (*cur).deadline() <= now {
                 unlink(head, cur);
                 live.remove(cur as usize);

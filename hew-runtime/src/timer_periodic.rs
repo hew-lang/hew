@@ -562,6 +562,60 @@ pub unsafe extern "C" fn hew_actor_cancel_periodic(handle: *mut c_void) {
 #[cfg(test)]
 pub(crate) static TICKER_TEST_MUTEX: Mutex<()> = Mutex::new(());
 
+/// Serializes process-wheel tests against runtime teardown and periodic-wheel
+/// shutdown without mutating process-wide simulated time.
+#[cfg(test)]
+pub(crate) struct ProcessWheelGuard {
+    _ticker: std::sync::MutexGuard<'static, ()>,
+    _runtime: crate::RuntimeTestGuard,
+}
+
+#[cfg(test)]
+impl ProcessWheelGuard {
+    /// Overflow-bucket delay (60 s >= 16.384 s wheel range). Every timer armed
+    /// at this delay lands in the single overflow list regardless of clock
+    /// alignment, and cannot expire during a unit test.
+    pub(crate) const OVERFLOW_DELAY_MS: i64 = 60_000;
+
+    pub(crate) fn new() -> Self {
+        let runtime = crate::runtime_test_guard();
+        let ticker = TICKER_TEST_MUTEX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(not(target_arch = "wasm32"))]
+        reset_periodic_admission();
+        let wheel = global_wheel();
+        assert!(!wheel.is_null(), "process timer wheel must be available");
+        // Advance the wheel cursor to the current monotonic clock so L1 (far)
+        // delays land in L1 rather than overflowing a stale cursor.
+        // SAFETY: `TICKER_TEST_MUTEX` and `runtime_test_guard()` serialize
+        // access against process-wheel teardown.
+        unsafe {
+            crate::timer_wheel::hew_timer_wheel_tick(wheel);
+        }
+        Self {
+            _ticker: ticker,
+            _runtime: runtime,
+        }
+    }
+
+    /// Return an L1 (far-bucket) delay around 10 s aligned near the start of a
+    /// 256 ms L1 slot so a burst of timer arms lands in the same L1 bucket
+    /// without risk of expiring on real wall-clock time.
+    pub(crate) fn far_delay_ms() -> i64 {
+        // SAFETY: monotonic clock sampling has no preconditions.
+        let now_ms = unsafe { crate::clock::hew_now_ms() };
+        let base_delay = 10_000_u64;
+        let slot_offset = now_ms.saturating_add(base_delay) % 256;
+        let adjust = if slot_offset > 16 {
+            256 - slot_offset + 16
+        } else {
+            16 - slot_offset
+        };
+        i64::try_from(base_delay + adjust).expect("far delay fits i64")
+    }
+}
+
 /// Tear down the global periodic timer wheel.
 ///
 /// Called once during process shutdown. After this call, no periodic timers

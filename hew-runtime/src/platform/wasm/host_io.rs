@@ -18,6 +18,11 @@ impl RemoteAdmissionSlot {
     pub(crate) const NONE: Self = Self;
 
     #[inline]
+    pub(crate) fn through_target(self, _token: HewLocalPidId, message: i32) -> (Self, i32) {
+        (self, message)
+    }
+
+    #[inline]
     pub(crate) fn is_some(&self) -> bool {
         false
     }

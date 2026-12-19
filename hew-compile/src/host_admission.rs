@@ -2993,6 +2993,12 @@ fn main() { launch(); }
         let declaration =
             "import std.net;\nactor Worker { #[wire] receive fn ping() -> i64 { 21 } }\n";
         for (setup, call, operation) in [
+            (
+                "let worker = spawn Worker;",
+                r#"Node.publish("worker", worker, visibility: .Local)"#,
+                "Node.publish",
+            ),
+            ("", r#"Node.lookup<Worker>("worker")"#, "Node.lookup"),
             ("", "Node.peer(Node.id().expect(\"node\"))", "Node.peer"),
             (
                 "let peer = Node.peer(Node.id().expect(\"node\")).expect(\"peer\");",

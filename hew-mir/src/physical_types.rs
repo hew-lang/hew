@@ -1416,7 +1416,7 @@ pub enum PhysicalTerminator {
     },
     ServiceAcquire {
         actor: ActorId,
-        export: bool,
+        operation: hew_types::runtime_call::ServiceOp,
         args: Vec<ArgumentTransfer>,
         result: StorageId,
         normal: PhysicalEdge,

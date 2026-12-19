@@ -282,10 +282,12 @@ pub(super) enum MethodContract {
     Interceptor,
 }
 
+pub(super) const FILTER_WAIT_ADVICE: &str = "A publication filter of type `fn[nowait, send](PeerInfo) -> bool` must not wait. Do the waiting before publishing and capture the result";
+
 /// A wait witness can be in a different file from the supplied argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WaitSite {
-    span: Span,
+    key: SpanKey,
     source_module: Option<String>,
 }
 
@@ -314,6 +316,9 @@ pub(super) struct EffectGraph {
     /// execute the body or contribute its effect to the enclosing code.
     pub(super) value_uses: HashMap<SpanKey, crate::DefId>,
     pub(super) argument_sites: HashMap<(SpanKey, usize), SpanKey>,
+    /// Diagnostic context only. The ordinary callable qualifiers enforce
+    /// the predicate contract, including through forwarded arguments.
+    pub(super) filter_arguments: HashSet<SpanKey>,
     constrained: HashMap<TypeBindingId, WaitSite>,
     /// Closures whose invoked captures must satisfy a non-waiting boundary.
     pub(super) constrained_closures: HashSet<EffectBody>,
@@ -1421,7 +1426,7 @@ impl Checker {
 
     fn wait_site(&self, key: &SpanKey) -> WaitSite {
         WaitSite {
-            span: key.start..key.end,
+            key: key.clone(),
             source_module: self.current_diagnostic_source_module(),
         }
     }
@@ -1490,7 +1495,7 @@ impl Checker {
                         .constrained
                         .entry(*id)
                         .or_insert_with(|| WaitSite {
-                            span: key.start..key.end,
+                            key: key.clone(),
                             source_module: call.source_module.clone(),
                         });
                 }
@@ -1541,10 +1546,14 @@ impl Checker {
                     let mut error = crate::error::TypeError::new(
                         crate::error::TypeErrorKind::InvalidOperation,
                         key.start..key.end,
-                        "a waiting callback cannot fill a non-waiting slot",
+                        if self.effect_graph.filter_arguments.contains(&origin.key) {
+                            FILTER_WAIT_ADVICE
+                        } else {
+                            "a waiting callback cannot fill a non-waiting slot"
+                        },
                     )
                     .with_note_source(
-                        origin.span.clone(),
+                        origin.key.start..origin.key.end,
                         "this use requires a non-waiting callback",
                         origin.source_module.clone(),
                     );
@@ -1920,6 +1929,10 @@ impl Checker {
                 EffectBody::GeneratorBlock(_) => "generator block".to_string(),
                 EffectBody::Closure(_) => "closure".to_string(),
             };
+            let boundary = match &obligation.slot {
+                ObligationSlot::Callback(origin) => &origin.key,
+                _ => &obligation.key,
+            };
             let message = match &obligation.slot {
                 ObligationSlot::Method(MethodContract::Nowait) => {
                     format!("{subject} suspends via `{witness}`. A #[nowait] function cannot wait")
@@ -1927,6 +1940,10 @@ impl Checker {
                 ObligationSlot::Method(MethodContract::Interceptor) => {
                     format!("{subject} suspends via `{witness}`. An interceptor cannot wait")
                 }
+                ObligationSlot::NowaitArgument | ObligationSlot::Callback(_)
+                    if graph.filter_arguments.contains(boundary) => format!(
+                    "{subject} suspends via `{witness}`. {FILTER_WAIT_ADVICE}"
+                ),
                 ObligationSlot::Callback(_) => format!(
                     "{subject} suspends via `{witness}`. This use requires a non-waiting callback"
                 ),
@@ -1993,14 +2010,14 @@ impl Checker {
                 }
                 if let ObligationSlot::Callback(origin) = &obligation.slot {
                     error = error.with_note_source(
-                        origin.span.clone(),
+                        origin.key.start..origin.key.end,
                         "this use requires a non-waiting callback",
                         origin.source_module.clone(),
                     );
                 }
                 if let Some(site) = graph.intrinsic_sites.get(&obligation.body) {
                     error = error.with_note_source(
-                        site.span.clone(),
+                        site.key.start..site.key.end,
                         "this operation can wait",
                         site.source_module.clone(),
                     );

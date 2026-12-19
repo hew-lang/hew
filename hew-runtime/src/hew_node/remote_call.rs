@@ -281,6 +281,7 @@ pub(super) enum RemoteCallRoute {
         Arc<PendingReply>,
         std::sync::Weak<super::service::ServiceExports>,
     ),
+    Lookup(Box<super::lookup::Lookup>),
     Failed(AskError),
 }
 
@@ -307,6 +308,13 @@ impl HewRemoteCall {
             RemoteCallRoute::Wire(pending, _, _)
             | RemoteCallRoute::Offer(pending, _)
             | RemoteCallRoute::Import(pending, _) => pending,
+            RemoteCallRoute::Lookup(lookup) => {
+                if lookup.ready() {
+                    return true;
+                }
+                self.timed_out = self.deadline.expired();
+                return self.timed_out;
+            }
             RemoteCallRoute::Failed(_) => return true,
         };
         if self.timed_out
@@ -407,7 +415,7 @@ impl Drop for HewRemoteCall {
                     withdraw_remote(&self.route);
                 }
             }
-            RemoteCallRoute::Failed(_) => {}
+            RemoteCallRoute::Lookup(_) | RemoteCallRoute::Failed(_) => {}
         }
         // SAFETY: the operation uniquely owns its timer, released once here.
         unsafe { crate::coro_sleep::hew_coro_sleep_free(self.timer) };
@@ -569,7 +577,22 @@ pub unsafe extern "C" fn hew_remote_call_take(
         // SAFETY: the acquisition uses the same ready-once operation contract.
         return unsafe { super::service_api::take_acquisition(operation, output) };
     }
-    let pending = match &operation.route {
+    let pending = match &mut operation.route {
+        RemoteCallRoute::Lookup(lookup) => {
+            if output.is_null() {
+                return AskError::StaleRef as i32;
+            }
+            if operation.timed_out {
+                return AskError::Timeout as i32;
+            }
+            let token = match lookup.take() {
+                Ok(token) => token,
+                Err(reason) => return reason as i32,
+            };
+            // SAFETY: generated code supplies one target word for the actor handle.
+            unsafe { output.cast::<usize>().write(token.as_usize()) };
+            return AskError::None as i32;
+        }
         RemoteCallRoute::Wire(..) if operation.timed_out => return AskError::Timeout as i32,
         RemoteCallRoute::Wire(pending, _, _) => pending,
         RemoteCallRoute::Failed(error) => return *error as i32,

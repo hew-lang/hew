@@ -767,7 +767,8 @@ impl Checker {
                 decl_id,
                 inherent_methods,
                 is_interceptor,
-                decl_id == service_export_decl,
+                decl_id == service_export_decl
+                    || decl_id == crate::DefTable::known(crate::KnownDecl::Publication),
             );
         }
     }

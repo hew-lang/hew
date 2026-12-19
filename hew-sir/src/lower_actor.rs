@@ -232,6 +232,12 @@ impl InstanceService<'_> {
             id,
             declaration: source.declaration,
             handle_ty: ty.clone(),
+            service_interface: protocol.service_interface.as_ref().map(|(owner, args)| {
+                hew_types::NominalInstance {
+                    nominal: *owner,
+                    args: args.iter().map(|arg| substitution.apply(arg)).collect(),
+                }
+            }),
             interceptor_chain: chain.to_vec(),
             state_ty,
             fields,

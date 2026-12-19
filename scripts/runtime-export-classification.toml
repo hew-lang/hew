@@ -188,6 +188,7 @@ non-declarable-stdlib = [
   "hew_regex_group_text",
   "hew_regex_match",
   "hew_service_export_close",
+  "hew_publication_close",
 ]
 
 # jit: stable — handle-oriented/user-visible runtime surface that JIT
@@ -376,18 +377,16 @@ stable = [
   "hew_node_api_identity_key",
   "hew_node_api_shutdown",
   "hew_node_api_start_config",
-  "hew_node_api_unregister",
   "hew_node_enable_quic",
   "hew_node_enable_tcp",
   "hew_node_enable_unix",
-  "hew_node_name_register",
-  "hew_node_name_unregister",
-  "hew_node_name_whereis",
   "hew_node_snapshot_count",
   "hew_node_snapshot_current",
   "hew_node_snapshot_free",
   "hew_node_snapshot_local",
   "hew_node_snapshot_member",
+  "hew_node_snapshot_filter_count",
+  "hew_node_snapshot_filter_event",
   "hew_node_snapshot_registration",
   "hew_node_snapshot_valid",
   "hew_node_start",
@@ -1287,7 +1286,8 @@ non-declarable = [
   "hew_native_runtime_finish",
   "hew_node_api_connect_string",
   "hew_node_api_id",
-  "hew_node_api_lookup_location_string",
+  "hew_node_lookup_new",
+  "hew_node_publish",
   "hew_node_id_display",
   "hew_node_last_error",
   "hew_node_peer_new",
@@ -1505,9 +1505,10 @@ discharge-depth = "none"
 # string_as_str / string_as_bytes and returns a scalar, so no owner crosses the
 # boundary in either direction and the caller keeps every handle it passed.
 [[ownership.contracts]]
-symbol = "hew_node_api_unregister"
+symbol = "hew_publication_close"
+resource-param-types = ["std.builtins.Publication"]
 result = "none"
-params = ["borrow"]
+params = ["consume"]
 release-symbol = ""
 discharge-depth = "none"
 
@@ -6578,6 +6579,23 @@ params = ["borrow", "borrow"]
 resource-param-types = ["std.net.cluster.NativeSnapshot", ""]
 release-symbol = ""
 discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_node_snapshot_filter_count"
+result = "none"
+params = ["borrow"]
+resource-param-types = ["std.net.cluster.NativeSnapshot"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_node_snapshot_filter_event"
+result = "fresh"
+params = ["borrow", "borrow"]
+resource-param-types = ["std.net.cluster.NativeSnapshot", ""]
+release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
 
 [[ownership.contracts]]
 # Registration records transfer their fresh managed name field, as calendar

@@ -1248,7 +1248,7 @@ fn register() {
             r#"import std.net.service;
                #[open] #[wire] enum Event { A @0; }
                interface Worker { receive fn next() -> Event; }
-               fn discover() { let _ = service.acquire<Worker>("worker"); }"#,
+               fn discover() { let _ = Node.lookup<Worker>("worker"); }"#,
         ] {
             let output = check_wasm_with_registry(source);
             assert!(
@@ -1313,15 +1313,15 @@ fn register() {
     }
 
     #[test]
-    fn wasm_rejects_node_register_and_lookup() {
-        // `Node::register` (actor-handle arg) and `Node::lookup` (Location result)
+    fn wasm_rejects_node_publish_and_lookup() {
+        // `Node::publish` (actor-handle arg) and `Node::lookup` (actor result)
         // both ride the native registry transport and must fail closed too.
         let source = concat!(
             "actor Worker { receive fn ping() {} }\n",
             "fn main() {\n",
             "    let w = spawn Worker;\n",
-            "    Node.register(\"w\", w);\n",
-            "    let _ = Node.lookup(\"w\");\n",
+            "    let p = Node.publish(\"w\", w, visibility: .Local);\n",
+            "    let _ = Node.lookup<Worker>(\"w\");\n",
             "}\n",
         );
         let output = check_wasm(source);
@@ -1335,7 +1335,7 @@ fn register() {
             .count();
         assert!(
             count >= 2,
-            "Node::register and Node::lookup should each fail closed on WASM; got errors: {:?}",
+            "Node::publish and Node::lookup should each fail closed on WASM; got errors: {:?}",
             output.errors
         );
     }

@@ -1,0 +1,36 @@
+// A mailbox acknowledgement proves the second turn is queued before close.
+// The final completion call on the original actor drains that queue.
+import std.stream;
+
+actor Worker {
+    var entries: i64 = 0;
+
+    receive fn hold(consume gate: stream.Stream<i64>, consume ready: stream.Sink<i64>) {
+        entries += 1;
+        ready.send(1).expect("signal entry");
+        gate.recv().expect("release turn");
+    }
+
+    receive fn work() {
+        entries += 1;
+    }
+
+    receive fn count() -> i64 {
+        entries
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    let publication = Node.publish("worker", worker, visibility: .Local).expect("publish");
+    let found = Node.lookup<Worker>("worker").expect("lookup");
+    let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let (ready, entered): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("ready");
+    mailbox(found).hold(gate, ready).expect("queue first turn");
+    assert(entered.recv().expect("first turn entered") == 1);
+    mailbox(found).work().expect("queue second turn");
+    publication.close();
+    release.send(1).expect("resume claimed turn");
+    assert(worker.count().expect("drain queue") == 1);
+    println("one entry");
+}

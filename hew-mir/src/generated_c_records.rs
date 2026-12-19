@@ -718,6 +718,26 @@ pub mod poll {
     pub const STATE: u32 = 2;
 }
 
+/// Runtime `PublicationFilterEvent` record.
+pub mod snapshot_filter_event {
+    use super::{FieldKind, Record};
+
+    /// Field names and carriers in C declaration order.
+    #[rustfmt::skip]
+    pub const RECORD: Record = Record::new("PublicationFilterEvent", &[
+        ("name", FieldKind::Pointer),
+        ("peer", FieldKind::Pointer),
+        ("reason", FieldKind::Pointer),
+    ]);
+
+    /// Index of `name`.
+    pub const NAME: u32 = 0;
+    /// Index of `peer`.
+    pub const PEER: u32 = 1;
+    /// Index of `reason`.
+    pub const REASON: u32 = 2;
+}
+
 /// Runtime `Member` record.
 pub mod snapshot_member {
     use super::{FieldKind, Record};
@@ -1054,6 +1074,7 @@ pub const RECORDS: &[Record] = &[
     node_id::RECORD,
     notification_target::RECORD,
     poll::RECORD,
+    snapshot_filter_event::RECORD,
     snapshot_member::RECORD,
     snapshot_registration::RECORD,
     string_cursor_step::RECORD,

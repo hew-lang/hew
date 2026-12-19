@@ -2,14 +2,14 @@ import std.net.cluster;
 
 // A registration can outlive a lost connection. Wait for the same
 // worker's new session before accepting its new grant.
-pub fn warehouse(previous: Location) -> NodeId {
+pub fn warehouse(previous: Location) {
     let watch = cluster.watch().expect("watch warehouse");
     loop {
         let snapshot = watch.snapshot().expect("warehouse snapshot");
         for entry in snapshot.registrations {
             let here = entry.location;
             if entry.name == "warehouse" && here.node_id() == previous.node_id() && here.incarnation() > previous.incarnation() {
-                return here.node_id();
+                return;
             }
         }
         assert(watch.changes.recv().is_some());

@@ -50,8 +50,8 @@ const BUILTIN_ENUM_ABI: &[BuiltinEnumAbi] = &[
     BuiltinEnumAbi {
         module: "std.builtins",
         name: "LookupError",
-        variant_count: 7,
-        order_fingerprint: 0xc14a_42ae_aba5_3121,
+        variant_count: 8,
+        order_fingerprint: 0xa2af_e02b_4a23_6e65,
         suppress_from_sandbox_emit: true,
     },
     BuiltinEnumAbi {

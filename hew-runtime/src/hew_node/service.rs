@@ -6,7 +6,7 @@ use super::{
 use crate::envelope::{NodeSessionIdentity, ServiceOfferPayload};
 use crate::internal::types::AskError;
 use crate::lifetime::live_actors::{self, ActorIncarnation};
-use crate::lifetime::local_handles::{self, HewLocalPidId};
+use crate::lifetime::local_handles::{self, HewLocalPidId, PublicationAuthority};
 use crate::node_identity::{Location, Target};
 use crate::util::MutexExt;
 use hew_codec::contract::{Comparison, Contract};
@@ -26,10 +26,46 @@ const SERVICE_RETRACT_LIMIT: usize = SERVICE_EXPORT_LIMIT;
 /// are refused at capacity until a retraction or session replacement frees an
 /// entry; losing a retraction must not make a live grant importable again.
 const SERVICE_IMPORTED_LIMIT: usize = SERVICE_EXPORT_LIMIT;
+/// High bit distinguishing publication lookup grants from explicit session
+/// exports so reclaimed lookup grants can be authenticated statelessly.
+const LOOKUP_GRANT_BIT: u64 = 1 << 63;
+
+fn lookup_grant_tag(
+    key: &[u8; 32],
+    seq: u32,
+    recipient: NodeSessionIdentity,
+    location: Location,
+) -> u32 {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"hew-lookup-grant-v1\0");
+    hasher.update(key);
+    hasher.update(seq.to_le_bytes());
+    hasher.update(recipient.node_id.to_bytes());
+    hasher.update(recipient.session_incarnation.to_le_bytes());
+    hasher.update(location.node().to_bytes());
+    hasher.update(location.incarnation().to_le_bytes());
+    match location.target() {
+        Target::Direct(serial) => {
+            hasher.update([0_u8]);
+            hasher.update(serial.get().to_le_bytes());
+        }
+        Target::Role(token) => {
+            hasher.update([1_u8]);
+            hasher.update(token.get().to_le_bytes());
+        }
+    }
+    let digest = hasher.finalize();
+    u32::from_le_bytes([digest[0], digest[1], digest[2], digest[3]])
+}
 
 #[derive(Debug)]
 struct ExportRecord {
     authority: ExportAuthority,
+    /// Retain publication admission for both direct lookups and explicit
+    /// session exports of handles which were themselves acquired by lookup.
+    publication: Option<PublicationAuthority>,
+    lookup: bool,
     dispatch: usize,
     offer: ServiceOfferPayload,
     /// The recipient session acknowledges this offer on any of its
@@ -60,6 +96,14 @@ impl Drop for ExportRecord {
 }
 
 impl ExportRecord {
+    fn claim<R>(&self, claim: impl FnOnce() -> R) -> Result<R, AskError> {
+        if let Some(publication) = &self.publication {
+            publication.claim(claim).ok_or(AskError::StaleRef)
+        } else {
+            Ok(claim())
+        }
+    }
+
     fn awaiting_acknowledgement(&self) -> bool {
         self.session_scoped && !self.acknowledged
     }
@@ -199,11 +243,79 @@ struct ServiceState {
     /// before releasing the manager.
     manager: *const crate::connection::HewConnMgr,
     next_grant: u64,
+    next_lookup_seq: u32,
+    revocation_key: [u8; 32],
+    retired_revocation_keys: Vec<[u8; 32]>,
+    pending: HashMap<(NodeSessionIdentity, u64), Arc<AtomicBool>>,
     exports: HashMap<u64, ExportRecord>,
     retractions: VecDeque<Retraction>,
+    latest_peer_session: HashMap<crate::node_identity::NodeId, u32>,
+    lookup_releases: HashMap<NodeSessionIdentity, SessionLookupReleases>,
     offers: VecDeque<QueuedOffer>,
     imported: VecDeque<ServiceOfferPayload>,
     waiters: Vec<ImportWaiter>,
+}
+
+/// Per-issuer lookup release tracking.
+///
+/// Releases that could not be transmitted (disconnected or failed write) stay in
+/// `unsent` with no eviction until a live connection actually transmits them.
+/// Transmitted releases remain in bounded replay rings (separate for acquired
+/// handles vs. cancelled in-flight lookups) so a sudden post-write disconnect
+/// still replays them without an in-flight burst evicting an acquired handle.
+#[derive(Default)]
+struct SessionLookupReleases {
+    unsent: HashMap<u64, bool>,
+    recent_acquired: VecDeque<u64>,
+    recent_pending: VecDeque<u64>,
+}
+
+impl SessionLookupReleases {
+    fn record_unsent(&mut self, request_id: u64, acquired: bool) {
+        self.recent_acquired.retain(|&id| id != request_id);
+        self.recent_pending.retain(|&id| id != request_id);
+        self.unsent
+            .entry(request_id)
+            .and_modify(|was_acquired| *was_acquired |= acquired)
+            .or_insert(acquired);
+    }
+
+    fn record_recent(&mut self, request_id: u64, acquired: bool) {
+        let queue = if acquired {
+            &mut self.recent_acquired
+        } else {
+            &mut self.recent_pending
+        };
+        if let Some(pos) = queue.iter().position(|&id| id == request_id) {
+            queue.remove(pos);
+        } else if queue.len() >= SERVICE_EXPORT_LIMIT {
+            queue.pop_front();
+        }
+        queue.push_back(request_id);
+    }
+
+    fn take_replay(&mut self) -> Vec<(u64, bool)> {
+        let mut out = Vec::with_capacity(
+            self.recent_acquired.len() + self.recent_pending.len() + self.unsent.len(),
+        );
+        // Replay existing recent rings first so newly transmitted `unsent`
+        // releases append at the newest tail rather than being evicted by older
+        // entries already in the ring.
+        for &id in &self.recent_acquired {
+            if !self.unsent.contains_key(&id) {
+                out.push((id, true));
+            }
+        }
+        for &id in &self.recent_pending {
+            if !self.unsent.contains_key(&id) && !out.iter().any(|&(existing, _)| existing == id) {
+                out.push((id, false));
+            }
+        }
+        let mut unsent: Vec<(u64, bool)> = self.unsent.drain().collect();
+        unsent.sort_unstable_by_key(|&(id, _)| id);
+        out.extend(unsent);
+        out
+    }
 }
 
 // SAFETY: the manager pointer is dereferenced only under the state lock while
@@ -233,7 +345,9 @@ impl ServiceState {
         else {
             return;
         };
-        if claim.peer_session() != recipient || !claim.service_sessions() {
+        if claim.peer_session() != recipient
+            || (ctrl_kind != crate::envelope::CTRL_LOOKUP_RELEASE && !claim.service_sessions())
+        {
             return;
         }
         let Ok(bytes) = crate::envelope::encode_control_frame(&crate::envelope::ControlFrame {
@@ -293,6 +407,158 @@ impl ServiceState {
         );
     }
 
+    fn is_superseded_session(&self, peer: NodeSessionIdentity) -> bool {
+        self.latest_peer_session
+            .get(&peer.node_id)
+            .is_some_and(|&incarnation| peer.session_incarnation < incarnation)
+    }
+
+    /// Send a lookup release and return `true` if it was handed to a live
+    /// connection's send pool. If the asynchronous write later fails, the
+    /// completion callback re-parks `(issuer, request_id)` as unsent.
+    fn try_send_lookup_release(
+        &self,
+        owner: &Arc<ServiceExports>,
+        issuer: NodeSessionIdentity,
+        request_id: u64,
+        acquired: bool,
+    ) -> bool {
+        if self.closed || self.manager.is_null() {
+            return false;
+        }
+        // SAFETY: an open state's manager outlives this lock; see `manager`.
+        let manager = unsafe { &*self.manager };
+        let Some(claim) = crate::connection::claim_send_by_identity(manager, issuer.node_id, None)
+        else {
+            return false;
+        };
+        if claim.peer_session() != issuer {
+            return false;
+        }
+        let payload = crate::node_protocol_generated::LookupRelease { request_id }
+            .encode(hew_codec::Format::Cbor);
+        let Ok(bytes) = crate::envelope::encode_control_frame(&crate::envelope::ControlFrame {
+            version: crate::envelope::WIRE_VERSION,
+            ctrl_kind: crate::envelope::CTRL_LOOKUP_RELEASE,
+            payload,
+        }) else {
+            return false;
+        };
+        let owner = Arc::downgrade(owner);
+        claim
+            .submit(
+                move || Some(bytes),
+                move |result| {
+                    if result.is_err() {
+                        if let Some(owner) = owner.upgrade() {
+                            let mut state = owner.state.lock_or_recover();
+                            if !state.closed && !state.is_superseded_session(issuer) {
+                                state
+                                    .lookup_releases
+                                    .entry(issuer)
+                                    .or_default()
+                                    .record_unsent(request_id, acquired);
+                            }
+                        }
+                    }
+                },
+            )
+            .is_ok()
+    }
+
+    fn reclaim_revoked_lookups(&mut self) {
+        self.exports.retain(|_, record| {
+            !(record.lookup
+                && record
+                    .publication
+                    .as_ref()
+                    .is_some_and(|publication| !publication.is_live()))
+        });
+    }
+
+    fn allocate_lookup_grant_id(
+        &mut self,
+        recipient: NodeSessionIdentity,
+        location: Location,
+    ) -> u64 {
+        loop {
+            if self.next_lookup_seq == 0 || self.next_lookup_seq > 0x7fff_ffff {
+                self.retired_revocation_keys.push(self.revocation_key);
+                self.revocation_key = rand::random();
+                self.next_lookup_seq = 1;
+            }
+            let seq = self.next_lookup_seq;
+            self.next_lookup_seq += 1;
+            let tag = lookup_grant_tag(&self.revocation_key, seq, recipient, location);
+            let grant_id = LOOKUP_GRANT_BIT | (u64::from(seq) << 32) | u64::from(tag);
+            if !self.exports.contains_key(&grant_id) {
+                return grant_id;
+            }
+        }
+    }
+
+    fn is_issued_lookup_grant(
+        &self,
+        grant: u64,
+        peer: NodeSessionIdentity,
+        location: Location,
+    ) -> bool {
+        if grant & LOOKUP_GRANT_BIT == 0 {
+            return false;
+        }
+        let seq = ((grant >> 32) & 0x7fff_ffff) as u32;
+        if seq == 0 {
+            return false;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "low 32 bits of lookup grant_id carry the authentication tag"
+        )]
+        let tag = grant as u32;
+        if seq < self.next_lookup_seq
+            && tag == lookup_grant_tag(&self.revocation_key, seq, peer, location)
+        {
+            return true;
+        }
+        self.retired_revocation_keys
+            .iter()
+            .any(|key| tag == lookup_grant_tag(key, seq, peer, location))
+    }
+
+    fn replay_peer_session(&mut self, owner: &Arc<ServiceExports>, peer: NodeSessionIdentity) {
+        if self.is_superseded_session(peer) {
+            return;
+        }
+        for retraction in self.retractions.iter().filter(|r| r.recipient == peer) {
+            self.send_retraction(retraction);
+        }
+        let releases = self
+            .lookup_releases
+            .get_mut(&peer)
+            .map(SessionLookupReleases::take_replay)
+            .unwrap_or_default();
+        for (request_id, acquired) in releases {
+            if self.try_send_lookup_release(owner, peer, request_id, acquired) {
+                self.lookup_releases
+                    .entry(peer)
+                    .or_default()
+                    .record_recent(request_id, acquired);
+            } else {
+                self.lookup_releases
+                    .entry(peer)
+                    .or_default()
+                    .record_unsent(request_id, acquired);
+            }
+        }
+        for record in self
+            .exports
+            .values()
+            .filter(|record| record.offer.recipient == peer && record.awaiting_acknowledgement())
+        {
+            self.send_offer(&record.offer, None, Arc::clone(&record.delivery));
+        }
+    }
+
     fn complete_import(
         &mut self,
         pending: &PendingReply,
@@ -336,6 +602,12 @@ impl ServiceState {
 
 pub(crate) struct ServiceExports {
     state: Mutex<ServiceState>,
+    recipient_limit: usize,
+    pub(super) admission: super::admission::Pool,
+    #[cfg(test)]
+    pub(super) lookup_issued: Arc<super::inbound::TestGate>,
+    #[cfg(test)]
+    pub(super) lookup_released: Arc<super::inbound::TestGate>,
 }
 
 impl std::fmt::Debug for ServiceExports {
@@ -347,12 +619,26 @@ impl std::fmt::Debug for ServiceExports {
 impl Default for ServiceExports {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            lookup_issued: Arc::default(),
+            #[cfg(test)]
+            lookup_released: Arc::default(),
+            recipient_limit: super::node_env_u32("HEW_NODE_GRANT_LIMIT")
+                .map_or(64, |value| value as usize)
+                .min(SERVICE_EXPORT_LIMIT - 1),
+            admission: super::admission::Pool::default(),
             state: Mutex::new(ServiceState {
                 closed: false,
                 manager: std::ptr::null(),
                 next_grant: 1,
+                next_lookup_seq: 1,
+                revocation_key: rand::random(),
+                retired_revocation_keys: Vec::new(),
+                pending: HashMap::new(),
                 exports: HashMap::new(),
                 retractions: VecDeque::new(),
+                latest_peer_session: HashMap::new(),
+                lookup_releases: HashMap::new(),
                 offers: VecDeque::new(),
                 imported: VecDeque::new(),
                 waiters: Vec::new(),
@@ -370,10 +656,20 @@ impl ServiceExports {
     /// A publication of `peer` is current. Grants and offers bound to an older
     /// session of that node retire; offers and retractions for this session
     /// that it may not have read are sent again on the new publication.
-    pub(crate) fn observe_session(&self, peer: NodeSessionIdentity) {
+    pub(crate) fn observe_session(self: &Arc<Self>, peer: NodeSessionIdentity) {
         let mut failed = Vec::new();
         {
             let mut state = self.state.lock_or_recover();
+            state
+                .latest_peer_session
+                .entry(peer.node_id)
+                .and_modify(|incarnation| {
+                    *incarnation = (*incarnation).max(peer.session_incarnation);
+                })
+                .or_insert(peer.session_incarnation);
+            state
+                .pending
+                .retain(|(session, _), _| !superseded_by(*session, peer));
             state.exports.retain(|_, record| {
                 let current = !superseded_by(record.offer.recipient, peer);
                 if !current && record.awaiting_acknowledgement() {
@@ -384,6 +680,9 @@ impl ServiceExports {
             state
                 .retractions
                 .retain(|retraction| !superseded_by(retraction.recipient, peer));
+            state
+                .lookup_releases
+                .retain(|issuer, _| !superseded_by(*issuer, peer));
             state
                 .offers
                 .retain(|queued| !superseded_by(issuer_session(&queued.offer), peer));
@@ -397,19 +696,21 @@ impl ServiceExports {
                 }
                 current
             });
-            for retraction in state.retractions.iter().filter(|r| r.recipient == peer) {
-                state.send_retraction(retraction);
-            }
-            for record in state.exports.values().filter(|record| {
-                record.offer.recipient == peer && record.awaiting_acknowledgement()
-            }) {
-                state.send_offer(&record.offer, None, Arc::clone(&record.delivery));
-            }
+            state.replay_peer_session(self, peer);
         }
         if let Some(table) = super::reply_table_opt() {
             for request_id in failed {
                 table.fail(request_id, AskError::StaleRef);
             }
+        }
+    }
+
+    /// Re-send session retractions, pending lookup releases and unacknowledged
+    /// offers after a SWIM refutation readmits this node on `peer`.
+    pub(crate) fn replay_session(self: &Arc<Self>, peer: NodeSessionIdentity) {
+        let mut state = self.state.lock_or_recover();
+        if !state.closed {
+            state.replay_peer_session(self, peer);
         }
     }
 
@@ -446,12 +747,14 @@ impl ServiceExports {
         let failed = {
             let mut state = self.state.lock_or_recover();
             state.closed = true;
+            state.pending.clear();
             // Own every pending export, including one allocated before its
             // first send marks it session-scoped. Accepted offers already left
             // the reply table, so failing their request ID is harmless.
             let failed = state
                 .exports
                 .values()
+                .filter(|record| !record.lookup)
                 .map(|record| record.offer.request_id)
                 .chain(state.waiters.iter().filter_map(|waiter| {
                     waiter.pending.upgrade().map(|pending| pending.request_id)
@@ -459,6 +762,8 @@ impl ServiceExports {
                 .collect::<Vec<_>>();
             state.exports.clear();
             state.retractions.clear();
+            state.latest_peer_session.clear();
+            state.lookup_releases.clear();
             state.offers.clear();
             state.imported.clear();
             state.waiters.clear();
@@ -469,6 +774,7 @@ impl ServiceExports {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn export(
         self: &Arc<Self>,
         recipient: NodeSessionIdentity,
@@ -476,6 +782,64 @@ impl ServiceExports {
         location: Location,
         contract: Contract,
     ) -> Result<(ExportLease, ServiceOfferPayload), AskError> {
+        let offer = self.grant(recipient, request_id, location, contract, None, None)?;
+        Ok((
+            ExportLease {
+                owner: Arc::downgrade(self),
+                grant_id: offer.grant_id,
+            },
+            offer,
+        ))
+    }
+
+    // Register before dispatch. A release can now overtake evaluation, so
+    // only this exact request may consume the pending slot and issue a grant.
+    pub(super) fn begin_lookup(
+        &self,
+        peer: NodeSessionIdentity,
+        request: u64,
+    ) -> Option<Arc<AtomicBool>> {
+        let mut state = self.state.lock_or_recover();
+        if state.closed
+            || state.pending.contains_key(&(peer, request))
+            || state.exports.values().any(|record| {
+                record.lookup
+                    && record.offer.request_id == request
+                    && record.offer.recipient == peer
+            })
+        {
+            return None;
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        state.pending.insert((peer, request), Arc::clone(&token));
+        Some(token)
+    }
+
+    pub(super) fn finish_lookup(
+        &self,
+        peer: NodeSessionIdentity,
+        request: u64,
+        token: &Arc<AtomicBool>,
+    ) {
+        let mut state = self.state.lock_or_recover();
+        if state
+            .pending
+            .get(&(peer, request))
+            .is_some_and(|pending| Arc::ptr_eq(token, pending))
+        {
+            state.pending.remove(&(peer, request));
+        }
+    }
+
+    pub(super) fn grant(
+        &self,
+        recipient: NodeSessionIdentity,
+        request_id: u64,
+        location: Location,
+        contract: Contract,
+        publication: Option<PublicationAuthority>,
+        pending: Option<&Arc<AtomicBool>>,
+    ) -> Result<ServiceOfferPayload, AskError> {
         let (authority, dispatch) = export_metadata(location)?;
         let contract =
             crate::xnode_serial::local_contract(dispatch as *const std::ffi::c_void, contract)
@@ -484,10 +848,40 @@ impl ServiceExports {
         if state.closed {
             return Err(AskError::LocalShutdown);
         }
-        if state.exports.len() >= SERVICE_EXPORT_LIMIT {
+        let lookup = pending.is_some();
+        if let Some(token) = pending {
+            let key = (recipient, request_id);
+            if !state
+                .pending
+                .get(&key)
+                .is_some_and(|current| Arc::ptr_eq(current, token))
+            {
+                return Err(AskError::Cancelled);
+            }
+            state.pending.remove(&key);
+        }
+        state.reclaim_revoked_lookups();
+        if state.exports.len() >= SERVICE_EXPORT_LIMIT
+            || state
+                .exports
+                .values()
+                .filter(|record| record.offer.recipient.node_id == recipient.node_id)
+                .count()
+                >= self.recipient_limit
+        {
             return Err(AskError::WorkerAtCapacity);
         }
-        let grant_id = state.next_grant;
+        if !authority.live() || publication.as_ref().is_some_and(|owner| !owner.is_live()) {
+            return Err(AskError::StaleRef);
+        }
+        let grant_id = if lookup {
+            state.allocate_lookup_grant_id(recipient, location)
+        } else {
+            if state.next_grant >= LOOKUP_GRANT_BIT {
+                return Err(AskError::WorkerAtCapacity);
+            }
+            state.next_grant
+        };
 
         let offer = ServiceOfferPayload {
             request_id,
@@ -498,14 +892,15 @@ impl ServiceExports {
         };
         crate::envelope::encode_service_offer_payload(&offer)
             .map_err(|_| AskError::EncodeFailed)?;
-        if !authority.live() {
-            return Err(AskError::StaleRef);
+        if !lookup {
+            state.next_grant = grant_id.checked_add(1).ok_or(AskError::WorkerAtCapacity)?;
         }
-        state.next_grant = grant_id.checked_add(1).ok_or(AskError::WorkerAtCapacity)?;
         state.exports.insert(
             grant_id,
             ExportRecord {
                 authority,
+                publication,
+                lookup,
                 dispatch,
                 offer: offer.clone(),
                 session_scoped: false,
@@ -517,13 +912,87 @@ impl ServiceExports {
                 }),
             },
         );
-        Ok((
-            ExportLease {
-                owner: Arc::downgrade(self),
-                grant_id,
-            },
-            offer,
-        ))
+        Ok(offer)
+    }
+
+    /// Reclaim lookup grants whose publication has already closed so their
+    /// slots return to the capacity budget immediately.
+    pub(super) fn reclaim_revoked_lookups(&self) {
+        self.state.lock_or_recover().reclaim_revoked_lookups();
+    }
+
+    /// A release can race the reply. Match the recipient's request, never
+    /// a locally issued export ID or a different session of that peer.
+    pub(super) fn release_lookup(&self, peer: NodeSessionIdentity, request: u64) {
+        let mut state = self.state.lock_or_recover();
+        if let Some(token) = state.pending.remove(&(peer, request)) {
+            token.store(true, Ordering::Release);
+        }
+        state.exports.retain(|_, record| {
+            !(record.lookup && record.offer.recipient == peer && record.offer.request_id == request)
+        });
+        drop(state);
+        #[cfg(test)]
+        self.lookup_released.hit();
+    }
+
+    pub(super) fn relinquish(
+        self: &Arc<Self>,
+        issuer: NodeSessionIdentity,
+        request: u64,
+        acquired: bool,
+    ) {
+        let mut state = self.state.lock_or_recover();
+        if state.closed || state.is_superseded_session(issuer) {
+            return;
+        }
+        if state.try_send_lookup_release(self, issuer, request, acquired) {
+            state
+                .lookup_releases
+                .entry(issuer)
+                .or_default()
+                .record_recent(request, acquired);
+        } else {
+            state
+                .lookup_releases
+                .entry(issuer)
+                .or_default()
+                .record_unsent(request, acquired);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn lookup_release_sessions_for_test(&self) -> usize {
+        self.state.lock_or_recover().lookup_releases.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_recent_acquired_release_for_test(
+        &self,
+        issuer: NodeSessionIdentity,
+        request: u64,
+    ) -> bool {
+        self.state
+            .lock_or_recover()
+            .lookup_releases
+            .get(&issuer)
+            .is_some_and(|session| session.recent_acquired.contains(&request))
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_next_lookup_seq_for_test(&self, seq: u32) {
+        self.state.lock_or_recover().next_lookup_seq = seq;
+    }
+
+    #[cfg(test)]
+    pub(super) fn lookup_count_for_test(&self) -> usize {
+        let mut state = self.state.lock_or_recover();
+        state.reclaim_revoked_lookups();
+        state
+            .exports
+            .values()
+            .filter(|record| record.lookup)
+            .count()
     }
 
     /// Send an exported grant's offer and repeat it on each publication of the
@@ -696,7 +1165,8 @@ impl ServiceExports {
         let Some(record) = state.exports.get_mut(&result.ref_id) else {
             return false;
         };
-        if record.offer.request_id != result.setup_id
+        if record.lookup
+            || record.offer.request_id != result.setup_id
             || record.offer.target != result.target
             || record.offer.recipient != peer
         {
@@ -755,7 +1225,15 @@ impl ServiceExports {
         if state.closed {
             return Err(AskError::LocalShutdown);
         }
-        let record = state.exports.get(&grant).ok_or(AskError::Unauthorized)?;
+        let Some(record) = state.exports.get(&grant) else {
+            if grant != 0
+                && !publication_removed.load(Ordering::Acquire)
+                && state.is_issued_lookup_grant(grant, peer, location)
+            {
+                return Err(AskError::StaleRef);
+            }
+            return Err(AskError::Unauthorized);
+        };
         if grant == 0
             || record.offer.target != location
             || record.offer.recipient != peer
@@ -766,51 +1244,65 @@ impl ServiceExports {
         if !record.authority.observable() {
             return Err(AskError::StaleRef);
         }
-        Ok(claim())
+        record.claim(claim)
     }
 
     fn claim<R>(
         &self,
-        destination: (Location, ActorIncarnation),
-        peer: NodeSessionIdentity,
-        grant: u64,
-        handler: &str,
-        publication_removed: &AtomicBool,
-        claim: impl FnOnce() -> R,
+        admission: &RemoteAdmission,
+        claim: impl FnOnce(Option<&PublicationAuthority>) -> R,
     ) -> Result<R, AskError> {
         let state = self.state.lock_or_recover();
         if state.closed {
             return Err(AskError::LocalShutdown);
         }
-        let (location, target) = destination;
-        let dispatch = live_actors::with_live_incarnation(target, |pin| {
+        let dispatch = live_actors::with_live_incarnation(admission.target, |pin| {
             pin.actor().dispatch.map(|dispatch| dispatch as usize)
         })
         .flatten()
         .ok_or(AskError::StaleRef)?;
-        let record = state.exports.get(&grant).ok_or(AskError::Unauthorized)?;
-        if grant == 0
-            || record.offer.target != location
-            || !record.authority.accepts(target)
+        if admission.publication_removed.load(Ordering::Acquire) {
+            return Err(AskError::ConnectionDropped);
+        }
+        // Returning a lookup handle relinquishes future requests. It must
+        // not cancel a submission already admitted to the mailbox. Keep the
+        // publisher's authority through dispatch, even after that release.
+        if let Some(publication) = &admission.lookup {
+            return publication
+                .claim(|| claim(Some(publication)))
+                .ok_or(AskError::StaleRef);
+        }
+        let Some(record) = state.exports.get(&admission.grant) else {
+            if admission.grant != 0
+                && state.is_issued_lookup_grant(admission.grant, admission.peer, admission.location)
+            {
+                return Err(AskError::StaleRef);
+            }
+            return Err(AskError::Unauthorized);
+        };
+        if admission.grant == 0
+            || record.offer.target != admission.location
+            || !record.authority.accepts(admission.target)
             || record.dispatch != dispatch
-            || record.offer.recipient != peer
-            || !record.offer.contract.operations.contains_key(handler)
+            || record.offer.recipient != admission.peer
+            || !record
+                .offer
+                .contract
+                .operations
+                .contains_key(&admission.handler)
         {
             return Err(AskError::Unauthorized);
         }
         if !record.authority.live() {
             return Err(AskError::StaleRef);
         }
-        if publication_removed.load(Ordering::Acquire) {
-            return Err(AskError::ConnectionDropped);
-        }
-        Ok(claim())
+        record.claim(|| claim(record.publication.as_ref().filter(|_| record.lookup)))
     }
 }
 
 pub(super) struct ExportLease {
-    owner: Weak<ServiceExports>,
-    grant_id: u64,
+    pub(super) owner: Weak<ServiceExports>,
+    pub(super) grant_id: u64,
 }
 
 impl Drop for ExportLease {
@@ -844,6 +1336,7 @@ impl Drop for ExportLease {
 
 #[derive(Debug)]
 pub(crate) struct RemoteAdmission {
+    lookup: Option<PublicationAuthority>,
     pub(crate) owner: Arc<ServiceExports>,
     pub(crate) location: Location,
     pub(crate) target: ActorIncarnation,
@@ -870,7 +1363,8 @@ impl RemoteAdmission {
         let connection =
             crate::connection::claim_send_by_identity(manager, peer, Some(publication))
                 .ok_or(AskError::Unauthorized)?;
-        let admission = Self {
+        let mut admission = Self {
+            lookup: None,
             owner: Arc::clone(&manager.service_exports),
             location,
             target,
@@ -879,18 +1373,41 @@ impl RemoteAdmission {
             handler: handler.to_owned(),
             publication_removed: connection.publication_removed(),
         };
-        admission.claim(|| ())?;
+        let mut lookup = None;
+        admission.owner.claim(&admission, |authority| {
+            lookup = authority.cloned();
+        })?;
+        admission.lookup = lookup;
         Ok(admission)
     }
 
     pub(crate) fn claim<R>(&self, claim: impl FnOnce() -> R) -> Result<R, AskError> {
-        self.owner.claim(
-            (self.location, self.target),
-            self.peer,
-            self.grant,
-            &self.handler,
-            &self.publication_removed,
-            claim,
-        )
+        self.owner.claim(self, |_| claim())
+    }
+}
+
+#[cfg(test)]
+mod lookup_release_tests {
+    use super::*;
+
+    #[test]
+    fn retried_unsent_release_promotes_to_tail_past_older_entries() {
+        for acquired in [true, false] {
+            let mut state = SessionLookupReleases::default();
+            for id in 1..=256_u64 {
+                state.record_recent(id, acquired);
+            }
+            state.record_unsent(1, acquired);
+            state.record_unsent(257, acquired);
+            let replay = state.take_replay();
+            assert_eq!(&replay[255..], &[(1, acquired), (257, acquired)]);
+            for (id, kind) in replay {
+                state.record_recent(id, kind);
+            }
+            let next = state.take_replay();
+            assert!(next.contains(&(1, acquired)));
+            assert!(next.contains(&(257, acquired)));
+            assert!(!next.contains(&(2, acquired)));
+        }
     }
 }

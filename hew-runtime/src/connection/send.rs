@@ -23,6 +23,7 @@ pub(crate) struct SendClaim {
     identity: NodeId,
     route_slot: u16,
     session_incarnation: u32,
+    pub(crate) peer_region: Arc<str>,
     peer_feature_flags: u32,
     _guard: ReaderLifecycleGuard,
     pub(crate) publication_token: u64,
@@ -73,6 +74,10 @@ impl SendClaim {
     /// Whether both ends acknowledge service offers per peer session.
     pub(crate) fn service_sessions(&self) -> bool {
         super::supports_service_sessions(self.peer_feature_flags)
+    }
+
+    pub(crate) fn supports_lookup(&self) -> bool {
+        super::supports_lookup(self.peer_feature_flags)
     }
 
     pub(crate) fn terminal_fault(&self) -> bool {
@@ -237,6 +242,7 @@ fn claim_send_admitted(
                 identity: connection.peer_identity?,
                 route_slot: connection.peer_node_id,
                 session_incarnation: connection.peer_session_incarnation,
+                peer_region: Arc::clone(&connection.peer_region),
                 peer_feature_flags: connection.peer_feature_flags,
                 _guard: connection.claimed_send_lifecycle.register(),
                 publication_token: connection.publication_token,

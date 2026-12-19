@@ -4,7 +4,6 @@ import reconnect;
 import view.{Stock};
 import std.net.cluster;
 import std.io;
-import std.net.service;
 import std.stream;
 
 // The inbox owns admission. The pipe only wakes the dispatcher for a
@@ -30,13 +29,14 @@ fn accept_orders(book: inbox.Inbox, consume queue: Sink<inbox.Order>) {
 // asks the provider to expose the current balance.
 fn roll() {
     let previous = cluster.wait_registered("warehouse").expect("discover original worker");
-    let first = service.receive_from<original.Stock>(previous.node_id()).expect("reservation grant");
+    let first = Node.lookup<original.Stock>("warehouse").expect("reservation grant");
     assert(first.reserve(31, 1).expect("reserve before upgrade") == 2);
     println("ORIGINAL 31 left=2");
     let book = inbox.open();
     let (queue, orders): (Sink<inbox.Order>, Stream<inbox.Order>) = stream.pipe(inbox.LIMIT).expect("order queue");
     let intake = fork accept_orders(book, queue);
-    let updated = service.acquire<Stock>("replacement").expect("updated grant");
+    let _ = cluster.wait_registered("replacement").expect("wait for publication");
+    let updated = Node.lookup<Stock>("replacement").expect("updated grant");
     assert(updated.available().expect("carried balance") == 2);
     let order = orders.recv().expect("queued order");
     let left = updated.reserve(order.number, order.units).expect("reserve after upgrade");
@@ -47,7 +47,8 @@ fn roll() {
     assert(updated.available().expect("remaining stock") == left);
     book.complete(repeat.number).expect("confirm receipt");
     println(f"REPLAYED {repeat.number} left={receipt}");
-    let prior = service.receive_from<original.Stock>(reconnect.warehouse(previous)).expect("rollback grant");
+    reconnect.warehouse(previous);
+    let prior = Node.lookup<original.Stock>("warehouse").expect("rollback grant");
     // Reconnecting the same node cannot restore the old grant.
     assert(!(first is prior));
     match first.reserve(32, 1) {
@@ -73,8 +74,9 @@ pub fn run() {
         roll();
         return;
     }
-    match service.acquire<Stock>(name) {
-        .Err(.Incompatible) => {
+    let _ = cluster.wait_registered(name).expect("wait for publication");
+    match Node.lookup<Stock>(name) {
+        .Err(.TypeMismatch) => {
             assert(name == "warehouse");
             println("REFUSED warehouse missing available");
         }

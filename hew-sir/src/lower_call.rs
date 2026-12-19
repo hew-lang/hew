@@ -2461,7 +2461,8 @@ impl Builder<'_, '_> {
 
         if let hew_types::RuntimeCallFamily::Service(
             operation @ (hew_types::runtime_call::ServiceOp::Export
-            | hew_types::runtime_call::ServiceOp::Receive),
+            | hew_types::runtime_call::ServiceOp::Receive
+            | hew_types::runtime_call::ServiceOp::Lookup),
         ) = family
         {
             if !evaluation_order.is_empty() {

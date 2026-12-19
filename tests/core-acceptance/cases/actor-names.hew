@@ -1,33 +1,30 @@
-// A name binds an actor handle with its type. `whereis<A>` answers only for
-// the type the name was registered as, a name stops answering once its actor
-// ends, and names work with or without a node: a running node publishes them,
-// including those registered before it started.
-
+// A publication records the concrete actor type and follows a running node.
+// The original actor and its local grants survive a node shutdown.
+import std.net.cluster;
 import std.os;
 
 actor Echo {
-    receive fn hi() -> i64 { 1 }
+    receive fn hi() -> i64 {
+        1
+    }
 }
 
 actor Other {
-    receive fn hi() -> i64 { 2 }
+    receive fn hi() -> i64 {
+        2
+    }
 }
 
 actor Cell<T> {
     let value: T;
-    receive fn get() -> T { value }
+    receive fn get() -> T {
+        value
+    }
 }
 
 supervisor Tree {
     strategy: one_for_one;
     child echo: Echo;
-}
-
-fn show_register(label: string, result: Result<(), RegisterError>) {
-    match result {
-        .Ok(_) => println(f"{label} registered"),
-        .Err(error) => println(f"{label} {error}"),
-    }
 }
 
 fn ask(label: string, found: Result<Echo, LookupError>) {
@@ -38,10 +35,12 @@ fn ask(label: string, found: Result<Echo, LookupError>) {
 }
 
 fn published(name: string) -> string {
-    match Node.lookup(name) {
-        .Ok(_) => "published",
-        .Err(_) => "unpublished",
+    for item in cluster.snapshot().expect("snapshot").registrations {
+        if item.name == name {
+            return "published";
+        }
     }
+    "unpublished"
 }
 
 fn configured() -> NodeConfig {
@@ -52,45 +51,61 @@ fn configured() -> NodeConfig {
 
 fn main() {
     let echo = spawn Echo;
-    show_register("echo", Node.register("echo", echo));
-    ask("echo", whereis<Echo>("echo"));
-    match whereis<Other>("echo") {
+    let echo_publication = Node.publish("echo", echo, visibility: .Cluster).expect("publish echo");
+    println("echo published");
+    ask("echo", Node.lookup<Echo>("echo"));
+    match Node.lookup<Other>("echo") {
         .Ok(_) => println("echo answered as Other"),
         .Err(error) => println(f"echo as Other {error}"),
     }
-    ask("nobody", whereis<Echo>("nobody"));
-    show_register("empty", Node.register("", echo));
-
+    ask("nobody", Node.lookup<Echo>("nobody"));
+    match Node.publish("", echo, visibility: .Cluster) {
+        .Ok(_) => panic("unexpected publication"),
+        .Err(error) => println(f"empty {error}"),
+    }
     let cell = spawn Cell<i64> { value: 7 };
-    show_register("cell", Node.register("cell", cell));
-    match whereis<Cell<string>>("cell") {
+    let cell_publication = Node.publish("cell", cell, visibility: .Cluster).expect("publish cell");
+    println("cell published");
+    match Node.lookup<Cell<string>>("cell") {
         .Ok(_) => println("cell answered as Cell<string>"),
         .Err(error) => println(f"cell as Cell<string> {error}"),
     }
-    match whereis<Cell<i64>>("cell") {
+    match Node.lookup<Cell<i64>>("cell") {
         .Ok(found) => println(f"cell holds {found.get().expect("get")}"),
         .Err(error) => println(f"cell {error}"),
     }
-
     let tree = spawn Tree;
-    show_register("role", Node.register("role", tree.echo));
-    ask("role", whereis<Echo>("role"));
-
+    let role_publication = Node.publish("role", tree.echo, visibility: .Cluster).expect("publish role");
+    println("role published");
+    ask("role", Node.lookup<Echo>("role"));
     let ending = spawn Echo;
-    show_register("ending", Node.register("ending", ending));
+    let ending_publication = Node.publish("ending", ending, visibility: .Cluster).expect("publish ending");
+    println("ending published");
     stop(ending);
     stopped(ending);
-    ask("ending", whereis<Echo>("ending"));
-    show_register("ended", Node.register("ended", ending));
-
+    ask("ending", Node.lookup<Echo>("ending"));
+    match Node.publish("ended", ending, visibility: .Cluster) {
+        .Ok(_) => panic("unexpected publication"),
+        .Err(error) => println(f"ended {error}"),
+    }
     Node.start(configured()).expect("start");
     println(f"echo {published("echo")}");
+    let here = Node.id().expect("local identity");
+    let permitted = Node.publish("permitted", echo, visibility: .Filter(|peer| peer.id == here)).expect("local filter");
+    assert(Node.lookup<Echo>("permitted").expect("permitted") == echo);
+    let hidden = Node.publish("hidden", echo, visibility: .Filter(|peer| peer.id != here)).expect("hidden");
+    match Node.lookup<Other>("hidden") {
+        .Err(.NotFound) => {}
+        _ => panic("the filter must run before type comparison"),
+    }
+    hidden.close();
+    permitted.close();
     let late = spawn Echo;
-    show_register("late", Node.register("late", late));
+    let late_publication = Node.publish("late", late, visibility: .Cluster).expect("publish late");
     println(f"late {published("late")}");
-    Node.unregister("late");
+    late_publication.close();
     println(f"late {published("late")}");
-    ask("late", whereis<Echo>("late"));
+    ask("late", Node.lookup<Echo>("late"));
     Node.shutdown();
-    ask("echo after shutdown", whereis<Echo>("echo"));
+    ask("echo after shutdown", Node.lookup<Echo>("echo"));
 }

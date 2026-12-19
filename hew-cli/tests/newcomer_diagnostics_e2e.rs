@@ -86,6 +86,7 @@ fn newcomer_diagnostics_match_their_snapshots() {
 
 /// `Node.peer` returns an inferred handle. Both a runtime method and a
 /// source method on that handle need the module that declares them.
+/// Named lookup is a prelude operation and leaves that import unused.
 #[test]
 fn runtime_bound_method_call_uses_its_import() {
     let dir = support::tempdir();
@@ -93,6 +94,7 @@ fn runtime_bound_method_call_uses_its_import() {
     for (call, unused) in [
         ("let _reader = peer.receive_service<Reader>();", false),
         ("peer.close();", false),
+        (r#"let _reader = Node.lookup<Reader>("reader");"#, true),
         ("", true),
     ] {
         fs::write(
@@ -119,4 +121,25 @@ fn runtime_bound_method_call_uses_its_import() {
         assert!(output.status.success(), "{stderr}");
         assert_eq!(stderr.contains("unused import"), unused, "{call}: {stderr}");
     }
+}
+
+#[test]
+fn service_acquire_is_an_unknown_function() {
+    let dir = support::tempdir();
+    let source = dir.path().join("reader.hew");
+    fs::write(
+        &source,
+        r#"import std.net.service;
+           interface Reader { receive fn read() -> i64; }
+           fn main() {
+               let _reader = service.acquire<Reader>("reader");
+           }"#,
+    )
+    .unwrap();
+    let diagnostic = rendered_check(&source);
+    assert!(
+        diagnostic.contains("acquire")
+            && (diagnostic.contains("undefined function") || diagnostic.contains("no function")),
+        "{diagnostic}"
+    );
 }

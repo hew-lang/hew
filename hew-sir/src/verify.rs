@@ -6580,28 +6580,30 @@ fn verify_terminator_shape(
                                 && matches!(result, crate::CallResult::Value(value) if value.ty == signature.return_ty)
                         })
                 }
-                crate::SuspendKind::ServiceAcquire { actor, export } => {
-                    let operation = if *export {
-                        hew_types::runtime_call::ServiceOp::Export
-                    } else {
-                        hew_types::runtime_call::ServiceOp::Receive
+                crate::SuspendKind::ServiceAcquire { actor, operation } => {
+                    use hew_types::runtime_call::ServiceOp;
+                    let export = *operation == ServiceOp::Export;
+                    let admitted = |descriptor: &crate::SemActor| match operation {
+                        ServiceOp::Lookup => true,
+                        ServiceOp::Receive | ServiceOp::Export => descriptor.admits_service(export),
+                        _ => false,
                     };
                     callable_context.and_then(|context| context.actors.get(actor.0 as usize)).is_some_and(|descriptor| {
                         let argument_types = inputs.iter().map(|input| types.get(&input.operand.value).cloned()).collect::<Option<Vec<_>>>();
                         resumes.len() == 1
                             && descriptor.id == *actor
-                            && descriptor.admits_service(*export)
+                            && admitted(descriptor)
                             && inputs.iter().all(|input| input.decision == crate::BoundaryDecision::Borrow)
                             && matches!(result, crate::CallResult::Value(value)
                                 if argument_types.is_some_and(|arguments| {
                                     operation.row().contract.expect("service contract").matches_signature(variants.defs, &arguments, &value.ty)
                                         && matches!(&value.ty, ResolvedTy::Named { args, .. }
-                                            if if *export {
+                                            if if export {
                                                 matches!(args.first(), Some(ResolvedTy::Named { args, .. }) if args.as_slice() == [descriptor.handle_ty.clone()])
                                             } else {
                                                 args.first() == Some(&descriptor.handle_ty)
                                             })
-                                        && (!*export || arguments.get(1) == Some(&descriptor.handle_ty))
+                                        && (!export || arguments.get(1) == Some(&descriptor.handle_ty))
                                 }) && OwnKind::of_ty(&value.ty, variants.facts) == Ok(value.own))
                     })
                 }

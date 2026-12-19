@@ -13605,19 +13605,6 @@
       "availability": [
         "native"
       ],
-      "classification": "non-declarable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_api_lookup_location_string( *const HewString, *mut HewLocation, ) -> c_int"
-      },
-      "symbol": "hew_node_api_lookup_location_string"
-    },
-    {
-      "availability": [
-        "native"
-      ],
       "classification": "stable",
       "extent": "not-applicable",
       "nul": "not-applicable",
@@ -13639,26 +13626,6 @@
         "native": "fn hew_node_api_start_config( *const HewNodeConfig) -> c_int"
       },
       "symbol": "hew_node_api_start_config"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": {
-        "discharge_depth": "none",
-        "params": [
-          "borrow"
-        ],
-        "release_symbol": "",
-        "result": "none"
-      },
-      "signature": {
-        "native": "fn hew_node_api_unregister( *const c_char) -> c_int"
-      },
-      "symbol": "hew_node_api_unregister"
     },
     {
       "availability": [
@@ -13745,40 +13712,14 @@
       "availability": [
         "native"
       ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
+      "classification": "non-declarable",
+      "extent": "length-or-count",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_node_name_register( *const HewString, HewLocalPidId, u64, ) -> c_int"
+        "native": "fn hew_node_lookup_new( *const hew_cabi::string::HewString, u32, *const u8, usize, i64, *const HewWaker, ) -> *mut HewRemoteCall"
       },
-      "symbol": "hew_node_name_register"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_name_unregister( *const HewString)"
-      },
-      "symbol": "hew_node_name_unregister"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_name_whereis( *const HewString, u64, *mut HewLocalPidId, ) -> c_int"
-      },
-      "symbol": "hew_node_name_whereis"
+      "symbol": "hew_node_lookup_new"
     },
     {
       "availability": [
@@ -13792,6 +13733,19 @@
         "native": "fn hew_node_peer_new( *const HewNodeId, *mut *mut c_void, ) -> i32"
       },
       "symbol": "hew_node_peer_new"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "length-or-count",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_node_publish( *const HewString, HewLocalPidId, *const u32, usize, *const u8, usize, c_int, *mut HewCallableValue, *mut *mut HewPublication, ) -> c_int"
+      },
+      "symbol": "hew_node_publish"
     },
     {
       "availability": [
@@ -13837,6 +13791,55 @@
         "native": "fn hew_node_snapshot_current() -> *mut HewNodeSnapshot"
       },
       "symbol": "hew_node_snapshot_current"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
+          "borrow"
+        ],
+        "release_symbol": "",
+        "resource_param_types": [
+          "std.net.cluster.NativeSnapshot"
+        ],
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_node_snapshot_filter_count( *const HewNodeSnapshot) -> i64"
+      },
+      "symbol": "hew_node_snapshot_filter_count"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "hew_string_drop",
+        "resource_param_types": [
+          "std.net.cluster.NativeSnapshot",
+          ""
+        ],
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_node_snapshot_filter_event( *const HewNodeSnapshot, i64, ) -> PublicationFilterEvent"
+      },
+      "symbol": "hew_node_snapshot_filter_event"
     },
     {
       "availability": [
@@ -14951,6 +14954,29 @@
         "wasm32-wasip1": "fn hew_proto_msg_set_varint( *mut HewProtoMsg, u32, u64, )"
       },
       "symbol": "hew_proto_msg_set_varint"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
+          "consume"
+        ],
+        "release_symbol": "",
+        "resource_param_types": [
+          "std.builtins.Publication"
+        ],
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_publication_close( *mut HewPublication)"
+      },
+      "symbol": "hew_publication_close"
     },
     {
       "availability": [

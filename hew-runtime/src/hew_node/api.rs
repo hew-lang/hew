@@ -1,9 +1,8 @@
 //! Process-wide node API: connect, start/shutdown, registry and identity FFI.
 
 use super::{
-    hew_node_free, hew_node_lookup_location, hew_node_new, hew_node_set_auth_snapshot,
-    hew_node_unregister, start_node, with_current_node, with_current_node_read,
-    with_current_node_snapshot, HewNode,
+    hew_node_free, hew_node_new, hew_node_set_auth_snapshot, start_node, with_current_node,
+    with_current_node_read, with_current_node_snapshot, HewNode,
 };
 use crate::node_identity::{HewLocation, HewNodeId, Location};
 use crate::peer_binding::{PeerAuthConfig, PeerAuthSnapshot, TransportSelection as PeerTransport};
@@ -638,81 +637,6 @@ pub unsafe extern "C" fn hew_node_api_connect_string(addr: *const HewString) -> 
     };
     // SAFETY: the CString is live and NUL-terminated for the call.
     unsafe { hew_node_api_connect(addr.as_ptr()) }
-}
-
-/// `Node::unregister(name)` — remove a name registration from the active node.
-///
-/// The symmetric counterpart of [`hew_node_api_register_by_pid`]: it clears the
-/// current mapping for `name` and broadcasts removal of that exact location so
-/// a reordered old removal cannot erase a later re-registration. Returns 0 on
-/// success, -1 on error (no active node, null name).
-///
-/// # Safety
-///
-/// `name` must be a valid null-terminated C string that remains live for the
-/// duration of this call.
-#[no_mangle]
-pub unsafe extern "C" fn hew_node_api_unregister(name: *const c_char) -> c_int {
-    if name.is_null() {
-        set_last_error("Node::unregister: name pointer is null");
-        return -1;
-    }
-    with_current_node_read(|guard| {
-        let node = *guard as *mut HewNode;
-        if node.is_null() {
-            set_last_error("Node::unregister: no active node (call Node::start first)");
-            return -1;
-        }
-        // SAFETY: node is non-null; name is non-null and caller guarantees a
-        // valid C string.
-        unsafe { hew_node_unregister(node, name) }
-    })
-}
-
-/// `Node::lookup(name)` exact-location runtime entry point.
-///
-/// Writes `out` only when the name resolves successfully.
-///
-/// # Safety
-///
-/// `name` must be a valid null-terminated C string and `out` must be writable.
-pub unsafe extern "C" fn hew_node_api_lookup_location(
-    name: *const c_char,
-    out: *mut HewLocation,
-) -> c_int {
-    if name.is_null() || out.is_null() {
-        return -1;
-    }
-    with_current_node_read(|guard| {
-        let node = *guard as *mut HewNode;
-        if node.is_null() {
-            return -1;
-        }
-        // SAFETY: node is pinned by the read lock; caller guarantees name/output.
-        unsafe { hew_node_lookup_location(node, name, out) }
-    })
-}
-
-/// Managed-string adapter for compiler-owned `Node::lookup` calls.
-///
-/// The public C-string ABI remains available above; this adapter owns the
-/// conversion boundary so a Hew `String` is never reinterpreted as a C string.
-///
-/// # Safety
-///
-/// `name` must be null (the Hew empty string) or a live managed string handle,
-/// and `out` must be writable.
-#[no_mangle]
-pub unsafe extern "C" fn hew_node_api_lookup_location_string(
-    name: *const HewString,
-    out: *mut HewLocation,
-) -> c_int {
-    // SAFETY: caller supplies a live managed string for this synchronous copy.
-    let Ok(name) = (unsafe { string_to_cstring(name) }) else {
-        return -1;
-    };
-    // SAFETY: CString and output pointer satisfy the public ABI's requirements.
-    unsafe { hew_node_api_lookup_location(name.as_ptr(), out) }
 }
 
 /// Return the active node's public signing key in lowercase hex for enrolment.

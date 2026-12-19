@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-identity-node"
-intent = "A running node leaves every actor identity a program sees unchanged, and registers actors spawned before it started or under an earlier start."
+intent = "A running node leaves every actor identity a program sees unchanged, and publishes actors spawned before it started or under an earlier start."
 source = "cases/actor-identity-node.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

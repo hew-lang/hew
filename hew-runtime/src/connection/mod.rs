@@ -117,6 +117,8 @@ const HEW_FEATURE_SUPPORTS_TERMINAL_FAULT: u32 = 1 << 6;
 const HEW_FEATURE_SUPPORTS_WAIT_PROBES: u32 = 1 << 7;
 // Service grants carry a length-delimited structural contract.
 pub(crate) const HEW_FEATURE_STRUCTURAL_CONTRACTS: u32 = 1 << 8;
+// The peer can acquire and release named grants directly.
+pub(crate) const HEW_FEATURE_LOOKUP: u32 = 1 << 9;
 const MAX_REGISTRY_GOSSIP_FLUSH_EVENTS: usize = 64;
 
 /// Ceiling on retry ATTEMPTS for a parked registry-gossip flush (finding:
@@ -240,6 +242,8 @@ struct ConnectionActor {
     peer_identity: Option<NodeId>,
     /// Authenticated durable peer session from the signed handshake.
     peer_session_incarnation: u32,
+    /// Signed by the cluster authority. Empty for unsigned region metadata.
+    peer_region: Arc<str>,
     /// Remote capability bitfield from handshake.
     peer_feature_flags: u32,
     /// The authenticated credential this connection presented.
@@ -450,7 +454,7 @@ struct PendingRegistryFlush {
     /// connection FIFO: later registry events park BEHIND earlier unsent ones,
     /// so an ADD can never be replayed after a newer REMOVE for the same name
     /// — ordering is preserved end to end).
-    intents: Vec<crate::envelope::RegistryGossipPayload>,
+    intents: Vec<gossip::RegistryGossipIntent>,
     /// Failed drain attempts so far (bounded by
     /// [`MAX_REGISTRY_FLUSH_RETRY_ATTEMPTS`]).
     attempts: u32,
@@ -668,6 +672,7 @@ impl ConnectionActor {
             peer_node_id: 0,
             peer_identity: None,
             peer_session_incarnation: 0,
+            peer_region: Arc::default(),
             peer_feature_flags: 0,
             credential: None,
             state: AtomicI32::new(CONN_STATE_CONNECTING),

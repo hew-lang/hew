@@ -192,10 +192,6 @@ pub enum RuntimeCallFamily {
     LocationIncarnation,
     LocationDisplay,
     NodeIdentityKey,
-    NodeLookup,
-    NodeRegister,
-    NodeUnregister,
-    NodeWhereis,
     NodeShutdown,
     NodeStart,
 
@@ -1212,10 +1208,8 @@ impl RuntimeCallFamily {
             "Node::start" => Some(Self::NodeStart),
             "Node::connect" => Some(Self::NodeConnect),
             "Node::peer" => Some(Self::Service(super::ServiceOp::Peer)),
-            "Node::register" => Some(Self::NodeRegister),
-            "Node::unregister" => Some(Self::NodeUnregister),
-            "whereis" => Some(Self::NodeWhereis),
-            "Node::lookup" => Some(Self::NodeLookup),
+            "Node::publish" => Some(Self::Service(super::ServiceOp::Publish)),
+            "Node::lookup" => Some(Self::Service(super::ServiceOp::Lookup)),
             "Node::shutdown" => Some(Self::NodeShutdown),
             "Node::identity_key" => Some(Self::NodeIdentityKey),
             "Node::id" => Some(Self::NodeId),
@@ -1406,10 +1400,6 @@ impl RuntimeCallFamily {
             | Self::NodeConnect
             | Self::NodeId
             | Self::NodeIdentityKey
-            | Self::NodeLookup
-            | Self::NodeRegister
-            | Self::NodeUnregister
-            | Self::NodeWhereis
             | Self::NodeShutdown
             | Self::NodeStart
             | Self::MetricCounterRegister

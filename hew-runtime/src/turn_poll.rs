@@ -483,6 +483,10 @@ pub unsafe extern "C" fn hew_stackful_poll(budget: u32) -> i32 {
     if slots.suppressed != 0 || invocation_suppressed {
         return 0;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::hew_node::admission::expired() {
+        return crate::fault::HEW_FAULT_DEADLINE;
+    }
     crate::driver::safepoint_tick();
     crate::program_end::reach_safepoint();
     // SAFETY: a published invocation is live while its body runs.

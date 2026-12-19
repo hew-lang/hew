@@ -12,16 +12,34 @@ use hew_cabi::vec::{HewTypeOwnershipKind, HewValueLayout};
 use std::ffi::c_void;
 use std::sync::Arc;
 
-// Keep the grant owner and its destructor on the remote path. A local
-// request carries only the empty option and never allocates a grant.
+// Keep the network implementation behind this seam. Ordinary direct calls
+// carry the empty slot and never allocate a grant.
 trait Admission: std::fmt::Debug + Send + Sync {
+    fn authenticated(&self) -> bool;
     fn dispatch(
         &self,
         claim: &mut dyn FnMut() -> Result<u8, u8>,
     ) -> Result<Result<u8, u8>, AskError>;
 }
 
+impl Admission for crate::lifetime::local_handles::PublicationAuthority {
+    fn authenticated(&self) -> bool {
+        false
+    }
+
+    fn dispatch(
+        &self,
+        claim: &mut dyn FnMut() -> Result<u8, u8>,
+    ) -> Result<Result<u8, u8>, AskError> {
+        self.claim(claim).ok_or(AskError::StaleRef)
+    }
+}
+
 impl Admission for crate::hew_node::service::RemoteAdmission {
+    fn authenticated(&self) -> bool {
+        true
+    }
+
     fn dispatch(
         &self,
         claim: &mut dyn FnMut() -> Result<u8, u8>,
@@ -46,6 +64,22 @@ impl RemoteAdmissionSlot {
     #[inline]
     pub(crate) fn is_some(&self) -> bool {
         self.0.is_some()
+    }
+
+    pub(crate) fn authenticated(&self) -> bool {
+        self.0.as_ref().is_some_and(|grant| grant.authenticated())
+    }
+
+    /// Inbound calls already carry their session grant. Local descriptor
+    /// calls inherit the publication through which the target was acquired.
+    pub(crate) fn through_target(self, token: HewLocalPidId, message: i32) -> (Self, i32) {
+        if !self.is_some() {
+            if let Some(grant) = crate::lifetime::local_handles::lookup_authority(token) {
+                let message = grant.provider_message(message);
+                return (Self(Some(Box::new(grant))), message);
+            }
+        }
+        (self, message)
     }
 
     #[inline]
@@ -162,7 +196,8 @@ pub(crate) unsafe fn try_start_imported_actor_wait(
         return Some((completion, ImportedWaitOperation::NONE));
     }
     // SAFETY: forwarded live wake descriptor contract.
-    let (completion, operation) = unsafe { (node_hooks::get()?.wait)(&imported, waker) };
+    let (completion, mut operation) = unsafe { (node_hooks::get()?.wait)(&imported, waker) };
+    operation.transport.service = Some(imported);
     Some((completion, ImportedWaitOperation(Some(operation))))
 }
 
@@ -224,6 +259,9 @@ pub(crate) fn supervisor_restarts_by_child_snapshot() -> Vec<(String, String, u6
 }
 
 pub(crate) struct RemoteActorObservation {
+    /// A temporary source expression can release its last handle before
+    /// the issuer receives the observation request.
+    pub(crate) service: Option<Arc<crate::hew_node::service_api::ImportedService>>,
     pub(crate) pending: Option<(u64, Arc<crate::hew_node::PendingReply>)>,
     pub(crate) timer: *mut crate::coro_sleep::HewCoroSleep,
     pub(crate) remote: Option<(
@@ -236,6 +274,7 @@ pub(crate) struct RemoteActorObservation {
 
 impl RemoteActorObservation {
     pub(crate) const EMPTY: Self = Self {
+        service: None,
         pending: None,
         timer: std::ptr::null_mut(),
         remote: None,
@@ -286,14 +325,25 @@ pub(crate) unsafe fn try_start_imported_observation(
     unsafe {
         (hooks.observe)(obs, &imported, waker);
     }
+    obs.transport.service = Some(imported);
     true
 }
 
-#[derive(Debug)]
 pub(crate) struct ImportedActorCall {
+    /// Retain the lookup grant through request delivery and cancellation.
+    service: Arc<crate::hew_node::service_api::ImportedService>,
     hooks: &'static node_hooks::NodeHooks,
     operation: *mut crate::hew_node::HewRemoteCall,
     request: *mut crate::mailbox::HewMsgEnvelope,
+}
+
+impl std::fmt::Debug for ImportedActorCall {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ImportedActorCall")
+            .field("target", &self.service.identity())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ImportedActorCall {
@@ -398,6 +448,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
         )
     };
     Some(ImportedActorCall {
+        service,
         hooks,
         operation,
         request: envelope,

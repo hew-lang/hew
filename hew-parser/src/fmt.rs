@@ -3604,7 +3604,8 @@ impl<'a> Formatter<'a> {
                 params,
                 return_type,
             } => {
-                self.write(&format!("fn{capabilities}"));
+                self.write("fn");
+                self.format_callable_qualifiers(*capabilities);
                 self.format_opt_type_params(type_params.as_ref());
                 self.format_callable_type("", params, return_type, Self::format_callable_parameter);
             }
@@ -3644,6 +3645,38 @@ impl<'a> Formatter<'a> {
                 self.write("_");
             }
         }
+    }
+
+    /// The AST stores guarantees independently of their source order.
+    /// Print the original list so each comment stays with its qualifier.
+    fn format_callable_qualifiers(&mut self, capabilities: crate::ast::CallableCapabilities) {
+        if capabilities == crate::ast::CallableCapabilities::default() {
+            return;
+        }
+        let open = self.token_at_or_after(self.prev_source_pos);
+        let Some(&close) = self
+            .closers
+            .get(&open)
+            .filter(|_| matches!(self.tokens[open].0, hew_lexer::Token::LeftBracket))
+        else {
+            // A synthesized type has no source tokens.
+            self.write(&capabilities.to_string());
+            return;
+        };
+        let qualifiers: Vec<_> = self.tokens[open + 1..close]
+            .iter()
+            .filter(|(token, _)| !matches!(token, hew_lexer::Token::Comma))
+            .map(|(_, span)| &self.source[span.clone()])
+            .collect();
+        self.delimited_list(
+            "[",
+            "]",
+            &qualifiers,
+            Some((open, close)),
+            false,
+            true,
+            |f, word| f.write(word),
+        );
     }
 
     fn format_callable_parameter(
@@ -6382,6 +6415,16 @@ fn leftmost_operand(mut expr: &Spanned<Expr>) -> &Spanned<Expr> {
 mod tests {
     use super::*;
     use crate::parse;
+
+    #[test]
+    fn callable_qualifiers_keep_their_written_order() {
+        for qualifiers in ["nowait, send", "send, nowait", "send, clone, suspends"] {
+            let input = format!("fn use_it(f: fn[{qualifiers}]() -> bool) {{}}\n");
+            let parsed = parse(&input);
+            assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+            assert_eq!(format_checked(&input, &parsed.program).unwrap(), input);
+        }
+    }
 
     /// A final `match` or `if` followed by `;` is a discarded statement,
     /// not the block's value; formatting keeps the `;` that says so.

@@ -10,7 +10,7 @@ fn main() {
     let address = os.env("COORDINATOR").expect("client address");
     Node.start(NodeConfig { listen: [address], key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("client start");
     let client = spawn Client;
-    Node.register(role, client).expect("register client");
+    let actor_publication = Node.publish(role, client, visibility: .Cluster).expect("publish");
     let id = Node.id().expect("local identity");
     println(f"READY {role} {id}");
     operations.run();

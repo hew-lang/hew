@@ -15,11 +15,10 @@ actor Client {
 
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
-    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [] }).expect("client start");
-    let local = spawn Client;
-    Node.register("client", local).expect("register client");
     let port = fs.read(f"{kx}/server.ready").expect("server port");
-    Node.connect(f"tcp://127.0.0.1:{port}").expect("connect");
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [f"tcp://127.0.0.1:{port}"] }).expect("client start");
+    let local = spawn Client;
+    let client_publication = Node.publish("client", local, visibility: .Cluster).expect("publish");
     let peer = cluster.wait_registered("server").expect("server").node_id();
     while !fs.exists(f"{kx}/offered") {
         sleep(10ms);

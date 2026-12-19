@@ -1,10 +1,7 @@
 import contract.{Answer, Job, Operand, Worker};
 import std.io;
-import std.net.service;
+import std.net.cluster;
 import std.os;
-
-actor Coordinator {
-}
 
 fn job(id: i64) -> Job {
     Job { id, input: Operand { value: id + 3 } }
@@ -20,9 +17,11 @@ fn finish(worker: Worker, expected: string, request: Job) {
 }
 
 fn dispatch() {
-    let a = service.acquire<Worker>("A").expect("first worker");
+    let _ = cluster.wait_registered("A").expect("wait for publication");
+    let a = Node.lookup<Worker>("A").expect("first worker");
     finish(a, "A", job(1));
-    let b = service.acquire<Worker>("B").expect("second worker");
+    let _ = cluster.wait_registered("B").expect("wait for publication");
+    let b = Node.lookup<Worker>("B").expect("second worker");
     finish(b, "B", job(2));
 
     // The launcher removes A only after it has entered compute. A lost
@@ -36,17 +35,20 @@ fn dispatch() {
     }
     finish(b, "B", outstanding);
     finish(b, "B", job(4));
-    match service.acquire<Worker>("incompatible") {
-        .Err(.Incompatible) => println("REFUSED incompatible"),
+    let _ = cluster.wait_registered("incompatible").expect("wait for publication");
+    match Node.lookup<Worker>("incompatible") {
+        .Err(.TypeMismatch) => println("REFUSED incompatible"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("changed input tag admitted"),
     }
-    match service.acquire<Worker>("fallible") {
-        .Err(.Incompatible) => println("REFUSED fallible"),
+    let _ = cluster.wait_registered("fallible").expect("wait for publication");
+    match Node.lookup<Worker>("fallible") {
+        .Err(.TypeMismatch) => println("REFUSED fallible"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("changed failure signature admitted"),
     }
-    let next = service.acquire<Worker>("upgraded").expect("compatible upgrade");
+    let _ = cluster.wait_registered("upgraded").expect("wait for publication");
+    let next = Node.lookup<Worker>("upgraded").expect("compatible upgrade");
     finish(next, "upgraded", job(5));
     finish(b, "B", job(6));
     let resume = io.read_line().expect("wait for rollback").expect("launcher closed");
@@ -57,8 +59,6 @@ fn dispatch() {
 fn main() {
     let address = os.env("COORDINATOR").expect("coordinator address");
     Node.start(NodeConfig { listen: [address], key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("coordinator start");
-    let coordinator = spawn Coordinator;
-    Node.register("dispatch", coordinator).expect("register coordinator");
     println("READY coordinator");
     scope within 60s {
         dispatch();

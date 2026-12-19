@@ -97,8 +97,16 @@ pub unsafe extern "C" fn hew_actor_send_wait_new(
         unsafe { crate::mem::buf_free(payload) };
         return std::ptr::null_mut();
     }
+    let (admission, message) =
+        crate::platform::host_io::RemoteAdmissionSlot::NONE.through_target(token, message);
     // SAFETY: the unpublished envelope's fields still belong to its source.
     unsafe {
+        if admission.is_some() {
+            (*envelope).request = Some(Arc::new(crate::request_state::RequestState::new(
+                crate::request_deadline::RequestDeadline::default(),
+                admission,
+            )));
+        }
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
         (*envelope).transfer_waker = Some(match &waker {
@@ -150,8 +158,16 @@ pub unsafe extern "C" fn hew_actor_send_wait_new_inline(
     if envelope.is_null() {
         return std::ptr::null_mut();
     }
+    let (admission, message) =
+        crate::platform::host_io::RemoteAdmissionSlot::NONE.through_target(token, message);
     // SAFETY: the unpublished envelope's fields still belong to its source.
     unsafe {
+        if admission.is_some() {
+            (*envelope).request = Some(Arc::new(crate::request_state::RequestState::new(
+                crate::request_deadline::RequestDeadline::default(),
+                admission,
+            )));
+        }
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
         (*envelope).transfer_waker = Some(match &waker {

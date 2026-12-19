@@ -241,6 +241,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   failure gives one final `Err(.Failed(e))` and a producer crash one final
   `Err(.Trapped(info))`, then the end. `ActorError.split()` separates a
   declared failure from the other actor errors.
+- Replace `Node.register` and `Node.unregister` with
+  `let publication = Node.publish(name, actor, visibility: .Cluster)?` and
+  `publication.close()`. Keep the publication alive for as long as clients
+  need their handles. `Visibility.Filter` requires a
+  `fn[nowait, send](PeerInfo) -> bool` predicate. Replace `whereis<A>`,
+  untyped `Node.lookup` and `std.net.service.acquire<A>` with
+  `Node.lookup<A>(name)` for an actor or interface, or use
+  `cluster.snapshot()` and `cluster.wait_registered(name)` for location
+  metadata. Handle `LookupError.AtCapacity` on remote lookups.
 
 ### Behaviour changes
 
@@ -348,6 +357,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   A last successful item alone does not release it. Calling back into the
   producer before that, including through a joined task, is a wait cycle
   that crashes the waiting turn with `CrashKind.WaitCycle`.
+- Closing or dropping a `Publication` withdraws its name and revokes every
+  handle acquired through it, including queued calls that have yet to enter a
+  handler; their later calls answer `ActorError.Dead`. Repointing a name
+  preserves earlier grants until their own lease closes. `.Local` and
+  `.Filter` names stay out of cluster gossip, and a trapping or over-budget
+  filter predicate denies admission with `LookupError.NotFound` and records a
+  `PublicationFilterEvent`.
 
 ### Native, ABI and wire changes
 
@@ -509,6 +525,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   `collection.copied_bytes_total` and `collection.traversed_slots_total`.
   User metrics whose rendered Prometheus names collide with them are now
   rejected at compile time and at runtime registration.
+- Native embedders must rebuild for the publication, lease release, cluster
+  filter-event and cancellable lookup ABI replacing
+  `hew_node_name_{register,unregister,whereis}`,
+  `hew_node_api_lookup_location_string` and `hew_node_api_unregister`.
+  Upgrade distributed peers together on wire version 15.
 
 ## Hew 0.14.0
 

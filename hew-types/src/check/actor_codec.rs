@@ -86,7 +86,10 @@ impl Checker {
         operation: ServiceOp,
         span: &super::Span,
     ) {
-        if !matches!(operation, ServiceOp::Receive | ServiceOp::Export) {
+        if !matches!(
+            operation,
+            ServiceOp::Receive | ServiceOp::Export | ServiceOp::Publish | ServiceOp::Lookup
+        ) {
             return;
         }
         self.record_generic_requirement(
@@ -104,7 +107,17 @@ impl Checker {
         span: &super::Span,
         facts: &crate::TypeFactService,
     ) -> Option<crate::TypeError> {
-        if let Some(error) = self.service_interface_error(actor, operation, span) {
+        // Local publications need no codec. Absence of a complete remote
+        // interface leaves the local handle usable but cannot mint a peer grant.
+        if matches!(operation, ServiceOp::Publish | ServiceOp::Lookup) {
+            let (head, _) = actor.actor_handle_identity()?;
+            let protocol = self
+                .actor_protocol_descriptors
+                .get(self.defs.path(head.id.declaration()))?;
+            if !protocol.handlers.iter().any(|handler| handler.wire) {
+                return None;
+            }
+        } else if let Some(error) = self.service_interface_error(actor, operation, span) {
             return Some(error);
         }
         let (head, args) = actor.actor_handle_identity()?;

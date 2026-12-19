@@ -113,7 +113,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "remote.failure",
         )?
         .into_pointer_value();
-        self.emit_ask_result(result, status, reply, reply_ty, Some(failure))?;
+        if matches!(&self.storage(result)?.ty, ResolvedTy::Named {args, ..} if args.get(1).is_some_and(|error| error.is_builtin(hew_types::BuiltinType::LookupError)))
+        {
+            self.emit_lookup_result(result, status, reply.expect("lookup returns a handle"))?;
+        } else {
+            self.emit_ask_result(result, status, reply, reply_ty, Some(failure))?;
+        }
         // Both exits converge on one release of the call.
         let mut join = self.exit_join("remote.release");
         self.leave(&mut join, suspend::EXIT_NORMAL)?;
@@ -150,7 +155,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     pub(in crate::physical) fn emit_service_acquire(
         &self,
         actor: ActorId,
-        export: bool,
+        acquisition: hew_types::runtime_call::ServiceOp,
         args: &[ArgumentTransfer],
         result: StorageId,
         normal: &PhysicalEdge,
@@ -167,7 +172,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.module.actors.get(actor.0 as usize).ok_or_else(|| {
                 CodegenError::FailClosed("service acquisition lacks actor".into())
             })?;
-        let (interface, len) = actor_codec::service_descriptor(self.ctx, self.llvm, descriptor)?;
+
         let source = |index: usize| {
             args.get(index)
                 .and_then(|argument| match argument {
@@ -188,44 +193,88 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &[frame.state.into()],
             "service.waker",
         )?;
-        let start = get_or_declare_external(
-            self.llvm,
-            "hew_service_acquire_new",
-            ptr.fn_type(
+        let operation = if acquisition == hew_types::runtime_call::ServiceOp::Lookup {
+            let actor = self.publication_actor(&descriptor.handle_ty)?;
+            let (interface, len) = if actor.admits_service(false) {
+                actor_codec::service_descriptor(self.ctx, self.llvm, actor)?
+            } else {
+                (ptr.const_null(), 0)
+            };
+            let start = get_or_declare_external(
+                self.llvm,
+                "hew_node_lookup_new",
+                ptr.fn_type(
+                    &[
+                        ptr.into(),
+                        self.ctx.i32_type().into(),
+                        ptr.into(),
+                        size_ty.into(),
+                        self.ctx.i64_type().into(),
+                        ptr.into(),
+                    ],
+                    false,
+                ),
+            )?;
+            call_value(
+                &self.builder,
+                start,
                 &[
-                    ptr.into(),
-                    self.ctx.i64_type().into(),
-                    ptr.into(),
-                    size_ty.into(),
-                    self.ctx.bool_type().into(),
-                    self.ctx.i64_type().into(),
-                    ptr.into(),
+                    self.load(source(0)?, "lookup.name")?.into(),
+                    self.ctx
+                        .i32_type()
+                        .const_int(u64::from(actor.id.0), false)
+                        .into(),
+                    interface.into(),
+                    size_ty.const_int(len, false).into(),
+                    self.request_deadline()?.into(),
+                    waker.into(),
                 ],
-                false,
-            ),
-        )?;
-        let operation = call_value(
-            &self.builder,
-            start,
-            &[
-                self.load(source(0)?, "service.peer")?.into(),
-                if export {
-                    self.load(source(1)?, "service.target")?.into()
-                } else {
-                    self.ctx.i64_type().const_zero().into()
-                },
-                interface.into(),
-                size_ty.const_int(len, false).into(),
-                self.ctx
-                    .bool_type()
-                    .const_int(u64::from(export), false)
-                    .into(),
-                self.request_deadline()?.into(),
-                waker.into(),
-            ],
-            "service.operation",
-        )?
-        .into_pointer_value();
+                "lookup.operation",
+            )?
+            .into_pointer_value()
+        } else {
+            let export = acquisition == hew_types::runtime_call::ServiceOp::Export;
+            let (interface, len) =
+                actor_codec::service_descriptor(self.ctx, self.llvm, descriptor)?;
+            let start = get_or_declare_external(
+                self.llvm,
+                "hew_service_acquire_new",
+                ptr.fn_type(
+                    &[
+                        ptr.into(),
+                        self.ctx.i64_type().into(),
+                        ptr.into(),
+                        size_ty.into(),
+                        self.ctx.bool_type().into(),
+                        self.ctx.i64_type().into(),
+                        ptr.into(),
+                    ],
+                    false,
+                ),
+            )?;
+            call_value(
+                &self.builder,
+                start,
+                &[
+                    self.load(source(0)?, "service.peer")?.into(),
+                    if export {
+                        self.load(source(1)?, "service.target")?.into()
+                    } else {
+                        self.ctx.i64_type().const_zero().into()
+                    },
+                    interface.into(),
+                    size_ty.const_int(len, false).into(),
+                    self.ctx
+                        .bool_type()
+                        .const_int(u64::from(export), false)
+                        .into(),
+                    self.request_deadline()?.into(),
+                    waker.into(),
+                ],
+                "service.operation",
+            )?
+            .into_pointer_value()
+        };
         let ResolvedTy::Named { args, .. } = &self.storage(result)?.ty else {
             return Err(CodegenError::FailClosed(
                 "service acquisition lacks Result".into(),

@@ -872,10 +872,6 @@ export type RuntimeCallFamily =
   | "LocationIncarnation"
   | "LocationDisplay"
   | "NodeIdentityKey"
-  | "NodeLookup"
-  | "NodeRegister"
-  | "NodeUnregister"
-  | "NodeWhereis"
   | "NodeShutdown"
   | "NodeStart"
   | "MetricCounterRegister"
@@ -1090,13 +1086,16 @@ export type SelectionOrder = "source" | "completion";
 export type SemaphoreAcquireDetail = { operation: SemaphoreOp };
 export type SemaphoreOp = "Acquire" | "AcquireTimeout";
 export type SendPolicy = "reject" | "declared";
-export type ServiceAcquireDetail = { actor: number; export: boolean };
+export type ServiceAcquireDetail = { actor: number; operation: ServiceOp };
 export type ServiceOp =
   | "Peer"
   | "Export"
   | "Receive"
   | "ClosePeer"
-  | "CloseExport";
+  | "CloseExport"
+  | "Publish"
+  | "Lookup"
+  | "ClosePublication";
 export type SetLimit = "bounded" | "unbounded";
 export type SetValueOp =
   | "New"

@@ -11030,6 +11030,33 @@ chose. The registry records `A`'s contract beside the name; a lookup whose
 Instantiations of one generic actor are different types. `A` must be an actor
 type or an interface.
 
+`Visibility.Filter` takes a `fn[nowait, send](PeerInfo) -> bool` predicate.
+It runs once per lookup on a bounded admission worker on the publishing
+node. It cannot wait or declare a failure, and every capture must be
+`Send`. Do any waiting before publishing and capture the result.
+A trap or an evaluation that exceeds the node's filter budget denies
+the lookup with `LookupError.NotFound`. The publisher abandons the result,
+records a local publication-filter event and continues serving requests.
+`std.net.cluster.watch()` signals the change. The publisher's
+`cluster.snapshot().filter_events` holds the latest 64 events in order.
+Each `PublicationFilterEvent` carries the publication `name`, the requesting
+`peer` in `NodeId.display()` form and a `reason` of `"trap"` or `"budget"`.
+
+The node reads these deployment settings once at startup.
+
+- `HEW_NODE_FILTER_BUDGET_MS` sets the per-evaluation budget in milliseconds
+  (default 50).
+- `HEW_NODE_GRANT_LIMIT` sets the maximum simultaneous grants per recipient
+  node identity (default 64, capped at 255). Lookup grants and explicit
+  session exports share the node's 256 slots. Opening another connection
+  does not increase a recipient's quota.
+
+Both settings accept positive 32-bit unsigned integers. Missing, malformed
+or zero values select the defaults. Only after visibility and type admission
+can a remote lookup return `LookupError.AtCapacity`, meaning the publication
+exists but the recipient or node has no free grant slot. An excluded peer
+still receives only `LookupError.NotFound`.
+
 The `Publication` is the publisher's control over what it granted. Closing it,
 or letting it leave scope, withdraws the name and revokes every handle that
 lookups through it produced: their later calls answer `ActorError.Dead`. An
@@ -12618,7 +12645,6 @@ A row is removed when the toolchain enforces its rule.
 | `race` is retired; the standard library provides `first_ok` | [§4.11.2](#4112-first-success-first_ok) | `race [...]` is accepted, and `first_ok` does not exist. |
 | Mailboxes are bounded by default; `mailbox unbounded` is written; queued messages and parked callers are both bounded | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are unbounded. |
 | A transport read failure is a typed error | [§6.4.4](#644-failure-disclosure-normative), [§6.4.7](#647-sockets) | A socket or file read failure traps the reading actor. |
-| One publish verb with visibility; `Node.lookup<A>` returns a handle; closing a `Publication` revokes handles | [§11](#11-distributed-computing) | `Node.register`, `Node.unregister` and `whereis<A>` (local only) are the surface, `Node.lookup` returns a `Location`, and remote handles come only from `peer.export` offers. |
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"

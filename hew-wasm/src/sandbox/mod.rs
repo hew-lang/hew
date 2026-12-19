@@ -826,6 +826,27 @@ mod source_authority_tests {
     }
 
     #[test]
+    fn distributed_names_are_refused_before_bytecode_emission() {
+        for call in [
+            r#"Node.publish("w", w, visibility: .Local)"#,
+            r#"Node.lookup<Worker>("w")"#,
+        ] {
+            let source = format!("actor Worker {{ receive fn ping() {{}} }} fn main() {{ let w = spawn Worker; let _ = {call}; }}");
+            let output = compile_to_sandbox_bytecode(&source, None).unwrap();
+            assert!(output.bytecode.is_none());
+            assert!(
+                output
+                    .diagnostics
+                    .iter()
+                    .any(|error| error.message.contains("Distributed node")
+                        && error.message.contains("sandbox VM")),
+                "{:?}",
+                output.diagnostics
+            );
+        }
+    }
+
+    #[test]
     fn embedded_standard_library_typechecks_without_a_host_installation() {
         let mut options = hew_compile::FrontendOptions {
             documents: hew_compile::SourceSet::in_memory(),

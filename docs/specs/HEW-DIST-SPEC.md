@@ -508,9 +508,9 @@ length checks and authenticated decoding rules.
 RegisterError>` binds a name to a local actor handle, its type and its service
 contract, with or without a running node. The visibility is local (this
 process only), cluster (every admitted member) or a peer filter (only the
-members it admits). A running node announces names visible beyond the process
-in the authenticated registry with the actor's direct or stable-role
-`Location`; a node that starts announces the names published before it.
+members it admits). Only cluster visibility announces a direct or stable-role
+`Location` in the authenticated registry, including for names published
+before startup. A filtered name stays private until lookup admission.
 There is no separate registration verb.
 
 `Node.lookup<A>(name) -> Result<A, LookupError>` returns an ordinary actor
@@ -521,8 +521,21 @@ against the requesting session and the contract against the published one
 (language spec §7.2), and answers with a grant for the requesting session or a
 refusal. A caller outside the visibility receives `LookupError.NotFound`, the
 same answer as for an unknown name. An incompatible contract receives
-`LookupError.TypeMismatch`. A grant obtained by lookup has the same authority
-rules as an export grant (§7.1).
+`LookupError.TypeMismatch`. A visible, compatible publication without a free
+grant slot returns `LookupError.AtCapacity`. The per-recipient quota, filter
+budget and local observation of filter failures are defined in the
+[language specification §11](HEW-SPEC-2026.md#11-distributed-computing).
+A grant obtained by lookup has the same authority rules as an export grant
+(§7.1).
+
+`CTRL_LOOKUP_REQUEST` carries a request ID, name and required contract.
+`CTRL_LOOKUP_RESULT` echoes that ID and carries status 0 (granted), 1
+(not found), 2 (type mismatch) or 3 (at capacity). Only a successful result
+carries a grant. `CTRL_LOOKUP_RELEASE` identifies the original request in the
+authenticated recipient session. It cancels pending admission or returns
+the grant, including when cancellation crosses the result in flight.
+Stopping a remote handle releases that import. The issuer retains control
+of the actor's lifetime.
 
 The `Publication` is a resource. Closing it, or letting it leave scope,
 withdraws the name locally and from the registry and revokes every grant

@@ -1,0 +1,66 @@
+import std.os;
+import std.fs;
+import std.net.cluster;
+
+interface Ledger {
+    receive fn read() -> i64;
+}
+
+interface Incompatible {
+    receive fn reset();
+}
+
+actor Marker {
+}
+
+fn main() {
+    let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
+    let port = fs.read(f"{kx}/server.ready").expect("server port");
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [f"tcp://127.0.0.1:{port}"] }).expect("client start");
+    let _ = cluster.wait_registered("ledger").expect("publication");
+    let ledger = Node.lookup<Ledger>("ledger").expect("compatible contract");
+    assert(ledger.read().expect("read") == 42);
+    match Node.lookup<Incompatible>("ledger") {
+        .Err(.TypeMismatch) => {}
+        _ => panic("expected contract mismatch"),
+    }
+    for name in ["hidden", "denied", "trap", "overrun"] {
+        // Visibility is checked before disclosing a contract mismatch.
+        match Node.lookup<Incompatible>(name) {
+            .Err(.NotFound) => {}
+            _ => panic(f"disclosed {name}"),
+        }
+    }
+    let allowed = Node.lookup<Ledger>("allowed").expect("admitted after trap");
+    assert(allowed.read().expect("filtered read") == 42);
+    match Node.lookup<Ledger>("allowed") {
+        .Err(.AtCapacity) => {}
+        _ => panic("expected recipient quota"),
+    }
+    match Node.lookup<Ledger>("denied") {
+        .Err(.NotFound) => {}
+        _ => panic("quota disclosed a filtered name"),
+    }
+    for item in cluster.snapshot().expect("names").registrations {
+        assert(item.name == "ledger");
+    }
+    let marker = spawn Marker;
+    let acquired = Node.publish("acquired", marker, visibility: .Cluster).expect("acquired");
+    let _ = cluster.wait_registered("closed").expect("publisher closed");
+    match ledger.read() {
+        .Err(.Dead) => {}
+        _ => panic("revoked lookup still callable"),
+    }
+    assert(allowed.read().expect("independent grant") == 42);
+    // Only this imported grant ends. The publisher reads its actor after
+    // seeing "verified" and before it acknowledges with "finished".
+    stop(allowed);
+    match allowed.read() {
+        .Err(.Dead) => {}
+        _ => panic("stopped import still callable"),
+    }
+    let verified = Node.publish("verified", marker, visibility: .Cluster).expect("verified");
+    let _ = cluster.wait_registered("finished").expect("publisher acknowledged");
+    println("PASS client");
+    Node.shutdown();
+}

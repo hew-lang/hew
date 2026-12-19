@@ -504,6 +504,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 - Generated code calls the new `hew_actor_stream_request`,
   `hew_actor_stream_result` and `hew_actor_stream_poll_release` exports.
   Rebuild native programs and embedders against the matching runtime.
+- The hot observe tier reserves four additional built-in collection counters:
+  `collection.retains_total`, `collection.copied_elements_total`,
+  `collection.copied_bytes_total` and `collection.traversed_slots_total`.
+  User metrics whose rendered Prometheus names collide with them are now
+  rejected at compile time and at runtime registration.
 
 ## Hew 0.14.0
 

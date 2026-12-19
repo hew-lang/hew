@@ -167,7 +167,11 @@ the scrape leaves it out.
 | `heap.allocated_total` | counter | yes | Total bytes recorded by hot-tier heap allocation probes. |
 | `heap.freed_total` | counter | yes | Total bytes recorded by hot-tier heap free probes. |
 | `string.copied_bytes_total` | counter | yes | UTF-8 bytes copied by string concatenation and append, charging the prefix on growth or detach. |
+| `collection.retains_total` | counter | yes | Collection backing retain operations. |
 | `collection.detaches_total` | counter | yes | Shared collection backings detached for a write. |
+| `collection.copied_elements_total` | counter | yes | Occupied collection elements copied into private storage during detach. |
+| `collection.copied_bytes_total` | counter | yes | Payload bytes copied into private collection storage during detach. |
+| `collection.traversed_slots_total` | counter | yes | Collection slots examined during detach and traversal, including vacancies and tombstones. |
 | `heap.allocations_total` | counter | yes | Number of heap allocations recorded by hot-tier probes. |
 | `heap.frees_total` | counter | yes | Number of heap frees recorded by hot-tier probes. |
 | `scheduler.workers` | gauge | no | Worker count. A WASI command has one worker. |

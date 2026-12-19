@@ -779,7 +779,57 @@ pub fn read_u64(name: &str) -> Option<u64> {
     read_u64_collected(name, None)
 }
 
+fn read_hot_heap_u64(name: &str, snapshot: Option<&ScrapeSnapshot>) -> Option<u64> {
+    let hot = snapshot.and_then(|s| s.hot_counters);
+    match name {
+        "heap.allocated_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.allocated),
+            |h| h.heap_allocated_total,
+        )),
+        "heap.freed_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.freed),
+            |h| h.heap_freed_total,
+        )),
+        "heap.allocations_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.allocations),
+            |h| h.heap_allocations_total,
+        )),
+        "heap.frees_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.frees),
+            |h| h.heap_frees_total,
+        )),
+        "string.copied_bytes_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.string_copied_bytes),
+            |h| h.string_copied_bytes_total,
+        )),
+        "collection.retains_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.collection_retains),
+            |h| h.collection_retains_total,
+        )),
+        "collection.detaches_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.collection_detaches),
+            |h| h.collection_detaches_total,
+        )),
+        "collection.copied_elements_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.collection_copied_elements),
+            |h| h.collection_copied_elements_total,
+        )),
+        "collection.copied_bytes_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.collection_copied_bytes),
+            |h| h.collection_copied_bytes_total,
+        )),
+        "collection.traversed_slots_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.collection_traversed_slots),
+            |h| h.collection_traversed_slots_total,
+        )),
+        _ => None,
+    }
+}
+
 fn read_u64_collected(name: &str, snapshot: Option<&ScrapeSnapshot>) -> Option<u64> {
+    if let Some(value) = read_hot_heap_u64(name, snapshot) {
+        return Some(value);
+    }
     match name {
         "actors.live" => Some(crate::lifetime::live_actors::actor_count() as u64),
         "scheduler.runnable_actors" => Some(actors::state_count(
@@ -807,30 +857,6 @@ fn read_u64_collected(name: &str, snapshot: Option<&ScrapeSnapshot>) -> Option<u
         )),
         "observe.hot_enabled" => Some(u64::from(
             snapshot.map_or_else(observe_hot_tier_enabled, |s| s.hot_enabled),
-        )),
-        "heap.allocated_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
-            || heap_counter_sum(|counters| &counters.allocated),
-            |h| h.heap_allocated_total,
-        )),
-        "heap.freed_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
-            || heap_counter_sum(|counters| &counters.freed),
-            |h| h.heap_freed_total,
-        )),
-        "heap.allocations_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
-            || heap_counter_sum(|counters| &counters.allocations),
-            |h| h.heap_allocations_total,
-        )),
-        "string.copied_bytes_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
-            || heap_counter_sum(|counters| &counters.string_copied_bytes),
-            |h| h.string_copied_bytes_total,
-        )),
-        "collection.detaches_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
-            || heap_counter_sum(|counters| &counters.collection_detaches),
-            |h| h.collection_detaches_total,
-        )),
-        "heap.frees_total" => Some(snapshot.and_then(|s| s.hot_counters).map_or_else(
-            || heap_counter_sum(|counters| &counters.frees),
-            |h| h.heap_frees_total,
         )),
         "scheduler.parks_total" => Some(crate::observe::scheduler_parks_total()),
         "scheduler.unparks_total" => Some(crate::observe::scheduler_unparks_total()),
@@ -904,7 +930,23 @@ fn observe_series() -> &'static [(&'static str, &'static str, Collection)] {
         ("heap.freed_total", "counter", Collection::HotTier),
         ("heap.allocations_total", "counter", Collection::HotTier),
         ("string.copied_bytes_total", "counter", Collection::HotTier),
+        ("collection.retains_total", "counter", Collection::HotTier),
         ("collection.detaches_total", "counter", Collection::HotTier),
+        (
+            "collection.copied_elements_total",
+            "counter",
+            Collection::HotTier,
+        ),
+        (
+            "collection.copied_bytes_total",
+            "counter",
+            Collection::HotTier,
+        ),
+        (
+            "collection.traversed_slots_total",
+            "counter",
+            Collection::HotTier,
+        ),
         ("heap.frees_total", "counter", Collection::HotTier),
         ("scheduler.workers", "gauge", Collection::Always),
         ("scheduler.runnable_actors", "gauge", Collection::Always),
@@ -1740,12 +1782,22 @@ mod tests {
         set_hot_tier_enabled(false);
         assert_eq!(read_u64("heap.allocated_total"), None);
         assert_eq!(read_u64("string.copied_bytes_total"), None);
+        assert_eq!(read_u64("collection.retains_total"), None);
+        assert_eq!(read_u64("collection.detaches_total"), None);
+        assert_eq!(read_u64("collection.copied_elements_total"), None);
+        assert_eq!(read_u64("collection.copied_bytes_total"), None);
+        assert_eq!(read_u64("collection.traversed_slots_total"), None);
         assert_eq!(read_u64("actors.turns_total"), None);
         assert_eq!(read_u64("observe.hot_enabled"), Some(0));
         assert!(read_u64("heap.live_bytes").is_some());
         let hot_families = [
             "heap_allocated_total",
             "string_copied_bytes_total",
+            "collection_retains_total",
+            "collection_detaches_total",
+            "collection_copied_elements_total",
+            "collection_copied_bytes_total",
+            "collection_traversed_slots_total",
             ATTRIBUTED_TURN_SERIES_NAMES[0],
             "mailbox_dropped_on_stop_by_type_total",
         ];
@@ -2368,6 +2420,19 @@ mod tests {
         let series = series_text();
         assert!(series.contains("heap.live_bytes\n"));
         assert!(series.contains("actors.attributed_turns_by_handler_total\n"));
+        for name in [
+            "collection.retains_total",
+            "collection.detaches_total",
+            "collection.copied_elements_total",
+            "collection.copied_bytes_total",
+            "collection.traversed_slots_total",
+        ] {
+            assert!(series.contains(&format!("{name}\n")), "missing {name}");
+            assert!(
+                rendered_name_collides_with_builtin(name),
+                "{name} must be reserved"
+            );
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -1,8 +1,16 @@
+import std.fs;
 import std.net;
 import std.stream;
 
 fn connect() -> net.Connection {
     net.connect("ADDRESS").expect("connect")
+}
+
+fn reset_text(error: fs.IoError) -> string {
+    match error {
+        .Message(_) => to_string(error),
+        _ => panic(f"unexpected reset kind: {error}"),
+    }
 }
 
 actor Reader {
@@ -14,16 +22,20 @@ actor Reader {
         let direct = connect();
         assert(direct.recv().expect("direct").expect("data") == b"\n");
         direct.send(b"x").expect("ack");
-        match direct.recv() {
-            .Ok(.None) => assert(!reset),
-            .Err(error) => assert(reset && !to_string(error).is_empty()),
+        let expected = match direct.recv() {
+            .Ok(.None) => "",
+            .Err(error) => {
+                assert(reset);
+                reset_text(error)
+            }
             _ => panic("extra data"),
-        }
+        };
+        assert(reset != expected.is_empty());
         let (input, output) = connect().split();
         assert(input.recv().expect("item").expect("bytes") == b"\n");
         output.send(b"x").expect("ack");
         match input.recv() {
-            .Some(.Err(error)) => assert(reset && !to_string(error).is_empty()),
+            .Some(.Err(error)) => assert(reset && reset_text(error) == expected),
             .None => assert(!reset),
             _ => panic("extra item"),
         }
@@ -33,7 +45,10 @@ actor Reader {
         assert(lines.recv().expect("line").expect("text") == "");
         ack.send(b"x").expect("ack");
         if reset {
-            assert(lines.recv().expect("error").is_err());
+            match lines.recv() {
+                .Some(.Err(error)) => assert(reset_text(error) == expected),
+                _ => panic("missing line error"),
+            }
         }
         assert(lines.recv().is_none());
         let (raw, writer) = connect().split();
@@ -41,7 +56,10 @@ actor Reader {
         assert(chunks.recv().expect("chunk").expect("bytes") == b"\n");
         writer.send(b"x").expect("ack");
         if reset {
-            assert(chunks.recv().expect("error").is_err());
+            match chunks.recv() {
+                .Some(.Err(error)) => assert(reset_text(error) == expected),
+                _ => panic("missing chunk error"),
+            }
         }
         assert(chunks.recv().is_none());
         let (items, replies) = connect().split();
@@ -52,7 +70,7 @@ actor Reader {
                     assert(count == 0 && chunk == b"\n");
                     replies.send(b"x").expect("ack");
                 }
-                .Err(_) => assert(count == 1 && reset),
+                .Err(error) => assert(count == 1 && reset && reset_text(error) == expected),
             }
             count += 1;
         }
@@ -66,7 +84,7 @@ actor Reader {
         w.send(b"x").expect("ack");
         select {
             end from r.recv() => match end {
-                .Some(.Err(_)) => assert(reset),
+                .Some(.Err(error)) => assert(reset && reset_text(error) == expected),
                 .None => assert(!reset),
                 _ => panic("extra item"),
             }
@@ -79,7 +97,10 @@ actor Reader {
         assert(frames.recv().expect("frame").expect("text") == "");
         reply.send(b"x").expect("ack");
         if reset {
-            assert(frames.recv().expect("error").is_err());
+            match frames.recv() {
+                .Some(.Err(stream.CodecError.Io(error))) => assert(reset_text(error) == expected),
+                _ => panic("missing frame read error"),
+            }
         }
         assert(frames.recv().is_none());
     }

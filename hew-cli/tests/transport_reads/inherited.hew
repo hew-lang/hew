@@ -4,12 +4,14 @@ import std.stream;
 actor Reader {
     receive fn read(consume input: Stream<Result<bytes, fs.IoError>>, gate: Stream<i64>) {
         gate.recv().expect("release");
-        match input.recv() {
-            .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
-            _ => panic("expected timeout"),
-        }
+        assert(input.recv().expect("first").expect("data") == b"o");
+        assert(input.recv().expect("second").expect("data") == b"k");
         assert(input.recv().is_none());
-        println("timed out");
+        let probe = stream.open("data").expect("open");
+        assert(probe.try_recv().expect("item").expect("bytes") == b"ok");
+        assert(probe.try_recv().is_none());
+        assert(probe.recv().is_none());
+        println("ready");
     }
 
     receive fn ping() {

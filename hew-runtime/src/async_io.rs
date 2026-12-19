@@ -26,8 +26,8 @@ pub(crate) mod content;
 mod deadline;
 #[cfg(not(target_arch = "wasm32"))]
 mod file;
-#[cfg(target_arch = "wasm32")]
-mod file_wasi;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) mod file_wasi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod library;
 #[cfg(not(target_arch = "wasm32"))]

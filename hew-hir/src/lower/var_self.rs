@@ -422,7 +422,8 @@ impl LowerCtx<'_> {
                                 abi_return_ty,
                             );
                         }
-                        HirSelectArmKind::Call { call } => {
+                        HirSelectArmKind::ConnectionReceive { call }
+                        | HirSelectArmKind::Call { call } => {
                             self.wrap_var_self_explicit_expr_returns(call, receiver, abi_return_ty);
                         }
                         HirSelectArmKind::TaskAwait { task } => {

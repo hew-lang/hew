@@ -1108,6 +1108,9 @@ pub(crate) fn verify_terminator(
                     PhysicalSelectSource::ActorCall(_) => {
                         ty.is_builtin(hew_types::BuiltinType::ActorCall)
                     }
+                    PhysicalSelectSource::ConnectionReceive(_) => {
+                        hew_types::runtime_call::IoHandleKind::Connection.matches(ty)
+                    }
                     PhysicalSelectSource::StreamNext(_) => {
                         ty.is_builtin(hew_types::BuiltinType::Stream)
                     }

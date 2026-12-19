@@ -979,6 +979,8 @@ impl FunctionLowerer<'_> {
                         // observes; the selection has no other authority.
                         if ty.is_builtin(hew_types::BuiltinType::Stream) {
                             Ok(PhysicalSelectSource::StreamNext(transfer))
+                        } else if hew_types::runtime_call::IoHandleKind::Connection.matches(ty) {
+                            Ok(PhysicalSelectSource::ConnectionReceive(transfer))
                         } else if ty.is_builtin(hew_types::BuiltinType::ActorCall) {
                             Ok(PhysicalSelectSource::ActorCall(transfer))
                         } else {

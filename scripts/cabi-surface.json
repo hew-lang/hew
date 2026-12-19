@@ -3980,6 +3980,19 @@
     },
     {
       "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_checked_task_select_add_connection( *mut HewCheckedTaskSelect, i32, )"
+      },
+      "symbol": "hew_checked_task_select_add_connection"
+    },
+    {
+      "availability": [
         "native",
         "wasm32-wasip1"
       ],
@@ -20879,6 +20892,30 @@
         "native": "fn hew_tcp_read( c_int) -> BytesTriple"
       },
       "symbol": "hew_tcp_read"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "borrow"
+        ],
+        "release_symbol": "hew_stream_close",
+        "resource_param_types": [
+          "std.net.Connection"
+        ],
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_tcp_read_stream( c_int) -> *mut HewStream"
+      },
+      "symbol": "hew_tcp_read_stream"
     },
     {
       "availability": [

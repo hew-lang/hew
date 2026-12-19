@@ -237,8 +237,16 @@ unsafe fn submit(
             .native
             .socket_cancel = Some(Arc::clone(caller));
     }
-    if matches!(request, Ok(FileRequest::StreamRead(..))) && !operation.arm_reader_deadline(None) {
-        return Arc::into_raw(operation);
+    if let Ok(FileRequest::StreamRead(stream, _)) = &request {
+        // A regular file is ready at once. Only a backing that can wait
+        // needs a timer while its worker is blocked.
+        if crate::request_deadline::RequestDeadline::current().raw() >= 0
+            // SAFETY: the job still holds the exclusive stream loan here.
+            && unsafe { (**stream).select_readiness() } != crate::stream::SelectReadiness::Ready
+            && !operation.arm_reader_deadline(None)
+        {
+            return Arc::into_raw(operation);
+        }
     }
     match (pool, request) {
         (_, Err(error)) => operation.complete(Err(error)),

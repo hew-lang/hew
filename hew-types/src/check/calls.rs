@@ -4012,6 +4012,27 @@ impl Checker {
                 }
                 _ => {}
             }
+            // A direct socket receive is a borrow of the same input that
+            // split() exposes. Only the winner may start the actual call.
+            if let Expr::MethodCall {
+                receiver,
+                method,
+                args,
+            } = operand
+            {
+                if args.is_empty()
+                    && method.0.name.as_str() == "recv"
+                    && self.callee_value_type(receiver).is_some_and(|ty| {
+                        self.subst.resolve(&ty).head()
+                            == Some(crate::KnownDecl::NetConnection.head())
+                    })
+                {
+                    return (
+                        ty,
+                        Some(CheckedSelectSource::ConnectionReceive { call: key }),
+                    );
+                }
+            }
             self.check_select_call_transfer(operand, operand_span, false, None);
             return (ty, Some(CheckedSelectSource::Call { call: key }));
         }

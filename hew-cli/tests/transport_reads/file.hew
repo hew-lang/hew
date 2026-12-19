@@ -2,8 +2,14 @@ import std.stream;
 
 fn main() {
     let empty = stream.open("empty").expect("open empty file");
-    assert(empty.recv().is_none());
     let input = stream.open("folder").expect("open directory");
+    let data = stream.open("data").expect("open data");
+    // The empty file wins. Neither the failed pull nor the bytes move.
+    select {
+        end from empty.recv() => assert(end.is_none()),
+        _ from input.recv() => panic("directory won"),
+        _ from data.recv() => panic("data won"),
+    };
     match input.recv() {
         .Some(.Err(error)) => assert(!to_string(error).is_empty()),
         _ => panic("missing read error"),
@@ -18,7 +24,6 @@ fn main() {
     let chunks = stream.open("folder").expect("open directory").chunks(2);
     assert(chunks.recv().expect("chunk error").is_err());
     assert(chunks.recv().is_none());
-    let data = stream.open("data").expect("open data");
     assert(data.try_recv().expect("chunk").expect("bytes") == b"ok");
     assert(data.recv().is_none());
     println("alive");

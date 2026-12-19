@@ -6753,6 +6753,8 @@ fn verify_terminator_shape(
                                         && types.get(&input.operand.value).is_some_and(|ty| {
                                             matches!(ty, ResolvedTy::Task(_))
                                                 || crate::stream_element(ty).is_some()
+                                                || hew_types::runtime_call::IoHandleKind::Connection
+                                                    .matches(ty)
                                                 || ty.is_builtin(hew_types::BuiltinType::ActorCall)
                                         })
                                 })

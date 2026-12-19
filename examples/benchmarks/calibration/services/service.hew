@@ -64,7 +64,7 @@ fn dependency(body: string) -> Result<string, string> {
     }
 }
 
-fn reply(consume connection: stream.Sink<bytes>, status: i64, body: string) {
+fn reply(consume connection: net.Connection, status: i64, body: string) {
     let response = match codec.response_text(status, body) {
         .Ok(value) => value,
         .Err(_) => {
@@ -128,34 +128,33 @@ fn serve(consume connection: net.Connection) {
         return;
     }
     var raw = "";
-    let (input, output) = connection.split();
     while !codec.request_complete(raw) {
         let next = if raw.is_empty() {
             select {
                 _ from os.wait_for_shutdown() => return,
-                chunk from input.recv() => chunk,
+                chunk from connection.recv() => chunk,
             }
         } else {
-            input.recv()
+            connection.recv()
         };
         match next {
-            .Some(.Ok(chunk)) => {
+            .Ok(.Some(chunk)) => {
                 match utf8.decode(chunk) {
                     .Ok(text) => {
                         raw += text;
                     }
                     .Err(_) => {
-                        reply(output, 400, "expected ASCII bytes");
+                        reply(connection, 400, "expected ASCII bytes");
                         return;
                     }
                 }
                 if codec.over_limit(raw) {
-                    reply(output, 413, "request too large");
+                    reply(connection, 413, "request too large");
                     return;
                 }
             }
-            .Some(.Err(_)) => return,
-            .None => {
+            .Err(_) => return,
+            .Ok(.None) => {
                 if raw.is_empty() {
                     return;
                 }
@@ -176,7 +175,7 @@ fn serve(consume connection: net.Connection) {
         .Ok(.None) => (400, "incomplete request"),
         .Err(error) => (error.status(), "invalid request"),
     };
-    reply(output, status, body);
+    reply(connection, status, body);
 }
 
 fn worker(consume input: stream.Stream<net.Connection>) {

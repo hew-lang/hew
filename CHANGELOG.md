@@ -69,6 +69,11 @@
 
 ### Changed (breaking)
 
+- Interceptors may wait only through `call.proceed()`
+  (`E_INTERCEPT_WAIT`). A one-way `.Reject` submission reports acceptance
+  or returns the unaccepted request at once.
+- `CrashInfo.stage` records where a delivery trapped, across suspension and
+  remote replies. Peers must use wire version 15.
 - Generator `Send` is inferred from the frame; written `Generator` types
   are local-only. Non-waiting generators fill `dyn Iterator`, and
   `stream.from_generator` adapts a `Send` generator to a stream.

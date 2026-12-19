@@ -10,10 +10,9 @@ use hew_cabi::vec::{HewTypeOwnershipKind, HewValueLayout};
 use std::ffi::c_void;
 use std::sync::Arc;
 
-/// Optional remote-export admission handle stored on queued requests.
+/// Optional publication or session admission stored on queued requests.
 ///
-/// On native targets this retains an authenticated remote admission; on `wasm32`
-/// it is zero-sized.
+/// Native targets retain the grant until dispatch. On `wasm32` the slot is zero-sized.
 pub(crate) type RemoteAdmissionSlot = imp::host_io::RemoteAdmissionSlot;
 
 /// Optional imported-actor wait operation tracked on `HewNativeActorWait`.

@@ -415,40 +415,40 @@ impl Checker {
             vec![],
             Ty::option(Ty::builtin_named(BuiltinType::NodeId, vec![])),
         );
-        // `Node::register(name: String, actor: A) -> Result<(), RegisterError>`
-        // binds a local actor handle; the call-site arm in `calls.rs` refuses a
-        // `Location` or a bare integer.
-        self.register_builtin_fn(
-            "Node::register",
-            vec![Ty::String, Ty::Var(TypeVar::fresh())],
-            Ty::result(
-                Ty::Unit,
-                crate::builtin_enums::monomorphic_builtin_enum_ty("RegisterError")
-                    .expect("generated builtin enum catalog must contain RegisterError"),
-            ),
+        self.register_builtin_fn_with_bounds(
+            "Node::publish",
+            vec!["A".to_string()],
+            None,
+            |params| {
+                let actor = Ty::param(params[0]);
+                (
+                    vec![
+                        Ty::String,
+                        actor.clone(),
+                        crate::actor_delivery::nominal(crate::KnownDecl::Visibility, vec![]),
+                    ],
+                    Ty::result(
+                        crate::actor_delivery::nominal(crate::KnownDecl::Publication, vec![actor]),
+                        crate::builtin_enums::monomorphic_builtin_enum_ty("RegisterError")
+                            .expect("builtin RegisterError"),
+                    ),
+                )
+            },
         );
-        self.register_builtin_fn("Node::unregister", vec![Ty::String], Ty::Unit);
-        // `whereis<A>(name)`: the local handle registered under `name`, when it
-        // was registered as `A`. The call-site arm requires an actor type.
-        self.register_builtin_fn_with_bounds("whereis", vec!["A".to_string()], None, |params| {
-            (
-                vec![Ty::String],
-                Ty::result(
-                    Ty::param(params[0]),
-                    crate::builtin_enums::monomorphic_builtin_enum_ty("LookupError")
-                        .expect("generated builtin enum catalog must contain LookupError"),
-                ),
-            )
-        });
-        // Discovery returns identity metadata, never callable actor authority.
-        self.register_builtin_fn(
+        self.register_builtin_fn_with_bounds(
             "Node::lookup",
-            vec![Ty::String],
-            Ty::result(
-                Ty::builtin_named(BuiltinType::Location, Vec::new()),
-                crate::builtin_enums::monomorphic_builtin_enum_ty("LookupError")
-                    .expect("generated builtin enum catalog must contain LookupError"),
-            ),
+            vec!["A".to_string()],
+            None,
+            |params| {
+                (
+                    vec![Ty::String],
+                    Ty::result(
+                        Ty::param(params[0]),
+                        crate::builtin_enums::monomorphic_builtin_enum_ty("LookupError")
+                            .expect("builtin LookupError"),
+                    ),
+                )
+            },
         );
 
         // Register the compiled-in primitive/builtin receiver impls that must
@@ -838,6 +838,9 @@ impl Checker {
             "LookupError",
             "NodeError",
             "RegisterError",
+            "PeerInfo",
+            "Visibility",
+            "Publication",
             "ScopeFailure",
         ]
         .into_iter()
@@ -962,12 +965,12 @@ impl Checker {
         );
     }
 
-    pub(super) fn register_builtin_sig(&mut self, name: &str, sig: FnSig) {
+    pub(super) fn register_builtin_sig(&mut self, name: &str, mut sig: FnSig) {
+        use crate::runtime_call::{RuntimeCallFamily, ServiceOp};
         if name.contains('.') {
             self.module_fn_exports.insert(name.to_string());
         }
         let declaration = self.defs.builtin_callable(name);
-        self.fn_sigs.insert(declaration, sig);
         // Record executable runtime authority at builtin-registration time.
         // `fn_sigs` itself intentionally remains an open-set lookup index: it
         // can contain user and imported-source functions.  No call-site may
@@ -976,7 +979,8 @@ impl Checker {
         // Namespace-qualified builtins retain their exact runtime row symbols.
         let runtime_symbol = match name {
             "Node::peer" => "hew_node_peer_new".to_string(),
-            "Node::register" | "Node::unregister" | "Node::lookup" | "whereis" => name.to_string(),
+            "Node::publish" => "hew_node_publish".to_string(),
+            "Node::lookup" => "hew_node_lookup_new".to_string(),
             "link" | "monitor" | "unlink" => format!("hew_actor_{name}"),
             _ => format!("hew_{name}"),
         };
@@ -989,9 +993,21 @@ impl Checker {
                 },
                 CallTarget::Runtime,
             );
+        if matches!(
+            target,
+            CallTarget::Runtime(RuntimeCallFamily::Service(ServiceOp::Publish))
+        ) {
+            sig.params[2].ownership = crate::ParameterOwnership::Consume;
+            sig.param_names = vec!["name".into(), "actor".into(), "visibility".into()];
+        }
+        self.fn_sigs.insert(declaration, sig);
         // Effects belong to these compiler declarations, so a source shadow
         // retains its separately checked declaration identity and body effect.
-        if crate::stdlib_catalog_identity::is_timer_wait(name) {
+        if matches!(
+            target,
+            CallTarget::Runtime(RuntimeCallFamily::Service(ServiceOp::Lookup))
+        ) || crate::stdlib_catalog_identity::is_timer_wait(name)
+        {
             self.effect_graph.builtin_suspensions.insert(target.clone());
         }
         self.builtin_call_targets.insert(name.to_string(), target);

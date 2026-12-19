@@ -4800,46 +4800,6 @@
               "type": "null"
             },
             "family": {
-              "const": "NodeLookup"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "NodeRegister"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "NodeUnregister"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "NodeWhereis"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
               "const": "NodeShutdown"
             }
           }
@@ -6543,15 +6503,24 @@
           "minimum": 0,
           "type": "integer"
         },
-        "export": {
-          "type": "boolean"
+        "operation": {
+          "$ref": "#/$defs/ServiceOp"
         }
       },
-      "required": ["actor", "export"],
+      "required": ["actor", "operation"],
       "type": "object"
     },
     "ServiceOp": {
-      "enum": ["Peer", "Export", "Receive", "ClosePeer", "CloseExport"],
+      "enum": [
+        "Peer",
+        "Export",
+        "Receive",
+        "ClosePeer",
+        "CloseExport",
+        "Publish",
+        "Lookup",
+        "ClosePublication"
+      ],
       "type": "string"
     },
     "SetLimit": {

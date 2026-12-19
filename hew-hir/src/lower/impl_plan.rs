@@ -816,6 +816,7 @@ pub(super) fn injected_builtin_impl_symbol_owner(source_name: &str) -> &str {
         "StringIter" | "std.builtins.StringIter" => "std.builtins.StringIter",
         "HashMapIter" | "std.builtins.HashMapIter" => "std.builtins.HashMapIter",
         "ActorRequestOwner" | "std.builtins.ActorRequestOwner" => "std.builtins.ActorRequestOwner",
+        "Publication" | "std.builtins.Publication" => "std.builtins.Publication",
         _ => source_name,
     }
 }

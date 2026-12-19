@@ -194,7 +194,7 @@ pub struct SafepointDetail {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct ServiceAcquireDetail {
     pub actor: u32,
-    pub export: bool,
+    pub operation: hew_types::runtime_call::ServiceOp,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

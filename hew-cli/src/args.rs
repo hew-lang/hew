@@ -1448,6 +1448,9 @@ pub struct NodeAdmissionArgs {
     /// --credential when the node's key is on this machine.
     #[arg(long)]
     pub key: Option<PathBuf>,
+    /// Cluster authority's region for this node, exposed as PeerInfo.region.
+    #[arg(long)]
+    pub region: Option<String>,
     /// Enrolment bundle installed as NodeConfig.cluster.
     #[arg(long)]
     pub output: PathBuf,

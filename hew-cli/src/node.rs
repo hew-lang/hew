@@ -53,7 +53,11 @@ fn admit(args: &crate::args::NodeAdmissionArgs) -> std::io::Result<()> {
         (None, Some(key)) => NodeSigner::load_or_create(key)?.public(),
         (None, None) => unreachable!("clap requires --credential or --key"),
     };
-    let bytes = hew_runtime::cluster_admission::issue(&args.authority, &credential)?;
+    let bytes = hew_runtime::cluster_admission::issue_with_region(
+        &args.authority,
+        &credential,
+        args.region.as_deref(),
+    )?;
     hew_runtime::cluster_admission::write_bundle(&args.output, &bytes)
 }
 

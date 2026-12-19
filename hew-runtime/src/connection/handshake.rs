@@ -24,6 +24,7 @@ fn local_feature_flags() -> u32 {
         | HEW_FEATURE_SUPPORTS_TERMINAL_FAULT
         | HEW_FEATURE_SUPPORTS_WAIT_PROBES
         | super::HEW_FEATURE_STRUCTURAL_CONTRACTS
+        | super::HEW_FEATURE_LOOKUP
 }
 
 /// Whether both records advertise the responder-commit step. The records are
@@ -77,6 +78,10 @@ pub(crate) fn supports_gossip(flags: u32) -> bool {
 
 pub(crate) fn supports_structural_contracts(flags: u32) -> bool {
     flags & super::HEW_FEATURE_STRUCTURAL_CONTRACTS != 0
+}
+
+pub(crate) fn supports_lookup(flags: u32) -> bool {
+    flags & super::HEW_FEATURE_LOOKUP != 0 && supports_structural_contracts(flags)
 }
 
 pub(crate) fn supports_service_sessions(flags: u32) -> bool {

@@ -366,6 +366,13 @@ impl Checker {
         // Module-qualified calls: e.g. http.listen(addr) → lookup "http.listen" in fn_sigs
         if let Expr::Ident(name) = &receiver.0 {
             let receiver_is_binding = self.env.lookup_ref(*name).is_some();
+            if !receiver_is_binding
+                && name.name.as_str() == "Node"
+                && matches!(method, "register" | "unregister")
+            {
+                self.report_error(TypeErrorKind::InvalidOperation, span, format!("Node.{method} was removed. Use Node.publish(name, actor, visibility: .Cluster) and publication.close()"));
+                return Ty::Error;
+            }
             // The shared type-head resolver already selected every
             // declaration-proven nominal above. Preserve that classification
             // while deciding whether an unresolved head is a module call.
@@ -532,7 +539,11 @@ impl Checker {
                         self.report_error(
                             kind,
                             span,
-                            format!("no function `{method}` in module `{name}`"),
+                            if canonical_owner == "std.net.service" && method == "acquire" {
+                                "service.acquire was removed. Use Node.lookup<A>(name)".to_string()
+                            } else {
+                                format!("no function `{method}` in module `{name}`")
+                            },
                         );
                         return Ty::Error;
                     }
@@ -601,7 +612,11 @@ impl Checker {
                 self.report_error(
                     TypeErrorKind::PathMemberNotFound,
                     span,
-                    format!("no function `{method}` in module `{name}`"),
+                    if canonical_owner == "std.net.service" && method == "acquire" {
+                        "service.acquire was removed. Use Node.lookup<A>(name)".to_string()
+                    } else {
+                        format!("no function `{method}` in module `{name}`")
+                    },
                 );
                 return Ty::Error;
             }

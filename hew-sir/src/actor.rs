@@ -171,6 +171,8 @@ pub struct SemActor {
     pub id: ActorId,
     pub declaration: DefId,
     pub handle_ty: ResolvedTy,
+    /// The checked interface implemented by this concrete provider.
+    pub service_interface: Option<hew_types::NominalInstance>,
     /// Outer-to-inner supervisor interceptors specialized into this instance.
     pub interceptor_chain: Vec<ResolvedTy>,
     pub state_ty: ResolvedTy,

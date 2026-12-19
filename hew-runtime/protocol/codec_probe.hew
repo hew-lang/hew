@@ -1,5 +1,5 @@
 // Cross-language value evidence uses the exact internal checked declarations.
-import node_controls.{ServiceOffer, MonitorDown, MonitorDownWithFault, WireLocation, WireSession, DownReason, CleanupFault, RegistryGossip, SwimControl, SwimGossip, ClusterMember, ClusterEnrollment, NodeHandshake, RelayOpen, RelayChunk, RelayClose};
+import node_controls.{LookupRequest, LookupResult, LookupRelease, RegionalClusterMember, ServiceOffer, MonitorDown, MonitorDownWithFault, WireLocation, WireSession, DownReason, CleanupFault, RegistryGossip, SwimControl, SwimGossip, ClusterMember, ClusterEnrollment, NodeHandshake, RelayOpen, RelayChunk, RelayClose};
 import std.encoding.cbor;
 import std.encoding.msgpack;
 import std.fs;
@@ -124,15 +124,26 @@ fn relay_open() -> RelayOpen {
     RelayOpen { circuit: 17, origin: offer().recipient, target: WireSession { node: "0123456789abcdef".to_bytes(), incarnation: 4 } }
 }
 
-fn relay_chunk() -> RelayChunk { RelayChunk { circuit: 17, offset: 4, body: "relay bytes".to_bytes() } }
-fn relay_close() -> RelayClose { RelayClose { circuit: 17 } }
+fn relay_chunk() -> RelayChunk {
+    RelayChunk { circuit: 17, offset: 4, body: "relay bytes".to_bytes() }
+}
+
+fn relay_close() -> RelayClose {
+    RelayClose { circuit: 17 }
+}
 
 fn check_relay_open(value: RelayOpen) {
     assert(value.circuit == 17 && value.origin.node == offer().recipient.node && value.origin.incarnation == 2);
     assert(value.target.node == "0123456789abcdef".to_bytes() && value.target.incarnation == 4);
 }
-fn check_relay_chunk(value: RelayChunk) { assert(value.circuit == 17 && value.offset == 4 && value.body == "relay bytes".to_bytes()); }
-fn check_relay_close(value: RelayClose) { assert(value.circuit == 17); }
+
+fn check_relay_chunk(value: RelayChunk) {
+    assert(value.circuit == 17 && value.offset == 4 && value.body == "relay bytes".to_bytes());
+}
+
+fn check_relay_close(value: RelayClose) {
+    assert(value.circuit == 17);
+}
 
 fn check_relay() {
     check_relay_open(cbor.decode<RelayOpen>(fs.read_bytes("rust-relay-open.cbor").expect("read")).expect("decode"));
@@ -149,7 +160,27 @@ fn check_relay() {
     fs.write_bytes("hew-relay-close.msgpack", msgpack.encode(relay_close())).expect("write");
 }
 
+fn check_lookup() {
+    let regional_member_cbor = cbor.decode<RegionalClusterMember>(fs.read_bytes("rust-regional-member.cbor").expect("read")).expect("decode");
+    fs.write_bytes("hew-regional-member.cbor", cbor.encode(regional_member_cbor)).expect("write");
+    let regional_member_msgpack = msgpack.decode<RegionalClusterMember>(fs.read_bytes("rust-regional-member.msgpack").expect("read")).expect("decode");
+    fs.write_bytes("hew-regional-member.msgpack", msgpack.encode(regional_member_msgpack)).expect("write");
+    let lookup_request_cbor = cbor.decode<LookupRequest>(fs.read_bytes("rust-lookup-request.cbor").expect("read")).expect("decode");
+    fs.write_bytes("hew-lookup-request.cbor", cbor.encode(lookup_request_cbor)).expect("write");
+    let lookup_request_msgpack = msgpack.decode<LookupRequest>(fs.read_bytes("rust-lookup-request.msgpack").expect("read")).expect("decode");
+    fs.write_bytes("hew-lookup-request.msgpack", msgpack.encode(lookup_request_msgpack)).expect("write");
+    let lookup_result_cbor = cbor.decode<LookupResult>(fs.read_bytes("rust-lookup-result.cbor").expect("read")).expect("decode");
+    fs.write_bytes("hew-lookup-result.cbor", cbor.encode(lookup_result_cbor)).expect("write");
+    let lookup_result_msgpack = msgpack.decode<LookupResult>(fs.read_bytes("rust-lookup-result.msgpack").expect("read")).expect("decode");
+    fs.write_bytes("hew-lookup-result.msgpack", msgpack.encode(lookup_result_msgpack)).expect("write");
+    let lookup_release_cbor = cbor.decode<LookupRelease>(fs.read_bytes("rust-lookup-release.cbor").expect("read")).expect("decode");
+    fs.write_bytes("hew-lookup-release.cbor", cbor.encode(lookup_release_cbor)).expect("write");
+    let lookup_release_msgpack = msgpack.decode<LookupRelease>(fs.read_bytes("rust-lookup-release.msgpack").expect("read")).expect("decode");
+    fs.write_bytes("hew-lookup-release.msgpack", msgpack.encode(lookup_release_msgpack)).expect("write");
+}
+
 fn main() -> i64 {
+    check_lookup();
     check_relay();
     check_admission();
     check_registry(cbor.decode<RegistryGossip>(fs.read_bytes("rust-registry.cbor").expect("read")).expect("decode"));

@@ -698,6 +698,24 @@ fn service_export_projects_wire_handlers_but_import_requires_the_public_view() {
 }
 
 #[test]
+fn publication_admits_local_only_actors_and_lookup_accepts_an_interface() {
+    let output = check_wire_program(
+        r#"
+        actor Local { receive fn ping() {} }
+        interface Reader { receive fn read() -> i64; }
+        fn probe(target: Local) {
+            let publication = Node.publish("local", target, visibility: .Local).expect("publish");
+            let local: Result<Local, LookupError> = Node.lookup<Local>("local");
+            let remote: Result<Reader, LookupError> = Node.lookup<Reader>("reader");
+            publication.close();
+        }
+        fn main() {}
+        "#,
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}
+
+#[test]
 fn service_offer_refuses_an_actor_without_handlers() {
     let output = check_wire_program(
         r"

@@ -536,7 +536,7 @@ pub gen fn map<I, J, R>(name: string, consume source: I, transform: fn[clone, se
         let (out, results): (stream.Sink<R>, stream.Stream<R>) = stream.pipe(capacity).expect("work capacity");
         let permits = semaphore.new(capacity).expect("valid permit count");
         let backlog = spawn Backlog<J, R> { out: out, permits: permits.clone(), spill_after: spill_after };
-        let _ = Node.register(f"{HUB_PREFIX}{name}", backlog);
+        let hub = Node.publish(f"{HUB_PREFIX}{name}", backlog, visibility: .Cluster).expect("publish work hub");
         let (done, finished): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("work signal");
         let feeder = fork feed(source, backlog, permits);
         let admission = fork admit(name, backlog, finished);
@@ -557,7 +557,7 @@ pub gen fn map<I, J, R>(name: string, consume source: I, transform: fn[clone, se
 
 /// Serve the pool named `name` with `workers` workers until its hub finishes.
 ///
-/// Waits for a hub to register the pool, then takes jobs from it and runs
+/// Waits for a hub to publish the pool, then takes jobs from it and runs
 /// `transform` on them here. Returns `Ok` when the hub finishes, or an error
 /// when no node is running, the hub departs, or its types differ.
 pub fn serve<J, R>(name: string, transform: fn[clone, send, suspends](consume J) -> R, workers: i64 = 4) -> Result<(), ServeError> where J: Send + Clone + Serializable, R: Send + Serializable {
@@ -571,10 +571,13 @@ pub fn serve<J, R>(name: string, transform: fn[clone, send, suspends](consume J)
         .Err(_) => return .Err(.NotRunning),
     };
     let marker = spawn Marker;
-    if Node.register(f"{HELPER_PREFIX}{name}.{me}", marker).is_err() {
-        stop(marker);
-        return .Err(.NotRunning);
-    }
+    let helper = match Node.publish(f"{HELPER_PREFIX}{name}.{me}", marker, visibility: .Cluster) {
+        .Ok(publication) => publication,
+        .Err(_) => {
+            stop(marker);
+            return .Err(.NotRunning);
+        }
+    };
     let lane = match service.receive_from<Lane<J, R>>(hub.node_id()) {
         .Ok(lane) => lane,
         .Err(error) => {

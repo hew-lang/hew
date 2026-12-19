@@ -2772,12 +2772,12 @@ fn suspend_shape(
         SuspendKind::GeneratorNext { .. } => {
             ("GeneratorNext", S::GeneratorNext { detail: Some(None) })
         }
-        SuspendKind::ServiceAcquire { actor, export } => (
+        SuspendKind::ServiceAcquire { actor, operation } => (
             "ServiceAcquire",
             S::ServiceAcquire {
                 detail: wire::ServiceAcquireDetail {
                     actor: actor.0,
-                    export: *export,
+                    operation: *operation,
                 },
             },
         ),

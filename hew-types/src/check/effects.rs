@@ -690,6 +690,27 @@ impl Checker {
         });
     }
 
+    /// The publisher moves this predicate to a peer admission worker.
+    pub(super) fn check_filter_transfer(&mut self, expr: &Expr, span: &Span, expected: &Ty) {
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        let ty = self
+            .expr_types
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| expected.clone());
+        self.effect_graph.fork_transfers.push(PendingForkTransfer {
+            required: crate::traits::MarkerTrait::Send,
+            context: "a publication filter",
+            key,
+            send_in_scope: false,
+            diagnostic_span: Some(span.clone()),
+            ty,
+            candidates: self.callable_candidates_for_expr(expr, span),
+            source_module: self.current_module.clone(),
+            acquisition: crate::ClosureCaptureAcquisition::Move,
+        });
+    }
+
     pub(super) fn record_actor_marker_transfer(
         &mut self,
         expr: &Expr,

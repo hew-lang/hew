@@ -422,11 +422,13 @@ pub(super) unsafe fn add_connection_on_transport(
     if !peer_hs.authenticates(&exporter) {
         return refuse("node proof does not bind this TLS session and identity".into());
     }
+    let mut peer_region = Arc::default();
     let peer_credential = match (mgr.auth.admission(), mgr.auth.workload(), peer_workload) {
         (Some(authority), None, None) => {
-            if let Err(error) = authority.verify_peer(&peer_hs.enrollment, &peer_hs.signer) {
-                return refuse(format!("cluster admission refused: {error}"));
-            }
+            peer_region = match authority.verify_peer_region(&peer_hs.enrollment, &peer_hs.signer) {
+                Ok(region) => region.into(),
+                Err(error) => return refuse(format!("cluster admission refused: {error}")),
+            };
             PeerCredential::Signer(peer_hs.signer)
         }
         (None, Some(_), Some(id)) if peer_hs.enrollment.is_empty() => PeerCredential::Workload {
@@ -579,6 +581,7 @@ pub(super) unsafe fn add_connection_on_transport(
     actor.peer_session_incarnation = peer_hs.session_incarnation;
     actor.peer_feature_flags = peer_hs.feature_flags;
     actor.credential = Some(peer_credential);
+    actor.peer_region = peer_region;
     actor.state.store(CONN_STATE_ACTIVE, Ordering::Release);
 
     // SAFETY: hew_now_ms has no preconditions.

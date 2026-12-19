@@ -822,18 +822,18 @@ unsafe fn actor_call_resume_into(
         ptr::null_mut()
     };
     let observe_queue = remote_admission.is_some() && channel.is_null();
+    let (admission, message) = remote_admission.through_target(token, message);
     // SAFETY: metadata is installed once before either owner publishes it.
     let request = unsafe {
         if channel.is_null() {
-            let state = RequestState::new(deadline, remote_admission);
+            let state = RequestState::new(deadline, admission);
             Some(Arc::new(if observe_queue {
                 state.with_observer(crate::wake::OwnedWaker::retain(&*waker))
             } else {
                 state
             }))
-        } else if deadline.raw() >= 0 || remote_admission.is_some() || join::root_owner().is_some()
-        {
-            crate::reply_channel::configure_native_request(channel, deadline, remote_admission);
+        } else if deadline.raw() >= 0 || admission.is_some() || join::root_owner().is_some() {
+            crate::reply_channel::configure_native_request(channel, deadline, admission);
             crate::reply_channel::native_request_state(channel)
         } else {
             None

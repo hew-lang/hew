@@ -1148,6 +1148,27 @@ unsafe fn submit_native_request(
     capacity: Option<&std::sync::Arc<crate::wake::OwnedWaker>>,
     target_out: Option<&mut Option<live_actors::ActorIncarnation>>,
 ) -> crate::mailbox::SendOutcome {
+    // A synchronous submission has no call operation to attach its grant.
+    // Preserve that authority in the queued envelope just like a waiting call.
+    // SAFETY: the sender owns this envelope until admission succeeds.
+    let Some(envelope_ref) = (unsafe { envelope.as_mut() }) else {
+        return mailbox::SendOutcome::Oom;
+    };
+    let message = if reply.is_null() && envelope_ref.request.is_none() {
+        let (admission, mapped) =
+            crate::platform::host_io::RemoteAdmissionSlot::NONE.through_target(token, message);
+        if admission.is_some() {
+            envelope_ref.request = Some(std::sync::Arc::new(
+                crate::request_state::RequestState::new(
+                    crate::request_deadline::RequestDeadline::default(),
+                    admission,
+                ),
+            ));
+        }
+        mapped
+    } else {
+        message
+    };
     // Attachment termination is completion of work already admitted by its
     // owner. Ordinary root/external sends must finish publication before drain.
     // A target that is already gone is refused as closed even while the

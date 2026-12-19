@@ -7277,6 +7277,80 @@ fn run_queued(sched: &crate::scheduler::NoWorkerSchedulerForTest) {
     while sched.activate_one_global() {}
 }
 
+/// Dispatch is driven by the test, so the call is queued but unclaimed at
+/// the exact point the parent publication closes.
+#[test]
+fn queued_lookup_call_loses_its_inherited_authority_before_dispatch() {
+    use crate::actor_call_native::{actor_call_new, hew_actor_call_free, hew_actor_call_poll};
+    use crate::internal::types::AskError;
+    use crate::lifetime::local_handles::{
+        admitted_actor, hew_actor_handle_identical, hew_actor_handle_release,
+        hew_actor_handle_retain, mint_lookup, resolve_current_observed_target,
+        PublicationAuthority,
+    };
+
+    unsafe extern "C" fn drop_unit(_payload: *mut c_void) {}
+
+    let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let actor = publish_native_test_actor();
+    let parent = PublicationAuthority::new(actor);
+    let first = mint_lookup(actor, parent.clone()).expect("first grant");
+    let copy = hew_actor_handle_retain(first);
+    hew_actor_handle_release(first);
+    let child = PublicationAuthority::new(copy);
+    let found = mint_lookup(copy, child).expect("re-published grant");
+    hew_actor_handle_release(copy);
+    assert_ne!(actor, found);
+    assert_eq!(admitted_actor(found), Some(actor));
+    assert_eq!(
+        resolve_current_observed_target(found),
+        resolve_current_observed_target(actor)
+    );
+
+    let (ready, waker) = crate::wake::blocking::Readiness::new();
+    // SAFETY: the call owns the one-byte payload and the fixture holds the
+    // waker and handle until the scheduler finishes dispatch.
+    let call = unsafe {
+        actor_call_new(
+            found,
+            1,
+            crate::mem::buf_alloc(1),
+            1,
+            drop_unit,
+            0,
+            None,
+            waker.descriptor(),
+            -1,
+            crate::request_state::RequestKind::CallWait,
+            None,
+            None,
+            crate::actor_caller::local_sender(),
+            ptr::null(),
+            crate::platform::host_io::RemoteAdmissionSlot::NONE,
+            ptr::null(),
+            ptr::null(),
+        )
+    };
+    // SAFETY: the test owns this pending operation exclusively.
+    assert_eq!(unsafe { hew_actor_call_poll(call) }, -1);
+    parent.revoke();
+    assert_eq!(admitted_actor(found), None);
+    assert_eq!(hew_actor_handle_identical(found, actor), 1);
+    run_queued(&sched);
+    assert!(ready.take_ready());
+    // SAFETY: the terminal reply belongs to the test's unique waiter.
+    unsafe {
+        assert_eq!(hew_actor_call_poll(call), AskError::StaleRef as i32);
+        hew_actor_call_free(call);
+    }
+    crate::actor_native::hew_actor_stop_native(actor);
+    run_queued(&sched);
+    hew_actor_handle_release(actor);
+    assert_eq!(live_actors::identity_counts_for_test(), (1, 0));
+    hew_actor_handle_release(found);
+    assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
+}
+
 /// A stopped native actor nothing references is freed during the program,
 /// not at runtime cleanup, and the next spawn reuses its identity slot.
 #[test]

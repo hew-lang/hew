@@ -728,7 +728,6 @@ generate_functions = [
   "std.net.cluster.Subscription.wait_shutdown",
   "std.net.service.offer",
   "std.net.service.receive_from",
-  "std.net.service.acquire",
   "std.net.service.wait_peer",
   "std.net.service.exchange",
   "std.work.map",
@@ -753,10 +752,9 @@ generate_endpoints = [
   "hew_node_api_id",
   "hew_node_api_identity_key",
   "hew_node_last_error",
-  "hew_node_name_register",
-  "hew_node_name_unregister",
-  "hew_node_name_whereis",
-  "hew_node_api_lookup_location_string",
+  "hew_publication_close",
+  "hew_node_lookup_new",
+  "hew_node_publish",
   "hew_node_api_shutdown",
   "hew_node_peer_new",
   "hew_service_export",
@@ -775,7 +773,6 @@ deterministic_functions = [
   "std.net.cluster.Subscription.wait_shutdown",
   "std.net.service.offer",
   "std.net.service.receive_from",
-  "std.net.service.acquire",
   "std.net.service.wait_peer",
   "std.net.service.exchange",
   "std.work.map",
@@ -800,10 +797,9 @@ deterministic_endpoints = [
   "hew_node_api_id",
   "hew_node_api_identity_key",
   "hew_node_last_error",
-  "hew_node_name_register",
-  "hew_node_name_unregister",
-  "hew_node_name_whereis",
-  "hew_node_api_lookup_location_string",
+  "hew_publication_close",
+  "hew_node_lookup_new",
+  "hew_node_publish",
   "hew_node_api_shutdown",
   "hew_node_peer_new",
   "hew_service_export",
@@ -814,13 +810,14 @@ deterministic_endpoints = [
 ]
 enum_variant = "Distributed"
 label = "Distributed node and remote-actor operations"
-prose_label = "`Node.*` (`start`, `shutdown`, `connect`, `identity_key`, `id`, `peer`, `register`, `unregister`, `lookup`), `std.net.cluster` observation operations, `std.net.service` acquisition and grants, `std.work`, remote actor calls, and remote monitor/link operations"
+prose_label = "`Node.*` (`start`, `shutdown`, `connect`, `identity_key`, `id`, `peer`, `publish`, `lookup<A>`), `std.net.cluster` observation operations, `std.net.service` acquisition and grants, `std.work`, remote actor calls, and remote monitor/link operations"
 reason = "the Node cluster API and remote actor calls route through the native mesh transport (hew_node_api_* / hew_remote_call_*), which is not compiled for wasm32"
 checker = "reject"
 runtime = "native-only"
 runtime_status = "Node signing identities, hybrid TLS connections, cluster admission, registry/SWIM, structural service acquisition and cross-node lifecycle are native-only. WASI and the sandbox VM retain ordinary data codecs, including open enums."
 categories = ["stdlib", "distributed", "actor"]
 native_only_receivers = [
+  "std.builtins.Publication",
   "std.net.PeerSession",
   "std.net.Export",
   "std.net.cluster.Subscription",
@@ -834,7 +831,6 @@ native_only_functions = [
   "std.net.cluster.Subscription.wait_shutdown",
   "std.net.service.offer",
   "std.net.service.receive_from",
-  "std.net.service.acquire",
   "std.net.service.wait_peer",
   "std.net.service.exchange",
   "std.work.map",

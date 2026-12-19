@@ -24,6 +24,8 @@ use crate::source_paths::{display_source_path, table_source_path};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTarget {
     pub hir_arch: hew_hir::TargetArch,
+    /// Interpreter admission is independent of the language pointer width.
+    pub sandbox: bool,
     /// Optional LLVM target triple from which backend `TargetData` is chosen.
     /// `None` for non-codegen hosts (such as [`Self::browser`]) and check-only
     /// sessions that never enter code generation.
@@ -41,6 +43,7 @@ impl SessionTarget {
     pub fn native() -> Self {
         Self {
             hir_arch: hew_hir::TargetArch::host(),
+            sandbox: false,
             codegen_triple: None,
         }
     }
@@ -58,6 +61,7 @@ impl SessionTarget {
     pub fn browser() -> Self {
         Self {
             hir_arch: hew_hir::TargetArch::X86_64,
+            sandbox: true,
             codegen_triple: None,
         }
     }
@@ -68,6 +72,7 @@ impl SessionTarget {
         Self {
             hir_arch,
             codegen_triple: Some(codegen_triple.into()),
+            sandbox: false,
         }
     }
 

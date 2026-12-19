@@ -1308,17 +1308,19 @@ pub(crate) fn verify_terminator(
         }
         PhysicalTerminator::ServiceAcquire {
             actor,
-            export,
+            operation,
             args,
             result,
             normal,
             cancel,
             unwind,
         } => {
-            let operation = if *export {
-                hew_types::runtime_call::ServiceOp::Export
-            } else {
-                hew_types::runtime_call::ServiceOp::Receive
+            use hew_types::runtime_call::ServiceOp;
+            let export = *operation == ServiceOp::Export;
+            let admitted = |descriptor: &hew_sir::SemActor| match operation {
+                ServiceOp::Lookup => true,
+                ServiceOp::Receive | ServiceOp::Export => descriptor.admits_service(export),
+                _ => false,
             };
             let arguments = args
                 .iter()
@@ -1331,10 +1333,10 @@ pub(crate) fn verify_terminator(
                 .collect::<Result<Vec<_>, PhysicalError>>()?;
             let result_ty = &slot(*result)?.ty;
             if module.actors.get(actor.0 as usize).is_none_or(|descriptor| {
-                descriptor.id != *actor || !descriptor.admits_service(*export)
-                    || (*export && arguments.get(1) != Some(&descriptor.handle_ty))
+                descriptor.id != *actor || !admitted(descriptor)
+                    || (export && arguments.get(1) != Some(&descriptor.handle_ty))
                     || !matches!(result_ty, ResolvedTy::Named { args, .. }
-                        if if *export {
+                        if if export {
                             matches!(args.first(), Some(ResolvedTy::Named { args, .. }) if args.as_slice() == [descriptor.handle_ty.clone()])
                         } else {
                             args.first() == Some(&descriptor.handle_ty)

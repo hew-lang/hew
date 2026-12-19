@@ -33,8 +33,8 @@ mod machine_typecheck;
 mod module_qualified_constructor_test;
 #[path = "registry_core/module_system_test.rs"]
 mod module_system_test;
-#[path = "registry_core/node_register.rs"]
-mod node_register;
+#[path = "registry_core/node_publish.rs"]
+mod node_publish;
 #[path = "registry_core/owned_handle_accessors.rs"]
 mod owned_handle_accessors;
 #[path = "registry_core/q004_self_item_projection.rs"]

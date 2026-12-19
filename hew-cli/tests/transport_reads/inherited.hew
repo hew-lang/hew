@@ -1,0 +1,36 @@
+import std.fs;
+import std.stream;
+
+actor Reader {
+    receive fn read(consume input: Stream<Result<bytes, fs.IoError>>, gate: Stream<i64>) {
+        gate.recv().expect("release");
+        match input.recv() {
+            .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
+            _ => panic("expected timeout"),
+        }
+        assert(input.recv().is_none());
+        println("timed out");
+    }
+
+    receive fn ping() {
+        println("alive");
+    }
+}
+
+fn main() {
+    let reader = spawn Reader;
+    let source = stream.open("data").expect("open").chunks(1);
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    scope within 10ms {
+        let _ = reader.read(source, gate);
+    } handle failure {
+        match failure {
+            .Deadline { message } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    release.send(1).expect("release");
+    reader.ping().expect("ping");
+    stop(reader);
+    stopped(reader);
+}

@@ -1,0 +1,31 @@
+import std.stream;
+import std.fs;
+
+actor Producer {
+    let output: Sink<Result<bytes, fs.IoError>>;
+
+    receive fn crash() {
+        output.send(.Ok(b"accepted")).expect("send");
+        panic("producer crashed");
+    }
+}
+
+fn main() {
+    let (output, input): (Sink<Result<bytes, fs.IoError>>, Stream<Result<bytes, fs.IoError>>) = stream.pipe(2).expect("pipe");
+    output.send(.Err(fs.IoError.TimedOut(42))).expect("send");
+    output.send(.Ok(b"more")).expect("send");
+    output.finish();
+    match input.try_recv() {
+        .Some(.Err(.TimedOut(code))) => assert(code == 42),
+        _ => panic("pipe error changed"),
+    }
+    assert(input.recv().expect("item").expect("bytes") == b"more");
+    assert(input.recv().is_none());
+    let (sink, source): (Sink<Result<bytes, fs.IoError>>, Stream<Result<bytes, fs.IoError>>) = stream.pipe(2).expect("pipe");
+    let producer = spawn Producer { output: sink };
+    assert(producer.crash().is_err());
+    assert(source.recv().expect("item").expect("bytes") == b"accepted");
+    println("accepted");
+    let _ = source.recv();
+    println("lost fault");
+}

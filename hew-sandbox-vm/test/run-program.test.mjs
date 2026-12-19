@@ -748,10 +748,8 @@ test("an expired reader still receives ready bytes and EOF after a losing select
   assert.deepEqual(pulls, ["ready", "ready", "empty", "failed"]);
 });
 
-test("try_recv on a slow browser file snapshot returns None without blocking", async (t) => {
+test("try_recv returns None while the first browser file snapshot stays pending", async (t) => {
   let pulls = 0;
-  let releasePending;
-  const started = Date.now();
   await runFileReader(
     t,
     `
@@ -779,17 +777,13 @@ test("try_recv on a slow browser file snapshot returns None without blocking", a
   `,
     async () => {
       pulls += 1;
-      if (pulls === 1) {
-        return await new Promise((resolve) => {
-          releasePending = () => resolve(new Blob(["unused"]));
-        });
-      }
+      // The reader can reach the second pull and answer ping only if
+      // try_recv returns without waiting for this snapshot.
+      if (pulls === 1) return new Promise(() => {});
       return new Blob(["later"]);
     },
   );
-  releasePending?.();
   assert.equal(pulls, 3);
-  assert.ok(Date.now() - started < 2000, "try_recv must not block on pending snapshot");
 });
 
 test("a chunk completed across expiry precedes the terminal timeout", async (t) => {

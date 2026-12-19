@@ -1196,11 +1196,7 @@ impl Ty {
                         if spelling == Spelling::Source
                             && *head == crate::KnownDecl::ActorError.head()
                             && i == 1
-                            && crate::actor_delivery::message_parts(arg).is_some_and(
-                                |(_, payload, _)| {
-                                    crate::actor_delivery::request_parts(payload).is_some()
-                                },
-                            )
+                            && crate::actor_delivery::is_completion_request(arg)
                         {
                             f.write_str("_")?;
                         } else {

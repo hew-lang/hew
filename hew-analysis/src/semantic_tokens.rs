@@ -852,11 +852,7 @@ fn work() -> i64 fails string { return error "no"; }
         assert!(!keyword("unbounded", 0), "binding named unbounded");
     }
 
-    /// Every word in the contextual table is promoted at a site the parser
-    /// reads, and nothing outside the lexer and contextual tables is.
-    #[test]
-    fn every_contextual_site_the_parser_reads_is_a_keyword() {
-        let source = r#"
+    const CONTEXTUAL_SITES: &str = r#"
 import std.restart;
 
 type Slot { private value: i64; }
@@ -952,6 +948,12 @@ fn pick(rx: Stream<i64>) -> i64 {
     r
 }
 "#;
+
+    /// Every word in the contextual table is promoted at a site the parser
+    /// reads, and nothing outside the lexer and contextual tables is.
+    #[test]
+    fn every_contextual_site_the_parser_reads_is_a_keyword() {
+        let source = CONTEXTUAL_SITES;
         let parsed = hew_parser::parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let tokens = build_semantic_tokens_with_analysis(source, &parsed, None);

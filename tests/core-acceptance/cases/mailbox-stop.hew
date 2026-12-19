@@ -1,0 +1,37 @@
+import std.stream;
+
+actor Queue {
+    mailbox 1 waiters 1;
+    receive fn hold(entered: Sink<i64>, gate: Stream<i64>) {
+        entered.send(1).expect("entered");
+        gate.recv();
+    }
+    receive fn record(value: i64) {
+        println(value);
+    }
+}
+
+fn close_queue(worker: Queue) {
+    stop(worker);
+    stopped(worker);
+}
+
+fn main() {
+    let worker = spawn Queue;
+    let inbox = mailbox(worker);
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    inbox.hold(ready, gate).expect("hold");
+    started.recv();
+    inbox.record(1).expect("queued");
+    select {
+        first from worker.record(3) => match first {
+            .Err(ActorError.Dead) => println("dead"),
+            _ => panic("expected Dead"),
+        }
+        _ from close_queue(worker) => panic("unexpected completion"),
+    };
+    release.send(1).expect("release");
+    stop(worker);
+    stopped(worker);
+}

@@ -117,7 +117,7 @@ actor Booth {
     receive fn number() -> i64 { seat.number }
 }
 
-fn show(r: Result<i64, ActorError>) {
+fn show<Req>(r: Result<i64, ActorError<Never, Req>>) {
     match r { .Ok(v) => println(v), .Err(_) => println("failed") }
 }
 

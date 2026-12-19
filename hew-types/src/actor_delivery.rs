@@ -61,6 +61,10 @@ impl SendPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActorDeliveryCall {
     Intercept(InterceptorOperation),
+    /// Change one bound of the current actor's mailbox.
+    MailboxSetBound {
+        waiters: bool,
+    },
     /// Close admission and drain accepted turns without waiting.
     Stop,
     /// Close admission, discard queued turns and cancel at the next suspension.
@@ -223,13 +227,24 @@ pub fn policy_view_parts(ty: &Ty) -> Option<(&Ty, SendPolicy)> {
 
 #[must_use]
 pub fn message_parts(ty: &Ty) -> Option<(&Ty, &Ty, SendPolicy)> {
+    let parts = message_shape(ty)?;
+    parts.0.addresses_local_actor().then_some(parts)
+}
+
+/// A redirect offered by completion has no destination yet. Its handler
+/// protocol is still private even while the target is an inference variable.
+pub(crate) fn is_completion_request(ty: &Ty) -> bool {
+    message_shape(ty).is_some_and(|(_, payload, _)| request_parts(payload).is_some())
+}
+
+fn message_shape(ty: &Ty) -> Option<(&Ty, &Ty, SendPolicy)> {
     let Ty::Named { head, args } = ty else {
         return None;
     };
     let [target, payload, witness] = args.as_slice() else {
         return None;
     };
-    if *head != KnownDecl::Message.head() || !target.addresses_local_actor() {
+    if *head != KnownDecl::Message.head() {
         return None;
     }
     Some((target, payload, SendPolicy::from_witness(witness)?))

@@ -2102,8 +2102,8 @@ pub struct ActorDecl {
     pub fields: Vec<FieldDecl>,
     pub receive_fns: Vec<ReceiveFnDecl>,
     pub methods: Vec<FnDecl>,
-    pub mailbox_capacity: Option<u32>,
-    pub overflow_policy: Option<OverflowPolicy>,
+    /// The written declaration. Omission leaves the choice to the checker.
+    pub mailbox: Option<MailboxDecl>,
     /// Byte span of the `mailbox` clause, when the actor declares one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mailbox_span: Option<Span>,
@@ -2125,6 +2125,17 @@ pub struct ActorDecl {
     /// `N mb` = N × 1024²; `N b` = N. `gb` and larger are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_heap_bytes: Option<u64>,
+}
+
+/// Preserve which clauses the actor wrote, including explicit `unbounded`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum MailboxDecl {
+    Unbounded,
+    Bounded {
+        capacity: u32,
+        waiters: Option<u32>,
+        overflow: Option<OverflowPolicy>,
+    },
 }
 
 /// Mailbox overflow policy.

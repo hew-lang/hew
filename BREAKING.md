@@ -241,6 +241,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   failure gives one final `Err(.Failed(e))` and a producer crash one final
   `Err(.Trapped(info))`, then the end. `ActorError.split()` separates a
   declared failure from the other actor errors.
+- An actor without a `mailbox` declaration now queues at most 1,024
+  messages and parks at most 1,024 callers, where both were unbounded.
+  Declare `mailbox 256 waiters 32;` to set the two limits or
+  `mailbox unbounded;` to remove them. A call that finds the waiter list
+  full returns `ActorError.Rejected` with `SendError.Full` and the original
+  request. A bare `ActorError` annotation on a completion call no longer
+  type-checks. For a handler without a declared failure, change
+  `Result<i64, ActorError>` to `Result<i64, ActorError<Never, _>>` or
+  omit the annotation. Generic helpers take `ActorError<E, Req>`.
 
 ### Behaviour changes
 
@@ -348,6 +357,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   A last successful item alone does not release it. Calling back into the
   producer before that, including through a joined task, is a wait cycle
   that crashes the waiting turn with `CrashKind.WaitCycle`.
+- `waiters 0` refuses any call that would park. The owning actor can
+  change either limit with `mailbox.set_capacity(n)` or
+  `mailbox.set_waiters(n)`; a lower limit applies to later admissions and
+  keeps work already accepted.
 
 ### Native, ABI and wire changes
 
@@ -509,6 +522,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   `collection.copied_bytes_total` and `collection.traversed_slots_total`.
   User metrics whose rendered Prometheus names collide with them are now
   rejected at compile time and at runtime registration.
+- Native clients of `hew_actor_construct_native` pass the new waiter
+  bound. Regenerate sandbox packages.
 
 ## Hew 0.14.0
 

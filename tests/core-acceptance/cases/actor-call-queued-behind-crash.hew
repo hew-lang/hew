@@ -48,7 +48,7 @@ fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
     }
 }
 
-fn fault(result: Result<(), ActorError>) -> string {
+fn fault<Req>(result: Result<(), ActorError<Never, Req>>) -> string {
     match result {
         .Ok(_) => "Ok",
         .Err(ActorError.Trapped(_)) => "Trapped",

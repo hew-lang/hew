@@ -6126,6 +6126,14 @@ fn verify_terminator_shape(
             let check = (|| {
                 let context =
                     callable_context.ok_or("actor boundary requires its module contracts")?;
+                if let crate::ActorOperation::MailboxSetBound { actor, .. } = operation {
+                    if !context
+                        .callable(function.callable)
+                        .is_some_and(|owner| owner.kind == SemCallableKind::HewActor(*actor))
+                    {
+                        return Err("mailbox setter crosses actor identities".into());
+                    }
+                }
                 let signature = operation.signature(
                     context.defs,
                     context.actors,
@@ -6541,7 +6549,7 @@ fn verify_terminator_shape(
                     actor,
                     message,
                     sealed,
-                    ..
+                    policy,
                 } => {
                     callable_context
                         .and_then(|context| {
@@ -6557,7 +6565,7 @@ fn verify_terminator_shape(
                                 return None;
                             };
                             descriptor
-                                .ask_signature(defs, *message, target, value.ty.clone(), *sealed)
+                                .ask_signature(defs, *message, target, value.ty.clone(), *policy, *sealed)
                                 .ok()
                         })
                         .is_some_and(|signature| {

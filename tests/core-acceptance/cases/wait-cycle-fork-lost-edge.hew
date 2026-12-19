@@ -9,7 +9,7 @@
 import std.stream;
 
 // Calls `c` once `b` holds its call.
-fn call_c(b_holds: Stream<i64>, c: C, consume began: Sink<i64>, consume gate: Stream<i64>) -> Result<i64, ActorError> {
+fn call_c(b_holds: Stream<i64>, c: C, consume began: Sink<i64>, consume gate: Stream<i64>) -> Result<i64, ActorError<Never, _>> {
     b_holds.recv().expect("b holds its call");
     c.get(began, gate)
 }

@@ -24,6 +24,7 @@ export type ActorOperation =
   | { op: "identity" }
   | { op: "spawn"; actor: number }
   | { op: "self_handle"; actor: number }
+  | { op: "mailbox_set_bound"; actor: number; waiters: boolean }
   | ({ op: "stop" } & ({ actor: number } | { supervisor: number }))
   | ({ op: "terminate" } & ({ actor: number } | { supervisor: number }))
   | ({ op: "await_stopped" } & ({ actor: number } | { supervisor: number }))
@@ -79,6 +80,7 @@ export type ActorShape = {
   down?: number | null;
   handlers: Array<ActorHandler>;
   mailbox_capacity?: number | null;
+  mailbox_waiters?: number | null;
   overflow: ActorOverflow;
   coalesce?: Coalesce | null;
   max_heap_bytes?: string | null;

@@ -288,7 +288,11 @@ pub struct Actor {
     pub down: Option<u32>,
     pub handlers: Vec<ActorHandler>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = i32::MAX))]
     pub mailbox_capacity: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = i32::MAX))]
+    pub mailbox_waiters: Option<u32>,
     pub overflow: ActorOverflow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coalesce: Option<Coalesce>,

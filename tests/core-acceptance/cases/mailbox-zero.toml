@@ -1,0 +1,13 @@
+[[case]]
+id = "mailbox-zero"
+intent = "A zero waiter limit refuses both submissions and completion calls immediately."
+source = "cases/mailbox-zero.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "1\n2\n"
+exit = 0

@@ -198,6 +198,7 @@ pub struct SemActor {
     /// Canonical graph shared by all acquisitions of this specialization.
     pub service_contract: Option<std::sync::Arc<[u8]>>,
     pub mailbox_capacity: Option<u32>,
+    pub mailbox_waiters: Option<u32>,
     pub overflow: SemActorOverflow,
     /// `Some` exactly when `overflow` is [`SemActorOverflow::Coalesce`].
     pub coalesce: Option<SemActorCoalesce>,
@@ -310,6 +311,7 @@ impl SemActor {
         message: u32,
         target: &ResolvedTy,
         result_ty: ResolvedTy,
+        admission: hew_types::actor_delivery::SendPolicy,
         sealed: bool,
     ) -> Result<crate::SemSignature, String> {
         let handler = self
@@ -359,27 +361,24 @@ impl SemActor {
         if *head != hew_types::KnownDecl::ActorError.head() {
             return Err("ask must return the checked ActorError envelope".into());
         }
-        if request.to_ty() != hew_types::Ty::never_type() {
-            let request = request.to_ty();
-            let (request_target, payload, policy) =
-                hew_types::actor_delivery::message_parts(&request)
-                    .ok_or("ask rejection lacks its addressed request type")?;
-            let (method, parameters, success, request_failure) =
-                hew_types::actor_delivery::request_parts(payload)
-                    .ok_or("ask rejection lacks its sealed handler protocol")?;
-            if *request_target != target.to_ty()
-                || policy != hew_types::actor_delivery::SendPolicy::Reject
-                || (method.id.declaration() != handler.declaration
-                    && !(self.is_lambda()
-                        && defs.kind(method.id.declaration())
-                            == hew_types::DeclarationKind::RequestProtocol))
-                || *parameters
-                    != hew_types::Ty::Tuple(handler.params.iter().map(ResolvedTy::to_ty).collect())
-                || *success != reply.to_ty()
-                || *request_failure != failure.to_ty()
-            {
-                return Err("sealed request differs from the admitted handler protocol".into());
-            }
+        let request = request.to_ty();
+        let (request_target, payload, policy) = hew_types::actor_delivery::message_parts(&request)
+            .ok_or("ask rejection lacks its addressed request type")?;
+        let (method, parameters, success, request_failure) =
+            hew_types::actor_delivery::request_parts(payload)
+                .ok_or("ask rejection lacks its sealed handler protocol")?;
+        if *request_target != target.to_ty()
+            || policy != admission
+            || (method.id.declaration() != handler.declaration
+                && !(self.is_lambda()
+                    && defs.kind(method.id.declaration())
+                        == hew_types::DeclarationKind::RequestProtocol))
+            || *parameters
+                != hew_types::Ty::Tuple(handler.params.iter().map(ResolvedTy::to_ty).collect())
+            || *success != reply.to_ty()
+            || *request_failure != failure.to_ty()
+        {
+            return Err("sealed request differs from the admitted handler protocol".into());
         }
         Ok(crate::SemSignature {
             failure_domain: hew_types::CallableFailureDomain::HewFault,
@@ -494,12 +493,27 @@ impl SemActor {
         Ok(())
     }
 
+    fn validate_mailbox(&self) -> Result<(), String> {
+        match (self.mailbox_capacity, self.mailbox_waiters) {
+            (None, None) if self.overflow == SemActorOverflow::Block => Ok(()),
+            (Some(capacity), Some(waiters))
+                if capacity != 0
+                    && i32::try_from(capacity).is_ok()
+                    && i32::try_from(waiters).is_ok() =>
+            {
+                Ok(())
+            }
+            _ => Err("actor mailbox bounds do not match the signed spawn ABI".into()),
+        }
+    }
+
     pub(crate) fn validate(&self, module: &SemModule) -> Result<(), String> {
         if module.actor(self.id) != Some(self) {
             return Err("actor descriptor is not at its canonical index".into());
         }
         self.validate_handle()?;
         self.validate_method_fields()?;
+        self.validate_mailbox()?;
         for (layer, _) in self.interceptor_chain.iter().enumerate() {
             if !self.methods.iter().filter_map(|id| module.callable(*id)).any(|callable| {
                 matches!(callable.instance, crate::CallableInstance::ActorSupervisorIntercept { layer: index }
@@ -877,6 +891,11 @@ pub enum ActorOperation {
     /// The running actor's own handle — bare `self` in an actor body. Takes no
     /// operands: the handle is the actor the boundary already runs inside.
     SelfHandle(ActorId),
+    /// Set one admission bound on the current actor's mailbox.
+    MailboxSetBound {
+        actor: ActorId,
+        waiters: bool,
+    },
     /// Start a stream producer turn: the request payload, whose last field is
     /// the consumer's sink, waits for mailbox capacity. A closed producer is a
     /// fault, so no consumer waits on a pipe nobody feeds.
@@ -1048,6 +1067,7 @@ impl ActorOperation {
             protocol.message,
             &protocol.target,
             protocol.result.clone(),
+            protocol.policy,
             sealed,
         )?;
         match self {
@@ -1273,6 +1293,7 @@ impl ActorOperation {
             }
             Self::Spawn(id)
             | Self::SelfHandle(id)
+            | Self::MailboxSetBound { actor: id, .. }
             | Self::StreamStart { actor: id, .. }
             | Self::Submit { actor: id, .. }
             | Self::TimerSchedule { actor: id, .. } => *id,
@@ -1320,6 +1341,12 @@ impl ActorOperation {
             | Self::SupervisorChild { .. }
             | Self::SupervisorChildren { .. } => unreachable!("supervisor boundaries return above"),
             Self::SelfHandle(_) => (Vec::new(), actor.handle_ty.clone()),
+            Self::MailboxSetBound { .. } => {
+                if actor.mailbox_capacity.is_none() {
+                    return Err("an unbounded mailbox cannot be resized".into());
+                }
+                (vec![ResolvedTy::I64], ResolvedTy::Unit)
+            }
             // Deferred fields (D447) receive their value inside init.
             Self::Spawn(_) => (
                 actor

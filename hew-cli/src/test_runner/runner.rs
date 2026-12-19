@@ -2172,7 +2172,7 @@ fn held_open() {
         assert_eq!(names, vec!["alpha", "beta", "gamma"]);
     }
 
-    const LEDGER: &str = r"actor Account {
+    const LEDGER: &str = r#"actor Account {
     var balance: i64 = 0;
     receive fn balance() -> i64 {
         balance
@@ -2185,13 +2185,13 @@ fn held_open() {
     }
 }
 
-fn read_then_write(account: Account, amount: i64) fails ActorError {
-    let current = account.balance()?;
-    account.set(current + amount)?;
+fn read_then_write(account: Account, amount: i64) fails string {
+    let current = account.balance().map_err(|error| f"{error}")?;
+    account.set(current + amount).map_err(|error| f"{error}")?;
 }
 
-fn one_turn(account: Account, amount: i64) fails ActorError {
-    account.deposit(amount)?;
+fn one_turn(account: Account, amount: i64) fails string {
+    account.deposit(amount).map_err(|error| f"{error}")?;
 }
 
 fn read(account: Account) -> i64 {
@@ -2200,7 +2200,7 @@ fn read(account: Account) -> i64 {
         .Err(_) => -1,
     }
 }
-";
+"#;
 
     fn ledger_test(deposit: &str) -> String {
         format!(

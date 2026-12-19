@@ -10,9 +10,9 @@ actor Account {
     }
 }
 
-fn deposit(account: Account, amount: i64) fails ActorError {
-    let current = account.balance()?;
-    account.set(current + amount)?;
+fn deposit(account: Account, amount: i64) fails string {
+    let current = account.balance().map_err(|error| f"{error}")?;
+    account.set(current + amount).map_err(|error| f"{error}")?;
 }
 
 fn read(account: Account) -> i64 {

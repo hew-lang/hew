@@ -1,0 +1,13 @@
+[[case]]
+id = "mailbox-waiters"
+intent = "Lowering and raising the waiter bound preserves FIFO order and the next refusal retains the request."
+source = "cases/mailbox-waiters.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "1\n2\n3\n4\n"
+exit = 0

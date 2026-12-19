@@ -8,13 +8,13 @@ use std::sync::Arc;
 #[derive(Debug)]
 enum CapacityWake {
     Direct(OwnedWaker),
-    Registered(Arc<OwnedWaker>),
+    Registered(Box<super::CapacityRegistration>),
 }
 
 impl CapacityWake {
     fn poll(
         &mut self,
-        mut admit: impl FnMut(Option<&Arc<OwnedWaker>>) -> super::SendOutcome,
+        mut admit: impl FnMut(Option<&mut super::CapacityRegistration>) -> super::SendOutcome,
     ) -> super::SendOutcome {
         match self {
             Self::Registered(registration) => admit(Some(registration)),
@@ -28,8 +28,11 @@ impl CapacityWake {
                 }
                 // Each retry registers under the current actor pin before admission.
                 // A stable role may now select a different incarnation and mailbox.
-                let registration = Arc::new(waker.clone());
-                let outcome = admit(Some(&registration));
+                let mut registration = Box::new(super::CapacityRegistration {
+                    waker: Arc::new(waker.clone()),
+                    charged: None,
+                });
+                let outcome = admit(Some(&mut registration));
                 *self = Self::Registered(registration);
                 outcome
             }
@@ -103,7 +106,7 @@ pub unsafe extern "C" fn hew_actor_send_wait_new(
         crate::cow_envelope::set_layout(envelope, payload_layout);
         (*envelope).transfer_waker = Some(match &waker {
             CapacityWake::Direct(waker) => waker.clone(),
-            CapacityWake::Registered(waker) => (**waker).clone(),
+            CapacityWake::Registered(waker) => (*waker.waker).clone(),
         });
     };
     Box::into_raw(Box::new(HewNativeSend {
@@ -156,7 +159,7 @@ pub unsafe extern "C" fn hew_actor_send_wait_new_inline(
         crate::cow_envelope::set_layout(envelope, payload_layout);
         (*envelope).transfer_waker = Some(match &waker {
             CapacityWake::Direct(waker) => waker.clone(),
-            CapacityWake::Registered(waker) => (**waker).clone(),
+            CapacityWake::Registered(waker) => (*waker.waker).clone(),
         });
     };
     Box::into_raw(Box::new(HewNativeSend {
@@ -261,6 +264,12 @@ pub(crate) unsafe fn poll_request_admission(
             outcome
         }
     });
+    if !matches!(
+        outcome,
+        super::SendOutcome::WouldWait | super::SendOutcome::TransferPending
+    ) {
+        wait.cancel_wait();
+    }
     wait.resolved_target = resolved_target;
     if matches!(
         outcome,
@@ -305,8 +314,15 @@ impl HewNativeAsk {
         }
     }
 
+    pub(crate) fn cancel_wait(&mut self) {
+        if let CapacityWake::Registered(entry) = &mut self.wake {
+            entry.release();
+        }
+    }
+
     /// Detach the unpublished envelope from this admission before resubmission.
     pub(crate) fn take_request(&mut self) -> *mut super::HewMsgEnvelope {
+        self.cancel_wait();
         let envelope = std::mem::replace(&mut self.envelope, std::ptr::null_mut());
         if !envelope.is_null() {
             // SAFETY: the unadmitted request owns one channel reference. A later
@@ -453,7 +469,7 @@ mod tests {
                     ),
                     0
                 );
-                (*mailbox).native_capacity.register(&registration);
+                (*mailbox).capacity_readiness().register(&registration);
                 assert!(!ready.take_ready());
                 let node = mailbox::hew_mailbox_try_recv(mailbox);
                 assert!(!node.is_null());
@@ -467,9 +483,15 @@ mod tests {
                     ready.take_ready(),
                     "close must wake a sender without admitting its payload"
                 );
+                (*mailbox).capacity_readiness().notify();
+                assert!(!ready.take_ready(), "close ends the subscription");
+                mailbox::hew_mailbox_free(mailbox);
+
+                let mailbox = mailbox::hew_mailbox_new_with_policy(1, policy);
+                (*mailbox).capacity_readiness().register(&registration);
                 drop(registration);
                 assert_eq!(Arc::strong_count(&ready), 1);
-                (*mailbox).native_capacity.notify();
+                (*mailbox).capacity_readiness().notify();
                 assert!(
                     !ready.take_ready(),
                     "cancelled registrations must not retain a wake target"

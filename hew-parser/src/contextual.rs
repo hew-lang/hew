@@ -310,6 +310,18 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         description: "Suspending invocation effect inside written function type qualifiers: fn[suspends](...) -> T; an ordinary identifier elsewhere.",
     },
     ContextualWord {
+        word: "unbounded",
+        callable_qualifier: false,
+        position: ContextualPosition::Structural,
+        description: "Remove the mailbox bound in an actor declaration.",
+    },
+    ContextualWord {
+        word: "waiters",
+        callable_qualifier: false,
+        position: ContextualPosition::Structural,
+        description: "Limit the number of callers waiting for mailbox admission.",
+    },
+    ContextualWord {
         word: "wired_to",
         callable_qualifier: false,
         position: ContextualPosition::Anywhere,

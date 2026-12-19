@@ -1026,3 +1026,125 @@ fn main() {
         "",
     );
 }
+
+#[test]
+fn deferred_actor_stream_reads_release_mailbox_waiter_credit() {
+    run_actor(
+        r#"import std.stream;
+
+actor Source {
+    mailbox 1 waiters 1;
+
+    receive fn hold(consume ready: Sink<i64>, consume gate: Stream<i64>) {
+        ready.send(1).expect("ready");
+        ready.close();
+        let _ = gate.recv();
+        gate.close();
+    }
+
+    receive fn fill() {}
+
+    receive fn ping() -> i64 {
+        7
+    }
+
+    receive gen fn rows() -> i64 fails string {
+        yield 42;
+    }
+}
+
+actor Reader {
+    receive fn expire_stream(
+        source: Source,
+        consume ready: Sink<i64>,
+        consume gate: Stream<i64>,
+    ) {
+        let rows = source.rows();
+        match rows.recv().expect("timed out") {
+            .Err(ActorError.TimedOut) => println("expired"),
+            _ => panic("expected TimedOut"),
+        }
+        ready.send(1).expect("ready");
+        ready.close();
+        let _ = gate.recv();
+        gate.close();
+        rows.close();
+    }
+}
+
+fn check_single_waiter_credit(source: Source) {
+    select {
+        first from source.ping() => panic("first caller did not park"),
+        second from source.ping() => match second {
+            .Err(ActorError.Rejected(failure)) => assert(failure.reason == SendError.Full),
+            _ => panic("expected Full"),
+        }
+    };
+}
+
+fn main() {
+    let source = spawn Source;
+    let reader = spawn Reader;
+    let (go, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let (ready, entered): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
+    mailbox(source).hold(ready, gate).expect("hold");
+    let _ = entered.recv().expect("entered");
+    entered.close();
+    mailbox(source).fill().expect("fill");
+
+    let rows = source.rows();
+    // Nonblocking try_recv must not leak the sole waiter credit.
+    assert(rows.try_recv().is_none());
+    check_single_waiter_credit(source);
+
+    // A losing timed select must release the waiter credit too.
+    select {
+        _ from rows.recv() => panic("unadmitted stream became ready"),
+        after 1ms => {}
+    };
+    check_single_waiter_credit(source);
+
+    // Cancelling a blocked stream read must release the waiter credit.
+    scope within 1ms {
+        let _ = rows.recv();
+    } handle failure {
+        match failure {
+            .Deadline { message } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    check_single_waiter_credit(source);
+    rows.close();
+
+    // Expiring a stream read via an incoming request deadline must release
+    // the waiter credit even while the stream handle remains open.
+    let (exp_go, exp_gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("exp_gate");
+    let (exp_ready, exp_entered): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("exp_ready");
+    scope within 10ms {
+        let _ = reader.expire_stream(source, exp_ready, exp_gate);
+    } handle failure {
+        match failure {
+            .Deadline { message } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    let _ = exp_entered.recv().expect("expired observed");
+    exp_entered.close();
+    check_single_waiter_credit(source);
+    exp_go.send(1).expect("exp_go");
+    exp_go.close();
+
+    go.send(1).expect("go");
+    go.close();
+    println(source.ping().expect("ping"));
+    stop(reader);
+    stopped(reader);
+    stop(source);
+    stopped(source);
+}
+"#,
+        "expired\n7\n",
+        0,
+        "",
+    );
+}

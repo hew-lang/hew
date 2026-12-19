@@ -923,6 +923,8 @@ fn a_lambda_actor_declares_its_body_as_one_handler() {
     let [actor] = actors.as_slice() else {
         panic!("one lambda actor must be declared");
     };
+    assert_eq!(actor.protocol_descriptor.mailbox.capacity(), Some(1024));
+    assert_eq!(actor.protocol_descriptor.mailbox.waiters(), Some(1024));
     let [handler] = actor.receive_handlers.as_slice() else {
         panic!("a lambda actor declares exactly one handler");
     };

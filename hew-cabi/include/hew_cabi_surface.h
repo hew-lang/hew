@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1355u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1356u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1355] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1356] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -127,7 +127,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1355] = {
     {"hew_actor_construct_native",
      "{\"native\": \"fn hew_actor_construct_native( *mut c_void, usize, "
      "HewDispatchFn, unsafe extern \\\"C\\\" fn(*mut c_void), HewStateCloneFn, "
-     "Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, u64, "
+     "Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, i32, u64, "
      "Option<HewSysDispatchFn>, Option<HewNativeCrashFn>, *mut *mut HewFault, "
      "Option<mailbox::HewCoalesceMatchFn>, i32, "
      "Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut "
@@ -135,7 +135,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1355] = {
      "hew_cabi::value::HewValueLayout, ) -> HewLocalPidId\", "
      "\"wasm32-wasip1\": \"fn hew_actor_construct_native( *mut c_void, usize, "
      "HewDispatchFn, unsafe extern \\\"C\\\" fn(*mut c_void), HewStateCloneFn, "
-     "Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, u64, "
+     "Option<hew_cabi::value::HewValueReleaseStart>, i32, i32, i32, u64, "
      "Option<HewSysDispatchFn>, Option<HewNativeCrashFn>, *mut *mut HewFault, "
      "Option<mailbox::HewCoalesceMatchFn>, i32, "
      "Option<hew_cabi::value::HewValueReleaseStart>, *mut *mut "
@@ -347,6 +347,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1355] = {
      "{\"native\": \"fn hew_actor_send_wait_poll( *mut HewNativeSend) -> "
      "i32\", \"wasm32-wasip1\": \"fn hew_actor_send_wait_poll( *mut "
      "HewNativeSend) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_actor_set_mailbox_bound",
+     "{\"native\": \"fn hew_actor_set_mailbox_bound( *const HewCoroState, i32, "
+     "i64, ) -> i32\", \"wasm32-wasip1\": \"fn hew_actor_set_mailbox_bound( "
+     "*const HewCoroState, i32, i64, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_spawn",

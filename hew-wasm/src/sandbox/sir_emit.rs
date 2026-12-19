@@ -1018,6 +1018,7 @@ impl<'m> Walker<'m> {
                         })
                         .collect::<Result<Vec<_>, EmitError>>()?,
                     mailbox_capacity: actor.mailbox_capacity,
+                    mailbox_waiters: actor.mailbox_waiters,
                     overflow: actor_overflow(actor.overflow),
                     coalesce: actor.coalesce.as_ref().map(|coalesce| Coalesce {
                         fallback: coalesce_fallback(coalesce.fallback),
@@ -2590,6 +2591,10 @@ fn actor_operation(
         Op::AwaitRestarted(t) => Wire::AwaitRestarted { target: target(*t) },
         Op::Spawn(actor) => Wire::Spawn { actor: actor.0 },
         Op::SelfHandle(actor) => Wire::SelfHandle { actor: actor.0 },
+        Op::MailboxSetBound { actor, waiters } => Wire::MailboxSetBound {
+            actor: actor.0,
+            waiters: *waiters,
+        },
         Op::CallStart(p) => Wire::CallStart {
             protocol: protocol(p),
         },

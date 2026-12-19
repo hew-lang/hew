@@ -1063,6 +1063,105 @@ fn service_revocation_refuses_an_already_queued_dispatch_claim() {
 }
 
 #[test]
+fn inbound_call_uses_the_destination_waiter_bound() {
+    use crate::actor_call_native::{hew_actor_call_free, hew_actor_call_poll};
+    use crate::request_state::RequestKind;
+    unsafe extern "C" fn drop_unit(_payload: *mut c_void) {}
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let (node, port, peer, _) = start_authorized_tcp_pair(367, 368);
+    crate::pid::hew_pid_set_local_node(367);
+    let actor = spawn_bounded_test_actor(
+        noop_dispatch,
+        1,
+        crate::internal::types::HewOverflowPolicy::Block,
+    );
+    inbound_test_codec(noop_dispatch, 0);
+    let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
+    // SAFETY: this test retains both nodes and the actor until all requests retire.
+    let (actor_id, incarnation, manager, peer_id) = unsafe {
+        connect_started_nodes(&peer, &node, &address);
+        (
+            (*actor).id,
+            crate::lifetime::live_actors::ActorIncarnation::of(actor),
+            &*(*node.as_ptr()).conn_mgr,
+            (*peer.as_ptr()).auth.node_identity().unwrap(),
+        )
+    };
+    let claim = connection::claim_send_by_identity(manager, peer_id, None).unwrap();
+    let location = connection::local_location_for_actor(manager, actor_id).unwrap();
+    let (export, offer) = manager
+        .service_exports
+        .export(
+            claim.peer_session(),
+            99,
+            location,
+            super::service_contract("tests.Counter.handle"),
+        )
+        .unwrap();
+
+    let (_ready, waker) = crate::wake::blocking::Readiness::new();
+    let start = |kind| {
+        let admission = super::super::service::RemoteAdmission::new(
+            manager,
+            location,
+            incarnation,
+            peer_id,
+            claim.publication_token,
+            offer.grant_id,
+            "tests.Counter.handle",
+        )
+        .unwrap();
+
+        // SAFETY: the test transfers one request with a live readiness owner.
+        unsafe {
+            crate::actor_call_native::actor_call_new(
+                (*actor).local_pid_id,
+                1,
+                crate::mem::buf_alloc(1),
+                1,
+                drop_unit,
+                0,
+                None,
+                waker.descriptor(),
+                -1,
+                kind,
+                None,
+                None,
+                crate::actor_caller::HewCallerStamp::peer(peer_id.into()),
+                ptr::null(),
+                crate::platform::host_io::RemoteAdmissionSlot::from_native(Some(admission)),
+                core::ptr::null(),
+                core::ptr::null(),
+            )
+        }
+    };
+    // SAFETY: only this test drives the mailbox and the four owned operations.
+    unsafe {
+        let queued = start(RequestKind::SendDeclared);
+        assert_eq!(hew_actor_call_poll(queued), 0);
+        let parked = start(RequestKind::CallWait);
+        assert_eq!(hew_actor_call_poll(parked), -1);
+        let excess = start(RequestKind::SendDeclared);
+        assert_eq!(hew_actor_call_poll(excess), AskError::MailboxFull as i32);
+        hew_actor_call_free(excess);
+        hew_actor_call_free(parked);
+        let next = start(RequestKind::SendDeclared);
+        assert_eq!(hew_actor_call_poll(next), -1);
+        crate::mailbox::hew_msg_node_free(crate::mailbox::hew_mailbox_try_recv(
+            (*actor).mailbox.cast(),
+        ));
+        assert_eq!(hew_actor_call_poll(next), 0);
+        hew_actor_call_free(next);
+        hew_actor_call_free(queued);
+        drop(export);
+        drop(claim);
+        free_manually_serviced_actor(actor);
+        assert_eq!(hew_node_stop(node.as_ptr()), 0);
+    }
+}
+
+#[test]
 fn full_queue_admission_distinguishes_refusal_from_waiting() {
     use crate::actor_call_native::{actor_call_new, hew_actor_call_free, hew_actor_call_poll};
     use crate::internal::types::HewOverflowPolicy;

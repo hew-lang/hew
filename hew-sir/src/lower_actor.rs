@@ -246,6 +246,7 @@ impl InstanceService<'_> {
             handlers: Vec::new(),
             service_contract: None,
             mailbox_capacity: protocol.mailbox.capacity(),
+            mailbox_waiters: protocol.mailbox.waiters(),
             overflow,
             coalesce: None,
             max_heap_bytes: source.max_heap_bytes,
@@ -911,6 +912,7 @@ impl Builder<'_, '_> {
             message,
             &target_ty,
             output.clone(),
+            *policy,
             false,
         )?;
         if signature.return_ty != output || signature.params.len() != args.len() + 1 {
@@ -1181,6 +1183,23 @@ impl Builder<'_, '_> {
                     _ => return Err("restart wait requires a supervised role".into()),
                 };
                 Ok((boundary, vec![(**receiver).clone()], vec![0]))
+            }
+            HirExprKind::ActorDelivery {
+                receiver,
+                args,
+                operation: hew_types::actor_delivery::ActorDeliveryCall::MailboxSetBound { waiters },
+            } if args.is_empty() => {
+                let SemCallableKind::HewActor(actor) = self.callable.kind else {
+                    return Err("mailbox setter outside its actor".into());
+                };
+                Ok((
+                    crate::ActorOperation::MailboxSetBound {
+                        actor,
+                        waiters: *waiters,
+                    },
+                    vec![(**receiver).clone()],
+                    vec![0],
+                ))
             }
             HirExprKind::ActorSelf => {
                 let actor = self.service.require_actor(&self.ty(&expression.ty))?;
@@ -2377,6 +2396,7 @@ impl Builder<'_, '_> {
                     handler.message_id,
                     &target_ty,
                     self.ty(&expression.ty),
+                    *policy,
                     true,
                 )?;
                 let message = handler.message_id;
@@ -2489,7 +2509,8 @@ impl Builder<'_, '_> {
                 Some(end) => Ok(end),
                 None => self.emit(expression, SemOpKind::ConstUnit),
             },
-            ActorDeliveryCall::Stop
+            ActorDeliveryCall::MailboxSetBound { .. }
+            | ActorDeliveryCall::Stop
             | ActorDeliveryCall::Terminate
             | ActorDeliveryCall::AwaitRestarted => {
                 self.lower_actor_boundary(expression)?;

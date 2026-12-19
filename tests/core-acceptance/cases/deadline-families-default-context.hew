@@ -17,16 +17,19 @@ actor Echo {
     }
 }
 
+fn reply_text<Req>(reply: Result<string, ActorError<Never, Req>>) -> string {
+    match reply {
+        .Ok(text) => text,
+        .Err(_) => "failed",
+    }
+}
+
 fn call_within(echo: Echo, label: string, slow: bool, limit: duration) -> string {
     scope within limit {
-        let reply = if slow {
-            echo.slow(label)
+        if slow {
+            reply_text(echo.slow(label))
         } else {
-            echo.quick(label)
-        };
-        match reply {
-            .Ok(text) => text,
-            .Err(_) => "failed",
+            reply_text(echo.quick(label))
         }
     } handle failure {
         match failure {

@@ -102,38 +102,38 @@ actor Watcher {
 fn main() {
     let cluster = spawn Cluster;
     let watcher = spawn Watcher;
-    println(f"monitor: {watcher.monitor_role(cluster.east):?}");
+    println(f"monitor: {watcher.monitor_role(cluster.east).expect("actor reply")}");
     let _ = cluster.east.fail();
     restarted(cluster.east);
     while watcher.downs().expect("watcher is running") < 1 {
         sleep(1ms);
     }
     println("monitored role crashed");
-    println(f"link: {watcher.link_role(cluster.west):?}");
+    println(f"link: {watcher.link_role(cluster.west).expect("actor reply")}");
     let _ = cluster.west.fail();
     restarted(cluster.west);
     while watcher.exits().expect("watcher is running") < 1 {
         sleep(1ms);
     }
     println("linked role exited");
-    println(f"replacement: {cluster.east.ping():?}");
+    println(f"replacement: {cluster.east.ping().expect("actor reply")}");
 
     // A temporary child leaves a stable role with no current incarnation.
     stop(cluster.absent);
     stopped(cluster.absent);
     // Actor cleanup precedes the supervisor's final role ruling.
     restarted(cluster.absent);
-    println(f"vacant monitor: {watcher.monitor_vacant_role(cluster.absent):?}");
-    println(f"vacant link: {watcher.link_vacant_role(cluster.absent):?}");
+    println(f"vacant monitor: {watcher.monitor_vacant_role(cluster.absent).expect("actor reply")}");
+    println(f"vacant link: {watcher.link_vacant_role(cluster.absent).expect("actor reply")}");
     // A vacant role answers inside each call, so these counts queue behind
     // the answers: the monitor reports the clean end; the link reports none.
-    println(f"after a clean end: downs={watcher.downs():?} exits={watcher.exits():?}");
+    println(f"after a clean end: downs={watcher.downs().expect("actor reply")} exits={watcher.exits().expect("actor reply")}");
 
     // A set member inside a nested supervisor is a role as well.
     let region = spawn Region;
     let branch = region.spares;
     let nested_member = spawn branch.members {}.expect("nested");
-    println(f"pool monitor: {watcher.monitor_role(nested_member):?}");
+    println(f"pool monitor: {watcher.monitor_role(nested_member).expect("actor reply")}");
     let _ = nested_member.fail();
     restarted(nested_member);
     while watcher.downs().expect("watcher is running") < 3 {

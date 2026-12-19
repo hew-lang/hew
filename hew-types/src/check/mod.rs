@@ -5674,7 +5674,7 @@ fn build_actor_protocol_descriptors(
     normalize: impl Fn(&Ty) -> Ty,
 ) -> HashMap<String, crate::actor_protocol::ActorProtocolDescriptor> {
     use crate::actor_protocol::{CoalesceFallback, MailboxContract, OverflowContract};
-    use hew_parser::ast::{OverflowFallback, OverflowPolicy};
+    use hew_parser::ast::{MailboxDecl, OverflowFallback, OverflowPolicy};
 
     let mut descriptors: HashMap<String, crate::actor_protocol::ActorProtocolDescriptor> =
         HashMap::new();
@@ -5702,10 +5702,15 @@ fn build_actor_protocol_descriptors(
         );
         descriptor.is_interface = ad.is_interface;
         descriptor.wire_owner = wire_owner;
-        descriptor.mailbox = ad
-            .mailbox_capacity
-            .map_or(MailboxContract::Unbounded, |capacity| {
-                let overflow = match ad.overflow_policy.as_ref() {
+        descriptor.mailbox = match &ad.mailbox {
+            None => descriptor.mailbox,
+            Some(MailboxDecl::Unbounded) => MailboxContract::Unbounded,
+            Some(MailboxDecl::Bounded {
+                capacity,
+                waiters,
+                overflow,
+            }) => {
+                let overflow = match overflow {
                     None | Some(OverflowPolicy::Block) => OverflowContract::Block,
                     Some(OverflowPolicy::DropNew) => OverflowContract::DropNew,
                     Some(OverflowPolicy::DropOld) => OverflowContract::DropOld,
@@ -5724,8 +5729,13 @@ fn build_actor_protocol_descriptors(
                         }
                     }
                 };
-                MailboxContract::Bounded { capacity, overflow }
-            });
+                MailboxContract::Bounded {
+                    capacity: *capacity,
+                    waiters: waiters.unwrap_or(*capacity),
+                    overflow,
+                }
+            }
+        };
         descriptors.insert(actor_identity, descriptor);
     }
     descriptors

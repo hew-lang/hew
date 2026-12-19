@@ -2054,20 +2054,39 @@ impl Checker {
     }
 
     /// A forked call or a `select` source runs apart from the actor's turn, so
-    /// it cannot be a call to one of the actor's own methods.
+    /// it cannot call the actor's own methods or resize its mailbox. Return
+    /// true on refusal so the caller can avoid a second source diagnostic.
     pub(super) fn refuse_concurrent_actor_method(
         &mut self,
         call: &Span,
         reason: ActorMethodRefusal,
-    ) {
+    ) -> bool {
         let key = SpanKey::in_module(call, self.current_module_idx);
+        if let Some(crate::actor_delivery::ActorDeliveryCall::MailboxSetBound { waiters }) =
+            self.actor_delivery_calls.get(&key)
+        {
+            let method = if *waiters {
+                "set_waiters"
+            } else {
+                "set_capacity"
+            };
+            self.report_error_with_suggestions(
+                TypeErrorKind::MailboxOwner,
+                call,
+                format!("`mailbox.{method}` requires the owning actor's turn because {reason}"),
+                vec!["call the setter directly in the actor's receive handler".to_string()],
+            );
+            return true;
+        }
         let Some(CallTarget::User(declaration)) = self.call_target(&key) else {
-            return;
+            return false;
         };
         let declaration = *declaration;
-        if let Some(owner) = self.actor_method_owner(declaration) {
-            self.report_actor_method_outside(declaration, owner, call, reason);
-        }
+        let Some(owner) = self.actor_method_owner(declaration) else {
+            return false;
+        };
+        self.report_actor_method_outside(declaration, owner, call, reason);
+        true
     }
 
     pub(super) fn report_actor_method_outside(
@@ -3603,8 +3622,7 @@ impl Checker {
             }
             // actor(Msg) -> Reply: lambda-actor handle — call-syntax dispatch.
             //
-            // tell-shaped: `actor(Msg) -> ()` — `handle(msg)` returns `Result<(), SendError>`
-            // ask-shaped:  `actor(Msg) -> R`  — `handle(msg)` returns `Result<R, ActorError>`
+            // Both unit and value replies carry the same completion envelope.
             //
             // Exactly one argument required (the message). The message type must match
             // the handle's message type (M). The message must be Send (crosses actor boundary).
@@ -3698,7 +3716,7 @@ impl Checker {
     /// through one of its delivery views.
     ///
     /// A bare handle and a `policy(..)` view both complete: they wait for the
-    /// handler and yield `Result<R, ActorError>`. A `mailbox(..)` view submits
+    /// handler and yield `Result<R, ActorError<Never, Req>>`. A `mailbox(..)` view submits
     /// one way, so it yields the delivery envelope and refuses a lambda that
     /// owes its caller a reply.
     pub(super) fn check_lambda_actor_call(
@@ -3748,21 +3766,8 @@ impl Checker {
         };
         let method = self.lambda_actor_method();
         let key = SpanKey::in_module(span, self.current_module_idx);
-        let Some((policy, one_way)) = view else {
-            // `handle(msg)` is the completion call: it waits for the
-            // handler exactly as a call on a named actor's handle does, so
-            // it yields the same envelope whether or not the reply is unit.
-            self.actor_method_dispatch.insert(
-                key,
-                ActorMethodKind::Ask {
-                    method,
-                    reply_ty: reply_ty.clone(),
-                    policy: crate::actor_delivery::SendPolicy::Declared,
-                },
-            );
-            self.record_submission_suspension(span, true);
-            return Ty::result(reply_ty, Ty::actor_error(Ty::never_type()));
-        };
+        let (policy, one_way) =
+            view.unwrap_or((crate::actor_delivery::SendPolicy::Declared, false));
         if !one_way {
             let completion =
                 self.completion_request_type(method, &reply_ty, target, policy, &payload);
@@ -3857,7 +3862,11 @@ impl Checker {
         // Synthesize the operand without executing the ordinary await's
         // ownership transition. Select prepares every handle before choosing.
         let ty = self.synthesize(operand, operand_span);
-        self.refuse_concurrent_actor_method(operand_span, ActorMethodRefusal::Select);
+        if ty == Ty::Error
+            || self.refuse_concurrent_actor_method(operand_span, ActorMethodRefusal::Select)
+        {
+            return (Ty::Error, None);
+        }
         let ty = self.subst.resolve(&ty);
         if let Ty::Task(result) = &ty {
             return (

@@ -222,6 +222,7 @@ pub(super) fn semantic_callables(
                 if matches!(
                     operation,
                     hew_sir::ActorOperation::SelfHandle(_)
+                        | hew_sir::ActorOperation::MailboxSetBound { .. }
                         | hew_sir::ActorOperation::Submit { .. }
                         | hew_sir::ActorOperation::TimerSchedule { .. }
                 ) {
@@ -601,6 +602,7 @@ pub(super) fn terminator_dependencies(
         if matches!(
             operation,
             hew_sir::ActorOperation::SelfHandle(_)
+                | hew_sir::ActorOperation::MailboxSetBound { .. }
                 | hew_sir::ActorOperation::Submit { .. }
                 | hew_sir::ActorOperation::TimerSchedule { .. }
         ) {

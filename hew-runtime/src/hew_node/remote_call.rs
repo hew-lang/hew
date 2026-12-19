@@ -579,8 +579,11 @@ pub unsafe extern "C" fn hew_remote_call_take(
     }
     let pending = match &mut operation.route {
         RemoteCallRoute::Lookup(lookup) => {
-            if operation.timed_out || output.is_null() {
+            if output.is_null() {
                 return AskError::StaleRef as i32;
+            }
+            if operation.timed_out {
+                return AskError::Timeout as i32;
             }
             let token = match lookup.take() {
                 Ok(token) => token,

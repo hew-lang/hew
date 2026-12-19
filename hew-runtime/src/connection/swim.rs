@@ -485,6 +485,9 @@ unsafe fn answer_burial(
         let _ = unsafe { hew_connmgr_send_swim(mgr, peer_route, crate::cluster::SWIM_MSG_PING, 0) };
     }
     reannounce_local_names(mgr_ref, conn_id, claim_token);
+    if let Some(claim) = super::send::claim_send(mgr_ref, conn_id, Some(claim_token)) {
+        mgr_ref.service_exports.replay_session(claim.peer_session());
+    }
 }
 
 /// Whether this connection's admission holds `peer`'s claim as a buried peer

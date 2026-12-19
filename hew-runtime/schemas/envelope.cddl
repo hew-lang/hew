@@ -50,7 +50,7 @@ wire-frame = control-frame / envelope-frame
 ; ctrl_kind = 15 carries relay-close          (close a relay circuit).
 ; ctrl_kind = 16 carries service-retract      (retract a closed service grant; requires feature bit 5).
 ; ctrl_kind = 17 carries lookup-request      (the requested structural contract).
-; ctrl_kind = 18 carries lookup-result       (0 = service-offer bytes, 1 = absent, 2 = mismatch).
+; ctrl_kind = 18 carries lookup-result       (0 = service-offer bytes, 1 = absent, 2 = mismatch, 3 = at capacity).
 ; ctrl_kind = 19 carries lookup-release     (cancel or release this session's lookup).
 ; All three require signed feature bit 9. A grant in a result belongs only to
 ; that request. It never enters the session's queue of unsolicited offers.

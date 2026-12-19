@@ -6,7 +6,7 @@ use super::observation::NodeObservation;
 use crate::node_identity::NodeId;
 use crate::util::MutexExt;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -22,10 +22,11 @@ pub(crate) fn expired() -> bool {
 }
 
 type Complete = Box<dyn FnOnce(bool) + Send>;
-type Predicate = Box<dyn FnOnce() -> Option<bool> + Send>;
+type Predicate = Box<dyn FnOnce(&dyn Fn() -> bool) -> Option<bool> + Send>;
 
 struct Decision {
     end: Instant,
+    settled: AtomicBool,
     complete: Mutex<Option<Complete>>,
     observer: Arc<NodeObservation>,
     peer: NodeId,
@@ -33,10 +34,15 @@ struct Decision {
 }
 
 impl Decision {
+    fn is_pending(&self) -> bool {
+        !self.settled.load(Ordering::Acquire) && Instant::now() < self.end
+    }
+
     fn settle(&self, result: Option<bool>) {
         let Some(complete) = self.complete.lock_or_recover().take() else {
             return;
         };
+        self.settled.store(true, Ordering::Release);
         let overrun = Instant::now() >= self.end;
         if result.is_none() || overrun {
             self.observer.filter_failed(
@@ -71,7 +77,12 @@ unsafe extern "C" fn evaluate(context: *mut std::ffi::c_void) {
     let decision = Arc::new(decision);
     let result = if watch.try_send(Arc::clone(&decision)).is_ok() {
         DEADLINE.set(Some(decision.end));
-        let result = run();
+        let result = if decision.is_pending() {
+            let pending = || decision.is_pending();
+            run(&pending)
+        } else {
+            Some(false)
+        };
         DEADLINE.set(None);
         result
     } else {
@@ -159,6 +170,7 @@ impl Pool {
         let job = Box::into_raw(Box::new(Work {
             decision: Decision {
                 end: Instant::now(),
+                settled: AtomicBool::new(false),
                 complete: Mutex::new(Some(complete)),
                 observer,
                 peer,

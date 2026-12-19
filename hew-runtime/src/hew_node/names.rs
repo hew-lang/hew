@@ -177,10 +177,22 @@ impl LocalNames {
             !leases.is_empty()
         });
         drop(entries);
+        reclaim_revoked_lookups();
         for observer in observers {
             observer.notify();
         }
     }
+}
+
+fn reclaim_revoked_lookups() {
+    super::with_current_node_snapshot(|node| {
+        let Some(node) = node else { return };
+        if node.conn_mgr.is_null() {
+            return;
+        }
+        // SAFETY: the read guard pins the node and its connection manager.
+        unsafe { (*node.conn_mgr).service_exports.reclaim_revoked_lookups() };
+    });
 }
 
 /// Use the same retirement test for the local index and discovery metadata.
@@ -263,16 +275,22 @@ fn retire(matches: impl Fn(HewLocalPidId) -> bool) {
         return;
     };
     let mut entries = handles.names.entries.lock_or_recover();
+    let mut revoked = false;
     entries.retain(|_, leases| {
         if leases.last().is_some_and(|entry| matches(entry.handle)) {
             for entry in leases {
                 entry.authority.revoke();
             }
+            revoked = true;
             false
         } else {
             true
         }
     });
+    drop(entries);
+    if revoked {
+        reclaim_revoked_lookups();
+    }
 }
 
 pub(crate) fn retire_actor(handle: HewLocalPidId) {
@@ -405,13 +423,13 @@ impl Entry {
             registry.observer(),
             peer,
             name,
-            Box::new(move || {
+            Box::new(move |still_pending| {
                 let Visibility::Filter(filter) = &entry.visibility else {
                     return Some(false);
                 };
                 // Captures are Send. Only one evaluation may borrow them.
                 let filter = filter.lock_or_recover();
-                if !entry.authority.is_live() {
+                if !entry.authority.is_live() || !still_pending() {
                     return Some(false);
                 }
                 filter.admits(peer.into(), &region)

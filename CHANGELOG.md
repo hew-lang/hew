@@ -87,6 +87,13 @@
   read that crosses its deadline delivers its chunk before the terminal
   `IoError.TimedOut`. The runtime adds a fifth bytes-layout parameter to
   `hew_stream_read_start_native` and exports `hew_stream_try_read_native`.
+- `Node.publish(name, actor, visibility: ...)` replaces `Node.register` and
+  `Node.unregister`, returning a `Publication<A>` with `.Local`, `.Cluster`
+  or `.Filter(fn[nowait, send](PeerInfo) -> bool)` visibility. `Node.lookup<A>`
+  replaces `whereis<A>`, untyped `Node.lookup` and `std.net.service.acquire<A>`
+  to return a callable handle after visibility and contract checks. Closing a
+  publication revokes its handles while preserving earlier leases on repointed
+  names; explicit per-session `peer.export` grants remain available.
 - Generator `Send` is inferred from the frame; written `Generator` types
   are local-only. Non-waiting generators fill `dyn Iterator`, and
   `stream.from_generator` adapts a `Send` generator to a stream.

@@ -77,6 +77,10 @@
 - An actor stream is submitted on its first pull and holds its producer
   until close, end or terminal failure. Calls back to the producer through
   task joins are detected as wait cycles.
+- `race` is retired (`E_RACE_REMOVED`) and stays reserved. Use `select`
+  for the first completion. The new `std.concurrency.first_ok` starts every
+  operation, drains the losers and returns the first success; if all fail it
+  returns every error in failure order, and empty input gives `Err([])`.
 - Removed the unused `hew_runtime::pool` module (`HewActorPool`, `PoolStrategy`
   and `hew_pool_*`). Use a supervisor or track worker actors in Hew instead.
 - HTTP request and response header lookups reject empty or malformed names.

@@ -22,9 +22,9 @@ actor Worker {
         2
     }
 
-    receive fn hold_then_report(started: stream.Sink<i64>, span: duration) {
+    receive fn hold_then_report(started: stream.Sink<i64>, release: stream.Stream<()>) {
         started.send(1).expect("the started signal is read");
-        sleep(span);
+        release.recv().expect("main released the turn");
         println("the stopping sibling's turn finishes");
     }
 
@@ -123,10 +123,12 @@ fn stop_order() {
 fn program_ends() {
     let ending = spawn Patient;
     let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
-    let _ = fork ending.slow.hold_then_report(started, 100ms);
+    let (release, gate): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("release");
+    let _ = fork ending.slow.hold_then_report(started, gate);
     let _ = signal.recv();
     let _ = ending.trigger.fail();
     println("the program ends while a sibling stops");
+    release.send(()).expect("finish the held turn");
 }
 
 fn main() {

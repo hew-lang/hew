@@ -69,6 +69,16 @@
 
 ### Changed (breaking)
 
+- `Connection.recv() -> Option<bytes> fails fs.IoError` distinguishes clean
+  EOF from transport failure. File, socket and child output streams and their
+  chunks yield `Result<bytes, fs.IoError>`, lines yield
+  `Result<string, fs.IoError>`, and frames yield
+  `Result<T, stream.CodecError>` with `CodecError.Io` for read errors.
+  Process capture reports `ProcessError.Io`. A losing `select` leaves socket
+  bytes and errors in place, a ready item or EOF wins over expiry, and a file
+  read that crosses its deadline delivers its chunk before the terminal
+  `IoError.TimedOut`. The runtime adds a fifth bytes-layout parameter to
+  `hew_stream_read_start_native` and exports `hew_stream_try_read_native`.
 - Generator `Send` is inferred from the frame; written `Generator` types
   are local-only. Non-waiting generators fill `dyn Iterator`, and
   `stream.from_generator` adapts a `Send` generator to a stream.

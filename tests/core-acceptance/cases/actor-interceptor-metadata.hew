@@ -1,0 +1,74 @@
+import std.stream;
+
+const TENANT: MetaKey<i64> = MetaKey.new();
+const REGION: MetaKey<i64> = MetaKey.new();
+
+fn observed(value: Option<i64>) -> i64 {
+    match value {
+        .Some(n) => n,
+        .None => 0,
+    }
+}
+
+actor Store {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        println(observed(call.meta(TENANT)));
+        println(observed(call.meta(REGION)));
+        call.proceed()
+    }
+
+    receive fn read() -> i64 {
+        42
+    }
+}
+
+supervisor Root {
+    #[intercept]
+    fn guard<A>(call: Call<A>) -> Outcome<A> {
+        println(observed(call.meta(TENANT)));
+        println(observed(call.meta(REGION)));
+        call.proceed()
+    }
+    child store: Store;
+}
+
+actor Relay {
+    receive fn relay(target: Store) -> i64 {
+        let span = @trace_span;
+        assert(span > 0);
+        let result = target.read().expect("outgoing");
+        assert(@trace_span == span);
+        result
+    }
+}
+
+fn main() {
+    let root = spawn Root;
+    let store = root.store;
+    let relay = spawn Relay;
+    let result = with TENANT: 17, REGION: 23 {
+        assert(store.read().expect("outer") == 42);
+        with (TENANT: 31) {
+            assert(store.read().expect("inner") == 42);
+        };
+        let (start, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+        scope {
+            with TENANT: 47 {
+                fork {
+                    gate.recv().expect("parent left the override");
+                    assert(store.read().expect("fork") == 42);
+                };
+            }
+            start.send(1).expect("release");
+        };
+        assert(store.read().expect("restored") == 42);
+        relay.relay(store).expect("relay")
+    };
+    assert(result == 42);
+    assert(store.read().expect("plain") == 42);
+    stop(relay);
+    stopped(relay);
+    stop(root);
+    stopped(root);
+}

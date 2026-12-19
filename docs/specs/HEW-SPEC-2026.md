@@ -1042,18 +1042,35 @@ actor Store {
 }
 ```
 
-**What an interceptor reads (normative).** Besides the request, the handler
-name and the caller, a call exposes the incoming deadline of the delivery
-(`deadline_remaining()`, §4.5.1) and its trace context, the trace and span
-identifiers the runtime carries with every message. An interceptor can
-therefore refuse a request whose caller's deadline has already passed instead
-of running the handler for a caller that has gone. A call also carries
-metadata its caller set. Metadata travels with that call, to another node as
-well, under typed keys: each key is declared once as a `MetaKey<T>` value that
-names its value type, such as a `MetaKey<TenantId>`, a caller sets a value of
-that type under the key when it makes the call, and an interceptor on the
-receiving side reads it back as an `Option<T>`. There are no free-form string
-keys. An interceptor attaches nothing to the call.
+**What an interceptor reads (normative).** Besides the request, handler
+name and caller, an interceptor can inspect the delivery's incoming
+deadline with `deadline_remaining()` (§4.5.1). It can refuse an expired
+request before running the handler. It can also read the incoming trace
+context. Its trace and span identifiers remain those sent with the message,
+even when the receiving turn suspends and resumes or trace recording is
+disabled.
+
+**Caller metadata (experimental, §1.2).** Declare each key once as a
+constant, for example `const TENANT: MetaKey<i64> = MetaKey.new();`.
+The value type must be `Send` and wire-encodable. A key's identity combines
+its package, module and declaration with its wire-schema fingerprint.
+Two declarations with the same value type identify distinct keys. An imported
+key such as `auth.REGION` keeps its identity. Incompatible schemas for the
+same declaration are rejected.
+
+Both `with TENANT: t, auth.REGION: r { store.read() }` and
+`with (TENANT: t, auth.REGION: r) { store.read() }` evaluate the values
+once in written order and produce the block's result. Binding a key twice
+in one list is an error. An inner `with` may override a key for its block.
+Leaving the block restores the enclosing bindings.
+
+Every actor call lexically inside the block carries the metadata, locally
+or across nodes. A task forked there inherits the bindings at the fork.
+Each supervisor and actor interceptor can read a value with
+`call.meta(TENANT)`, which returns `Option<i64>` in this example. It returns
+`.None` when the caller supplied no value for that key. Interceptors cannot
+change the incoming metadata. Calls made by the receiving handler do not
+implicitly carry it forward.
 
 `proceed()` invokes the next interceptor and then the handler. The returned
 outcome lends `response: Option<A.Response>`: `Some` contains the exact
@@ -11165,6 +11182,20 @@ Grammar fragments illustrate the source forms beside their semantic rules.
 The parser and downstream grammars must converge on that same surface. They
 do not establish separate language variants when an implementation lags.
 
+### Metadata scopes (experimental, §1.2 and §2.1.4)
+
+```ebnf
+with_expression = "with", (bindings | "(", bindings, [","], ")"), block ;
+bindings        = meta_binding, { ",", meta_binding } ;
+meta_binding    = identifier, { ".", identifier }, ":", expression ;
+```
+
+A `with` expression can stand alone as a statement ending at the closing
+brace. In a bare binding list the opening brace starts the body, as in
+an `if` condition. Enclose a record literal in parentheses there, or
+parenthesize the binding list. Both forms share one expression node.
+`hew fmt` preserves the choice of delimiters.
+
 ### Member terminators and list separators
 
 Inside a declaration body, a member with its own `{ }` body ends at `}`.
@@ -11379,7 +11410,7 @@ downstream highlighters generate from it, not from this section.
 | --- | --- |
 | Control flow | `if`, `else`, `match`, `loop`, `for`, `while`, `break`, `continue`, `return`, `in`, `yield`, `defer` |
 | Declarations | `let`, `var`, `const`, `fn`, `gen`, `pub`, `import`, `package`, `extern`, `where`, `type`, `indirect`, `enum`, `trait`, `impl`, `as`, `macro` |
-| Actors and concurrency | `actor`, `supervisor`, `spawn`, `receive`, `init`, `scope`, `fork`, `move`, `select`, `after`, `await` |
+| Actors and concurrency | `actor`, `supervisor`, `spawn`, `receive`, `init`, `scope`, `with`, `fork`, `move`, `select`, `after`, `await` |
 | Wire | `reserved`, `optional`, `deprecated` |
 | Supervision | `child`, `restart`, `strategy`, `permanent`, `transient`, `temporary`, `one_for_one`, `one_for_all`, `rest_for_one` |
 | Machines | `machine`, `state`, `event`, `on`, `when`, `entry`, `exit` |

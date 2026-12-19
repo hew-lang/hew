@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-metadata-recovery"
+intent = "Rejected completion and submission payloads keep the original metadata when redirected. The receiving span survives a nested ask."
+source = "cases/actor-metadata-recovery.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "redirected\n"
+exit = 0

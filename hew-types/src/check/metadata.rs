@@ -182,15 +182,7 @@ impl Checker {
                     "this metadata key is already bound in the same `with` expression".into(),
                 );
             }
-            let before = self.errors.len();
             self.check_against(&binding.value.0, &binding.value.1, &value);
-            for error in &mut self.errors[before..] {
-                if matches!(error.kind, TypeErrorKind::Mismatch { .. })
-                    && error.span == binding.value.1
-                {
-                    error.kind = TypeErrorKind::MetaSchema;
-                }
-            }
         }
     }
 }

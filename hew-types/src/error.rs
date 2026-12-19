@@ -2173,7 +2173,7 @@ impl TypeErrorKind {
             Self::TraceContext => "Trace contexts are read-only and their identifiers are opaque.",
             Self::MetaKey => "Metadata requires a constant declared with `MetaKey.new()`.",
             Self::MetaDuplicate => "A metadata scope binds the same key twice.",
-            Self::MetaSchema => "A metadata value must be Send and match its key’s wire schema.",
+            Self::MetaSchema => "A metadata key needs a value type that is `Send` and wire-encodable.",
             Self::InterceptWait => "An interceptor may wait only through `call.proceed()`.",
             Self::OwnMutateBorrowed => {
                 "Mutating a borrowed place requires ownership or an independent copy."

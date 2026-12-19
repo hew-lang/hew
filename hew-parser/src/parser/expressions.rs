@@ -35,11 +35,10 @@ impl Parser<'_> {
         loop {
             let key = self.parse_dotted_name()?;
             self.expect(&Token::Colon)?;
-            // In a bare list the next brace starts the body, as in an if condition.
             let value = if parenthesized {
                 self.with_struct_literals_allowed(Self::parse_expr)?
             } else {
-                self.parse_cond_expr()?
+                self.parse_bare_metadata_value()?
             };
             bindings.push(MetaBinding { key, value });
             if !self.eat(&Token::Comma)
@@ -56,6 +55,55 @@ impl Parser<'_> {
             body: self.parse_block()?,
             parenthesized,
         })
+    }
+
+    /// A bare list reserves the next brace for the body. A named field or
+    /// comma after the first name cannot start a block, so recover the
+    /// record there and leave the real body for the enclosing expression.
+    fn parse_bare_metadata_value(&mut self) -> Option<Spanned<Expr>> {
+        use crate::diagnostic::{Applicability, DiagnosticFix};
+
+        let _guard = self.set_no_struct_literal(true);
+        let value = self.parse_expr()?;
+        if self.peek() != Some(&Token::LeftBrace)
+            || !self.peek_at(self.pos + 1).is_some_and(Self::is_ident_token)
+            || !self.probe_struct_init_brace()
+        {
+            return Some(value);
+        }
+        let Some(path) = Path::from_chain(&value) else {
+            return Some(value);
+        };
+        self.advance();
+        let (fields, field_labels, base) =
+            self.with_struct_literals_allowed(Self::parse_struct_init_fields)?;
+        let span = value.1.start..self.last_token_end;
+        let literal = self.source_text(span.clone());
+        self.push_error(ParseError {
+            kind: ParseDiagnosticKind::MetadataRecord,
+            severity: Severity::Error,
+            message: "a record literal in a bare `with` binding needs parentheses".into(),
+            hint: Some(format!(
+                "write `({literal})` or parenthesize the entire binding list"
+            )),
+            span: span.clone(),
+            fixes: vec![DiagnosticFix::replace(
+                "Parenthesize the record literal",
+                span.clone(),
+                format!("({literal})"),
+                Applicability::MachineApplicable,
+            )],
+        });
+        Some((
+            Expr::StructInit {
+                path,
+                fields,
+                field_labels,
+                type_args: None,
+                base,
+            },
+            span,
+        ))
     }
 
     // ── Expressions (Pratt Precedence) ──

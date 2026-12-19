@@ -2,7 +2,7 @@
 
 A reserved word was used as a name.
 
-Keywords such as `match`, `actor` and `type` cannot name a function, type,
+Keywords such as `match`, `with`, `actor` and `type` cannot name a function, type,
 variable or field.
 
 ## Example

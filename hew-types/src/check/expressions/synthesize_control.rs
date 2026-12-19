@@ -1230,6 +1230,8 @@ impl Checker {
 
             // Struct init coercion: propagate expected type args into field checking.
             //
+            // Sealed delivery values must reach the same construction check
+            // as a literal with no expected type.
             // A pipe half is excluded by its builtin discriminator, not by its
             // spelling: the resolver renders `std.stream.Sink` under the
             // catalog's bare `Sink`, so a user `type Sink<T>` matches it by
@@ -1249,6 +1251,7 @@ impl Checker {
                     args: expected_args,
                 },
             ) if struct_init_head == Some(*expected_head)
+                && crate::actor_delivery::sealed_fields(expected).is_none()
                 && !expected_head
                     .builtin()
                     .is_some_and(crate::BuiltinType::is_substrate_handle) =>

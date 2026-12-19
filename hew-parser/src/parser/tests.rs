@@ -944,13 +944,8 @@ fn let_binding_reserved_keyword_names_it_as_reserved() {
     let diagnostic = result
         .errors
         .iter()
-        .find(|err| matches!(err.kind, ParseDiagnosticKind::InvalidPattern { .. }))
-        .unwrap_or_else(|| {
-            panic!(
-                "expected an invalid-pattern error, got: {:?}",
-                result.errors
-            )
-        });
+        .find(|err| err.kind == ParseDiagnosticKind::ReservedName)
+        .unwrap_or_else(|| panic!("expected a reserved-name error, got: {:?}", result.errors));
     assert_eq!(&source[diagnostic.span.clone()], "match");
 }
 

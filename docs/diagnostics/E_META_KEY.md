@@ -3,7 +3,8 @@
 Metadata requires a constant declared with `MetaKey.new()`.
 
 Both `with` and `call.meta` use the identity of a constant declaration.
-A local variable or string cannot identify a metadata entry.
+A local variable or string cannot identify a metadata entry. A record
+literal such as `MetaKey {}` cannot create a key, even with a type annotation.
 
 ## Example
 

@@ -836,9 +836,8 @@ impl<'src> Parser<'src> {
     /// token, so the reader has no way to tell "this word is off-limits" from
     /// "the parser did not recognize this token".
     ///
-    /// The structured [`ParseDiagnosticKind::InvalidPattern`] classification is
-    /// unchanged in both arms — a pattern really was required here — so LSP
-    /// consumers keying on the kind see no drift.
+    /// A keyword directly following `let` is a reserved binding name.
+    /// Other pattern positions, such as match arms, need a valid pattern.
     pub(crate) fn error_invalid_pattern(&mut self, got: impl Into<String>) {
         let got = got.into();
         let span = self.peek_span();
@@ -853,13 +852,20 @@ impl<'src> Parser<'src> {
             ),
             None => (format!("expected pattern, found {got}"), None),
         };
+        let kind = if keyword.is_some()
+            && self.pos.checked_sub(1).and_then(|i| self.peek_at(i)) == Some(&Token::Let)
+        {
+            ParseDiagnosticKind::ReservedName
+        } else {
+            ParseDiagnosticKind::InvalidPattern { got }
+        };
         self.push_error(ParseError {
             fixes: Vec::new(),
             message,
             span,
             hint,
             severity: Severity::Error,
-            kind: ParseDiagnosticKind::InvalidPattern { got },
+            kind,
         });
     }
 

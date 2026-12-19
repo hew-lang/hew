@@ -209,7 +209,8 @@ pub enum ProcessError {
     NotPiped;
     /// The operating system refused a wait or signal with this error code.
     System(i64);
-    /// `Command.output` reached its configured runtime limit.
+    /// `Command.output` reached its limit or `Child.wait` exhausted the
+    /// ambient budget available at entry.
     TimedOut(duration);
     /// `Command.output` would retain more than this many raw output bytes.
     OutputLimitExceeded(i64);
@@ -257,9 +258,14 @@ impl Child {
 
     /// Wait for the child to exit and reap it. The task suspends and holds
     /// no thread; a wait cancelled by `scope within` releases its watch and
-    /// leaves the child running and unreaped.
+    /// leaves the child running and unreaped. An incoming deadline releases
+    /// the same watch and returns `ProcessError.TimedOut`.
     pub fn wait(self) -> ExitStatus fails ProcessError {
+        let budget = deadline_remaining();
         loop {
+            if deadline_remaining() == .Some(0ns) {
+                return error ProcessError.TimedOut(budget ?? 0ns);
+            }
             match self.try_wait()? {
                 .Some(status) => return status,
                 .None => {}
@@ -275,10 +281,21 @@ impl Child {
                 };
                 return error ProcessError.System(failure as i64);
             }
-            // The stream carries no items; it ends once the child exits.
+            // The empty watch only wakes the loop. Recheck expiry before
+            // reaping. The timer also bounds the Windows notification queue.
             let exited: stream.Stream<bytes> = stream.pair_stream(watch);
             watch.close();
-            let _ = exited.recv();
+            if let .Some(remaining) = deadline_remaining() {
+                let expired = select {
+                    notification from exited.recv() => false,
+                    after remaining => true,
+                };
+                if expired {
+                    return error ProcessError.TimedOut(budget ?? 0ns);
+                }
+            } else {
+                let _ = exited.recv();
+            }
         }
     }
 
@@ -363,7 +380,7 @@ impl Display for ProcessError {
             ProcessError.Fault(message) => f"process fault: {message}",
             ProcessError.NotPiped => "NotPiped: the stream was not piped or was already taken",
             ProcessError.System(code) => format_system_error(code),
-            ProcessError.TimedOut(timeout) => f"process output: timed out after {timeout.nanos()} ns",
+            ProcessError.TimedOut(timeout) => f"process: timed out after {timeout.nanos()} ns",
             ProcessError.OutputLimitExceeded(limit) => f"process output: exceeded the {limit} byte output limit",
         }
     }

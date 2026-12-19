@@ -804,6 +804,19 @@ pub(crate) unsafe fn take_managed_stream_item(
     let mut state = operation.state.lock_or_recover();
     match &mut *state {
         State::Pending(_) | State::Unpublished { .. } => (0, None),
+        // A process exit watch carries no child output. Both an exit and
+        // expiry end this private notification stream. Child.wait checks the
+        // budget before it can reap, even if readiness beat the select timer.
+        #[cfg(unix)]
+        State::Ready(Err(error))
+            if error.kind == crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+                && operation.native.net.as_ref().is_some_and(|net| {
+                    matches!(net.slot.bytes(), Some(crate::reactor::ByteChannel::Exit(_)))
+                }) =>
+        {
+            *state = State::Taken;
+            (2, None)
+        }
         State::Ready(Ok(IoValue::ManagedStreamItem(item))) => {
             let item = item.take();
             *state = State::Taken;

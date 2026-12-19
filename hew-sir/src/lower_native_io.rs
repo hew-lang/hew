@@ -195,7 +195,7 @@ impl Builder<'_, '_> {
                 symbol: symbol.into(),
                 params,
                 result: ty,
-                runtime_capability: Some(hew_types::ExternRuntimeCapability::Ambient),
+                runtime_capability: Some(hew_types::ExternRuntimeCapability::Value),
                 offload: false,
                 c_variadic: None,
             }),

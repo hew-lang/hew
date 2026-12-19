@@ -2,6 +2,7 @@ import std.fs;
 
 import std.io;
 
+#[confined]
 #[nowait]
 fn budget() -> Option<duration> {
     deadline_remaining()

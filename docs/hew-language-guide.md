@@ -6970,6 +6970,12 @@ through literally with no injection surface. Prefer `process.run_argv`
 whenever any part of the command line comes from outside your source code;
 reach for `process.run` only when you deliberately want shell semantics.
 
+When an incoming request expires during `child.wait()`, the wait returns
+`ProcessError.TimedOut(d)`. The duration is the budget available when the
+wait began, including `0ns` if it had already expired. The wait releases its
+exit watch. The child remains running and unreaped under its owner's control.
+A later turn can poll it with `try_wait()` or wait again.
+
 ## Testing — `hew test`
 
 ### Discovering tests: `#[test]` functions and file layout

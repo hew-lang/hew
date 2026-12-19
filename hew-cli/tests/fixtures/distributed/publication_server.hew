@@ -21,7 +21,9 @@ fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let ledger = spawn Ledger;
     let active = Node.publish("ledger", ledger, visibility: .Cluster).expect("ledger");
-    let allowed = Node.publish("allowed", ledger, visibility: .Filter(|peer| peer.region == "eu")).expect("allowed");
+    let region = "eu";
+    let policy: fn[nowait, send](PeerInfo) -> bool = move |peer| peer.region == region;
+    let allowed = Node.publish("allowed", ledger, visibility: .Filter(policy)).expect("allowed");
     let denied = Node.publish("denied", ledger, visibility: .Filter(|peer| peer.region == "nowhere")).expect("denied");
     let hidden = Node.publish("hidden", ledger, visibility: .Local).expect("hidden");
     let trap = Node.publish("trap", ledger, visibility: .Filter(|peer| panic("filter failure"))).expect("trap");

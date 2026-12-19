@@ -2041,25 +2041,42 @@ fn dyn_iterator_requires_the_yield_type_and_affine_ownership() {
 
 #[test]
 fn publication_filter_requires_a_sendable_synchronous_predicate() {
-    for (predicate, reason) in [
-        (
-            "|peer| { sleep(1ms); true }",
-            "must not wait. Do the waiting before publishing and capture the result",
-        ),
-        ("move |peer| { let held = value; true }", "not proven Send"),
+    let valid = r#"
+        fn accept(peer: PeerInfo) -> bool { peer.region == "eu" }
+        fn policy(consume f: fn[nowait, send](PeerInfo) -> bool) -> Visibility {
+            Visibility.Filter(f)
+        }
+        fn main() {
+            let region = "eu";
+            let direct: Visibility = .Filter(move |peer| peer.region == region);
+            let named = policy(accept);
+        }
+    "#;
+    let output = check_source(valid);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+
+    for source in [
+        "fn main() { let v: Visibility = .Filter(|peer| { sleep(1ms); true }); }",
+        "fn waits(p: PeerInfo) -> bool { sleep(1ms); true } fn main() { let v = Visibility.Filter(waits); }",
+        "fn forward(consume f: fn[send](PeerInfo) -> bool) -> Visibility { .Filter(f) } fn main() { let v = forward(|p| { sleep(1ms); true }); }",
+        "fn main() { let f: fn[send, suspends](PeerInfo) -> bool = |p| { sleep(1ms); true }; let v: Visibility = .Filter(f); }",
+        "fn forward(consume f: fn[send](PeerInfo) -> bool) -> Visibility { .Filter(f) } fn main() { let f: fn[send, suspends](PeerInfo) -> bool = |p| { sleep(1ms); true }; let v = forward(f); }",
     ] {
-        let source = format!(
-            "fn main() {{ let value = Rc.new(1); let v: Visibility = .Filter({predicate}); }}"
-        );
-        let output = check_source(&source);
-        assert!(
-            output
-                .errors
-                .iter()
-                .any(|error| error.message.contains(reason)),
-            "{source}: {:?}",
-            output.errors
-        );
+        let output = check_source(source);
+        assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+        let error = &output.errors[0];
+        assert!(error.message.contains("fn[nowait, send](PeerInfo) -> bool")
+            && error.message.contains("must not wait. Do the waiting before publishing and capture the result"),
+            "{source}: {error:?}");
+    }
+
+    for source in [
+        "fn main() { let value = Rc.new(1); let v: Visibility = .Filter(move |peer| { let held = value; true }); }",
+        "fn policy(consume f: fn[nowait](PeerInfo) -> bool) -> Visibility { .Filter(f) } fn main() {}",
+    ] {
+        let output = check_source(source);
+        assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+        assert_eq!(output.errors[0].kind, crate::error::TypeErrorKind::InvalidSend, "{source}: {:?}", output.errors);
     }
 }
 

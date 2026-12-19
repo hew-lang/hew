@@ -190,11 +190,11 @@ impl Checker {
                     self.callable_candidates_for_expr(&receiver.0, &receiver.1)
                         .sequence_item(),
                 ),
-                VecValueOp::Get | VecValueOp::GetBorrow => Some(IndirectCallCandidates::sequence(
-                    vec![self
+                VecValueOp::Get | VecValueOp::GetBorrow => {
+                    Some(IndirectCallCandidates::sequence(vec![self
                         .callable_candidates_for_expr(&receiver.0, &receiver.1)
-                        .sequence_item()],
-                )),
+                        .sequence_item()]))
+                }
                 _ => None,
             },
             _ => None,

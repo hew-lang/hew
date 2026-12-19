@@ -34,6 +34,41 @@ fn owning_select_calls_copy_ordinary_inputs() {
 }
 
 #[test]
+fn select_rejects_non_send_generator_return() {
+    let refused = r"
+        gen fn local() -> i64 {
+            let value = Rc.new(9);
+            yield value.get();
+            yield 1;
+        }
+        fn main() {
+            let stream = select { v from local() => v };
+            let _ = stream.next();
+        }
+    ";
+    let output = check_source(refused);
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::InvalidSend),
+        "{refused}: {:?}",
+        output.errors
+    );
+    let accepted = r"
+        gen fn plain() -> i64 {
+            yield 9;
+        }
+        fn main() {
+            let stream = select { v from plain() => v };
+            let _ = stream.next();
+        }
+    ";
+    let output = check_source(accepted);
+    assert!(output.errors.is_empty(), "{accepted}: {:?}", output.errors);
+}
+
+#[test]
 fn consuming_select_still_moves_an_affine_trait_object() {
     let source =
 "trait Finish { fn finish(consume self) -> string; } type Label { text: string; } impl Finish for Label { fn finish(consume self) -> string { self.text } } fn main() { let job: dyn (Finish + Send) = Label { text: \"hello\" }; let result = select { answer from job.finish() => answer, after 1s => \"timer\" }; println(job); }";

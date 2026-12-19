@@ -823,6 +823,8 @@ fn take(consume owned: string, consume: i64) -> i64 {
     let consume = 1;
     let handle = 2;
     let err = 3;
+    let waiters = 4;
+    let unbounded = 5;
     let r = work() handle e { 0 };
     consume + handle + err
 }
@@ -846,6 +848,8 @@ fn work() -> i64 fails string { return error "no"; }
         assert!(!keyword("err", 1), "binding named err");
         assert!(!keyword("send", 1), "binding named send");
         assert!(!keyword("nowait", 0), "binding named nowait");
+        assert!(!keyword("waiters", 0), "binding named waiters");
+        assert!(!keyword("unbounded", 0), "binding named unbounded");
     }
 
     /// Every word in the contextual table is promoted at a site the parser
@@ -867,7 +871,12 @@ actor Counter {
 }
 
 actor Bounded {
-    mailbox 4 overflow block;
+    mailbox 4 waiters 2 overflow block;
+    receive fn go() {}
+}
+
+actor Unbounded {
+    mailbox unbounded;
     receive fn go() {}
 }
 

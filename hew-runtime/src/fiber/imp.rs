@@ -435,6 +435,32 @@ pub(crate) enum Turn<'a> {
     Parked(ParkedTurn<'a>),
 }
 
+/// Discard physical pages strictly below a parked fiber's live stack pointer,
+/// leaving a redzone margin and the page containing `sp` untouched.
+///
+/// Must only be called on the driver stack while the fiber is parked.
+#[cfg(not(hew_asan))]
+fn trim_parked_stack(stack: &Stack, sp: usize) {
+    const REDZONE: usize = 256;
+    let low = stack.low();
+    let page = page_size();
+    debug_assert!(
+        (low..=stack.high()).contains(&sp),
+        "parked fiber sp {sp:#x} outside usable stack [{low:#x}, {:#x}]",
+        stack.high()
+    );
+    let discard_end = sp.min(stack.high()).saturating_sub(REDZONE) & !(page - 1);
+    if discard_end > low {
+        // SAFETY: This executes on the driver stack while the fiber is parked.
+        // Every live frame and the ABI redzone sit at or above `discard_end`,
+        // and `[low, discard_end)` lies strictly within the stack's usable
+        // mapping above its moat and guard page.
+        unsafe {
+            libc::madvise(low as *mut libc::c_void, discard_end - low, RELEASE);
+        }
+    }
+}
+
 /// Switch onto `header`'s stack (starting it at `start` if given) and
 /// return when the run finishes or parks.
 fn drive<'a>(mut stack: Stack, header: *mut Header, start: Option<*mut u8>) -> Turn<'a> {
@@ -456,11 +482,15 @@ fn drive<'a>(mut stack: Stack, header: *mut Header, start: Option<*mut u8>) -> T
     CURRENT.with(|current| current.set(outer));
     saved.leave();
     match run.phase {
-        Phase::Parked => Turn::Parked(ParkedTurn {
-            stack: std::mem::ManuallyDrop::new(stack),
-            header,
-            _body: std::marker::PhantomData,
-        }),
+        Phase::Parked => {
+            #[cfg(not(hew_asan))]
+            trim_parked_stack(&stack, run.sp as usize);
+            Turn::Parked(ParkedTurn {
+                stack: std::mem::ManuallyDrop::new(stack),
+                header,
+                _body: std::marker::PhantomData,
+            })
+        }
         Phase::Finished => {
             let panic = run.panic.take();
             give(stack);
@@ -1115,5 +1145,84 @@ mod park_tests {
         let caught = panic::catch_unwind(AssertUnwindSafe(|| parked.resume()));
         let payload = caught.err().expect("the panic reaches the resumer");
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"after the park"));
+    }
+
+    #[test]
+    fn parking_trims_deep_unused_pages_and_preserves_live_frames() {
+        #[inline(never)]
+        #[expect(
+            clippy::large_stack_arrays,
+            reason = "test intentionally dirties 64 KiB of fiber stack pages before parking"
+        )]
+        fn dirty_deep_stack(seed: u8) -> (usize, usize) {
+            let mut scratch = std::hint::black_box([seed; 64 * 1024]);
+            let mut sum = 0usize;
+            for (idx, byte) in scratch.iter_mut().enumerate() {
+                let offset = u8::try_from(idx & 0xff).expect("masked to u8");
+                *byte = seed.wrapping_add(offset);
+                sum = sum.wrapping_add(usize::from(*byte));
+            }
+            let lowest = (&raw const scratch[0]) as usize;
+            (std::hint::black_box(sum), std::hint::black_box(lowest))
+        }
+
+        let expected_sum: usize = (0usize..64 * 1024)
+            .map(|idx| {
+                let offset = u8::try_from(idx & 0xff).expect("masked to u8");
+                usize::from(0x5A_u8.wrapping_add(offset))
+            })
+            .sum();
+        let dirtied_addr = std::cell::Cell::new(0usize);
+        let resumed_ok = std::cell::Cell::new(false);
+
+        let turn = run_turn(|| {
+            let live_before = std::hint::black_box([0x1234_5678_9ABC_DEF0_u64; 64]);
+            let (sum, lowest) = dirty_deep_stack(0x5A);
+            assert_eq!(sum, expected_sum);
+            dirtied_addr.set(lowest);
+            assert!(park());
+            assert!(live_before.iter().all(|&v| v == 0x1234_5678_9ABC_DEF0_u64));
+            let (sum_after, _) = dirty_deep_stack(0x5A);
+            assert_eq!(sum_after, expected_sum);
+            assert!(park());
+            assert!(live_before.iter().all(|&v| v == 0x1234_5678_9ABC_DEF0_u64));
+            resumed_ok.set(true);
+        });
+
+        let Turn::Parked(parked) = turn else {
+            panic!("the turn parked")
+        };
+        let dirtied = dirtied_addr.get();
+        assert_ne!(dirtied, 0);
+
+        #[cfg(all(target_os = "linux", not(hew_asan)))]
+        {
+            let page = page_size();
+            let page_addr = dirtied & !(page - 1);
+            // SAFETY: `parked.header` is live while `parked` is owned here.
+            let sp = unsafe { (*parked.header).sp as usize };
+            let discard_end = sp.saturating_sub(256) & !(page - 1);
+            assert!(
+                page_addr >= parked.stack.low() && page_addr + page <= discard_end,
+                "dirtied page {page_addr:#x} should sit inside [{:#x}, {discard_end:#x})",
+                parked.stack.low()
+            );
+            let mut resident: libc::c_uchar = 1;
+            // SAFETY: `page_addr` is a page-aligned address within the live stack mapping.
+            let rc =
+                unsafe { libc::mincore(page_addr as *mut libc::c_void, page, &raw mut resident) };
+            assert_eq!(rc, 0, "mincore should succeed on the live stack mapping");
+            assert_eq!(
+                resident & 1,
+                0,
+                "deep stack page below sp should be discarded on park"
+            );
+        }
+
+        let Turn::Parked(parked) = parked.resume() else {
+            panic!("the turn parked a second time")
+        };
+        assert!(finished(&parked.resume()));
+        assert!(resumed_ok.get());
     }
 }

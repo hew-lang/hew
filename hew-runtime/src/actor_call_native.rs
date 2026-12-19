@@ -37,7 +37,7 @@ enum CallState {
 #[derive(Debug)]
 struct LocalCall {
     joined: Option<Box<join::Call>>,
-    admission: Option<HewNativeAsk>,
+    admission: Option<Box<HewNativeAsk>>,
     channel: *mut HewReplyChannel,
     timer: *mut HewCoroSleep,
     request: Option<Arc<RequestState>>,
@@ -48,7 +48,7 @@ struct LocalCall {
 impl LocalCall {
     fn take_request(&mut self) -> *mut HewMsgEnvelope {
         self.admission
-            .as_mut()
+            .as_deref_mut()
             .map_or(ptr::null_mut(), HewNativeAsk::take_request)
     }
 }
@@ -61,7 +61,7 @@ enum CallRoute {
 
 /// Fixed storage size (in bytes) reserved inside a caller coroutine frame for
 /// an in-place [`HewActorCall`] slot.
-pub const HEW_ACTOR_CALL_SLOT_BYTES: usize = 256;
+pub const HEW_ACTOR_CALL_SLOT_BYTES: usize = 144;
 /// Required alignment (in bytes) for an in-place [`HewActorCall`] slot.
 pub const HEW_ACTOR_CALL_SLOT_ALIGN: u32 = 16;
 
@@ -118,7 +118,7 @@ pub unsafe extern "C" fn hew_managed_visit_actor_call(
         match &call.route {
             CallRoute::Local(local) => {
                 let status = crate::mailbox::native::visit_managed_request(
-                    local.admission.as_ref(),
+                    local.admission.as_deref(),
                     visitor,
                 );
                 if status != 0 {
@@ -198,6 +198,57 @@ impl HewActorCall {
         }
     }
 
+    /// Attempt the first local admission using stack-resident `initial_admission`,
+    /// boxing it into `LocalCall::admission` only when backpressure, an active
+    /// transfer, refusal, or an expired deadline requires keeping it across polls.
+    unsafe fn poll_initial(&mut self, mut initial_admission: Option<HewNativeAsk>) -> i32 {
+        use crate::mailbox::SendOutcome;
+        let deadline = self.poll_deadline();
+        if deadline != -1 {
+            self.local().admission = initial_admission.map(Box::new);
+            return deadline;
+        }
+        let reject = matches!(self.kind, RequestKind::CallReject | RequestKind::SendReject);
+        let (result, resolved_target) = match initial_admission.as_mut() {
+            Some(admission) => {
+                // SAFETY: this operation exclusively owns the admission.
+                let r = unsafe { poll_request_admission(admission, reject) };
+                (r, admission.resolved_target)
+            }
+            None => (Err(AskError::SendFailed), None),
+        };
+        if resolved_target.is_some() {
+            self.target = resolved_target;
+        }
+        let discarded = match result {
+            Ok(SendOutcome::WouldWait | SendOutcome::TransferPending) => {
+                self.local().admission = initial_admission.map(Box::new);
+                return self.poll_deadline();
+            }
+            Ok(SendOutcome::Enqueued | SendOutcome::Coalesced | SendOutcome::DroppedOld) => false,
+            Ok(SendOutcome::Dropped) => true,
+            other => {
+                let error = match other {
+                    Err(error) => error,
+                    Ok(SendOutcome::Failed) => AskError::MailboxFull,
+                    Ok(SendOutcome::Closed) => AskError::ActorStopped,
+                    Ok(SendOutcome::ShuttingDown) => AskError::LocalShutdown,
+                    _ => AskError::SendFailed,
+                };
+                self.local().admission = initial_admission.map(Box::new);
+                self.state = CallState::Ready(RequestOutcome::Refused(error));
+                return error as i32;
+            }
+        };
+        if !self.kind.is_completion() {
+            self.state = CallState::Ready(RequestOutcome::Submitted { discarded });
+            return 0;
+        }
+        self.state = CallState::Waiting;
+        // SAFETY: `self` is now in `Waiting` and owns its reply channel.
+        unsafe { self.poll() }
+    }
+
     /// Expiry prevents fresh admission; an already published reply retains its
     /// terminal outcome even when the caller resumes after the deadline.
     pub(crate) unsafe fn poll(&mut self) -> i32 {
@@ -231,7 +282,7 @@ impl HewActorCall {
                     return deadline;
                 }
                 let reject = matches!(self.kind, RequestKind::CallReject | RequestKind::SendReject);
-                let (result, resolved_target) = match self.local().admission.as_mut() {
+                let (result, resolved_target) = match self.local().admission.as_deref_mut() {
                     Some(admission) => {
                         // SAFETY: this operation exclusively owns the admission.
                         let r = unsafe { poll_request_admission(admission, reject) };
@@ -457,9 +508,9 @@ impl Drop for HewActorCall {
 
 /// Transfer fresh request fields and start admission without parking the
 /// caller, initializing [`HewActorCall`] directly inside caller coroutine
-/// frame storage `slot` (`256B`, `align 16`). `policy` is zero for Wait and
-/// one for Reject. `deadline_ns` is a local monotonic expiry, or -1 for no
-/// request deadline.
+/// frame storage `slot` ([`HEW_ACTOR_CALL_SLOT_BYTES`] bytes, `align 16`).
+/// `policy` is zero for Wait and one for Reject. `deadline_ns` is a local
+/// monotonic expiry, or -1 for no request deadline.
 ///
 /// # Safety
 /// `slot` points to writable 16-byte-aligned storage of at least
@@ -859,7 +910,7 @@ unsafe fn actor_call_resume_into(
             HewActorCall {
                 route: CallRoute::Local(LocalCall {
                     joined: None,
-                    admission,
+                    admission: None,
                     channel,
                     timer,
                     request,
@@ -879,7 +930,7 @@ unsafe fn actor_call_resume_into(
     };
     // SAFETY: the first attempt establishes admission in source evaluation order
     // and captures `operation.target` directly from the pinned receiver.
-    unsafe { (*operation).poll() };
+    unsafe { (*operation).poll_initial(admission) };
     operation
 }
 

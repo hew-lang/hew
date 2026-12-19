@@ -125,7 +125,7 @@ impl Current {
     fn registers(execution: &InvocationContext) -> bool {
         // A producer's inner invocations keep the turn they were made in.
         !execution.actor_turn.is_none()
-            || execution.construction.is_some()
+            || execution.construction().is_some()
             || !matches!(Self::get(), Self::Outside)
     }
 
@@ -273,7 +273,7 @@ impl Construction {
     /// can outlive the construction that created it.
     fn actors(execution: &InvocationContext) -> Vec<ActorIncarnation> {
         let mut actors = Vec::new();
-        let mut next = execution.construction.as_ref();
+        let mut next = execution.construction();
         while let Some(construction) = next {
             if construction.ended.load(Ordering::Acquire) {
                 return Vec::new();
@@ -542,7 +542,7 @@ impl HewActorWaitEdge {
         if self.binding.is_some()
             || self.task.is_some()
             || !self.handler.is_none()
-            || execution.construction.is_some()
+            || execution.construction().is_some()
         {
             self.bind(current, execution);
             return;
@@ -561,13 +561,13 @@ impl HewActorWaitEdge {
             return;
         }
         if let Some(task) = &self.task {
-            if execution.construction.is_none() && current.is_task(task) {
+            if execution.construction().is_none() && current.is_task(task) {
                 current.prepare(self.seq);
                 return;
             }
         }
         self.retire();
-        if execution.construction.is_some() {
+        if execution.construction().is_some() {
             let wait = Constructing::prepare(current, execution, &self.wait(execution));
             self.binding = Some(Box::new(Binding::Constructing(wait)));
             return;
@@ -781,7 +781,7 @@ pub unsafe extern "C" fn hew_actor_turn_wait_prepare(state: *const HewCoroState)
     if Alternatives::collect(current) {
         return 0;
     }
-    if execution.construction.is_some() {
+    if execution.construction().is_some() {
         return Constructing::prepare(current, execution, &Wait::default()).seq;
     }
     let seq = current.install(&Wait::default());
@@ -804,7 +804,7 @@ pub unsafe extern "C" fn hew_actor_turn_wait_pending(state: *const HewCoroState,
         Alternatives::park([]);
         return;
     }
-    let actor = if execution.construction.is_some() {
+    let actor = if execution.construction().is_some() {
         // Only the polling continuation registers for the actors it
         // constructs: their current registrations are the ones it prepared.
         let current_seq = |actor| {

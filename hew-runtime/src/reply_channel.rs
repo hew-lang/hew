@@ -52,7 +52,6 @@ pub type HewReplyDropFn = unsafe extern "C" fn(*mut c_void);
 ///
 /// Thread-safety contract: exactly one thread calls [`hew_reply`],
 /// exactly one thread calls [`hew_reply_wait`] (or the timeout variant).
-#[repr(C)]
 pub struct HewReplyChannel {
     /// Manual reference count shared by the waiting side and the in-flight reply.
     refs: AtomicUsize,

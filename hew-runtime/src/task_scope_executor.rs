@@ -5,7 +5,7 @@ use super::{checked, complete, release_task_ref, CheckedTaskInvocation, HewTask}
 use crate::actor_native::wait_graph::{self, TaskWait};
 use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
 use crate::coro_state::{
-    hew_coro_state_free, hew_coro_state_new, hew_coro_state_private_status, hew_coro_state_status,
+    hew_coro_state_free, hew_coro_state_private_status, hew_coro_state_status, new_sharing_token,
     CoroStatus, HewCoroState,
 };
 use crate::execution_context::{current_context, set_current_context, HewExecutionContext};
@@ -30,7 +30,7 @@ static LIVE_TASKS: AtomicUsize = AtomicUsize::new(0);
 pub(crate) struct TaskExecution {
     phase: ReadyState,
     driver: UnsafeCell<Driver>,
-    transfer: Mutex<TransferGate>,
+    transfer: Mutex<Option<Box<TransferGate>>>,
     /// What this task waits on as part of its actor's turn.
     wait: Arc<TaskWait>,
 }
@@ -47,7 +47,7 @@ struct Driver {
     task: *mut HewTask,
     state: *mut HewCoroState,
     frame: *mut c_void,
-    group: Option<RaceGroup>,
+    group: Option<Box<RaceGroup>>,
     fault: *mut HewFault,
     actor_turn: crate::lifetime::live_actors::ActorIncarnation,
     rc_owner: Option<Arc<crate::rc::RcAllocations>>,
@@ -93,7 +93,7 @@ impl TaskExecution {
         let actor_turn = unsafe { (*(*task).scope).actor_turn };
         let execution = Arc::new(Self {
             phase: ReadyState::queued(),
-            transfer: Mutex::new(TransferGate::default()),
+            transfer: Mutex::new(None),
             wait: wait_graph::fork(actor_turn),
             driver: UnsafeCell::new(Driver {
                 code: None,
@@ -127,7 +127,8 @@ impl TaskExecution {
     }
 
     pub(super) fn freeze(self: &Arc<Self>, identity: usize, wake: Option<OwnedWaker>) -> bool {
-        let mut gate = self.transfer.lock_or_recover();
+        let mut slot = self.transfer.lock_or_recover();
+        let gate = slot.get_or_insert_with(Box::default);
         if !gate.waiters.iter().any(|(id, _)| *id == identity) {
             if let Some(wake) = wake {
                 gate.waiters.push((identity, wake));
@@ -143,15 +144,17 @@ impl TaskExecution {
 
     pub(super) fn unfreeze(self: &Arc<Self>, identity: usize) {
         let (wakes, requeue) = {
-            let mut gate = self.transfer.lock_or_recover();
+            let mut slot = self.transfer.lock_or_recover();
+            let Some(gate) = slot.as_mut() else {
+                return;
+            };
             gate.waiters.retain(|(id, _)| *id != identity);
             if gate.owner != Some(identity) {
                 return;
             }
-            gate.owner = None;
-            gate.retained = None;
-            let requeue = self.phase.unfreeze();
             let wakes = std::mem::take(&mut gate.waiters);
+            *slot = None;
+            let requeue = self.phase.unfreeze();
             (wakes, requeue)
         };
         if requeue {
@@ -163,7 +166,11 @@ impl TaskExecution {
     }
 
     pub(super) fn frozen_by(&self, identity: usize) -> bool {
-        self.transfer.lock_or_recover().owner == Some(identity) && self.phase.frozen_quiescent()
+        self.transfer
+            .lock_or_recover()
+            .as_ref()
+            .is_some_and(|gate| gate.owner == Some(identity))
+            && self.phase.frozen_quiescent()
     }
 
     pub(super) unsafe fn visit_frozen_frame(
@@ -210,11 +217,13 @@ impl TaskExecution {
             return;
         }
         let wake = {
-            let gate = self.transfer.lock_or_recover();
-            gate.waiters
-                .iter()
-                .find(|(id, _)| Some(*id) == gate.owner)
-                .map(|(_, wake)| wake.clone())
+            let slot = self.transfer.lock_or_recover();
+            slot.as_ref().and_then(|gate| {
+                gate.waiters
+                    .iter()
+                    .find(|(id, _)| Some(*id) == gate.owner)
+                    .map(|(_, wake)| wake.clone())
+            })
         };
         if let Some(wake) = wake {
             wake.wake();
@@ -261,84 +270,130 @@ impl ReadyWork for TaskExecution {
     }
 }
 
+struct StartCallable {
+    invoke: hew_cabi::callable::HewCallableInvoke,
+    environment: *mut c_void,
+    arguments: *const *mut c_void,
+    result: *mut c_void,
+}
+
 impl Driver {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one driver advances and cleans up the checked task lifecycle"
-    )]
+    /// Prepare the first poll in a separate stack frame so initialization
+    /// temporaries (waker, mutex guard, invocation enum, race group) do not
+    /// stay live on a fiber stack that parks inside the task's callable.
+    #[inline(never)]
+    unsafe fn prepare_start(&mut self, execution: &Arc<TaskExecution>) -> Option<StartCallable> {
+        // SAFETY: the phase protocol serializes access to state and task.
+        unsafe {
+            let waker = HewWaker {
+                context: Arc::as_ptr(execution).cast_mut().cast(),
+                wake,
+                retain,
+                release,
+            };
+            // Each checked task owns a dedicated child token from
+            // `hew_task_scope_spawn`; share it instead of nesting another token.
+            self.state = new_sharing_token(&raw const waker, (*self.task).cancel_token);
+            (*self.state).execution_mut().actor_turn = self.actor_turn;
+            (*self.state)
+                .execution_mut()
+                .rc_owner
+                .clone_from(&self.rc_owner);
+            (*self.state)
+                .execution_mut()
+                .value_owner
+                .clone_from(&self.value_owner);
+            let (invocation, result, carrier) = {
+                let mut task = checked(self.task).lock_or_recover();
+                let invocation = task.invocation.take().expect("one task invocation");
+                let carrier = invocation.carrier_storage();
+                (invocation, task.result, carrier)
+            };
+            if matches!(&*invocation, CheckedTaskInvocation::Callable { .. }) {
+                if let Some(owner) = &self.value_owner {
+                    // Captures move into the invocation. Retire the boxed
+                    // carrier's managed-storage identity while the box is still
+                    // live so no concurrent allocation can reuse its address first.
+                    owner.release(&[carrier]);
+                }
+            }
+            match *invocation {
+                CheckedTaskInvocation::Callable {
+                    code,
+                    value: callable,
+                    arguments,
+                    consuming,
+                    slot_bytes: _,
+                } => {
+                    self.code = Some(code);
+                    let descriptor = &*callable.descriptor;
+                    let invoke = if consuming {
+                        descriptor.invoke_once
+                    } else {
+                        descriptor.invoke_borrow
+                    };
+                    Some(StartCallable {
+                        invoke: invoke.unwrap_or_else(|| std::process::abort()),
+                        environment: callable.environment,
+                        arguments,
+                        result,
+                    })
+                }
+                CheckedTaskInvocation::Race {
+                    members,
+                    slot_bytes,
+                } => {
+                    self.group = Some(Box::new(RaceGroup::new(
+                        self.task,
+                        members,
+                        self.state,
+                        &raw const waker,
+                        slot_bytes,
+                    )));
+                    None
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn finish(&mut self) {
+        // SAFETY: the phase protocol serializes access to frame and outputs.
+        unsafe {
+            if !self.frame.is_null() {
+                if !hew_cont_done(self.frame) {
+                    std::process::abort();
+                }
+                hew_cont_destroy(self.frame);
+                self.frame = ptr::null_mut();
+            }
+            self.code = None;
+            self.group = None;
+            let status = hew_coro_state_private_status(self.state);
+            hew_coro_state_free(self.state);
+            self.state = ptr::null_mut();
+            complete(
+                self.task,
+                status,
+                std::mem::replace(&mut self.fault, ptr::null_mut()),
+            );
+            release_task_ref(self.task);
+            self.task = ptr::null_mut();
+        }
+    }
+
     unsafe fn poll(&mut self, execution: &Arc<TaskExecution>) -> bool {
         // SAFETY: the phase protocol serializes access to frame and outputs.
         unsafe {
             if self.state.is_null() {
-                let waker = HewWaker {
-                    context: Arc::as_ptr(execution).cast_mut().cast(),
-                    wake,
-                    retain,
-                    release,
-                };
-                self.state = hew_coro_state_new(&raw const waker, (*self.task).cancel_token);
-                (*self.state).execution_mut().actor_turn = self.actor_turn;
-                (*self.state)
-                    .execution_mut()
-                    .rc_owner
-                    .clone_from(&self.rc_owner);
-                (*self.state)
-                    .execution_mut()
-                    .value_owner
-                    .clone_from(&self.value_owner);
-                let (invocation, result, carrier) = {
-                    let mut task = checked(self.task).lock_or_recover();
-                    let carrier = task
-                        .invocation
-                        .as_ref()
-                        .expect("one task invocation")
-                        .carrier_storage();
-                    (
-                        task.invocation.take().expect("one task invocation"),
-                        task.result,
-                        carrier,
-                    )
-                };
-                match invocation {
-                    CheckedTaskInvocation::Callable {
-                        code,
-                        value: callable,
-                        arguments,
-                        consuming,
-                        slot_bytes: _,
-                    } => {
-                        if let Some(owner) = &self.value_owner {
-                            // Captures move into the invocation. Only the stored
-                            // callable carrier ceases to occupy managed payload.
-                            owner.release(&[carrier]);
-                        }
-                        self.code = Some(code);
-                        let descriptor = &*callable.descriptor;
-                        let invoke = if consuming {
-                            descriptor.invoke_once
-                        } else {
-                            descriptor.invoke_borrow
-                        };
-                        self.frame = (invoke.unwrap_or_else(|| std::process::abort()))(
-                            callable.environment,
-                            arguments,
-                            result,
-                            (&raw mut self.fault).cast(),
-                            self.state.cast(),
-                        );
-                    }
-                    CheckedTaskInvocation::Race {
-                        members,
-                        slot_bytes,
-                    } => {
-                        self.group = Some(RaceGroup::new(
-                            self.task,
-                            members,
-                            self.state,
-                            &raw const waker,
-                            slot_bytes,
-                        ));
-                    }
+                if let Some(start) = self.prepare_start(execution) {
+                    self.frame = (start.invoke)(
+                        start.environment,
+                        start.arguments,
+                        start.result,
+                        (&raw mut self.fault).cast(),
+                        self.state.cast(),
+                    );
                 }
             } else if self.group.is_none() {
                 hew_cont_resume(self.frame);
@@ -359,25 +414,7 @@ impl Driver {
             if status == CoroStatus::Yielded as i32 {
                 std::process::abort();
             }
-            if !self.frame.is_null() {
-                if !hew_cont_done(self.frame) {
-                    std::process::abort();
-                }
-                hew_cont_destroy(self.frame);
-                self.frame = ptr::null_mut();
-            }
-            self.code = None;
-            self.group = None;
-            let status = hew_coro_state_private_status(self.state);
-            hew_coro_state_free(self.state);
-            self.state = ptr::null_mut();
-            complete(
-                self.task,
-                status,
-                std::mem::replace(&mut self.fault, ptr::null_mut()),
-            );
-            release_task_ref(self.task);
-            self.task = ptr::null_mut();
+            self.finish();
             true
         }
     }

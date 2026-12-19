@@ -13024,6 +13024,19 @@
     },
     {
       "availability": [
+        "native"
+      ],
+      "classification": "stable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_memory_bytes_live() -> u64"
+      },
+      "symbol": "hew_memory_bytes_live"
+    },
+    {
+      "availability": [
         "native",
         "wasm32-wasip1"
       ],

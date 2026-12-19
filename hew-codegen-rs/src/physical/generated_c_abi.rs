@@ -757,6 +757,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_markdown_to_html", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_markdown_to_html_safe", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_memory_alloc_count", Some(Abi::Scalar("l", "")), None),
+    ("hew_memory_bytes_live", Some(Abi::Scalar("l", "")), None),
     ("hew_metric_counter_add", Some(Abi::Scalar("llv", "")), Some(Abi::Scalar("llv", ""))),
     ("hew_metric_counter_inc", Some(Abi::Scalar("lv", "")), Some(Abi::Scalar("lv", ""))),
     ("hew_metric_counter_register", Some(Abi::Scalar("pl", "")), Some(Abi::Scalar("pl", ""))),

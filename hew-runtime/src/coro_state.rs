@@ -13,6 +13,7 @@ use crate::cancel_token::{
 };
 use crate::wake::{HewWaker, OwnedWaker};
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// Private token reason identifying cancellation requested by the reader of an
 /// actor stream. The source-facing failure remains `HEW_FAULT_CANCELLED`.
@@ -28,6 +29,37 @@ pub struct HewCoroState {
     invocation: hew_cabi::coro::HewCoroInvocation,
 }
 
+/// A heap-allocated invocation record fused with its base [`InvocationContext`].
+///
+/// `state` sits at offset 0 so `*mut OwnedCoroState` and `*mut HewCoroState`
+/// share the same address across the C ABI. While live, `state.invocation.context`
+/// points to the inline `context` (or to the top of a lexical
+/// `Box<InvocationContext>` stack whose bottom `previous` pointer points back
+/// to the inline `context`).
+///
+/// Every `HEAP_ALLOCATED` state is created through [`allocate_owned`] and MUST
+/// be released through [`hew_coro_state_free`].
+#[repr(C)]
+struct OwnedCoroState {
+    state: HewCoroState,
+    context: InvocationContext,
+}
+
+const _: () = {
+    assert!(std::mem::offset_of!(OwnedCoroState, state) == 0);
+};
+
+/// Rarely populated per-invocation metadata kept out of line so ordinary
+/// turns, tasks, and stackful waits avoid paying for actor-link, actor-stream,
+/// and actor-construction storage.
+#[derive(Debug, Default)]
+struct InvocationRare {
+    actor_link_target: Option<crate::monitor::HewNotificationTarget>,
+    actor_stream: Option<ActorStreamBinding>,
+    /// The actor construction this invocation belongs to.
+    construction: Option<std::sync::Arc<Construction>>,
+}
+
 /// Owned only at an execution or lexical cancellation boundary. Ordinary calls
 /// borrow the suspended caller's context and keep their own completion record.
 #[derive(Debug)]
@@ -36,17 +68,14 @@ pub(crate) struct InvocationContext {
     pub(crate) rc_owner: Option<std::sync::Arc<crate::rc::RcAllocations>>,
     pub(crate) value_owner: Option<crate::owned_value_budget::ValueOwner>,
     pub(crate) actor_message_type: i32,
-    pub(crate) actor_link_target: Option<crate::monitor::HewNotificationTarget>,
     pub(crate) actor_caller: crate::actor_caller::HewCallerStamp,
     pub(crate) request_deadline: crate::request_deadline::RequestDeadline,
-    budget: std::sync::Arc<AtomicU32>,
+    budget: OnceLock<Arc<AtomicU32>>,
     waker: OwnedWaker,
     token: *mut HewCancellationToken,
     observer: *mut HewCancelObserver,
     previous: *mut InvocationContext,
-    pub(crate) actor_stream: Option<ActorStreamBinding>,
-    /// The actor construction this invocation belongs to.
-    pub(crate) construction: Option<std::sync::Arc<Construction>>,
+    rare: Option<Box<InvocationRare>>,
     /// Whether only a wake of the operation it waits on resumes this
     /// invocation: a producer, which its consumer resumes after that wake, or
     /// a wait in an ordinary function, whose parked stack nothing else resumes.
@@ -56,6 +85,56 @@ pub(crate) struct InvocationContext {
 impl InvocationContext {
     pub(crate) fn waker(&self) -> &OwnedWaker {
         &self.waker
+    }
+
+    pub(crate) fn actor_link_target(&self) -> Option<crate::monitor::HewNotificationTarget> {
+        self.rare.as_ref().and_then(|rare| rare.actor_link_target)
+    }
+
+    pub(crate) fn set_actor_link_target(
+        &mut self,
+        target: Option<crate::monitor::HewNotificationTarget>,
+    ) {
+        if let Some(target) = target {
+            self.rare.get_or_insert_with(Box::default).actor_link_target = Some(target);
+        } else if let Some(rare) = &mut self.rare {
+            rare.actor_link_target = None;
+        }
+    }
+
+    pub(crate) fn actor_stream(&self) -> Option<&ActorStreamBinding> {
+        self.rare
+            .as_ref()
+            .and_then(|rare| rare.actor_stream.as_ref())
+    }
+
+    pub(crate) fn construction(&self) -> Option<&std::sync::Arc<Construction>> {
+        self.rare
+            .as_ref()
+            .and_then(|rare| rare.construction.as_ref())
+    }
+
+    pub(crate) fn set_construction(&mut self, construction: Option<std::sync::Arc<Construction>>) {
+        if let Some(construction) = construction {
+            self.rare.get_or_insert_with(Box::default).construction = Some(construction);
+        } else if let Some(rare) = &mut self.rare {
+            rare.construction = None;
+        }
+    }
+
+    fn copy_inherited_rare(&mut self, parent: &Self) {
+        let Some(parent_rare) = &parent.rare else {
+            return;
+        };
+        if parent_rare.construction.is_some() || parent_rare.actor_link_target.is_some() {
+            let rare = self.rare.get_or_insert_with(Box::default);
+            rare.construction.clone_from(&parent_rare.construction);
+            rare.actor_link_target = parent_rare.actor_link_target;
+        }
+    }
+
+    fn shared_budget(&self) -> &Arc<AtomicU32> {
+        self.budget.get_or_init(|| Arc::new(AtomicU32::new(0)))
     }
 }
 
@@ -87,7 +166,7 @@ pub(crate) unsafe fn rebind_consumer(state: *mut HewCoroState, consumer: *const 
         let execution = (*state).execution_mut();
         execution.actor_turn = consumer.actor_turn;
         execution.actor_message_type = consumer.actor_message_type;
-        execution.construction.clone_from(&consumer.construction);
+        execution.set_construction(consumer.construction().cloned());
         execution.resumed_by_operation = true;
     }
 }
@@ -196,7 +275,7 @@ enum CleanupIo {
 
 impl Drop for InvocationContext {
     fn drop(&mut self) {
-        if let Some(binding) = self.actor_stream.take() {
+        if let Some(binding) = self.rare.as_mut().and_then(|rare| rare.actor_stream.take()) {
             binding.core.unbind_actor_stream(&binding.cancellation);
         }
         // SAFETY: this context owns its subscription and retained token.
@@ -212,14 +291,17 @@ impl HewCoroState {
         &mut self,
         core: std::sync::Arc<crate::channel_core::ChannelCore>,
     ) -> bool {
-        if self.execution().actor_stream.is_some() {
+        if self.execution().actor_stream().is_some() {
             return false;
         }
         let cancellation = std::sync::Arc::new(ActorStreamCancellation::new(self));
         if !core.bind_actor_stream(std::sync::Arc::clone(&cancellation)) {
             return false;
         }
-        self.execution_mut().actor_stream = Some(ActorStreamBinding { core, cancellation });
+        self.execution_mut()
+            .rare
+            .get_or_insert_with(Box::default)
+            .actor_stream = Some(ActorStreamBinding { core, cancellation });
         true
     }
 
@@ -267,14 +349,40 @@ impl HewCoroState {
 
 impl Drop for HewCoroState {
     fn drop(&mut self) {
+        debug_assert_eq!(
+            self.invocation.flags & hew_cabi::coro::HEAP_ALLOCATED,
+            0,
+            "heap-allocated HewCoroState must be freed via hew_coro_state_free"
+        );
         while self.invocation.lexical_depth != 0 {
             self.leave_context();
         }
         if self.invocation.flags & hew_cabi::coro::OWNS_CONTEXT != 0 {
-            // SAFETY: this record owns its base context and every nested frame
-            // has been destroyed before the invocation is released.
+            // SAFETY: this non-heap record owns a separately boxed base context
+            // and every nested frame has been destroyed before the invocation
+            // is released.
             drop(unsafe { Box::from_raw(self.invocation.context.cast::<InvocationContext>()) });
         }
+    }
+}
+
+/// Allocate a fused `HewCoroState` + base `InvocationContext` in one heap block.
+fn allocate_owned(context: InvocationContext, poll_suppression: u32) -> *mut HewCoroState {
+    let owned = Box::into_raw(Box::new(OwnedCoroState {
+        state: HewCoroState::with_context(
+            std::ptr::null_mut(),
+            hew_cabi::coro::OWNS_CONTEXT | hew_cabi::coro::HEAP_ALLOCATED,
+            poll_suppression,
+        ),
+        context,
+    }));
+    // SAFETY: `owned` is uniquely owned and `state` sits at offset 0. Derive
+    // `context` directly from `owned` and return `owned.cast()` (not
+    // `&raw mut (*owned).state`) so the returned pointer keeps provenance over
+    // the entire `OwnedCoroState` allocation for `hew_coro_state_free`.
+    unsafe {
+        (*owned).state.invocation.context = (&raw mut (*owned).context).cast();
+        owned.cast::<HewCoroState>()
     }
 }
 
@@ -282,19 +390,22 @@ impl Drop for HewCoroState {
 unsafe fn context_with_token(
     waker: *const HewWaker,
     token: *mut HewCancellationToken,
-    budget: std::sync::Arc<AtomicU32>,
+    budget: OnceLock<Arc<AtomicU32>>,
     previous: *mut InvocationContext,
 ) -> InvocationContext {
     // SAFETY: the caller keeps the descriptor and transferred token live.
     let waker = unsafe { OwnedWaker::retain(&*waker) };
-    // SAFETY: the retained descriptor and token stay live in this context.
-    let observer = unsafe { hew_cancel_observe(token, waker.descriptor()) };
+    let observer = if token.is_null() {
+        std::ptr::null_mut()
+    } else {
+        // SAFETY: the retained descriptor and token stay live in this context.
+        unsafe { hew_cancel_observe(token, waker.descriptor()) }
+    };
     InvocationContext {
         actor_turn: crate::lifetime::live_actors::ActorIncarnation::NONE,
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
         actor_message_type: crate::execution_context::NO_MESSAGE,
-        actor_link_target: None,
         actor_caller: crate::actor_caller::HewCallerStamp::default(),
         request_deadline: crate::request_deadline::RequestDeadline::current(),
         budget,
@@ -302,8 +413,7 @@ unsafe fn context_with_token(
         token,
         observer,
         previous,
-        actor_stream: None,
-        construction: None,
+        rare: None,
         resumed_by_operation: false,
     }
 }
@@ -311,7 +421,7 @@ unsafe fn context_with_token(
 unsafe fn new_state(
     waker: *const HewWaker,
     parent_token: *mut HewCancellationToken,
-    budget: std::sync::Arc<AtomicU32>,
+    budget: OnceLock<Arc<AtomicU32>>,
     poll_suppression: u32,
 ) -> *mut HewCoroState {
     if waker.is_null() {
@@ -321,11 +431,7 @@ unsafe fn new_state(
     let token = unsafe { hew_cancel_token_new_child(parent_token) };
     // SAFETY: the new context owns token and retains the caller's wake target.
     let context = unsafe { context_with_token(waker, token, budget, std::ptr::null_mut()) };
-    Box::into_raw(Box::new(HewCoroState::with_context(
-        Box::into_raw(Box::new(context)),
-        hew_cabi::coro::OWNS_CONTEXT | hew_cabi::coro::HEAP_ALLOCATED,
-        poll_suppression,
-    )))
+    allocate_owned(context, poll_suppression)
 }
 
 /// Create an independently owned execution boundary.
@@ -338,7 +444,30 @@ pub unsafe extern "C" fn hew_coro_state_new(
     token: *mut HewCancellationToken,
 ) -> *mut HewCoroState {
     // SAFETY: the caller keeps both inputs live during construction.
-    unsafe { new_state(waker, token, std::sync::Arc::new(AtomicU32::new(0)), 0) }
+    unsafe { new_state(waker, token, OnceLock::new(), 0) }
+}
+
+/// Create an execution boundary that retains an already-dedicated cancellation
+/// token (such as a `HewTask`'s private child token) instead of allocating a
+/// redundant nested token.
+///
+/// # Safety
+/// `waker` points to a live descriptor obeying `HewWaker`'s contract. `token` is
+/// a live token dedicated to this execution (or null). Destroy the LLVM frame
+/// before freeing the state.
+pub(crate) unsafe fn new_sharing_token(
+    waker: *const HewWaker,
+    token: *mut HewCancellationToken,
+) -> *mut HewCoroState {
+    if waker.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the caller keeps both inputs live during construction.
+    unsafe {
+        hew_cancel_token_retain(token);
+        let context = context_with_token(waker, token, OnceLock::new(), std::ptr::null_mut());
+        allocate_owned(context, 0)
+    }
 }
 
 /// Release an invocation record after its LLVM frame and operation handles.
@@ -351,9 +480,32 @@ pub unsafe extern "C" fn hew_coro_state_new(
 pub unsafe extern "C" fn hew_coro_state_free(state: *mut HewCoroState) {
     if !state.is_null() {
         // SAFETY: the initialized record remains live until released here.
-        if unsafe { (*state).invocation.flags } & hew_cabi::coro::HEAP_ALLOCATED != 0 {
-            // SAFETY: the heap flag names a Box allocated by the runtime.
-            drop(unsafe { Box::from_raw(state) });
+        let flags = unsafe { (*state).invocation.flags };
+        if flags & hew_cabi::coro::HEAP_ALLOCATED != 0 {
+            debug_assert_ne!(
+                flags & hew_cabi::coro::OWNS_CONTEXT,
+                0,
+                "heap-allocated HewCoroState always owns its inline base context"
+            );
+            // SAFETY: every `HEAP_ALLOCATED` state came from `allocate_owned`
+            // as an `OwnedCoroState` with `state` at offset 0 and `context`
+            // inline. Clear ownership flags before unwinding lexical layers so
+            // `HewCoroState::drop` never passes the inline `context` to
+            // `Box::from_raw`.
+            unsafe {
+                let mut owned = Box::from_raw(state.cast::<OwnedCoroState>());
+                owned.state.invocation.flags &=
+                    !(hew_cabi::coro::OWNS_CONTEXT | hew_cabi::coro::HEAP_ALLOCATED);
+                while owned.state.invocation.lexical_depth != 0 {
+                    owned.state.leave_context();
+                }
+                debug_assert_eq!(
+                    owned.state.invocation.context,
+                    (&raw mut owned.context).cast()
+                );
+                owned.state.invocation.context = std::ptr::null_mut();
+                drop(owned);
+            }
         } else {
             // SAFETY: this is initialized caller storage, retained past drop.
             unsafe { std::ptr::drop_in_place(state) };
@@ -398,7 +550,7 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
     // SAFETY: the suspended caller retains its execution context and token.
     let parent = unsafe { &*parent };
     let execution = parent.execution();
-    let construction = Construction::new(&execution.waker, execution.construction.as_ref());
+    let construction = Construction::new(&execution.waker, execution.construction());
     let waker = Construction::waker(&construction);
     // SAFETY: construction can be cancelled independently of its spawning caller.
     let token = unsafe { hew_cancel_token_new_child(execution.token) };
@@ -407,14 +559,14 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
         context_with_token(
             waker.descriptor(),
             token,
-            execution.budget.clone(),
+            OnceLock::from(Arc::clone(execution.shared_budget())),
             std::ptr::null_mut(),
         )
     };
-    context.construction = Some(construction);
+    context.set_construction(Some(construction));
     context.resumed_by_operation = execution.resumed_by_operation;
     context.actor_message_type = execution.actor_message_type;
-    context.actor_link_target = execution.actor_link_target;
+    context.set_actor_link_target(execution.actor_link_target());
     context.actor_caller = execution.actor_caller;
     context.request_deadline = execution.request_deadline;
     context.rc_owner = Some(std::sync::Arc::default());
@@ -466,15 +618,14 @@ pub unsafe extern "C" fn hew_coro_state_cleanup_child(
         return std::ptr::null_mut();
     };
     // SAFETY: parent retains its descriptor; null starts fresh token ancestry.
-    let mut state = unsafe {
-        owned_child(
+    let context = unsafe {
+        owned_child_context(
             parent,
             std::ptr::null_mut(),
             crate::request_deadline::RequestDeadline::default(),
         )
     };
-    state.invocation.flags |= hew_cabi::coro::HEAP_ALLOCATED;
-    let child = Box::into_raw(Box::new(state));
+    let child = allocate_owned(context, parent.invocation.poll_suppression);
     // SAFETY: the new state and context are uniquely owned until returned.
     unsafe {
         (*child).invocation.cleanup_fault.store(
@@ -498,20 +649,25 @@ pub unsafe extern "C" fn hew_coro_state_cleanup_child(
 /// The parent is live during construction and its wake target obeys the ABI.
 pub(crate) unsafe fn operation_child(parent: &HewCoroState) -> HewCoroState {
     // SAFETY: the parent retains its token and context during construction.
-    unsafe {
-        owned_child(
+    let context = unsafe {
+        owned_child_context(
             parent,
             parent.execution().token,
             parent.execution().request_deadline,
         )
-    }
+    };
+    HewCoroState::with_context(
+        Box::into_raw(Box::new(context)),
+        hew_cabi::coro::OWNS_CONTEXT,
+        parent.invocation.poll_suppression,
+    )
 }
 
-unsafe fn owned_child(
+unsafe fn owned_child_context(
     parent: &HewCoroState,
     parent_token: *mut HewCancellationToken,
     deadline: crate::request_deadline::RequestDeadline,
-) -> HewCoroState {
+) -> InvocationContext {
     let execution = parent.execution();
     // SAFETY: parent retains its token and wake target during child creation.
     let token = unsafe { hew_cancel_token_new_child(parent_token) };
@@ -520,24 +676,19 @@ unsafe fn owned_child(
         context_with_token(
             execution.waker.descriptor(),
             token,
-            execution.budget.clone(),
+            OnceLock::from(Arc::clone(execution.shared_budget())),
             std::ptr::null_mut(),
         )
     };
     context.actor_turn = execution.actor_turn;
-    context.construction.clone_from(&execution.construction);
+    context.copy_inherited_rare(execution);
     context.resumed_by_operation = execution.resumed_by_operation;
     context.rc_owner.clone_from(&execution.rc_owner);
     context.value_owner.clone_from(&execution.value_owner);
     context.actor_message_type = execution.actor_message_type;
-    context.actor_link_target = execution.actor_link_target;
     context.actor_caller = execution.actor_caller;
     context.request_deadline = deadline;
-    HewCoroState::with_context(
-        Box::into_raw(Box::new(context)),
-        hew_cabi::coro::OWNS_CONTEXT,
-        parent.invocation.poll_suppression,
-    )
+    context
 }
 
 /// The state an ordinary function polls one operation with while its turn
@@ -565,31 +716,29 @@ pub(crate) unsafe fn wait_child(
     };
     // SAFETY: the new context owns this reference to a live token or null.
     unsafe { hew_cancel_token_retain(token) };
-    let budget = parent.map_or_else(
-        || std::sync::Arc::new(AtomicU32::new(0)),
-        |parent| parent.execution().budget.clone(),
-    );
+    let budget = match parent {
+        Some(parent) => OnceLock::from(Arc::clone(parent.execution().shared_budget())),
+        None => OnceLock::new(),
+    };
     // SAFETY: the waker and token stay live through construction.
     let mut context = unsafe { context_with_token(waker, token, budget, std::ptr::null_mut()) };
     if let Some(parent) = parent {
         let execution = parent.execution();
         context.actor_turn = execution.actor_turn;
-        context.construction.clone_from(&execution.construction);
+        context.copy_inherited_rare(execution);
         context.rc_owner.clone_from(&execution.rc_owner);
         context.value_owner.clone_from(&execution.value_owner);
         context.actor_message_type = execution.actor_message_type;
-        context.actor_link_target = execution.actor_link_target;
         context.actor_caller = execution.actor_caller;
         context.request_deadline = execution.request_deadline;
     }
     // A report that faults this wait, such as a closed wait cycle, must wake
     // it through `waker`: resuming its actor's turn does not reach the stack.
     context.resumed_by_operation = true;
-    Box::into_raw(Box::new(HewCoroState::with_context(
-        Box::into_raw(Box::new(context)),
-        hew_cabi::coro::OWNS_CONTEXT | hew_cabi::coro::HEAP_ALLOCATED,
+    allocate_owned(
+        context,
         parent.map_or(0, |parent| parent.invocation.poll_suppression),
-    )))
+    )
 }
 
 /// Retain the fault-disclosure state of one consuming cleanup invocation.
@@ -739,17 +888,16 @@ pub unsafe extern "C" fn hew_coro_state_enter_token(
         context_with_token(
             execution.waker.descriptor(),
             token,
-            execution.budget.clone(),
+            OnceLock::from(Arc::clone(execution.shared_budget())),
             previous,
         )
     };
     context.actor_turn = execution.actor_turn;
-    context.construction.clone_from(&execution.construction);
+    context.copy_inherited_rare(execution);
     context.resumed_by_operation = execution.resumed_by_operation;
     context.rc_owner.clone_from(&execution.rc_owner);
     context.value_owner.clone_from(&execution.value_owner);
     context.actor_message_type = execution.actor_message_type;
-    context.actor_link_target = execution.actor_link_target;
     context.actor_caller = execution.actor_caller;
     context.request_deadline = execution.request_deadline;
     state.invocation.context = Box::into_raw(Box::new(context)).cast();
@@ -964,10 +1112,11 @@ pub unsafe extern "C" fn hew_coro_safepoint_budget(
     if state.invocation.poll_suppression != 0 {
         return std::ptr::null_mut();
     }
-    if state.execution().budget.load(Ordering::Relaxed) == 0 {
-        state.execution().budget.store(budget, Ordering::Relaxed);
+    let countdown = state.execution().shared_budget();
+    if countdown.load(Ordering::Relaxed) == 0 {
+        countdown.store(budget, Ordering::Relaxed);
     }
-    state.execution().budget.as_ptr()
+    countdown.as_ptr()
 }
 
 /// Poll an exhausted compiler-authored countdown. Returns continue, yield or cancel.
@@ -984,7 +1133,10 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
     if state.invocation.poll_suppression != 0 {
         return 0;
     }
-    state.execution().budget.store(budget, Ordering::Relaxed);
+    state
+        .execution()
+        .shared_budget()
+        .store(budget, Ordering::Relaxed);
     crate::driver::safepoint_tick();
     crate::program_end::reach_safepoint();
     crate::actor_native::poll_turn_stop();
@@ -1186,6 +1338,50 @@ mod tests {
             assert_eq!(hew_coro_state_publish(state, CoroStatus::Fault as i32), 0);
             assert_eq!(hew_coro_state_status(state), CoroStatus::Complete as i32);
             hew_coro_state_free(state);
+        }
+    }
+
+    #[test]
+    fn fused_owned_state_tears_down_lexical_layers_and_shares_lazy_budget() {
+        let (ready, waker) = Readiness::new();
+        // SAFETY: locally owned states, tokens, and live readiness waker.
+        unsafe {
+            let parent = hew_coro_state_new(waker.descriptor(), std::ptr::null_mut());
+            // Create children before parent ever touches safepoint budget.
+            let cleanup = hew_coro_state_cleanup_child(parent);
+            let waiter = wait_child(parent, waker.descriptor());
+            let mut op = operation_child(&*parent);
+
+            let parent_budget = hew_coro_safepoint_budget(parent, 100);
+            let cleanup_budget = hew_coro_safepoint_budget(cleanup, 200);
+            let waiter_budget = hew_coro_safepoint_budget(waiter, 300);
+            let op_budget = hew_coro_safepoint_budget(&raw mut op, 400);
+            assert_eq!(parent_budget, cleanup_budget);
+            assert_eq!(parent_budget, waiter_budget);
+            assert_eq!(parent_budget, op_budget);
+            assert_eq!(*parent_budget, 100);
+
+            // Enter two lexical token layers and free without explicit leave.
+            let lex1 = hew_cancel_token_new_child(hew_coro_state_token(parent));
+            let lex2 = hew_cancel_token_new_child(lex1);
+            hew_coro_state_enter_token(parent, lex1);
+            hew_coro_state_enter_token(parent, lex2);
+            hew_cancel_token_cancel(lex2, crate::fault::HEW_FAULT_CANCELLED);
+            assert!(ready.take_ready());
+
+            hew_coro_state_free(parent);
+            // Detached cleanup/operation/wait children remain live after parent teardown.
+            assert_eq!(*cleanup_budget, 100);
+            hew_coro_state_free(waiter);
+            hew_coro_state_free(cleanup);
+            drop(op);
+            hew_cancel_token_release(lex2);
+            hew_cancel_token_release(lex1);
+
+            // Null-parent wait_child skips observer allocation when token is null.
+            let standalone = wait_child(std::ptr::null(), waker.descriptor());
+            assert_eq!(hew_coro_state_is_cancelled(standalone), 0);
+            hew_coro_state_free(standalone);
         }
     }
 }

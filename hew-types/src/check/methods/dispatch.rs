@@ -366,13 +366,6 @@ impl Checker {
         // Module-qualified calls: e.g. http.listen(addr) → lookup "http.listen" in fn_sigs
         if let Expr::Ident(name) = &receiver.0 {
             let receiver_is_binding = self.env.lookup_ref(*name).is_some();
-            if !receiver_is_binding
-                && name.name.as_str() == "Node"
-                && matches!(method, "register" | "unregister")
-            {
-                self.report_error(TypeErrorKind::InvalidOperation, span, format!("Node.{method} was removed. Use Node.publish(name, actor, visibility: .Cluster) and publication.close()"));
-                return Ty::Error;
-            }
             // The shared type-head resolver already selected every
             // declaration-proven nominal above. Preserve that classification
             // while deciding whether an unresolved head is a module call.
@@ -539,11 +532,7 @@ impl Checker {
                         self.report_error(
                             kind,
                             span,
-                            if canonical_owner == "std.net.service" && method == "acquire" {
-                                "service.acquire was removed. Use Node.lookup<A>(name)".to_string()
-                            } else {
-                                format!("no function `{method}` in module `{name}`")
-                            },
+                            format!("no function `{method}` in module `{name}`"),
                         );
                         return Ty::Error;
                     }
@@ -612,11 +601,7 @@ impl Checker {
                 self.report_error(
                     TypeErrorKind::PathMemberNotFound,
                     span,
-                    if canonical_owner == "std.net.service" && method == "acquire" {
-                        "service.acquire was removed. Use Node.lookup<A>(name)".to_string()
-                    } else {
-                        format!("no function `{method}` in module `{name}`")
-                    },
+                    format!("no function `{method}` in module `{name}`"),
                 );
                 return Ty::Error;
             }
@@ -673,7 +658,15 @@ impl Checker {
             }
             // A primitive type name (`bytes.from(v)`) is a type head with no
             // such associated function, not a value receiver.
-            if !receiver_is_binding && crate::ty::is_reserved_type_name(name.name.as_str()) {
+            // The same applies to compiler namespaces. A missing associated
+            // function must not turn the head into an unrelated bare variant.
+            if !receiver_is_binding
+                && (crate::ty::is_reserved_type_name(name.name.as_str())
+                    || self.builtin_call_targets.keys().any(|key| {
+                        key.split_once("::")
+                            .is_some_and(|(head, _)| head == name.name.as_str())
+                    }))
+            {
                 for arg in args {
                     let (expr, sp) = arg.expr();
                     self.synthesize(expr, sp);

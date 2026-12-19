@@ -2042,7 +2042,10 @@ fn dyn_iterator_requires_the_yield_type_and_affine_ownership() {
 #[test]
 fn publication_filter_requires_a_sendable_synchronous_predicate() {
     for (predicate, reason) in [
-        ("|peer| { sleep(1ms); true }", "suspends"),
+        (
+            "|peer| { sleep(1ms); true }",
+            "must not wait. Do the waiting before publishing and capture the result",
+        ),
         ("move |peer| { let held = value; true }", "not proven Send"),
     ] {
         let source = format!(
@@ -2061,11 +2064,17 @@ fn publication_filter_requires_a_sendable_synchronous_predicate() {
 }
 
 #[test]
-fn retired_naming_calls_explain_the_replacement() {
-    for (call, replacement) in [
-        (r#"Node.register("x", w)"#, "Node.publish"),
-        (r#"Node.unregister("x")"#, "publication.close()"),
-        (r#"whereis<Worker>("x")"#, "Node.lookup<A>"),
+fn retired_naming_calls_use_ordinary_name_resolution() {
+    for (call, diagnostic) in [
+        (
+            r#"Node.register("x", w)"#,
+            "no associated function `register`",
+        ),
+        (
+            r#"Node.unregister("x")"#,
+            "no associated function `unregister`",
+        ),
+        (r#"whereis<Worker>("x")"#, "undefined function"),
         (r#"Node.lookup("x")"#, "Node.lookup<A>"),
     ] {
         let source = format!("actor Worker {{ receive fn ping() {{}} }} fn main() {{ let w = spawn Worker; let _ = {call}; }}");
@@ -2074,7 +2083,8 @@ fn retired_naming_calls_explain_the_replacement() {
             output
                 .errors
                 .iter()
-                .any(|error| error.message.contains(replacement)),
+                .any(|error| error.message.contains(diagnostic)
+                    && !error.message.contains("was removed")),
             "{source}: {:?}",
             output.errors
         );

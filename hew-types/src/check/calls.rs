@@ -2938,14 +2938,6 @@ impl Checker {
             || func_name.clone(),
             |id| self.callable_spelling(id).to_string(),
         );
-        if declaration.is_none() && func_name == "whereis" {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                span,
-                "whereis was removed. Use Node.lookup<A>(name)".to_string(),
-            );
-            return Ty::Error;
-        }
         let actor_method = declaration.and_then(|id| Some((id, self.actor_method_owner(id)?)));
         if let Some((method, owner)) = actor_method {
             if self.current_actor_declaration() != Some(owner) {
@@ -3120,7 +3112,11 @@ impl Checker {
                 ))
             ) {
                 if type_args.is_none() {
-                    self.report_error(TypeErrorKind::InvalidOperation, span, "Node.lookup requires an actor type. Use Node.lookup<A>(name) or cluster.wait_registered(name) for a Location".to_string());
+                    self.report_error(
+                        TypeErrorKind::InvalidOperation,
+                        span,
+                        "Node.lookup requires an actor type. Use Node.lookup<A>(name)".to_string(),
+                    );
                 }
                 self.check_lookup_type(&applied_sig.return_type, span);
             }
@@ -3362,21 +3358,6 @@ impl Checker {
                 .chain(scoped_functions)
                 .chain(local_names.iter().copied()),
         );
-        if let Some((Expr::FieldAccess { object, field }, _)) = callee.expr() {
-            if let Expr::Ident(module) = object.0 {
-                if field.0.name.as_str() == "acquire"
-                    && self.canonical_module_import_owner(module) == "std.net.service"
-                {
-                    self.resolve_import_use(module);
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        span,
-                        "service.acquire was removed. Use Node.lookup<A>(name)".to_string(),
-                    );
-                    return Ty::Error;
-                }
-            }
-        }
         let help = module_qualified_intrinsic_spellings(&func_name);
         self.report_error_with_spelling_suggestions(
             TypeErrorKind::UndefinedFunction,

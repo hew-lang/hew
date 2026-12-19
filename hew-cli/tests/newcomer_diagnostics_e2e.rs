@@ -124,7 +124,7 @@ fn runtime_bound_method_call_uses_its_import() {
 }
 
 #[test]
-fn retired_service_acquire_points_to_typed_lookup() {
+fn service_acquire_is_an_unknown_function() {
     let dir = support::tempdir();
     let source = dir.path().join("reader.hew");
     fs::write(
@@ -138,7 +138,8 @@ fn retired_service_acquire_points_to_typed_lookup() {
     .unwrap();
     let diagnostic = rendered_check(&source);
     assert!(
-        diagnostic.contains("service.acquire") && diagnostic.contains("Node.lookup<A>(name)"),
+        diagnostic.contains("acquire")
+            && (diagnostic.contains("undefined function") || diagnostic.contains("no function")),
         "{diagnostic}"
     );
 }

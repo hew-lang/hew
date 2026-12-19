@@ -866,6 +866,7 @@ fn value_drop_symbol(
             require_matching_glue_layout(module, &resource.ty, layout, "resource")?;
             return Ok(format!("hew.val.drop.res.{}", id.0));
         }
+        DestroyAction::EndHandle => "hew.val.drop.handle".to_string(),
         DestroyAction::TraitObject => "hew.val.drop.dyn".to_string(),
         DestroyAction::SharedTraitObject => "hew.val.drop.dyn.shared".to_string(),
         DestroyAction::Encoding(hew_mir::physical::EncodingFormat::Json) => {

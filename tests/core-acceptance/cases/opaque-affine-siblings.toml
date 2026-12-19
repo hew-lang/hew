@@ -1,6 +1,6 @@
 [[case]]
 id = "opaque-affine-siblings"
-intent = "Moving one foreign handle to an actor leaves its sibling available for a consuming call and a move closure."
+intent = "Moving one foreign handle to an actor leaves a sibling taken from a vector available for a consuming call and a move closure."
 source = "cases/opaque-affine-siblings.hew"
 suites = ["acceptance", "safety"]
 engines = ["threads", "wasi", "vm"]

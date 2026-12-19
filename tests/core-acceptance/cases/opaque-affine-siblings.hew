@@ -52,7 +52,8 @@ fn pass(consume h: Handle) -> Handle {
 
 fn main() {
     let left = open(20);
-    let right = open(22);
+    var handles: Vec<Handle> = [open(22)];
+    let right = handles.pop();
     let pair = Pair { left: left, right: right };
     let first = pair.left;
     let keeper = spawn Keeper { owner: Owner { handle: first } };

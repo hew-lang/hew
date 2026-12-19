@@ -67,6 +67,9 @@ pub(crate) mod generator;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod library;
 pub(crate) mod native;
+mod transport_read;
+use transport_read::publish_read_error;
+pub use transport_read::TransportPayload;
 pub(crate) mod sender;
 pub use sender::hew_sink_clone;
 
@@ -129,6 +132,9 @@ pub(crate) enum NativeRead {
 }
 
 trait StreamBacking: Send + std::fmt::Debug {
+    fn transport(&self) -> bool {
+        false
+    }
     fn generator(&mut self) -> Option<&mut generator::GeneratorStream> {
         None
     }
@@ -230,6 +236,10 @@ pub struct HewStream {
 }
 
 impl HewStream {
+    pub(crate) fn is_transport(&self) -> bool {
+        self.inner.transport()
+    }
+
     fn typed_core(&self) -> Option<Arc<crate::channel_core::ChannelCore>> {
         self.channel
             .as_ref()
@@ -555,6 +565,9 @@ impl Drop for DescriptorWatch {
 }
 
 impl StreamBacking for FileReadStream {
+    fn transport(&self) -> bool {
+        true
+    }
     /// Bytes already buffered are read without waiting.
     #[cfg(unix)]
     fn native_read(&self) -> Option<NativeRead> {
@@ -844,6 +857,9 @@ mod native_backings {
     const TCP_BACKING_BUF_SIZE: usize = 8192;
 
     impl StreamBacking for TcpStreamBacking {
+        fn transport(&self) -> bool {
+            true
+        }
         fn native_read(&self) -> Option<NativeRead> {
             Some(NativeRead::Content(self.connection))
         }
@@ -1001,6 +1017,9 @@ mod native_backings {
     }
 
     impl StreamBacking for ReactorPipe {
+        fn transport(&self) -> bool {
+            true
+        }
         fn native_read(&self) -> Option<NativeRead> {
             Some(NativeRead::Content(self.handle))
         }
@@ -2677,6 +2696,34 @@ pub unsafe extern "C" fn hew_stream_pop_layout(
     // SAFETY: out points to one writable element slot per caller contract.
     unsafe {
         crate::channel_common::decode_elem_envelope(item, out, layout, "hew_stream_pop_layout")
+    }
+}
+
+/// Poll a stream of `Result<bytes, IoError>`. A real transport writes only
+/// its payload. A pipe or generator writes the whole item as usual.
+///
+/// # Safety
+/// The stream is exclusively borrowed. The descriptors match the whole
+/// Result and its inner bytes. The item and fault slots are writable.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stream_try_read_native(
+    stream: *mut HewStream,
+    out: *mut c_void,
+    layout: *const crate::vec::HewValueLayout,
+    fault_out: *mut *mut crate::fault::HewFault,
+    content: *const crate::vec::HewValueLayout,
+) -> i32 {
+    // SAFETY: the caller lends disjoint live operands through this poll.
+    unsafe {
+        if !(*stream).is_transport() {
+            return hew_stream_try_next_layout(stream, out, layout, fault_out);
+        }
+        *fault_out = ptr::null_mut();
+        if (*stream).exhausted() {
+            return 0;
+        }
+        let inner = crate::channel_common::move_elem_layout_witness(content, "transport try read");
+        transport_read::try_read(&mut *stream, inner, out, &mut *fault_out)
     }
 }
 
@@ -4809,7 +4856,7 @@ mod tests {
                     ptr::null_mut(),
                     (&raw mut dummy_out).cast(),
                     ptr::null(),
-                    &raw mut fault
+                    &raw mut fault,
                 ),
                 0
             );
@@ -4819,7 +4866,7 @@ mod tests {
                     ptr::null_mut(),
                     (&raw mut dummy_out).cast(),
                     ptr::null(),
-                    ptr::null_mut()
+                    ptr::null_mut(),
                 ),
                 0
             );
@@ -4883,7 +4930,8 @@ mod tests {
                 ptr::null_mut(),
                 ptr::null(),
                 ptr::null(),
-                ptr::null_mut()
+                ptr::null_mut(),
+                std::ptr::null()
             )
             .is_null());
             let mut status = 0_i32;

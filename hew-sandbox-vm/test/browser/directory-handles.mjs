@@ -243,8 +243,8 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
           }
         };
         assert(timed_out);
-        let first = input.recv().expect("read after cancellation");
-        let second = input.recv().expect("second chunk");
+        let first = input.recv().expect("read after cancellation").expect("first chunk");
+        let second = input.recv().expect("second chunk").expect("read second chunk");
         assert(first.len() == 4096 && second.len() == 4096);
         assert(first[0] == 0 && second[0] == 80);
         assert(input.recv().is_none());

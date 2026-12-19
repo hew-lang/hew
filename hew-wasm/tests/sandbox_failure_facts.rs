@@ -21,7 +21,7 @@ fn actor_call_retains_failure_declaration_facts() {
 
 #[test]
 fn failed_open_keeps_the_unread_stream_payload() {
-    use hew_wasm::sandbox::package::{ManagedLayout, ManagedProvider};
+    use hew_wasm::sandbox::package::{ManagedLayout, ManagedProvider, RuntimeVariantRole as Role};
 
     let source =
         include_str!("../../tests/vertical-slice/accept/stream_last_error_drops_cleanly.hew");
@@ -30,11 +30,40 @@ fn failed_open_keeps_the_unread_stream_payload() {
     let package = output
         .bytecode
         .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
-    let descriptors = &package.managed_types;
-    assert!(descriptors.iter().any(|entry| {
-        let ManagedLayout::Provider { provider: ManagedProvider::Stream, children, .. } = &entry.layout else {
-            return false;
+    let layout = |id: u32| &package.managed_types[id as usize].layout;
+    let payload = |id: u32, role: Role| {
+        let ManagedLayout::Variant { shape, cases, .. } = layout(id) else {
+            return None;
         };
-        matches!(children.as_slice(), [id] if descriptors.iter().any(|child| child.id == *id && matches!(child.layout, ManagedLayout::Bytes)))
-    }));
+        let tag = package.variants[*shape as usize].runtime_tags.get(&role)?;
+        let [field] = cases[*tag as usize].as_slice() else {
+            return None;
+        };
+        Some(*field)
+    };
+    let item = package
+        .managed_types
+        .iter()
+        .find_map(|entry| {
+            let ManagedLayout::Provider {
+                provider: ManagedProvider::Stream,
+                children,
+                ..
+            } = &entry.layout
+            else {
+                return None;
+            };
+            let [item] = children.as_slice() else {
+                return None;
+            };
+            Some(*item)
+        })
+        .expect("unread file stream still has an item descriptor");
+    let bytes = payload(item, Role::ResultOk).expect("successful chunk");
+    assert_eq!(layout(bytes), &ManagedLayout::Bytes);
+    let error = payload(item, Role::ResultErr).expect("read failure");
+    let detail = payload(error, Role::IoErrorMessage).expect("owned error detail");
+    assert_eq!(layout(detail), &ManagedLayout::String);
+    let code = payload(error, Role::IoErrorTimedOut).expect("reader deadline");
+    assert_eq!(layout(code), &ManagedLayout::Scalar);
 }

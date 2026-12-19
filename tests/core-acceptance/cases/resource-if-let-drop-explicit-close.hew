@@ -3,7 +3,9 @@ import std.stream;
 fn main() -> i64 {
     for i in 0..200 {
         if let .Ok(input) = stream.open("resource-read.bin") {
-            let _ = input.try_recv();
+            if let .Some(.Err(_)) = input.try_recv() {
+                return 71;
+            }
             input.close();
             println("closed");
         } else {

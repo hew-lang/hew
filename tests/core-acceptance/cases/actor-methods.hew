@@ -1,9 +1,11 @@
+import std.fs;
+
 import std.stream;
 
 actor Counter {
     var count: i64 = 0;
     var label: string = "count";
-    var journal: Stream<string>;
+    var journal: Stream<Result<string, fs.IoError>>;
     fn describe(prefix: string) -> string {
         prefix + " " + label
     }
@@ -22,7 +24,7 @@ actor Counter {
     }
 }
 
-fn open(path: string) -> Stream<string> {
+fn open(path: string) -> Stream<Result<string, fs.IoError>> {
     match stream.open(path) {
         .Ok(input) => input.lines(),
         .Err(_) => panic("fixture open failed"),

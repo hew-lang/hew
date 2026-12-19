@@ -8,9 +8,9 @@
 //! # Read, write, and close
 //!
 //! - `input.recv()` returns `Option<T>`: `Some(item)` is data, `None` means
-//!   every sink finished. A transport failure traps the reading actor with a
-//!   typed I/O fault; the loop never sees an error value. A zero-length
-//!   `bytes` or empty `string` is a valid item.
+//!   end of data. Files, sockets and child output yield `Result<bytes, fs.IoError>`.
+//!   A failure is one final `Err`, then `None`. A zero-length `bytes` or empty
+//!   `string` is a valid item.
 //! - `sink.send(item)` waits for capacity and returns `Result<(), SendError>`:
 //!   `Err(SendError.Closed)` once the reader is gone or the sink finished.
 //!   `try_send` never waits and adds `Err(SendError.Full)`.
@@ -29,12 +29,11 @@
 //! ```
 //! import std.stream;
 //!
-//! fn main() {
-//!     let (sink, input): (stream.Sink<string>, stream.Stream<string>) =
-//!         match stream.pipe(16) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
+//! fn main() fails dyn Error {
+//!     let (sink, input): (stream.Sink<string>, stream.Stream<string>) = stream.pipe(16)?;
 //!
-//!     sink.send("hello").expect("send");
-//!     sink.send("world").expect("send");
+//!     sink.send("hello")?;
+//!     sink.send("world")?;
 //!     sink.close();  // optional — would auto-close on drop
 //!
 //!     for item in input {
@@ -113,11 +112,11 @@ pub fn pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), PipeError> {
 #[intrinsic("stream.pipe")]
 fn pipe_halves<T>(capacity: i64) -> (Sink<T>, Stream<T>, bool) {}
 
-/// Open a file as a chunked `Stream<bytes>`.
+/// Open a file as a stream of byte chunks.
 ///
-/// Each item is one chunk of the file; `.lines()` re-frames the bytes into
-/// text lines. A read failure after open traps the reading actor.
-pub fn open(path: string) -> Result<Stream<bytes>, fs.IoError> {
+/// Each successful read yields `Ok(chunk)`. After a failure the stream
+/// yields `Err(error)` once, then ends. Use `.lines()` to read text lines.
+pub fn open(path: string) -> Result<Stream<Result<bytes, fs.IoError>>, fs.IoError> {
     unsafe {
         let input = hew_stream_from_file_read(path);
         if hew_stream_is_valid(input) {
@@ -136,36 +135,33 @@ pub fn open(path: string) -> Result<Stream<bytes>, fs.IoError> {
 ///
 /// This is the streaming equivalent of `io.Copy`: it reads until EOF and
 /// writes each item downstream, waiting on the destination's capacity.
-///
-/// # Examples
-///
-/// ```hew,no_run
-/// import std.net.http.server as http;
-/// import std.stream;
-///
-/// fn main() {
-///     match http.listen(":8080") {
-///         .Ok(server) => {
-///             let req = server.accept().expect("accept request");
-///             match stream.open("data.txt") {
-///                 .Ok(file) => {
-///                     let body = match req.respond_stream(200, "text/plain") {
-///                         .Ok(body) => body,
-///                         .Err(error) => panic(to_string(error)),
-///                     };
-///                     stream.forward(file.lines(), body);  // streams file to the HTTP response
-///                 }
-///                 .Err(e) => println(e),
-///             }
-///             server.close();
-///         }
-///         .Err(error) => println(error),
-///     }
-/// }
-/// ```
 pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {
     for item in from {
         if to.send(item).is_err() {
+            return;
+        }
+    }
+    to.finish();
+}
+
+/// Forward successful items and report the first read error. As for
+/// `forward`, a closed destination ends forwarding immediately.
+///
+/// ```hew,no_run
+/// import std.net;
+/// import std.stream;
+///
+/// fn main() fails dyn Error {
+///     let file = stream.open("data.txt")?;
+///     let conn = net.connect("localhost:9000")?;
+///     let (input, output) = conn.split();
+///     stream.forward_io(file, output)?;
+///     input.close();
+/// }
+/// ```
+pub fn forward_io<T>(consume from: Stream<Result<T, fs.IoError>>, consume to: Sink<T>) fails fs.IoError {
+    for item in from {
+        if to.send(item?).is_err() {
             return;
         }
     }
@@ -185,6 +181,8 @@ pub enum CodecError {
     UnexpectedEof;
     /// The bytes do not form a valid frame of this codec.
     Malformed(string);
+    /// The transport failed while the decoder needed more bytes.
+    Io(fs.IoError);
 }
 
 impl Display for CodecError {
@@ -194,6 +192,7 @@ impl Display for CodecError {
             CodecError.FrameTooLarge { declared, max } => f"frame too large: declared {declared} bytes exceeds maximum {max}",
             CodecError.UnexpectedEof => "unexpected end of stream: incomplete frame",
             CodecError.Malformed(detail) => f"malformed frame: {detail}",
+            CodecError.Io(error) => f"frame read failed: {error}",
         }
     }
 }
@@ -224,18 +223,37 @@ pub trait Codec<T> {
     fn encode(self, item: T) -> bytes;
 }
 
+trait FrameInput {
+    fn read_chunk(self) -> Result<Option<bytes>, fs.IoError>;
+}
+
+impl FrameInput for Stream<bytes> {
+    fn read_chunk(self) -> Result<Option<bytes>, fs.IoError> {
+        .Ok(self.recv())
+    }
+}
+
+impl FrameInput for Stream<Result<bytes, fs.IoError>> {
+    fn read_chunk(self) -> Option<bytes> fails fs.IoError {
+        match self.recv() {
+            .Some(item) => .Some(item?),
+            .None => .None,
+        }
+    }
+}
+
 #[resource]
-type DecodeState<C> {
-    input: Stream<bytes>;
+type DecodeState<I, C> {
+    input: I;
     codec: C;
     buffer: bytes;
 }
 
-impl<C> DecodeState<C> {
+impl<I, C> DecodeState<I, C> {
     fn close(consume self) {}
 }
 
-fn decode_next<T, C: Codec<T>>(consume var state: DecodeState<C>) -> Result<Option<(DecodeState<C>, T)>, CodecError> {
+fn decode_next<I: FrameInput, T, C: Codec<T>>(consume var state: DecodeState<I, C>) -> Result<Option<(DecodeState<I, C>, T)>, CodecError> {
     loop {
         let before = state.buffer.len();
         match state.codec.decode(state.buffer) {
@@ -248,9 +266,10 @@ fn decode_next<T, C: Codec<T>>(consume var state: DecodeState<C>) -> Result<Opti
             }
             .Ok(Decoded.Incomplete(rest)) => {
                 state.buffer = rest;
-                match state.input.recv() {
-                    .Some(chunk) => state.buffer.append(chunk),
-                    .None => {
+                match state.input.read_chunk() {
+                    .Ok(.Some(chunk)) => state.buffer.append(chunk),
+                    .Err(error) => return .Err(CodecError.Io(error)),
+                    .Ok(.None) => {
                         if state.buffer.is_empty() {
                             return .Ok(.None);
                         }
@@ -263,21 +282,12 @@ fn decode_next<T, C: Codec<T>>(consume var state: DecodeState<C>) -> Result<Opti
     }
 }
 
-gen fn decoded_frames<T, C: Codec<T>>(consume input: Stream<bytes>, consume codec: C) -> Result<T, CodecError> {
+gen fn decoded_frames<I: FrameInput, T, C: Codec<T>>(consume input: I, consume codec: C) -> T fails CodecError {
     var state = DecodeState { input: input, codec: codec, buffer: bytes.new() };
-    loop {
-        match decode_next(state) {
-            .Ok(.Some(step)) => {
-                let (next, item) = step;
-                state = next;
-                yield .Ok(item);
-            }
-            .Ok(.None) => return,
-            .Err(error) => {
-                yield .Err(error);
-                return;
-            }
-        }
+    while let .Some(step) = decode_next(state)? {
+        let (next, item) = step;
+        state = next;
+        yield item;
     }
 }
 
@@ -315,6 +325,34 @@ impl Stream<bytes> {
     }
 }
 
+impl Stream<Result<string, fs.IoError>> {
+    /// Join successful items without a separator, propagating a read error.
+    pub fn collect(consume self) -> string fails fs.IoError {
+        var joined = "";
+        for item in self {
+            joined += item?;
+        }
+        joined
+    }
+}
+
+impl Stream<Result<bytes, fs.IoError>> {
+    /// Yield normalized lines. Only clean EOF flushes an unterminated line.
+    pub fn lines(consume self) -> Stream<Result<string, fs.IoError>> {
+        from_generator(transport_lines(self))
+    }
+
+    /// Yield fixed-width chunks and flush any short final chunk at clean EOF.
+    pub fn chunks(consume self, width: i64) -> Stream<Result<bytes, fs.IoError>> {
+        from_generator(transport_chunks(self, if width > 0 { width } else { 1 }))
+    }
+
+    /// Decode complete frames, preserving transport errors in `CodecError.Io`.
+    pub fn frames<T: Send, C: Codec<T> + Send>(consume self, consume codec: C) -> Stream<Result<T, CodecError>> {
+        from_generator(decoded_frames(self, codec))
+    }
+}
+
 fn line_text(content: bytes) -> string {
     match utf8.decode(content) {
         .Ok(text) => text,
@@ -322,94 +360,124 @@ fn line_text(content: bytes) -> string {
     }
 }
 
-gen fn normalized_lines(consume input: Stream<bytes>) -> string {
-    var buffer = bytes.new();
-    var done = false;
-    var scanned = 0;
-    var skip_delimiter = false;
-    let limit = 1024 * 1024;
-    loop {
-        if skip_delimiter {
-            if buffer.len() >= 2 && buffer[0] == 13 && buffer[1] == 10 {
-                buffer = buffer[2..buffer.len()];
-                scanned = 0;
-                skip_delimiter = false;
-            } else if buffer.len() > 0 && buffer[0] == 10 {
-                buffer = buffer[1..buffer.len()];
-                scanned = 0;
-                skip_delimiter = false;
-            } else if !(buffer.len() == 1 && buffer[0] == 13 && !done) && (buffer.len() > 0 || done) {
-                skip_delimiter = false;
+type LineBuffer {
+    buffer: bytes;
+    scanned: i64;
+    skip_delimiter: bool;
+}
+
+impl LineBuffer {
+    fn new() -> LineBuffer {
+        LineBuffer { buffer: bytes.new(), scanned: 0, skip_delimiter: false }
+    }
+
+    fn pop_line(var self, done: bool) -> Option<string> {
+        let limit = 1024 * 1024;
+        if self.skip_delimiter {
+            if self.buffer.len() >= 2 && self.buffer[0] == 13 && self.buffer[1] == 10 {
+                self.buffer = self.buffer[2..self.buffer.len()];
+                self.scanned = 0;
+                self.skip_delimiter = false;
+            } else if self.buffer.len() > 0 && self.buffer[0] == 10 {
+                self.buffer = self.buffer[1..self.buffer.len()];
+                self.scanned = 0;
+                self.skip_delimiter = false;
+            } else if !(self.buffer.len() == 1 && self.buffer[0] == 13 && !done) && (self.buffer.len() > 0 || done) {
+                self.skip_delimiter = false;
             }
         }
         var end = -1;
-        // Bytes before scanned were already checked before the last receive.
-        let scan_end = if buffer.len() > limit { limit + 1 } else { buffer.len() };
-        for i in scanned..scan_end {
-            if buffer[i] == 10 {
+        // Bytes before the scan cursor were already checked before the last receive.
+        let scan_end = if self.buffer.len() > limit { limit + 1 } else { self.buffer.len() };
+        for i in self.scanned..scan_end {
+            if self.buffer[i] == 10 {
                 end = i;
                 break;
             }
         }
-        if end >= 0 && (end < limit || (end == limit && buffer[end - 1] == 13)) {
-            let content_end = if end > 0 && buffer[end - 1] == 13 { end - 1 } else { end };
-            let line = line_text(buffer[0..content_end]);
-            buffer = buffer[end + 1 .. buffer.len()];
-            scanned = 0;
-            yield line;
-            continue;
+        if end >= 0 && (end < limit || (end == limit && self.buffer[end - 1] == 13)) {
+            let content_end = if end > 0 && self.buffer[end - 1] == 13 { end - 1 } else { end };
+            let line = line_text(self.buffer[0..content_end]);
+            self.buffer = self.buffer[end + 1 .. self.buffer.len()];
+            self.scanned = 0;
+            return .Some(line);
         }
-        let pending_cr = !done && buffer.len() == limit && buffer[limit - 1] == 13;
-        if buffer.len() >= limit && !pending_cr {
-            let (line, consumed) = match utf8.decode(buffer[0..limit]) {
+        let pending_cr = !done && self.buffer.len() == limit && self.buffer[limit - 1] == 13;
+        if self.buffer.len() >= limit && !pending_cr {
+            let (line, consumed) = match utf8.decode(self.buffer[0..limit]) {
                 .Ok(text) => (text, limit),
                 .Err(error) if error.error_len.is_none() => {
                     let valid_end = error.valid_up_to;
-                    (line_text(buffer[0..valid_end]), valid_end)
+                    (line_text(self.buffer[0..valid_end]), valid_end)
                 }
                 .Err(_) => panic("stream line contains invalid UTF-8"),
             };
-            buffer = buffer[consumed..buffer.len()];
-            skip_delimiter = consumed == limit;
-            scanned = 0;
+            self.buffer = self.buffer[consumed..self.buffer.len()];
+            self.skip_delimiter = consumed == limit;
+            self.scanned = 0;
+            return .Some(line);
+        }
+        if done && !self.buffer.is_empty() {
+            let tail = line_text(self.buffer);
+            self.buffer = bytes.new();
+            return .Some(tail);
+        }
+        self.scanned = self.buffer.len();
+        .None
+    }
+}
+
+gen fn normalized_lines(consume input: Stream<bytes>) -> string {
+    var lines = LineBuffer.new();
+    for chunk in input {
+        lines.buffer.append(chunk);
+        while let .Some(line) = lines.pop_line(false) {
             yield line;
-            continue;
         }
-        if done {
-            if !buffer.is_empty() {
-                yield line_text(buffer);
-            }
-            return;
+    }
+    while let .Some(line) = lines.pop_line(true) {
+        yield line;
+    }
+}
+
+gen fn transport_lines(consume input: Stream<Result<bytes, fs.IoError>>) -> string fails fs.IoError {
+    var lines = LineBuffer.new();
+    for item in input {
+        lines.buffer.append(item?);
+        while let .Some(line) = lines.pop_line(false) {
+            yield line;
         }
-        scanned = buffer.len();
-        match input.recv() {
-            .Some(chunk) => buffer.append(chunk),
-            .None => {
-                done = true;
-            }
-        }
+    }
+    while let .Some(line) = lines.pop_line(true) {
+        yield line;
     }
 }
 
 gen fn fixed_chunks(consume input: Stream<bytes>, width: i64) -> bytes {
     var buffer = bytes.new();
-    var done = false;
-    loop {
-        while buffer.len() < width && !done {
-            match input.recv() {
-                .Some(chunk) => buffer.append(chunk),
-                .None => {
-                    done = true;
-                }
-            }
+    for chunk in input {
+        buffer.append(chunk);
+        while buffer.len() >= width {
+            yield buffer[0..width];
+            buffer = buffer[width..buffer.len()];
         }
-        if buffer.is_empty() {
-            return;
+    }
+    if !buffer.is_empty() {
+        yield buffer;
+    }
+}
+
+gen fn transport_chunks(consume input: Stream<Result<bytes, fs.IoError>>, width: i64) -> bytes fails fs.IoError {
+    var buffer = bytes.new();
+    for item in input {
+        buffer.append(item?);
+        while buffer.len() >= width {
+            yield buffer[0..width];
+            buffer = buffer[width..buffer.len()];
         }
-        let count = if buffer.len() < width { buffer.len() } else { width };
-        let chunk = buffer[0..count];
-        buffer = buffer[count..buffer.len()];
-        yield chunk;
+    }
+    if !buffer.is_empty() {
+        yield buffer;
     }
 }
 
@@ -664,8 +732,8 @@ extern "C" {
     fn hew_stream_pair_is_valid(pair: StreamPair) -> bool;
     #[runtime_capability(resource_operation)]
     fn hew_stream_pair_free(consume pair: StreamPair);
-    fn hew_stream_from_file_read(path: string) -> Stream<bytes>;
-    fn hew_stream_is_valid(stream: Stream<bytes>) -> bool;
+    fn hew_stream_from_file_read(path: string) -> Stream<Result<bytes, fs.IoError>>;
+    fn hew_stream_is_valid(stream: Stream<Result<bytes, fs.IoError>>) -> bool;
     fn hew_stream_last_error() -> string;
     fn hew_stream_last_errno() -> i32;
     fn hew_stream_last_error_kind() -> i32;

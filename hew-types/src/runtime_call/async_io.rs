@@ -595,9 +595,8 @@ impl AsyncIoOp {
             }
             Self::StreamOpenFile => runtime_semantic_contract(
                 &[PATH],
-                FreshOwned(RuntimeValueKind::Applied(
-                    crate::BuiltinType::Stream,
-                    &[Bytes],
+                FreshOwned(RuntimeValueKind::FileReadHandle(
+                    super::FileReadHandleKind::Stream,
                 )),
                 &[],
             ),

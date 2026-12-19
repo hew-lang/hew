@@ -161,8 +161,7 @@ pub(crate) fn fd_ready(fd: std::os::fd::RawFd, direction: Direction) -> bool {
 
 /// Whether an accept on `listener` would not wait. Accepts nothing.
 #[cfg(unix)]
-fn listener_readable(listener: &TcpListener) -> bool {
-    use std::os::fd::AsRawFd;
+fn socket_readable(listener: &impl std::os::fd::AsRawFd) -> bool {
     fd_ready(listener.as_raw_fd(), Direction::Read)
 }
 
@@ -177,7 +176,7 @@ fn raw_socket(socket: &impl std::os::windows::io::AsRawSocket) -> usize {
 }
 
 #[cfg(windows)]
-fn listener_readable(listener: &TcpListener) -> bool {
+fn socket_readable(listener: &impl std::os::windows::io::AsRawSocket) -> bool {
     #[repr(C)]
     struct WsaPollFd {
         fd: usize,
@@ -389,11 +388,10 @@ impl Slot {
     /// terminal conditions. Leaves the descriptor untouched.
     pub(crate) fn watch_ready(&self) -> bool {
         match &self.object {
-            IoObject::TcpStream(stream) => !matches!(
-                stream.peek(&mut [0; 1]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock
-            ),
-            IoObject::TcpListener(listener) => listener_readable(listener),
+            // Even MSG_PEEK can consume a pending reset. A losing select
+            // must leave both data and errors for the winning receive.
+            IoObject::TcpStream(stream) => socket_readable(stream),
+            IoObject::TcpListener(listener) => socket_readable(listener),
             #[cfg(unix)]
             IoObject::Pipe(pipe) => {
                 use std::os::fd::AsRawFd;

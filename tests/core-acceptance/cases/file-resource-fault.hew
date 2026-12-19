@@ -1,11 +1,13 @@
+import std.fs;
+
 import std.stream;
 
 type Reader {
-    input: Stream<string>;
+    input: Stream<Result<string, fs.IoError>>;
     label: string;
 }
 
-fn open(path: string) -> Stream<string> {
+fn open(path: string) -> Stream<Result<string, fs.IoError>> {
     match stream.open(path) {
         .Ok(input) => input.lines(),
         .Err(_) => panic("fixture open failed"),
@@ -15,7 +17,7 @@ fn open(path: string) -> Stream<string> {
 fn fail(divisor: i64) -> i64 {
     let _reader = Reader { input: open("resource-fault-record.bin"), label: "owned record".to_upper() };
     let input = open("resource-fault-capture.bin");
-    let _uncalled: fn[once, suspends]() -> string = move || input.collect();
+    let _uncalled: fn[once, suspends]() -> Result<string, fs.IoError> = move || input.collect();
     let _local = open("resource-fault-local.bin");
     7 / divisor
 }

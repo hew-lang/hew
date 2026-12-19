@@ -1323,6 +1323,9 @@ pub enum PhysicalTerminator {
         park: bool,
         stream: ArgumentTransfer,
         element: PhysicalValueRecipe,
+        /// Inner witness for `Result<bytes, IoError>`. Only transport backings
+        /// use it. Pipes and generators move whole items.
+        transport: Option<Box<PhysicalValueRecipe>>,
         result: StorageId,
         normal: PhysicalEdge,
         cancel: PhysicalEdge,

@@ -15,7 +15,8 @@ fn main() {
     var seen = "";
     loop {
         match first_two.recv() {
-            .Some(line) => {
+            .Some(.Err(error)) => panic(f"read failed: {error}"),
+            .Some(.Ok(line)) => {
                 seen = seen + line + ";";
             }
             .None => {
@@ -32,7 +33,8 @@ fn main() {
     var chunks = "";
     loop {
         match two_chunks.recv() {
-            .Some(chunk) => {
+            .Some(.Err(error)) => panic(f"read failed: {error}"),
+            .Some(.Ok(chunk)) => {
                 chunks = chunks + utf8.decode(chunk).expect("utf-8 chunk") + "|";
             }
             .None => {

@@ -48,7 +48,7 @@ pub(crate) use file_wasi::start_stream_read;
 pub(crate) use net::start_watched_stream_read;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use net::{
-    accept_now, start_readiness_watch, start_tcp_stream_read, start_tcp_stream_write,
+    accept_now, read_now, start_readiness_watch, start_tcp_stream_read, start_tcp_stream_write,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use net::{hew_async_tcp_accept, hew_async_tcp_read, hew_async_tcp_write};
@@ -74,13 +74,22 @@ pub enum AsyncIoStatus {
 /// Error metadata travels with the operation, never through worker-local errno
 /// or the synchronous stream error channel.
 pub(crate) struct IoFailure {
-    kind: i32,
-    errno: i32,
-    message: String,
+    pub(crate) kind: i32,
+    pub(crate) errno: i32,
+    pub(crate) message: String,
     trap: Option<i32>,
 }
 
 impl IoFailure {
+    pub(crate) fn read_timeout() -> Self {
+        Self {
+            kind: crate::stream_error::IO_ERROR_KIND_TIMED_OUT,
+            errno: 0,
+            message: "reader deadline expired".into(),
+            trap: None,
+        }
+    }
+
     pub(crate) fn from_io(operation: &str, error: &io::Error) -> Self {
         Self {
             kind: crate::stream_error::io_error_kind_tag(error.kind()),
@@ -678,8 +687,21 @@ pub(crate) unsafe fn take_managed_stream_item(
             *state = State::Taken;
             (if item.is_some() { 1 } else { 2 }, item)
         }
+        State::Ready(Err(error)) if error.trap.is_none() => (4, None),
         _ => (3, None),
     }
+}
+
+/// Move a terminal failure only when the consumer takes the winning item.
+pub(crate) fn take_read_failure(operation: &HewAsyncIo) -> Option<IoFailure> {
+    let mut state = operation.state.lock_or_recover();
+    if !matches!(&*state, State::Ready(Err(error)) if error.trap.is_none()) {
+        return None;
+    }
+    let State::Ready(Err(error)) = std::mem::replace(&mut *state, State::Taken) else {
+        unreachable!()
+    };
+    Some(error)
 }
 
 /// Retain the authored fault category of a failed managed result publication.

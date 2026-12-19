@@ -1146,6 +1146,7 @@ pub(crate) fn verify_terminator(
         PhysicalTerminator::StreamNext {
             stream,
             element: recipe,
+            transport,
             result,
             ..
         } => {
@@ -1156,6 +1157,15 @@ pub(crate) fn verify_terminator(
             };
             let element = hew_sir::stream_element(&slot(*stream)?.ty)
                 .ok_or_else(|| PhysicalError::new("stream receive has no stream input"))?;
+            let content = hew_types::runtime_call::FileReadHandleKind::is_transport_item(element);
+            if transport.as_ref().map(|inner| &inner.ty) != content.then_some(&ResolvedTy::Bytes) {
+                return Err(PhysicalError::new(
+                    "stream receive changes its transport payload",
+                ));
+            }
+            if let Some(inner) = transport {
+                verify_value_recipe(module, inner)?;
+            }
             if recipe.ty != *element
                 || slot(*result)?.ty
                     != ResolvedTy::named_builtin(BuiltinType::Option, vec![element.clone()])

@@ -1,11 +1,13 @@
+import std.fs;
+
 import std.stream;
 
 type Reader {
-    input: Stream<string>;
+    input: Stream<Result<string, fs.IoError>>;
     label: string;
 }
 
-fn open() -> Stream<string> {
+fn open() -> Stream<Result<string, fs.IoError>> {
     match stream.open("resource-read.bin") {
         .Ok(input) => input.lines(),
         .Err(_) => panic("fixture open failed"),

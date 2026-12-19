@@ -1217,6 +1217,14 @@ impl FunctionLowerer<'_> {
                 Ok(PhysicalTerminator::StreamNext {
                     park: *park,
                     stream: self.argument_transfers(inputs)?[0],
+                    transport: hew_types::runtime_call::FileReadHandleKind::is_transport_item(
+                        &element,
+                    )
+                    .then(|| {
+                        physical_value_recipe(self.module, self.glue_ids, &ResolvedTy::Bytes)
+                            .map(Box::new)
+                    })
+                    .transpose()?,
                     element: physical_value_recipe(self.module, self.glue_ids, &element)?,
                     result: self.value(result.id)?,
                     normal: self.lower_edge(&resumes[0])?,

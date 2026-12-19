@@ -479,10 +479,11 @@ pub enum KnownDecl {
     RegexPatternHandle,
     StreamPair,
     Utf8Error,
+    IoError,
 }
 
 impl KnownDecl {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 53] = [
         Self::ActorError,
         Self::StartError,
         Self::Never,
@@ -535,6 +536,7 @@ impl KnownDecl {
         Self::RegexPatternHandle,
         Self::StreamPair,
         Self::Utf8Error,
+        Self::IoError,
     ];
 
     /// The declaration's canonical path in the standard library.
@@ -593,6 +595,7 @@ impl KnownDecl {
             Self::RegexPatternHandle => "std.text.regex.PatternHandle",
             Self::StreamPair => "std.stream.StreamPair",
             Self::Utf8Error => "std.encoding.utf8.Utf8Error",
+            Self::IoError => "std.fs.IoError",
         }
     }
 

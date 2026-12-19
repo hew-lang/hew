@@ -10,7 +10,8 @@ fn main() {
     var content = "";
     loop {
         match input.recv() {
-            .Some(chunk) => {
+            .Some(.Err(error)) => panic(f"read failed: {error}"),
+            .Some(.Ok(chunk)) => {
                 content = content + chunk;
             }
             .None => {

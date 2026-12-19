@@ -89,6 +89,7 @@ pub(crate) unsafe fn rebind_consumer(state: *mut HewCoroState, consumer: *const 
         let execution = (*state).execution_mut();
         execution.actor_turn = consumer.actor_turn;
         execution.actor_message_type = consumer.actor_message_type;
+        execution.request_deadline = consumer.request_deadline;
         execution.construction.clone_from(&consumer.construction);
         execution.resumed_by_operation = true;
     }

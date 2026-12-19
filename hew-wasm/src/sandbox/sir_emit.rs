@@ -70,6 +70,15 @@ fn runtime_role_name(role: SirRuntimeVariantRole) -> super::package::RuntimeVari
         Role::StartErrorFull => super::package::RuntimeVariantRole::StartErrorFull,
         Role::StartErrorStopping => super::package::RuntimeVariantRole::StartErrorStopping,
         Role::StartErrorFaulted => super::package::RuntimeVariantRole::StartErrorFaulted,
+        Role::IoErrorNotFound => super::package::RuntimeVariantRole::IoErrorNotFound,
+        Role::IoErrorPermissionDenied => {
+            super::package::RuntimeVariantRole::IoErrorPermissionDenied
+        }
+        Role::IoErrorAlreadyExists => super::package::RuntimeVariantRole::IoErrorAlreadyExists,
+        Role::IoErrorTimedOut => super::package::RuntimeVariantRole::IoErrorTimedOut,
+        Role::IoErrorCancelled => super::package::RuntimeVariantRole::IoErrorCancelled,
+        Role::IoErrorUnsupported => super::package::RuntimeVariantRole::IoErrorUnsupported,
+        Role::IoErrorMessage => super::package::RuntimeVariantRole::IoErrorMessage,
         Role::ActorErrorRejected => super::package::RuntimeVariantRole::ActorErrorRejected,
         Role::ActorErrorFailed => super::package::RuntimeVariantRole::ActorErrorFailed,
         Role::ActorErrorTrapped => super::package::RuntimeVariantRole::ActorErrorTrapped,

@@ -1,15 +1,18 @@
 // A line adapter drives its checked producer without consuming a partial
 // line. A losing selection retains its buffer for the next observation.
+import std.fs;
+
 import std.net;
 
 import std.stream;
 
 actor Watcher {
-    var src: Stream<string>;
+    var src: Stream<Result<string, fs.IoError>>;
     receive fn partial() -> i64 {
         select {
             v from src.recv() => match v {
-                .Some(value) => value.len(),
+                .Some(.Err(error)) => panic(f"read failed: {error}"),
+                .Some(.Ok(value)) => value.len(),
                 .None => 0,
             }
             after 20ms => -1,
@@ -18,7 +21,8 @@ actor Watcher {
     receive fn complete() -> i64 {
         select {
             v from src.recv() => match v {
-                .Some(value) => {
+                .Some(.Err(error)) => panic(f"read failed: {error}"),
+                .Some(.Ok(value)) => {
                     assert(value == "partial line");
                     value.len()
                 }

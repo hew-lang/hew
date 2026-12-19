@@ -28,7 +28,7 @@ interface Receiver {
 
 /** Regular files are always selectable. Only an accepted receive advances
  * a cursor. A cancelled read can therefore discard its snapshot. */
-type Pull = () => Promise<{ value: VmValue; accept(): void } | null>;
+export type Pull = () => Promise<{ value: VmValue; accept(): void } | null>;
 
 interface Pipe {
   pendingStart?: { payload: VmValue; start: () => void; withdraw: () => void };
@@ -110,6 +110,11 @@ export class Pipes {
 
   source(value: VmValue): Pull | undefined {
     return this.get(value).pipe.pull;
+  }
+
+  /** A delivered transport error or EOF ends this reader without another pull. */
+  finishSource(value: VmValue): void {
+    this.get(value).pipe.pull = undefined;
   }
 
   freePair(pair: VmValue): void {

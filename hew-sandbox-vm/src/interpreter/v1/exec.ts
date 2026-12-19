@@ -1,6 +1,8 @@
 import { RuntimeObservation } from "./observe.js";
 import {
   BrowserDirectories,
+  BROWSER_IO_KIND,
+  errorOf as browserIoError,
   isFileAcquisition,
   type BrowserIoError,
   type DirectoryOperation,
@@ -100,7 +102,7 @@ import {
   sharedOperation,
   type ValueProgram,
 } from "./value-operations.js";
-import { Pipes } from "./pipes.js";
+import { Pipes, type Pull } from "./pipes.js";
 import { Semaphores, type Acquisition } from "./semaphores.js";
 import { FrameScheduler } from "./scheduler.js";
 import { DeterministicIds } from "../../scheduler/ids.js";
@@ -1005,7 +1007,7 @@ class ExecutorV1 {
       },
       setFileError: (message) => {
         this.current.context.fileError =
-          message === null ? null : { kind: 0, message };
+          message === null ? null : { role: "IoErrorMessage", message };
       },
       fileError: (operation) => {
         const error = this.current.context.fileError;
@@ -1013,9 +1015,12 @@ class ExecutorV1 {
           case "HasError":
             return { kind: "bool", value: error != null };
           case "LastErrorKind":
-            return { kind: "i64", value: BigInt(error?.kind ?? 0) };
+            return {
+              kind: "i64",
+              value: BigInt(error ? BROWSER_IO_KIND[error.role] : 0),
+            };
           case "LastErrno":
-            if (error) error.kind = 0;
+            if (error) error.role = "IoErrorMessage";
             return { kind: "i64", value: 0n };
           case "LastError":
             this.current.context.fileError = null;
@@ -4664,37 +4669,7 @@ class ExecutorV1 {
         }
         const pull = this.pipes.source(stream);
         if (pull) {
-          let waiting = true;
-          let accept: (() => void) | undefined;
-          const wake = this.park(
-            act,
-            term,
-            () => {
-              waiting = false;
-            },
-            () => {
-              if (!accept) return;
-              accept();
-              if (stream.remaining !== undefined) stream.remaining--;
-            },
-          );
-          this.scheduler.submitHost(
-            act.context.id,
-            pull(),
-            (item) => {
-              if (!waiting) return;
-              accept = item?.accept;
-              wake(wrap(item?.value ?? null));
-            },
-            (error) => {
-              if (waiting)
-                wake(UNIT, {
-                  kind: "panic",
-                  message:
-                    error instanceof Error ? error.message : String(error),
-                });
-            },
-          );
+          this.receiveFileStream(act, term, stream, pull, wrap);
           return;
         }
         if (term.result && term.result !== "never") {
@@ -5728,6 +5703,86 @@ class ExecutorV1 {
     };
   }
 
+  /** The host owns only a file snapshot. Construct the checked
+   * Option<Result<bytes, IoError>> here before charging the reader. */
+  private receiveFileStream(
+    act: Activation,
+    term: Extract<TermV1, { op: "suspend"; kind: "StreamNext" }>,
+    stream: Extract<VmValue, { kind: "stream" }>,
+    pull: Pull,
+    wrap: (item: VmValue | null) => VmValue,
+  ): void {
+    const variant = (type?: number | null) => {
+      const row = type == null ? undefined : this.managed.row(type);
+      if (row?.kind !== "variant")
+        throw new Error("file stream lacks its checked result descriptor");
+      return row;
+    };
+    const option = variant(
+      term.result && term.result !== "never"
+        ? term.result.managed_type
+        : undefined,
+    );
+    const some = runtimeTag(this.pkg.variants[option.shape]!, "OptionSome");
+    const result = variant(option.cases[some]?.[0]);
+    const err = runtimeTag(this.pkg.variants[result.shape]!, "ResultErr");
+    const io = variant(result.cases[err]?.[0]);
+
+    let waiting = true;
+    let advance: (() => void) | undefined;
+    let eof = false;
+    let cancelDeadline: (() => void) | undefined;
+    const wake = this.park(
+      act,
+      term,
+      () => {
+        waiting = false;
+        cancelDeadline?.();
+      },
+      () => {
+        // Cancellation and allocation failure take the unwind edge without
+        // committing the cursor, consuming a take slot or publishing EOF.
+        if (advance) advance();
+        else this.pipes.finishSource(stream);
+        if (!eof && stream.remaining !== undefined) stream.remaining--;
+      },
+    );
+    const fail = ({ role, message }: BrowserIoError) => {
+      if (!waiting) return;
+      const detail: VmValue =
+        role === "IoErrorMessage"
+          ? stringValue(message)
+          : { kind: "i64", value: 0n };
+      const error = this.variant(io.shape, role, [detail]);
+      wake(wrap(this.variant(result.shape, "ResultErr", [error])));
+    };
+    const deadline = act.context.requestDeadline;
+    if (deadline !== undefined) {
+      const expire = () =>
+        fail({ role: "IoErrorTimedOut", message: "reader deadline elapsed" });
+      if (deadline <= this.trace.virtualTimeMs) {
+        expire();
+        return;
+      }
+      cancelDeadline = this.scheduler.at(deadline, expire);
+    }
+    this.scheduler.submitHost(
+      act.context.id,
+      pull(),
+      (item) => {
+        if (!waiting) return;
+        advance = item?.accept;
+        eof = item === null;
+        wake(
+          wrap(
+            item ? this.variant(result.shape, "ResultOk", [item.value]) : null,
+          ),
+        );
+      },
+      (error) => fail(browserIoError(error)),
+    );
+  }
+
   private receiveGeneratorStream(
     act: Activation,
     term: Extract<TermV1, { op: "suspend"; kind: "StreamNext" }>,
@@ -5779,6 +5834,9 @@ class ExecutorV1 {
     )
       return;
     generator.frame.context.stage = consumer.stage;
+    // A stream can cross actor turns. Nested transport pulls inherit the
+    // deadline of the reader driving this item, even after a transfer.
+    generator.frame.context.requestDeadline = consumer.requestDeadline;
     adapter.receiving = true;
     generator.receive = (value, fault) => {
       adapter.receiving = false;

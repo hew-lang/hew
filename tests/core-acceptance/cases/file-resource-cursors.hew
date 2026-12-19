@@ -17,9 +17,9 @@ fn main() {
     writer.close();
     assert(fs.read("written.bin").expect("read written text") == long_line + "\r\nknown file: héllo 🌲\r\nsecond\n");
     let lines = stream.open("written.bin").expect("open lines").lines();
-    assert(lines.recv().expect("long line") == long_line);
-    println(lines.recv().expect("fixture line"));
-    println(lines.recv().expect("second line"));
+    assert(lines.recv().expect("long line").expect("read succeeded") == long_line);
+    println(lines.recv().expect("fixture line").expect("read succeeded"));
+    println(lines.recv().expect("second line").expect("read succeeded"));
     assert(lines.recv().is_none());
     lines.close();
     match fs.open_read("missing.bin") {

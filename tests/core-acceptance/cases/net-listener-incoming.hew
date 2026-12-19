@@ -33,8 +33,9 @@ fn main() {
     };
     println(f"accepted: {accepted}");
     match client.recv() {
-        .Some(data) => println(f"client read {data.len()} bytes"),
-        .None => println("client read end of stream"),
+        .Ok(.Some(data)) => println(f"client read {data.len()} bytes"),
+        .Ok(.None) => println("client read end of stream"),
+        .Err(error) => panic(f"socket read failed: {error}"),
     }
     client.close();
     let empty = match incoming.try_recv() {

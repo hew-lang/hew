@@ -207,13 +207,14 @@ fn main() {
             let _announced = fs.write("port", f"{port}");
             let conn = listener.accept().expect("accept");
             match conn.recv() {
-                .Some(data) => {
+                .Ok(.Some(data)) => {
                     match utf8.decode(data) {
                         .Ok(text) => println(text),
                         .Err(_) => panic("read failed"),
                     }
                 }
-                .None => panic("read failed"),
+                .Ok(.None) => panic("early EOF"),
+                .Err(error) => panic(to_string(error)),
             }
             match conn.send("native reply".to_bytes()) {
                 .Ok(()) => println("written"),

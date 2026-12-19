@@ -4,7 +4,7 @@
 // MQTT 3.1.1 broker — pure Hew actor implementation
 // Listens on port 1883 by default (pass a port as argv[1]).
 // Uses bytes type for all TCP I/O. Each accepted connection is consumed into
-// independently-owned Stream<bytes> and Sink<bytes> halves: a reader actor owns
+// independently-owned Stream<Result<bytes, fs.IoError>> and Sink<bytes> halves: a reader actor owns
 // inbound suspension while ClientHandler owns outbound delivery.
 //
 // Architecture:
@@ -22,6 +22,8 @@
 // actor handles) so the actor is supervisor-restartable. Runtime stream/sink
 // halves have one owner each and close automatically with their actors.
 import std.encoding.utf8;
+
+import std.fs;
 
 import std.net;
 
@@ -471,13 +473,13 @@ actor ClientHandler {
 // occupying a scheduler worker, then asks ClientHandler whether parsing should
 // continue. Dropping this actor closes the stream half exactly once.
 actor ClientReader {
-    let input: Stream<bytes>;
+    let input: Stream<Result<bytes, fs.IoError>>;
     let client: ClientHandler;
     receive fn start() {
         var reading = true;
         var partial = false;
         while reading {
-            let next: Option<bytes> = if partial {
+            let next: Option<Result<bytes, fs.IoError>> = if partial {
                 input.recv()
             } else {
                 select {
@@ -486,7 +488,7 @@ actor ClientReader {
                 }
             };
             match next {
-                .Some(chunk) => {
+                .Some(.Ok(chunk)) => {
                     match client.on_data(chunk) {
                         .Ok((keep_reading, incomplete)) => {
                             reading = keep_reading;
@@ -496,6 +498,11 @@ actor ClientReader {
                             reading = false;
                         }
                     }
+                }
+                .Some(.Err(error)) => {
+                    println(f"read failed: {error}");
+                    let _ = client.on_close();
+                    break;
                 }
                 .None => {
                     let _ = client.on_close();

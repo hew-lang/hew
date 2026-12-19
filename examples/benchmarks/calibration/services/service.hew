@@ -39,7 +39,7 @@ fn dependency(body: string) -> Result<string, string> {
     var raw = "";
     loop {
         match connection.recv() {
-            .Some(chunk) => {
+            .Ok(.Some(chunk)) => {
                 match utf8.decode(chunk) {
                     .Ok(text) => {
                         raw += text;
@@ -47,7 +47,8 @@ fn dependency(body: string) -> Result<string, string> {
                     .Err(_) => return .Err("dependency response is not valid UTF-8"),
                 }
             }
-            .None => break,
+            .Ok(.None) => break,
+            .Err(error) => return .Err(f"dependency read failed: {error}"),
         }
     }
     match codec.parse_response(raw) {
@@ -63,7 +64,7 @@ fn dependency(body: string) -> Result<string, string> {
     }
 }
 
-fn reply(consume connection: net.Connection, status: i64, body: string) {
+fn reply(consume connection: stream.Sink<bytes>, status: i64, body: string) {
     let response = match codec.response_text(status, body) {
         .Ok(value) => value,
         .Err(_) => {
@@ -127,32 +128,33 @@ fn serve(consume connection: net.Connection) {
         return;
     }
     var raw = "";
-    // recv exposes orderly EOF as None; transport errors trap in the public API.
+    let (input, output) = connection.split();
     while !codec.request_complete(raw) {
-        let next: Option<bytes> = if raw.is_empty() {
+        let next = if raw.is_empty() {
             select {
-                _ from os.wait_for_shutdown() => .None,
-                chunk from connection.recv() => chunk,
+                _ from os.wait_for_shutdown() => return,
+                chunk from input.recv() => chunk,
             }
         } else {
-            connection.recv()
+            input.recv()
         };
         match next {
-            .Some(chunk) => {
+            .Some(.Ok(chunk)) => {
                 match utf8.decode(chunk) {
                     .Ok(text) => {
                         raw += text;
                     }
                     .Err(_) => {
-                        reply(connection, 400, "expected ASCII bytes");
+                        reply(output, 400, "expected ASCII bytes");
                         return;
                     }
                 }
                 if codec.over_limit(raw) {
-                    reply(connection, 413, "request too large");
+                    reply(output, 413, "request too large");
                     return;
                 }
             }
+            .Some(.Err(_)) => return,
             .None => {
                 if raw.is_empty() {
                     return;
@@ -174,7 +176,7 @@ fn serve(consume connection: net.Connection) {
         .Ok(.None) => (400, "incomplete request"),
         .Err(error) => (error.status(), "invalid request"),
     };
-    reply(connection, status, body);
+    reply(output, status, body);
 }
 
 fn worker(consume input: stream.Stream<net.Connection>) {

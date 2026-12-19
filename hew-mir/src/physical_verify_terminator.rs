@@ -1049,6 +1049,7 @@ pub(crate) fn verify_terminator(
                     slot(*result)?.ty.clone(),
                     *policy,
                     *sealed,
+                    matches!(args.as_slice(), [_, .., ArgumentTransfer::Borrow(_)]),
                 )
                 .map_err(PhysicalError::new)?;
             if args.len() != signature.params.len() || slot(*result)?.ty != signature.return_ty {

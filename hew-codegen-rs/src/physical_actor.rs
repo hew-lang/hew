@@ -2083,7 +2083,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::SupervisorChildren { .. } => ActorId(u32::MAX),
         };
         let (transfers, metadata) = match operation {
-            ActorOperation::StreamStart { .. } | ActorOperation::TimerSchedule { .. } => {
+            ActorOperation::StreamStart { metadata: true, .. }
+            | ActorOperation::TimerSchedule { metadata: true, .. } => {
                 self.split_actor_metadata(transfers)?
             }
             _ => (

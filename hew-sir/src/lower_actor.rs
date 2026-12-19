@@ -920,8 +920,11 @@ impl Builder<'_, '_> {
             output.clone(),
             *policy,
             false,
+            self.metadata.is_some(),
         )?;
-        if signature.return_ty != output || signature.params.len() != args.len() + 2 {
+        if signature.return_ty != output
+            || signature.params.len() != args.len() + 1 + usize::from(self.metadata.is_some())
+        {
             return Err("ask must return its complete checked Result".into());
         }
         let parameters = signature.params[1..=args.len()]
@@ -966,14 +969,19 @@ impl Builder<'_, '_> {
         }));
         // Materializing the snapshot can fail. Retain the payload's cleanup
         // roots until the whole request is ready to transfer.
-        let metadata = self.metadata_snapshot()?;
-        for input in inputs.iter().skip(1) {
-            self.owned_live.remove(&input.operand.value);
+        if self.metadata.is_some() {
+            inputs.push(crate::BoundaryOperand {
+                operand: Operand {
+                    value: self.metadata_snapshot()?,
+                },
+                decision: crate::BoundaryDecision::Borrow,
+            });
         }
-        inputs.push(crate::BoundaryOperand {
-            operand: Operand { value: metadata },
-            decision: crate::BoundaryDecision::Borrow,
-        });
+        for input in &inputs {
+            if input.decision == crate::BoundaryDecision::Move {
+                self.owned_live.remove(&input.operand.value);
+            }
+        }
         Ok(ActorRequestPreparation::Ready {
             protocol: crate::ActorCallProtocol {
                 actor,
@@ -982,6 +990,7 @@ impl Builder<'_, '_> {
                 result: output,
                 policy: *policy,
                 sealed: false,
+                metadata: self.metadata.is_some(),
             },
             policy: *policy,
             inputs,
@@ -2265,8 +2274,11 @@ impl Builder<'_, '_> {
             self.owned_live.remove(&value);
         }
         inputs.push(payload);
-        inputs.push(self.metadata_snapshot()?);
+        if self.metadata.is_some() {
+            inputs.push(self.metadata_snapshot()?);
+        }
         let operation = crate::ActorOperation::TimerSchedule {
+            metadata: self.metadata.is_some(),
             actor,
             message: handler.message_id,
             policy,
@@ -2415,6 +2427,7 @@ impl Builder<'_, '_> {
                     self.ty(&expression.ty),
                     *policy,
                     true,
+                    false,
                 )?;
                 let message = handler.message_id;
                 let shape = self.service.require_aggregate_shape(&payload.ty)?;
@@ -2604,15 +2617,19 @@ impl Builder<'_, '_> {
             self.owned_live.remove(&value);
         }
         let operation = crate::ActorOperation::StreamStart {
+            metadata: self.metadata.is_some(),
             actor,
             message: handler.message_id,
             target: target_ty,
         };
         let signature = self.actor_signature(&operation)?;
-        let snapshot = self.metadata_snapshot()?;
+        let mut inputs = vec![target, payload];
+        if self.metadata.is_some() {
+            inputs.push(self.metadata_snapshot()?);
+        }
         self.current_site = Some(expression.site);
         if self
-            .emit_actor_call(operation, signature, vec![target, payload, snapshot])?
+            .emit_actor_call(operation, signature, inputs)?
             .is_some()
         {
             return Err("stream start has no result".into());

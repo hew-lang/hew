@@ -2600,6 +2600,7 @@ fn actor_operation(
             actor,
             message,
             policy,
+            ..
         } => Wire::TimerSchedule {
             actor: actor.0,
             message: *message,

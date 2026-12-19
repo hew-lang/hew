@@ -315,6 +315,7 @@ impl SemActor {
         result_ty: ResolvedTy,
         admission: hew_types::actor_delivery::SendPolicy,
         sealed: bool,
+        metadata: bool,
     ) -> Result<crate::SemSignature, String> {
         let handler = self
             .handlers
@@ -339,7 +340,10 @@ impl SemActor {
             passing: crate::SemParamPassing::Consume,
             caller_visible_projection: false,
         }));
-        if !sealed {
+        if sealed && metadata {
+            return Err("a sealed request already owns its metadata".into());
+        }
+        if metadata {
             params.push(metadata_parameter());
         }
         let [reply, error] =
@@ -778,6 +782,8 @@ pub struct ActorCallProtocol {
     pub result: ResolvedTy,
     pub policy: hew_types::actor_delivery::SendPolicy,
     pub sealed: bool,
+    /// A fresh request borrows a trailing snapshot only inside a lexical scope.
+    pub metadata: bool,
 }
 
 impl ActorCallProtocol {
@@ -905,6 +911,7 @@ pub enum ActorOperation {
     /// the consumer's sink, waits for mailbox capacity. A closed producer is a
     /// fault, so no consumer waits on a pipe nobody feeds.
     StreamStart {
+        metadata: bool,
         actor: ActorId,
         message: u32,
         /// The handle or role the request addresses.
@@ -912,6 +919,7 @@ pub enum ActorOperation {
     },
     /// Transfer one checked request to its actor-owned one-shot timer.
     TimerSchedule {
+        metadata: bool,
         actor: ActorId,
         message: u32,
         policy: hew_types::actor_delivery::SendPolicy,
@@ -1074,6 +1082,7 @@ impl ActorOperation {
             protocol.result.clone(),
             protocol.policy,
             sealed,
+            protocol.metadata,
         )?;
         match self {
             Self::CallStart(_) => {
@@ -1414,7 +1423,10 @@ impl ActorOperation {
             }
         }
         let mut signature = consume(types, return_ty);
-        if matches!(self, Self::StreamStart { .. } | Self::TimerSchedule { .. }) {
+        if matches!(
+            self,
+            Self::StreamStart { metadata: true, .. } | Self::TimerSchedule { metadata: true, .. }
+        ) {
             signature.params.push(metadata_parameter());
         }
         Ok(signature)

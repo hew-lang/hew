@@ -250,7 +250,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 CodegenError::FailClosed("completion lacks its receive member".into())
             })?;
         // Retried requests already own a sealed envelope and its metadata.
-        let (args, metadata) = if sealed {
+        let (args, metadata) = if sealed || !matches!(args, [_, .., ArgumentTransfer::Borrow(_)]) {
             (
                 args,
                 self.ctx.ptr_type(AddressSpace::default()).const_null(),

@@ -269,8 +269,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   Declare `mailbox 256 waiters 32;` to set the two limits or
   `mailbox unbounded;` to remove them. A call that finds the waiter list
   full returns `ActorError.Rejected` with `SendError.Full` and the original
-  request, so generic helpers over completion calls take
-  `ActorError<E, Req>`.
+  request. A bare `ActorError` annotation on a completion call no longer
+  type-checks. For a handler without a declared failure, change
+  `Result<i64, ActorError>` to `Result<i64, ActorError<Never, _>>` or
+  omit the annotation. Generic helpers take `ActorError<E, Req>`.
 
 ### Behaviour changes
 

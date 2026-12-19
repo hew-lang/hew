@@ -2054,31 +2054,39 @@ impl Checker {
     }
 
     /// A forked call or a `select` source runs apart from the actor's turn, so
-    /// it cannot be a call to one of the actor's own methods.
+    /// it cannot call the actor's own methods or resize its mailbox. Return
+    /// true on refusal so the caller can avoid a second source diagnostic.
     pub(super) fn refuse_concurrent_actor_method(
         &mut self,
         call: &Span,
         reason: ActorMethodRefusal,
-    ) {
+    ) -> bool {
         let key = SpanKey::in_module(call, self.current_module_idx);
-        if matches!(
-            self.actor_delivery_calls.get(&key),
-            Some(crate::actor_delivery::ActorDeliveryCall::MailboxSetBound { .. })
-        ) {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
+        if let Some(crate::actor_delivery::ActorDeliveryCall::MailboxSetBound { waiters }) =
+            self.actor_delivery_calls.get(&key)
+        {
+            let method = if *waiters {
+                "set_waiters"
+            } else {
+                "set_capacity"
+            };
+            self.report_error_with_suggestions(
+                TypeErrorKind::MailboxOwner,
                 call,
-                format!("a mailbox bound can only change on the owning actor's turn: {reason}"),
+                format!("`mailbox.{method}` requires the owning actor's turn because {reason}"),
+                vec!["call the setter directly in the actor's receive handler".to_string()],
             );
-            return;
+            return true;
         }
         let Some(CallTarget::User(declaration)) = self.call_target(&key) else {
-            return;
+            return false;
         };
         let declaration = *declaration;
-        if let Some(owner) = self.actor_method_owner(declaration) {
-            self.report_actor_method_outside(declaration, owner, call, reason);
-        }
+        let Some(owner) = self.actor_method_owner(declaration) else {
+            return false;
+        };
+        self.report_actor_method_outside(declaration, owner, call, reason);
+        true
     }
 
     pub(super) fn report_actor_method_outside(
@@ -3854,7 +3862,11 @@ impl Checker {
         // Synthesize the operand without executing the ordinary await's
         // ownership transition. Select prepares every handle before choosing.
         let ty = self.synthesize(operand, operand_span);
-        self.refuse_concurrent_actor_method(operand_span, ActorMethodRefusal::Select);
+        if ty == Ty::Error
+            || self.refuse_concurrent_actor_method(operand_span, ActorMethodRefusal::Select)
+        {
+            return (Ty::Error, None);
+        }
         let ty = self.subst.resolve(&ty);
         if let Ty::Task(result) = &ty {
             return (

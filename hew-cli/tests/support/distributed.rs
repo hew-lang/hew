@@ -117,33 +117,11 @@ pub fn compiled_fixture(
     );
     check(emit_dir.path());
 
-    // Publish the emit directory under its key in one rename. If another
-    // process published first, its executable came from the same inputs, so
-    // this one is dropped.
-    let staged = emit_dir.keep();
-    if std::fs::rename(&staged, &cached).is_err() {
-        let _ = std::fs::remove_dir_all(&staged);
-    }
-    // Executables from earlier inputs are never used again. Leave staging
-    // directories alone: another process may still be compiling into one.
-    if let Ok(entries) = std::fs::read_dir(&cache_root) {
-        for entry in entries.flatten() {
-            let entry_name = entry.file_name();
-            let published = entry_name.len() == 16
-                && entry_name
-                    .to_string_lossy()
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit());
-            if published && entry.path() != cached {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-        }
-    }
-    assert!(
-        binary.is_file(),
-        "cached {name} binary missing at {}",
-        binary.display()
-    );
+    // Publish just the executable. Other profiles and compiler builds can
+    // still hold paths returned by this cache, even between launches in
+    // the same scenario. Cargo owns reclamation of its target directory.
+    std::fs::create_dir_all(&cached).expect("create keyed fixture directory");
+    std::fs::rename(&fresh, &binary).expect("publish fixture executable");
     binary
 }
 

@@ -192,6 +192,26 @@ fn compiled_node_binary() -> &'static Path {
     NODE_BINARY.get_or_init(|| compile_node("dist_node"))
 }
 
+#[test]
+fn another_optimization_level_keeps_the_first_fixture_executable() {
+    require_codegen();
+    let compile = |level: &str| {
+        support::distributed::compiled_fixture(
+            &hew_binary(),
+            "service_client",
+            &["--opt-level", level],
+            DIST_NODE_COMPILE_TIMEOUT,
+            |_| {},
+        )
+    };
+    // A scenario can pause after resolving its path while a second
+    // process publishes another build. Reproduce that order directly.
+    let first = compile("0");
+    let second = compile("2");
+    assert_ne!(first, second);
+    assert!(first.is_file() && second.is_file());
+}
+
 fn compile_node(name: &str) -> PathBuf {
     // An explicit compiler carries its own staged runtime; leave
     // those products intact for the caller's qualification.

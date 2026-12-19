@@ -230,6 +230,17 @@ Old spellings and layouts quoted below are history, not current guidance.
   `into_iter()`. For copies, snapshots or copying pipelines, box a cloneable
   implementor as `dyn (Trait + Clone)`. A user trait named `Clone` supplies
   only its own methods and does not make an object shared.
+- A generator's `Send` is inferred from what it captures and holds across a
+  suspension. A written `Generator<Y, R>` parameter, record field or actor
+  reply is local-only: keep the producer inferred, or take a generic
+  parameter with a `Send` bound. A non-waiting generator can fill
+  `dyn Iterator<Item = Y>`; adapt a waiting one with
+  `stream.from_generator`, which takes a `Send` generator.
+- `receive gen fn rows() -> Y fails E` returns
+  `Stream<Result<Y, ActorError<E>>>`. Match each item as `Ok(y)`. A declared
+  failure gives one final `Err(.Failed(e))` and a producer crash one final
+  `Err(.Trapped(info))`, then the end. `ActorError.split()` separates a
+  declared failure from the other actor errors.
 
 ### Behaviour changes
 
@@ -330,6 +341,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   `.clone()`, copies of values that hold the type, and the detach of a
   shared `dyn (Trait + Clone)`. Side effects in a `clone` body become
   visible where they were skipped before.
+- Calling an actor generator constructs a stream, and its first pull
+  submits the request; closing an unopened stream discards the arguments
+  without running the handler. Once started, the producer holds its actor
+  until the consumer closes the stream or reads its end or terminal failure.
+  A last successful item alone does not release it. Calling back into the
+  producer before that, including through a joined task, is a wait cycle
+  that crashes the waiting turn with `CrashKind.WaitCycle`.
 
 ### Native, ABI and wire changes
 
@@ -483,6 +501,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 - Shared trait objects carry a count beside the payload, and dynamic calls
   carry the receiver's access mode. Rebuild code that uses them against the
   matching runtime and sandbox VM.
+- Generated code calls the new `hew_actor_stream_request`,
+  `hew_actor_stream_result` and `hew_actor_stream_poll_release` exports.
+  Rebuild native programs and embedders against the matching runtime.
 
 ## Hew 0.14.0
 

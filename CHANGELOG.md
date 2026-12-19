@@ -23,6 +23,11 @@
 - `HEW_FORMAT=json` makes every command whose output is text or JSON print
   JSON, without passing `--format json` to each one. `hew explain` takes
   `--format json` for a page or for the list of codes.
+- `std.observe` exposes the hot-tier collection counters
+  `collection.retains_total`, `collection.copied_elements_total`,
+  `collection.copied_bytes_total` and `collection.traversed_slots_total`, and
+  a deterministic `N` versus `4N` end-to-end suite checks the normative
+  cost-model guarantees.
 
 ### Fixed
 

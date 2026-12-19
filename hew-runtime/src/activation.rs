@@ -879,9 +879,12 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     reply_channel,
                     checked_fault: crate::actor_native::CheckedActorFault::default(),
                     caller,
-                    // SAFETY: this request node retains its owned envelope.
-                    request_deadline: unsafe {
-                        crate::request_state::message_deadline(envelope_ptr)
+                    request_deadline: if reply_channel.is_null() {
+                        // The sender's budget ended at one-way admission.
+                        crate::request_deadline::RequestDeadline::default()
+                    } else {
+                        // SAFETY: this request node retains its owned envelope.
+                        unsafe { crate::request_state::message_deadline(envelope_ptr) }
                     },
                     value_owner: std::ptr::null(),
                     actor_message_type: msg_type,

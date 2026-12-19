@@ -213,23 +213,17 @@ impl ReadyWork for InboundAsk {
 enum PendingState {
     Input(Option<InboundRequest>),
     Active(*mut HewActorCall),
-    Queued {
-        request: Arc<crate::request_state::RequestState>,
-        timer: *mut crate::coro_sleep::HewCoroSleep,
-    },
+    Queued(Arc<crate::request_state::RequestState>),
     Done,
 }
 
 impl Drop for PendingState {
     fn drop(&mut self) {
-        // SAFETY: the pending owner exclusively owns each operation and timer.
+        // SAFETY: the pending owner exclusively owns each operation.
         unsafe {
             match self {
                 Self::Active(operation) => hew_actor_call_free(*operation),
-                Self::Queued { request, timer } => {
-                    request.withdraw();
-                    crate::coro_sleep::hew_coro_sleep_free(*timer);
-                }
+                Self::Queued(request) => request.withdraw(),
                 Self::Input(_) | Self::Done => {}
             }
         }
@@ -306,9 +300,8 @@ impl PendingCall {
                 let queued = if discarded {
                     PendingState::Done
                 } else {
-                    // SAFETY: the taken local admission transfers its timer once.
-                    let (request, timer) = unsafe { (*operation).take_queued() };
-                    PendingState::Queued { request, timer }
+                    // SAFETY: the active operation retains its request until we replace it.
+                    PendingState::Queued(unsafe { (*operation).queued_request() })
                 };
                 self.state = queued;
                 send_reply_envelope(
@@ -355,13 +348,7 @@ impl PendingCall {
             return true;
         }
         let _remote_trace_source = crate::tracing::enter_remote_trace_source();
-        if let PendingState::Queued { request, timer } = &self.state {
-            if request.deadline.expired()
-                // SAFETY: this pending publication retains the moved timer.
-                || (!timer.is_null() && unsafe { crate::coro_sleep::hew_coro_sleep_status(*timer) } > 0)
-            {
-                request.withdraw();
-            }
+        if let PendingState::Queued(request) = &self.state {
             return request.terminal();
         }
         if let PendingState::Input(request) = &mut self.state {

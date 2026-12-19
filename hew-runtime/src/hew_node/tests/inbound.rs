@@ -1231,17 +1231,16 @@ fn mailbox_admission_precedes_dispatch_and_preserves_queued_authority() {
                 )
             };
             // SAFETY: admission is ready while no actor worker has claimed the message.
-            let (request, timer) = unsafe {
+            let request = unsafe {
                 assert_eq!(crate::actor_call_native::hew_actor_call_poll(operation), 0);
                 assert!(matches!(
                     (*operation).take_outcome(ptr::null_mut()),
                     crate::request_state::RequestOutcome::Submitted { discarded: false }
                 ));
-                let queued = (*operation).take_queued();
+                let queued = (*operation).queued_request();
                 crate::actor_call_native::hew_actor_call_free(operation);
                 queued
             };
-            assert!(timer.is_null());
             assert!(
                 !request.terminal(),
                 "taking admission must leave dispatch possible"

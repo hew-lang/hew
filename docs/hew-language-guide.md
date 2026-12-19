@@ -6705,7 +6705,7 @@ other code in this process. The returned `Publication<Counter>` owns the
 name and the handles granted through it. A typed lookup returns an ordinary
 actor handle.
 
-```hew
+```hew,no_run
 actor Counter {
     var count: i64;
     receive fn increment() -> i64 {

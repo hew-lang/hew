@@ -563,3 +563,17 @@ fn operation_timeout_requires_one_named_duration_and_an_io_declaration() {
         output.errors
     );
 }
+
+#[test]
+fn operation_timeout_marker_is_reserved_for_standard_library_declarations() {
+    let output = check_source(
+        r#"
+        #[io_timeout]
+        fn get(url: string) -> i64 { 1 }
+        fn main() { let _ = get("x", timeout: 1s); }
+        "#,
+    );
+    assert!(output.errors.iter().any(|error| matches!(
+        &error.kind, crate::error::TypeErrorKind::UnknownAttribute { name } if name == "io_timeout"
+    )), "{:?}", output.errors);
+}

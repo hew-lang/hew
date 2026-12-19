@@ -1427,7 +1427,7 @@ impl Checker {
             .is_some_and(|known| known.inferred_return)
         {
             let importer = self.current_module.replace(module_path.to_string());
-            let sig = self.build_fn_sig_from_decl(function);
+            let sig = self.build_fn_sig_from_decl(declaration, function);
             self.current_module = importer;
             self.insert_fn_sig(declaration, sig);
         }

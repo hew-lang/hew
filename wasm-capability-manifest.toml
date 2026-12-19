@@ -659,20 +659,10 @@ native_only_modules = ["std.net.quic"]
 [[feature]]
 id = "dns"
 generate = "refuse"
-generate_functions = [
-  "std.net.dns.resolve",
-  "std.net.dns.lookup_host",
-  "std.net.dns.resolve_timed",
-  "std.net.dns.lookup_host_timed",
-]
+generate_functions = ["std.net.dns.resolve", "std.net.dns.lookup_host"]
 generate_endpoints = ["hew_dns_resolve", "hew_dns_lookup_host"]
 deterministic = "refuse"
-deterministic_functions = [
-  "std.net.dns.resolve",
-  "std.net.dns.lookup_host",
-  "std.net.dns.resolve_timed",
-  "std.net.dns.lookup_host_timed",
-]
+deterministic_functions = ["std.net.dns.resolve", "std.net.dns.lookup_host"]
 deterministic_endpoints = ["hew_dns_resolve", "hew_dns_lookup_host"]
 enum_variant = "Dns"
 label = "std.net.dns resolver operations"

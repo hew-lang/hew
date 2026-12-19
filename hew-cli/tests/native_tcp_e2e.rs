@@ -197,8 +197,6 @@ fn network_timeouts_require_explicit_duration_units() {
         "net.connect_timeout(\"127.0.0.1:9\", TIME)",
         "conn.set_read_timeout(TIME)",
         "conn.set_write_timeout(TIME)",
-        "dns.resolve_timed(\"localhost\", TIME)",
-        "dns.lookup_host_timed(\"localhost\", TIME)",
         "dns.resolve(\"localhost\", timeout: TIME)",
         "dns.lookup_host(\"localhost\", timeout: TIME)",
         "client.get(\"https://example.com\", timeout: TIME)",
@@ -256,17 +254,25 @@ import std.net;
 import std.net.dns;
 
 fn main() {
+    match dns.resolve("127.0.0.1", timeout: 0ns) {
+        .Err(net.NetError.TimedOut(_)) => {}
+        _ => panic("zero must refuse resolution"),
+    }
+    match dns.lookup_host("127.0.0.1", timeout: -1s) {
+        .Err(net.NetError.TimedOut(_)) => {}
+        _ => panic("negative must refuse resolution"),
+    }
     let direct = dns.lookup_host("127.0.0.1").expect("numeric host");
     println(direct);
-    let timed = dns.lookup_host_timed("127.0.0.1", 1s).expect("timed numeric host");
+    let timed = dns.lookup_host("127.0.0.1", timeout: 1s).expect("timed numeric host");
     println(timed);
-    let addrs = dns.resolve_timed("127.0.0.1", 1s).expect("timed resolve");
+    let addrs = dns.resolve("127.0.0.1", timeout: 1s).expect("timed resolve");
     println(addrs.len() > 0);
     match dns.resolve("") {
         .Err(net.NetError.InvalidArgument(detail)) => println(!detail.is_empty()),
         _ => panic("expected InvalidArgument for empty hostname"),
     }
-    match dns.lookup_host_timed("", 1s) {
+    match dns.lookup_host("", timeout: 1s) {
         .Err(net.NetError.InvalidArgument(detail)) => println(!detail.is_empty()),
         _ => panic("expected InvalidArgument for timed empty hostname"),
     }

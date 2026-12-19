@@ -995,10 +995,7 @@ impl Checker {
                 .iter()
                 .any(|a| a.name().is_some_and(|n| n.name.as_str() == "timeout"))
                 && !param_names.iter().any(|n| n == "timeout")
-                && (offload
-                    || declaration.is_some_and(|id| {
-                        crate::runtime_call::accepts_io_timeout(&self.defs, id)
-                    })) =>
+                && (offload || sig.io_timeout) =>
             {
                 self.io_timeouts
                     .insert(SpanKey::in_module(span, self.current_module_idx));

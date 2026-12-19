@@ -101,6 +101,7 @@ impl ServerMethods for Server {
         }
     }
     /// Accept the next incoming HTTP request.
+    #[io_timeout]
     fn accept(self) -> Request fails net.NetError {
         let request = unsafe {
             hew_http_server_recv(self)
@@ -277,6 +278,7 @@ impl RequestMethods for Request {
         pairs
     }
     /// Return the request body decoded according to `encoding`.
+    #[io_timeout]
     fn body(self, encoding: string) -> string fails net.NetError {
         if !encoding.is_empty() && encoding.to_lower() != "utf-8" {
             return error net.NetError.InvalidArgument(f"unsupported HTTP body encoding: {encoding}");
@@ -293,6 +295,7 @@ impl RequestMethods for Request {
         value
     }
     /// Consume this request and send a full HTTP response.
+    #[io_timeout]
     fn respond(consume self, status: i64, content_type: string, body: string) fails net.NetError {
         if !valid_response_status(status) {
             return error net.NetError.InvalidArgument(f"HTTP response status {status} must be in 100..=599");
@@ -305,14 +308,17 @@ impl RequestMethods for Request {
         }
     }
     /// Send a plain-text HTTP response.
+    #[io_timeout]
     fn respond_text(consume self, status: i64, body: string) fails net.NetError {
         self.respond(status, "text/plain; charset=utf-8", body)?;
     }
     /// Send a JSON HTTP response.
+    #[io_timeout]
     fn respond_json(consume self, status: i64, json: string) fails net.NetError {
         self.respond(status, "application/json", json)?;
     }
     /// Begin a streaming response.
+    #[io_timeout]
     fn respond_stream(consume self, status: i64, content_type: string) -> Sink<string> fails net.NetError {
         if !valid_response_status(status) {
             return error net.NetError.InvalidArgument(f"HTTP response status {status} must be in 100..=599");

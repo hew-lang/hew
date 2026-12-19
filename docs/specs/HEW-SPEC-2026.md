@@ -5569,7 +5569,7 @@ Signatures the rules fix:
 | `fs.read(path)` | `-> Result<string, IoError>` (`InvalidUtf8` on bad UTF-8) |
 | `stream.pipe(capacity)` | `-> Result<(Sink<T>, Stream<T>), PipeError>` |
 | `stream.open(path)` | `-> Result<Stream<bytes>, fs.IoError>` |
-| `dns.resolve(host)`, `dns.resolve_timed(host, d)` | `-> Result<Vec<string>, NetError>` |
+| `dns.resolve(host)`, `dns.resolve(host, timeout: d)` | `-> Result<Vec<string>, NetError>` |
 | `observe.read(key)` | `-> Option<i64>` |
 | `observe.barrier()` | `-> Result<(), ObserveError>` |
 | `http.Server.accept()` | `-> Result<Request, NetError>` |

@@ -3281,6 +3281,8 @@ pub struct ImplMethodProvenance {
               an enum would force per-flag enum-variant matches at every read site"
 )]
 pub struct FnSig {
+    /// The installed standard library declares this operation deadline-aware.
+    pub io_timeout: bool,
     /// A written return hole is owned by the function body and shared by its callers.
     pub inferred_return: bool,
     /// Declaration-owned computations for omitted arguments, aligned with `params`.
@@ -3392,6 +3394,7 @@ pub struct ReceiverObligation {
 impl Default for FnSig {
     fn default() -> Self {
         Self {
+            io_timeout: false,
             inferred_return: false,
             param_defaults: Vec::new(),
             impl_method: None,

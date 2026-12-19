@@ -19,7 +19,7 @@ mod semaphore;
 pub use semaphore::SemaphoreOp;
 
 mod async_io;
-pub use async_io::{accepts_io_timeout, AsyncIoLoan, AsyncIoOp, AsyncIoResume, IoHandleKind};
+pub use async_io::{AsyncIoLoan, AsyncIoOp, AsyncIoResume, IoHandleKind};
 mod tcp;
 pub use tcp::TcpOp;
 mod file_resources;

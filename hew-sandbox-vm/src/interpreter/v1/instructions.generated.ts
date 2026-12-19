@@ -1191,7 +1191,8 @@ export type TcpOp =
   | "ConnectionClose"
   | "ReadTimeout"
   | "WriteTimeout"
-  | "BroadcastExcept";
+  | "BroadcastExcept"
+  | "ReadStream";
 export type TermV1 = { span?: SpanV1 | null | null; source_site?: number } & (
   | { op: "materialize"; operation: OpV1; normal: Edge; failure: Edge }
   | { op: "return"; value: BoundaryOperand | null }

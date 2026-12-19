@@ -454,7 +454,7 @@ struct PendingRegistryFlush {
     /// connection FIFO: later registry events park BEHIND earlier unsent ones,
     /// so an ADD can never be replayed after a newer REMOVE for the same name
     /// — ordering is preserved end to end).
-    intents: Vec<crate::envelope::RegistryGossipPayload>,
+    intents: Vec<gossip::RegistryGossipIntent>,
     /// Failed drain attempts so far (bounded by
     /// [`MAX_REGISTRY_FLUSH_RETRY_ATTEMPTS`]).
     attempts: u32,

@@ -225,17 +225,34 @@ pub(crate) fn handle_frame(
 /// to the imported descriptor. Cancellation covers both a reply in flight and
 /// a reply already deposited but not yet taken.
 pub(super) struct LookupLease {
-    owner: Weak<ServiceExports>,
+    owner: Option<Weak<ServiceExports>>,
     issuer: NodeSessionIdentity,
     request: u64,
+    acquired: bool,
+}
+
+impl LookupLease {
+    /// Disarm release when the issuer has already answered with a definitive
+    /// refusal (`NotFound`, `TypeMismatch`, `AtCapacity`) and never allocated a grant.
+    fn disarm(mut self) {
+        self.owner = None;
+    }
 }
 
 impl Drop for LookupLease {
     fn drop(&mut self) {
-        if let Some(owner) = self.owner.upgrade() {
-            owner.relinquish(self.issuer, self.request);
+        if let Some(owner) = self.owner.as_ref().and_then(Weak::upgrade) {
+            owner.relinquish(self.issuer, self.request, self.acquired);
         }
     }
+}
+
+fn definitive_issuer_denial(reply: &ReplyOutcome) -> bool {
+    reply.status != ReplyStatus::Success
+        && matches!(
+            reply.ask_error,
+            AskError::StaleRef | AskError::Refused | AskError::WorkerAtCapacity
+        )
 }
 
 struct Attempt {
@@ -245,6 +262,17 @@ struct Attempt {
 
 impl Drop for Attempt {
     fn drop(&mut self) {
+        if self
+            .pending
+            .outcome
+            .lock_or_recover()
+            .as_ref()
+            .is_some_and(definitive_issuer_denial)
+        {
+            if let Some(lease) = self.lease.take() {
+                lease.disarm();
+            }
+        }
         // Preparation checks the registration under the channel send lock.
         // A release therefore follows the request or prevents it entirely.
         reply_table().remove(self.pending.request_id);
@@ -265,13 +293,9 @@ fn request(
         Some(waker.clone()),
         PendingReplyKind::Lookup(claim.publication_token, issuer),
     );
-    let attempt = Attempt {
+    let mut attempt = Attempt {
         pending,
-        lease: Some(LookupLease {
-            owner: Arc::downgrade(&manager.service_exports),
-            issuer,
-            request: request_id,
-        }),
+        lease: None,
     };
     let bytes = frame(
         envelope::CTRL_LOOKUP_REQUEST,
@@ -298,6 +322,12 @@ fn request(
             }
         },
     )?;
+    attempt.lease = Some(LookupLease {
+        owner: Some(Arc::downgrade(&manager.service_exports)),
+        issuer,
+        request: request_id,
+        acquired: false,
+    });
     Ok(attempt)
 }
 
@@ -305,6 +335,7 @@ pub(super) struct RemoteLookup {
     recipient: NodeSessionIdentity,
     required: Option<Contract>,
     attempts: Vec<Attempt>,
+    send_error: Option<AskError>,
 }
 
 impl RemoteLookup {
@@ -326,17 +357,33 @@ impl RemoteLookup {
             .transpose()
             .map_err(|_| AskError::Refused)?
             .unwrap_or_default();
-        let attempts = connection::lookup_peers(manager, target)
-            .into_iter()
-            .filter_map(|claim| request(manager, claim, name, &contract, waker).ok())
-            .collect::<Vec<_>>();
+        let mut attempts = Vec::new();
+        let mut send_error = None;
+        for claim in connection::lookup_peers(manager, target) {
+            match request(manager, claim, name, &contract, waker) {
+                Ok(attempt) => attempts.push(attempt),
+                Err(err) => {
+                    // A local blocking-pool failure precedes any publisher
+                    // admission check and must never report LookupError.AtCapacity.
+                    let mapped = match err {
+                        AskError::WorkerAtCapacity => AskError::Partition,
+                        other => other,
+                    };
+                    send_error = Some(match send_error {
+                        Some(current) => select_lookup_error(current, mapped),
+                        None => mapped,
+                    });
+                }
+            }
+        }
         if attempts.is_empty() {
-            return Err(AskError::StaleRef);
+            return Err(send_error.unwrap_or(AskError::StaleRef));
         }
         Ok(Self {
             recipient,
             required,
             attempts,
+            send_error,
         })
     }
 
@@ -358,31 +405,51 @@ impl RemoteLookup {
     }
 
     fn take(&mut self) -> Result<HewLocalPidId, AskError> {
-        let mut error = AskError::StaleRef;
+        let mut error = self.send_error.unwrap_or(AskError::StaleRef);
         for attempt in &mut self.attempts {
             let Some(reply) = attempt.pending.outcome.lock_or_recover().take() else {
                 continue;
             };
             if reply.status != ReplyStatus::Success {
-                if reply.ask_error == AskError::WorkerAtCapacity {
-                    error = AskError::WorkerAtCapacity;
-                } else if reply.ask_error == AskError::Refused
-                    && error != AskError::WorkerAtCapacity
-                {
-                    error = AskError::Refused;
+                if definitive_issuer_denial(&reply) {
+                    if let Some(lease) = attempt.lease.take() {
+                        lease.disarm();
+                    }
                 }
+                error = select_lookup_error(error, reply.ask_error);
                 continue;
             }
             let offer = envelope::decode_service_offer_payload(&reply.data)
                 .map_err(|_| AskError::DecodeFailure)?;
-            let lease = attempt.lease.take().ok_or(AskError::StaleRef)?;
+            let mut lease = attempt.lease.take().ok_or(AskError::StaleRef)?;
             let required = self.required.as_ref().ok_or(AskError::Refused)?;
             verify(&offer, &lease, self.recipient, required)?;
-            let descriptor = ImportedService::import(lease.owner.clone(), offer, Some(lease));
+            lease.acquired = true;
+            let owner = lease.owner.clone().ok_or(AskError::StaleRef)?;
+            let descriptor = ImportedService::import(owner, offer, Some(lease));
             return local_handles::register_current_imported_actor(descriptor)
                 .map_err(|_| AskError::LocalShutdown);
         }
         Err(error)
+    }
+}
+
+fn lookup_error_priority(error: AskError) -> u8 {
+    match error {
+        AskError::WorkerAtCapacity => 5,
+        AskError::Refused => 4,
+        AskError::VersionMismatch => 3,
+        AskError::ConnectionDropped | AskError::Partition | AskError::Timeout => 2,
+        AskError::LocalShutdown | AskError::Cancelled => 1,
+        _ => 0,
+    }
+}
+
+fn select_lookup_error(current: AskError, next: AskError) -> AskError {
+    if lookup_error_priority(next) > lookup_error_priority(current) {
+        next
+    } else {
+        current
     }
 }
 
@@ -465,8 +532,11 @@ pub unsafe extern "C" fn hew_node_lookup_new(
 ) -> *mut HewRemoteCall {
     let deadline = RequestDeadline::from_raw(deadline_ns);
     let setup = || -> Result<Lookup, AskError> {
-        if waker.is_null() || deadline.expired() {
+        if waker.is_null() {
             return Err(AskError::StaleRef);
+        }
+        if deadline.expired() {
+            return Err(AskError::Timeout);
         }
         // SAFETY: generated code lends both buffers for synchronous setup.
         let name = unsafe { hew_cabi::string::string_as_str(name) };

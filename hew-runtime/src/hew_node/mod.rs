@@ -2329,7 +2329,9 @@ unsafe fn register_location(
     if names.get(&key) == Some(&location) {
         return None;
     }
-    names.insert(key.clone(), location);
+    let displaced = names.insert(key.clone(), location).filter(|previous| {
+        previous.node() == location.node() && previous.incarnation() == location.incarnation()
+    });
 
     // Propagate to cluster gossip so remote nodes learn about this actor.
     if !node.cluster.is_null() {
@@ -2341,7 +2343,13 @@ unsafe fn register_location(
     if !node.conn_mgr.is_null() {
         // SAFETY: connection manager pointer is valid while the node is alive.
         unsafe {
-            connection::hew_connmgr_broadcast_registry_gossip(node.conn_mgr, &key, location, true);
+            connection::hew_connmgr_broadcast_registry_gossip_displaced(
+                node.conn_mgr,
+                &key,
+                location,
+                displaced,
+                true,
+            );
         }
     }
 

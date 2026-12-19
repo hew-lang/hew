@@ -99,9 +99,16 @@ impl HewAsyncIo {
     /// reader's request deadline (for example when a primed generator adapter is
     /// polled from a turn with a tighter or cleared deadline).
     pub(super) fn sync_reader_deadline(self: &Arc<Self>) {
-        // Regular-file pool reads have no reactor wait and must deliver their
-        // ready chunk or EOF even when the reader's deadline already expired.
-        if !self.is_pending() || (self.native.net.is_none() && !self.has_deadline()) {
+        // Regular-file pool reads and watched file reads already dispatched to
+        // the blocking pool must deliver their ready chunk or EOF even when the
+        // reader's deadline already expired.
+        if !self.is_pending()
+            || (self.native.net.is_none() && !self.has_deadline())
+            || self
+                .native
+                .pool_dispatched
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
             return;
         }
         let req_raw = crate::request_deadline::RequestDeadline::current().raw();

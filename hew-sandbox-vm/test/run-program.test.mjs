@@ -846,6 +846,51 @@ test("a chunk completed across expiry precedes the terminal timeout", async (t) 
   assert.deepEqual(pulls, ["input", "blocked"]);
 });
 
+test("try_recv completed across expiry still precedes the terminal timeout", async (t) => {
+  const pulls = [];
+  await runFileReader(
+    t,
+    `
+    import std.fs;
+    import std.stream;
+
+    actor Reader {
+        receive fn read(consume input: Stream<Result<bytes, fs.IoError>>) {
+            assert(input.try_recv().expect("data").expect("bytes") == b"abc");
+            match input.recv() {
+                .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
+                _ => panic("expected deferred timeout after try_recv"),
+            }
+            assert(input.recv().is_none());
+        }
+
+        receive fn ping() { println("reader still alive"); }
+    }
+
+    fn main() {
+        let reader = spawn Reader;
+        let input = stream.open("input").expect("open");
+        scope within 10ms {
+            let _ = reader.read(input);
+        } handle failure {
+            match failure {
+                .Deadline { message } => {}
+                .Fault { message } => panic(message),
+            }
+        };
+        reader.ping().expect("ping");
+        stop(reader);
+        stopped(reader);
+    }
+  `,
+    async (path) => {
+      pulls.push(path);
+      return new Blob(["abc"]);
+    },
+  );
+  assert.deepEqual(pulls, ["input"]);
+});
+
 test("a crashed pipe producer still faults the reader after queued items", async () => {
   const source = fs.readFileSync(
     path.join(

@@ -807,6 +807,9 @@ mod native {
         /// Set when a socket-configured read timeout (not a reader request
         /// deadline) fired this operation's timer.
         pub(super) socket_timeout_fired: std::sync::atomic::AtomicBool,
+        /// Set once a watched file stream has left the reactor and dispatched
+        /// its ready read to the blocking pool.
+        pub(super) pool_dispatched: std::sync::atomic::AtomicBool,
         /// The running pool job producing the result, told when its caller gives up.
         pub(super) detach: Mutex<Option<crate::blocking_pool::Detach>>,
     }

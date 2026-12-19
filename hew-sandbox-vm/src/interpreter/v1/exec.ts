@@ -5773,6 +5773,8 @@ class ExecutorV1 {
       return;
     }
     const deadline = act.context.requestDeadline;
+    const startedInTime =
+      deadline !== undefined && deadline > this.trace.virtualTimeMs;
     const read = source.pull();
     // Avoid unhandled rejections if a timeout or nonblocking probe wins first.
     read.catch(() => {});
@@ -5794,7 +5796,7 @@ class ExecutorV1 {
         channel.port2.postMessage(null);
       });
     } else if (deadline !== undefined) {
-      const active = deadline > this.trace.virtualTimeMs;
+      const active = startedInTime;
       // Virtual time can reach the deadline before a fulfilled snapshot's
       // promise callbacks run. Let the current host turn drain its microtasks
       // before timing out a still-pending pull. Only acceptance moves a cursor.
@@ -5836,6 +5838,13 @@ class ExecutorV1 {
         if (item === undefined) {
           expire();
           return;
+        }
+        if (
+          item !== null &&
+          startedInTime &&
+          deadline <= this.trace.virtualTimeMs
+        ) {
+          crossedDeadline = true;
         }
         advance = item?.accept;
         eof = item === null;

@@ -8182,12 +8182,7 @@ class ExecutorV1 {
     retry: () => void,
   ): (() => void) | undefined {
     const { callers, capacity, waiterLimit } = actor.admission;
-    if (
-      capacity === null ||
-      actor.mailbox.length > capacity ||
-      callers.size >= waiterLimit
-    )
-      return undefined;
+    if (capacity === null || callers.size >= waiterLimit) return undefined;
     callers.set(retry, sender);
     return () => callers.delete(retry);
   }
@@ -8236,12 +8231,6 @@ class ExecutorV1 {
     | "trapped" {
     if (!actor.alive || actor.closing) return "closed";
     const full = this.mailboxFull(actor);
-    // Shrinking a queue cannot authorize an eviction of existing work.
-    if (
-      actor.admission.capacity !== null &&
-      actor.mailbox.length > actor.admission.capacity
-    )
-      return "refused";
     let declared = full ? actor.layout.overflow : null;
     const acquire = () => {
       try {

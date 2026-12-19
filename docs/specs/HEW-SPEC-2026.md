@@ -9660,8 +9660,13 @@ the waiter count when it gains admission or stops waiting.
 Only the actor itself can change its bounds, using `mailbox.set_capacity(n)`
 and `mailbox.set_waiters(n)`. Each changes just its own bound, with the
 same range as the declaration. Lowering a bound preserves queued work and
-parked callers. No new place of that kind is available until occupancy
-falls below the new bound. Neither operation applies to an unbounded mailbox.
+parked callers. A queue above its new capacity still counts as full, so
+`block` can park callers up to the separate waiter bound,
+`drop_new` discards the incoming submission and `drop_old` replaces the oldest
+evictable one-way message or refuses with `SendError.Full` if none exists.
+Parked callers gain admission in order as occupancy falls below capacity.
+A lower waiter bound admits no new waiters until the count falls below it.
+Neither operation applies to an unbounded mailbox.
 
 ### 6.2 Admission and Overflow Policies
 

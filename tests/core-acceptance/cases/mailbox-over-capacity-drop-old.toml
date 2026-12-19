@@ -1,0 +1,13 @@
+[[case]]
+id = "mailbox-over-capacity-drop-old"
+intent = "Above capacity, drop_old refuses to displace obligated calls but still replaces an evictable one-way message."
+source = "cases/mailbox-over-capacity-drop-old.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "5\n6\n"
+exit = 0

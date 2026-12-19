@@ -1,0 +1,13 @@
+[[case]]
+id = "mailbox-over-capacity-block"
+intent = "After the queue shrinks below occupancy, the main caller and an actor park in order and exhaust the independent waiter bound."
+source = "cases/mailbox-over-capacity-block.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "1\n2\n3\n4\n"
+exit = 0

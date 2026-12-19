@@ -33,7 +33,7 @@ fn expired_file_operations_leave_the_target_untouched() {
         _ => panic("a write without a budget must time out"),
     }
     match fs.write_atomic(file, b"staged", timeout: 0ns) {
-        .Err(fs.CommitError.Uncertain(fs.IoError.TimedOut(_))) => {}
+        .Err(fs.CommitError.NotCommitted(fs.IoError.TimedOut(_))) => {}
         _ => panic("an atomic write must disclose the timeout"),
     }
     match fs.metadata(file, timeout: 0ns) {

@@ -117,6 +117,24 @@ impl HewAsyncIo {
         }
     }
 
+    #[cfg(all(test, unix))]
+    pub(super) fn fire_cap_for_test(self: &Arc<Self>) {
+        let cap = u64::try_from(self.cap.raw()).expect("operation has an inherited deadline");
+        // SAFETY: the private wheel lives through the terminal callback, which
+        // removes this operation's registration before the wheel is freed.
+        unsafe {
+            let wheel = crate::timer_wheel::hew_timer_wheel_new();
+            let now = crate::timer_wheel::timer_wheel_cursor_ms(wheel) * 1_000_000;
+            self.set_deadline_on_wheel(Duration::MAX, IoFailure::timed_out, now, wheel);
+            crate::timer_wheel::timer_wheel_tick_at(
+                wheel,
+                crate::timer_deadline::Deadline::from_nanos(cap),
+            );
+            self.clear_deadline();
+            crate::timer_wheel::hew_timer_wheel_free(wheel);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn has_deadline(&self) -> bool {
         self.native.deadline.lock_or_recover().is_some()

@@ -473,6 +473,7 @@ stable = [
   "hew_stream_last_errno",
   "hew_stream_last_error",
   "hew_stream_last_error_kind",
+  "hew_stream_last_offload_started",
   "hew_stream_last_write_committed",
   "hew_stream_next_layout",
   "hew_stream_pair_free",
@@ -2554,6 +2555,13 @@ discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_stream_last_error_kind"
+result = "none"
+params = []
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_stream_last_offload_started"
 result = "none"
 params = []
 release-symbol = ""

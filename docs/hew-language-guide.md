@@ -6262,6 +6262,12 @@ durations disable only the local limit on `dns.resolve_timed`,
 `dns.lookup_host_timed` and the QUIC stream timeout methods. Positive
 fractional milliseconds round upward at native APIs that use milliseconds.
 
+An operation that finishes before the timer wins keeps its result. If the
+deadline interrupts `conn.send(data)`, `SendError.WriteTimedOut(n)` reports
+how many bytes reached the OS. For `fs.write_atomic`, a timeout before the
+worker starts is `CommitError.NotCommitted`. Once the worker has started,
+a timeout is `CommitError.Uncertain` because the replacement may still happen.
+
 Use a value-producing scope to recover its structured failure after cleanup.
 
 ```hew

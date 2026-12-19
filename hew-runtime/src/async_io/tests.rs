@@ -1850,6 +1850,11 @@ fn ambient_expiry_prevents_offload_and_library_submission() {
             });
         let offload = submit_offload(&probe, ptr::null());
         for operation in [library, offload] {
+            assert_eq!(
+                hew_async_io_restore_error(operation),
+                AsyncIoStatus::Error as i32
+            );
+            assert!(!crate::stream_error::hew_stream_last_offload_started());
             let kind = hew_async_io_error_kind(operation);
             hew_async_io_free(operation);
             assert_eq!(kind, crate::stream_error::IO_ERROR_KIND_TIMED_OUT);
@@ -1863,7 +1868,7 @@ fn ambient_expiry_prevents_offload_and_library_submission() {
 }
 
 #[test]
-fn ambient_expiry_wins_a_late_result_and_preserves_a_ready_result() {
+fn ambient_expiry_does_not_rewrite_a_completed_transfer() {
     use crate::deterministic::{hew_simtime_disable, hew_simtime_enable, hew_simtime_set_ms};
     use crate::execution_context::{HewExecutionContext, TestExecutionContext};
     let _runtime = crate::runtime_test_guard();
@@ -1876,10 +1881,20 @@ fn ambient_expiry_wins_a_late_result_and_preserves_a_ready_result() {
     unsafe {
         let early = HewAsyncIo::new(ptr::null());
         let late = HewAsyncIo::new(ptr::null());
+        let accept = HewAsyncIo::new(ptr::null());
         drop(context);
         early.complete(Ok(IoValue::Count(1)));
         hew_simtime_set_ms(150);
         late.complete(Ok(IoValue::Count(2)));
+        let (handle, _peer) = crate::transport::tcp_socketpair_conn_for_test();
+        accept.complete(Ok(IoValue::Connection(AcceptedConnection(handle))));
+        let mut result = -1;
+        assert_eq!(
+            hew_async_io_take_handle(Arc::as_ptr(&accept), &raw mut result),
+            AsyncIoStatus::Success as i32
+        );
+        assert_eq!(result, i64::from(handle));
+        crate::transport::tcp_close_orphan_conn(handle);
         early.complete(Err(IoFailure::timed_out()));
         let mut count = 0;
         assert_eq!(
@@ -1888,14 +1903,79 @@ fn ambient_expiry_wins_a_late_result_and_preserves_a_ready_result() {
         );
         assert_eq!(count, 1);
         assert_eq!(
-            hew_async_io_error_kind(Arc::as_ptr(&late)),
-            crate::stream_error::IO_ERROR_KIND_TIMED_OUT
-        );
-        assert_eq!(
             hew_async_io_take_count(Arc::as_ptr(&late), &raw mut count),
-            AsyncIoStatus::Error as i32
+            AsyncIoStatus::Success as i32
         );
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
     }
     hew_simtime_disable();
+}
+
+#[test]
+fn ambient_offload_expiry_reports_started_only_after_worker_claim() {
+    let _runtime = crate::runtime_test_guard();
+    let probe = Arc::new(OffloadProbe::default());
+    let signal = Arc::new(ReadySignal::default());
+    let job = submit_offload(&probe, &descriptor(&signal));
+    probe.wait_for(|state| state.entered);
+    // SAFETY: the creator keeps the operation through publication and release.
+    let started = unsafe {
+        (*job).complete(Err(IoFailure::timed_out()));
+        hew_async_io_restore_error(job);
+        hew_async_io_free(job);
+        crate::stream_error::hew_stream_last_offload_started()
+    };
+    probe.update(|state| state.open = true);
+    let counts = probe.wait_for(|state| state.arguments_released == 1);
+    assert!(started);
+    assert_eq!((counts.ran, counts.results_released), (1, 1));
+    assert!(!crate::stream_error::hew_stream_last_offload_started());
+}
+
+#[cfg(unix)]
+#[test]
+fn ambient_tcp_timeout_reports_exactly_the_prefix_received_by_the_peer() {
+    use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+    let _runtime = crate::runtime_test_guard();
+    let _reactor = StopReactor::start();
+    let (handle, mut peer) = crate::transport::tcp_socketpair_conn_for_test();
+    let signal = Arc::new(ReadySignal::default());
+    let payload = vec![0xa5; 16 * 1024 * 1024];
+    let _context = TestExecutionContext::install(HewExecutionContext {
+        request_deadline: RequestDeadline::after(3_600_000_000_000),
+        ..HewExecutionContext::default()
+    });
+    // SAFETY: the test owns the request and keeps the byte loan live until free.
+    let committed = unsafe {
+        let bytes = crate::bytes::hew_bytes_from_static(
+            payload.as_ptr(),
+            u32::try_from(payload.len()).unwrap(),
+        );
+        let write = hew_async_tcp_write(handle, &raw const bytes, &descriptor(&signal));
+        assert_eq!(hew_async_io_status(write), AsyncIoStatus::Pending as i32);
+        // Advance only this operation's timer, leaving the shared wheel alone.
+        Arc::increment_strong_count(write);
+        let operation = Arc::from_raw(write);
+        operation.fire_cap_for_test();
+        drop(operation);
+        assert_eq!(
+            hew_async_io_restore_error(write),
+            AsyncIoStatus::Error as i32
+        );
+        let count = crate::stream_error::hew_stream_last_write_committed();
+        assert_eq!(write_failure(write), WriteFailure::TimedOut(count));
+        assert_eq!(
+            crate::stream_error::take_last_error_kind(),
+            crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+        );
+        hew_async_io_free(write);
+        crate::bytes::hew_bytes_drop(bytes.ptr);
+        count
+    };
+    assert_eq!(crate::transport::hew_tcp_close(handle), 0);
+    let mut received = Vec::new();
+    peer.read_to_end(&mut received).unwrap();
+    assert!(!received.is_empty() && received.len() < payload.len());
+    assert_eq!(committed, i64::try_from(received.len()).unwrap());
+    assert_eq!(received, &payload[..received.len()]);
 }

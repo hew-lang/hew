@@ -181,6 +181,38 @@ impl TypeFactService {
         width: PointerWidth,
         payloads: &Payloads,
     ) -> Result<Contract, String> {
+        self.wire_operation(
+            (&handler.wire_declaration, handler.declared_failure),
+            arguments,
+            request,
+            reply,
+            width,
+            payloads,
+        )
+    }
+
+    /// Metadata uses the same portable graph and reachability rules as a
+    /// service reply, with a fixed operation independent of the key name.
+    pub(crate) fn metadata_contract(
+        &self,
+        value: &ResolvedTy,
+        width: PointerWidth,
+    ) -> Result<Vec<u8>, String> {
+        let mut payloads = Payloads::default();
+        payloads.collect(value, self);
+        self.wire_operation(("hew.meta.v1", false), &[], &[], value, width, &payloads)?
+            .encode()
+    }
+
+    fn wire_operation(
+        &self,
+        (declaration, fails): (&str, bool),
+        arguments: &[ResolvedTy],
+        request: &[ResolvedTy],
+        reply: &ResolvedTy,
+        width: PointerWidth,
+        payloads: &Payloads,
+    ) -> Result<Contract, String> {
         let name = |ty: &ResolvedTy| {
             ResolvedTy::from_ty(&portable(self.defs(), payloads, &ty.to_ty()))
                 .map(|ty| ty.canonical_string())
@@ -247,12 +279,12 @@ impl TypeFactService {
             }
         }
         let mut contract = Contract::single(
-            &handler.wire_declaration,
+            declaration,
             Signature {
                 arguments: names(arguments)?,
                 request: names(request)?,
                 reply: name(reply)?,
-                fails: handler.declared_failure,
+                fails,
             },
             schemas,
         )?;

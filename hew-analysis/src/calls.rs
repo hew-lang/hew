@@ -419,6 +419,12 @@ fn collect_calls_in_expr_inner(spanned: &(Expr, Span), calls: &mut Vec<CallSite>
         Expr::Scope { body } | Expr::ForkBlock { body } | Expr::GenBlock { body } => {
             collect_calls_in_block(body, calls);
         }
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                collect_calls_in_expr(&binding.value, calls);
+            }
+            collect_calls_in_block(body, calls);
+        }
         Expr::ScopeDeadline { duration, body } => {
             collect_calls_in_expr(duration.as_ref(), calls);
             collect_calls_in_block(body, calls);

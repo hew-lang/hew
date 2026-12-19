@@ -3900,6 +3900,7 @@ fn verify_operation_shape(
     let expected_results = usize::from(!matches!(
         operation.kind,
         SemOpKind::TaskScopeEnter { .. }
+            | SemOpKind::MetadataScope { .. }
             | SemOpKind::TaskScopeClose { .. }
             | SemOpKind::RegisterDefer { .. }
             | SemOpKind::DestroyValue { .. }
@@ -3950,6 +3951,7 @@ fn verify_operation_shape(
     if matches!(
         operation.kind,
         SemOpKind::TaskScopeEnter { .. }
+            | SemOpKind::MetadataScope { .. }
             | SemOpKind::TaskScopeClose { .. }
             | SemOpKind::RegisterDefer { .. }
             | SemOpKind::EndBorrow { .. }
@@ -4022,6 +4024,7 @@ fn verify_operation_shape(
             }
         }
         SemOpKind::TaskScopeEnter { .. }
+        | SemOpKind::MetadataScope { .. }
         | SemOpKind::TaskScopeClose { .. }
         | SemOpKind::RegisterDefer { .. } => unreachable!("result-free marker handled above"),
         SemOpKind::ConstUnit => {
@@ -5611,7 +5614,9 @@ fn interceptor_refusal_origin(
         let Some(shape) = variants.shapes.get(shape.0 as usize) else {
             return false;
         };
-        shape.enum_ty == fields[0].1
+        fields
+            .iter()
+            .any(|(field, ty)| field == "response" && shape.enum_ty == *ty)
             && arms
                 .iter()
                 .filter(|arm| arm.target.target == target)
@@ -5743,6 +5748,7 @@ impl<'a> FailurePaths<'a> {
                 !matches!(
                     op.kind,
                     SemOpKind::EndBorrow { .. }
+                        | SemOpKind::MetadataScope { enter: false }
                         | SemOpKind::TaskScopeClose { .. }
                         | SemOpKind::DestroyValue { .. }
                         | SemOpKind::EndLifetime { .. }
@@ -6404,48 +6410,39 @@ fn verify_terminator_shape(
             if let Err(reason) = plan.verify(variants.aggregate_shapes, variants.shapes) {
                 invalid_operation(function, *id, reason, diagnostics);
             }
-            let input_ty = if codec.is_serialize() {
-                plan.root.clone()
-            } else {
-                codec.document_ty()
-            };
-            let valid_input = matches!(args.as_slice(), [arg] if arg.decision == crate::BoundaryDecision::Borrow && types.get(&arg.operand.value) == Some(&input_ty));
+            let valid_input = matches!(args.as_slice(), [arg] if arg.decision == crate::BoundaryDecision::Borrow && types.get(&arg.operand.value).is_some_and(|ty| codec.accepts_input(&plan.root, ty)));
             let valid_result = match result {
                 crate::CallResult::Value(value) => {
-                    let ty_matches = if codec.is_serialize() {
-                        value.ty == codec.document_ty()
-                    } else if codec.direction == hew_types::CodecDirection::TestInput {
-                        value.ty == plan.root
-                    } else {
-                        matches!(&value.ty, ResolvedTy::Named { head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Result), args, .. } if args.first() == Some(&plan.root))
-                    };
+                    let ty_matches = codec.accepts_output(&plan.root, &value.ty);
                     ty_matches && normal.args.iter().any(|arg| arg.value == value.id)
                 }
                 _ => false,
             };
             let text_cases_valid = match (decode_result, result) {
-                (Some(cases), crate::CallResult::Value(value)) if !codec.is_serialize() => variants
-                    .shapes
-                    .get(cases.shape.0 as usize)
-                    .is_some_and(|shape| {
-                        shape.enum_ty == value.ty
-                            && cases.ok != cases.error
-                            && shape.variants.len() == 2
-                            && shape.variants.get(cases.ok as usize).is_some_and(|case| {
-                                case.fields.len() == 1 && case.fields[0].ty == plan.root
-                            })
-                            && shape
-                                .variants
-                                .get(cases.error as usize)
-                                .is_some_and(|case| {
-                                    case.fields.len() == 1
-                                        && case.fields[0].ty == cases.error_ty
-                                        && plan.plans.contains_key(&cases.error_ty)
+                (Some(cases), crate::CallResult::Value(value))
+                    if codec.direction == hew_types::CodecDirection::Decode =>
+                {
+                    variants
+                        .shapes
+                        .get(cases.shape.0 as usize)
+                        .is_some_and(|shape| {
+                            shape.enum_ty == value.ty
+                                && cases.ok != cases.error
+                                && shape.variants.len() == 2
+                                && shape.variants.get(cases.ok as usize).is_some_and(|case| {
+                                    case.fields.len() == 1 && case.fields[0].ty == plan.root
                                 })
-                    }),
-                (None, _) => {
-                    codec.is_serialize() || codec.direction == hew_types::CodecDirection::TestInput
+                                && shape
+                                    .variants
+                                    .get(cases.error as usize)
+                                    .is_some_and(|case| {
+                                        case.fields.len() == 1
+                                            && case.fields[0].ty == cases.error_ty
+                                            && plan.plans.contains_key(&cases.error_ty)
+                                    })
+                        })
                 }
+                (None, _) => codec.direction != hew_types::CodecDirection::Decode,
                 _ => false,
             };
             if !valid_input

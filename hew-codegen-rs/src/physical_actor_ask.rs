@@ -749,6 +749,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .const_int(u64::from(message), false)
                     .into(),
                 payload,
+                llvm_type(
+                    self.ctx,
+                    &self
+                        .module
+                        .target
+                        .layout(&ResolvedTy::Bytes)
+                        .ok_or_else(|| {
+                            CodegenError::FailClosed("message metadata lacks bytes layout".into())
+                        })?
+                        .repr,
+                )?
+                .const_zero(),
             ],
         )?;
         let reason_ty = ResolvedTy::from_ty(&hew_types::Ty::send_error())

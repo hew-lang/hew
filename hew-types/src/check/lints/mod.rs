@@ -909,6 +909,13 @@ fn walk_expr_inner<V: NodeVisitor>(expr: &Expr, span: &Span, visitor: &mut V) {
             }
         }
         Expr::ForkChild { expr, .. } => walk_expr(&expr.0, &expr.1, visitor),
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                walk_expr(&binding.key.0, &binding.key.1, visitor);
+                walk_expr(&binding.value.0, &binding.value.1, visitor);
+            }
+            walk_block(body, visitor);
+        }
         Expr::ScopeDeadline { duration, body } => {
             walk_expr(&duration.0, &duration.1, visitor);
             walk_block(body, visitor);

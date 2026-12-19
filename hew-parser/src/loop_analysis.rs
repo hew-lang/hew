@@ -252,6 +252,12 @@ fn ast_expr_has_break_inner(expr: &Expr, query: BreakQuery, depth: usize) -> boo
         // inside them counts for the outer loop (safe direction — types loop
         // Unit rather than Never).
         Expr::Scope { body } | Expr::ForkBlock { body } => ast_block_has_break(body, query, depth),
+        Expr::With { bindings, body, .. } => {
+            bindings
+                .iter()
+                .any(|b| ast_expr_has_break(&b.value.0, query, depth))
+                || ast_block_has_break(body, query, depth)
+        }
         Expr::ScopeDeadline { duration, body } => {
             ast_expr_has_break(&duration.0, query, depth) || ast_block_has_break(body, query, depth)
         }

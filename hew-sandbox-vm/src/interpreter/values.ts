@@ -3,6 +3,23 @@ import { IndexedString, stringValue } from "./strings.js";
 import { cloneEncoding } from "./v1/encoding-storage.js";
 export { boolStringValue, literalValue, stringValue } from "./strings.js";
 
+/** The immutable context sealed with a request, separate from its Hew fields. */
+export interface DeliveryContext {
+  readonly trace: {
+    readonly traceIdHi: bigint;
+    readonly traceIdLo: bigint;
+    readonly spanId: bigint;
+    readonly parentSpanId: bigint;
+  };
+  readonly metadata?: ReadonlyMap<
+    string,
+    {
+      readonly schema: string;
+      readonly bytes: Uint8Array;
+    }
+  >;
+}
+
 /** One creator-owned membership list; payload destruction uses the ordinary VM release path. */
 export interface RcOwner {
   blocks: Set<RcCell>;
@@ -187,6 +204,7 @@ export type VmValue =
       shape?: number;
       fields: VmValue[];
       managedCaptures?: readonly number[];
+      delivery?: DeliveryContext;
     }
   | {
       kind: "enum";
@@ -333,6 +351,7 @@ export function cloneValue(value: VmValue): VmValue {
         typeId: value.typeId,
         shape: value.shape,
         managedCaptures: value.managedCaptures,
+        delivery: value.delivery,
         fields: cloneItems(value.fields.length, (i) =>
           cloneValue(value.fields[i]!),
         ),

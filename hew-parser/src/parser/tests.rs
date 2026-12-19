@@ -4245,7 +4245,7 @@ fn parse_scope_deadline_preserves_duration_and_result() {
 fn trait_method_preserves_consuming_self_and_consume_param() {
     let source = r"
 trait Fluent {
-    fn with(consume self, consume child: Child) -> Self;
+    fn with_child(consume self, consume child: Child) -> Self;
 }
 ";
     let result = parse(source);

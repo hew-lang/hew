@@ -51,7 +51,14 @@ fn sender_stamp<'ctx>(
     let stamp = coro::entry_storage(
         ctx,
         entry,
-        caller_stamp_type(ctx, &runtime_abi::module_target_data(llvm)).into(),
+        ctx.struct_type(
+            &[
+                caller_stamp_type(ctx, &runtime_abi::module_target_data(llvm)).into(),
+                ptr.into(),
+            ],
+            false,
+        )
+        .into(),
         "sender.stamp",
     )?;
     coro::emit_lifetime_start(ctx, llvm, builder, stamp)?;
@@ -3276,6 +3283,90 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(status.as_basic_value().into_int_value())
     }
 
+    fn submission_snapshot(
+        &self,
+        message: inkwell::values::StructValue<'ctx>,
+    ) -> CodegenResult<inkwell::values::StructValue<'ctx>> {
+        Ok(self
+            .builder
+            .build_extract_value(message, 3, "submission.metadata")
+            .llvm_ctx("read sealed metadata")?
+            .into_struct_value())
+    }
+
+    fn drop_submission_snapshot(
+        &self,
+        snapshot: inkwell::values::StructValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let data = self
+            .builder
+            .build_extract_value(snapshot, 0, "metadata.backing")
+            .llvm_ctx("take metadata byte owner")?;
+        let release = external_drop(self.ctx, self.llvm, "hew_bytes_drop_managed")?;
+        self.runtime_call_void(release, &[data.into()], "hew_bytes_drop_managed")
+    }
+
+    fn seal_submission_snapshot(
+        &self,
+        message: inkwell::values::StructValue<'ctx>,
+        source: StorageId,
+        unwind: Option<&PhysicalEdge>,
+    ) -> CodegenResult<inkwell::values::StructValue<'ctx>> {
+        let snapshot = self.submission_snapshot(message)?;
+        let slot = self
+            .value_emitter()
+            .entry_scratch(snapshot.get_type().into(), "metadata.snapshot")?;
+        self.builder
+            .build_store(slot, snapshot)
+            .llvm_ctx("initialize rejection context")?;
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let seal = get_or_declare_external(
+            self.llvm,
+            "hew_meta_seal",
+            self.ctx.i32_type().fn_type(&[ptr.into(); 2], false),
+        )?;
+        let status = self
+            .runtime_call_value(
+                seal,
+                &[self.invocation_state().into(), slot.into()],
+                "metadata.status",
+            )?
+            .into_int_value();
+        let ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                self.ctx.i32_type().const_zero(),
+                "metadata.charged",
+            )
+            .llvm_ctx("check snapshot charge")?;
+        let ready = self.ctx.append_basic_block(self.value, "metadata.ready");
+        let refused = self.ctx.append_basic_block(self.value, "metadata.refused");
+        self.builder
+            .build_conditional_branch(ok, ready, refused)
+            .llvm_ctx("route snapshot charge")?;
+        self.builder.position_at_end(refused);
+        self.initialize_active_fault_value(status)?;
+        self.store(source, message.into())?;
+        self.discard_pending_message(source)?;
+        if let Some(unwind) = unwind {
+            self.emit_edge(unwind)?;
+        } else {
+            self.emit_propagate_fault()?;
+        }
+        self.builder.position_at_end(ready);
+        let sealed = self
+            .builder
+            .build_load(snapshot.get_type(), slot, "metadata.sealed")
+            .llvm_ctx("take sealed context")?;
+        Ok(self
+            .builder
+            .build_insert_value(message, sealed, 3, "submission.sealed")
+            .llvm_ctx("retain rejection context")?
+            .into_struct_value())
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "typed submission operands and cleanup edge"
@@ -3420,6 +3511,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             message_release(self.llvm, self.ctx, actor.id, handler.message_id),
             message_layout(self.llvm, actor.id, handler.message_id)?,
             source,
+            self.submission_snapshot(object)?,
             unwind,
             policy,
             admission,
@@ -3476,6 +3568,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             final_status,
             final_refusal,
             final_dropped,
+            source,
+            unwind,
             object,
             result_ty,
             destination,
@@ -3491,6 +3585,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         status: IntValue<'ctx>,
         refused: IntValue<'ctx>,
         discarded: IntValue<'ctx>,
+        source: StorageId,
+        unwind: Option<&PhysicalEdge>,
         message: inkwell::values::StructValue<'ctx>,
         result_ty: &ResolvedTy,
         destination: StorageId,
@@ -3574,6 +3670,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(accepted, success, failure_block)
             .llvm_ctx("route admission result")?;
         self.builder.position_at_end(success);
+        self.drop_submission_snapshot(self.submission_snapshot(message)?)?;
         let delivery_tag = self
             .builder
             .build_select(
@@ -3601,12 +3698,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(refused, rejected, uncertain)
             .llvm_ctx("return the message only on proven nonadmission")?;
         self.builder.position_at_end(uncertain);
+        self.drop_submission_snapshot(self.submission_snapshot(message)?)?;
         self.emit_ask_result(destination, status, None, delivery_ty, None)?;
         self.builder
             .build_unconditional_branch(done)
             .llvm_ctx("finish unknown delivery")?;
         self.builder.position_at_end(rejected);
         let reason = self.actor_send_error_reason(status, reason_ty)?;
+        let message = self.seal_submission_snapshot(message, source, unwind)?;
         let failure = self.ask_record(failure_ty, &[reason, message.into()])?;
         let slot = self.value_emitter().entry_scratch(
             llvm_type(

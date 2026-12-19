@@ -25,7 +25,7 @@ pub(super) fn operation_storage(
             }
         }
         PhysicalOp::TaskScopeEnter { duration, .. } => used.extend(duration),
-        PhysicalOp::TaskScopeClose { .. } => {}
+        PhysicalOp::MetadataScope { .. } | PhysicalOp::TaskScopeClose { .. } => {}
         PhysicalOp::StreamPipe { stream, sink, .. } => {
             defined.extend([*stream, *sink]);
         }

@@ -338,23 +338,28 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
     let invocation = a.checked_invocation.load(Ordering::Acquire);
     // Snapshot before driving the frame: completion clears and frees invocation
     // state before this activation reports its fault.
-    let (message_type, link_target, caller, request_deadline) = if invocation.is_null() {
-        (
-            0,
-            None,
-            crate::actor_caller::HewCallerStamp::default(),
-            crate::request_deadline::RequestDeadline::default(),
-        )
-    } else {
-        // SAFETY: activation ownership keeps the parked invocation live here.
-        let invocation = unsafe { &*invocation.cast::<crate::coro_state::HewCoroState>() };
-        (
-            invocation.execution().actor_message_type,
-            invocation.execution().actor_link_target(),
-            invocation.execution().actor_caller,
-            invocation.execution().request_deadline,
-        )
-    };
+    let (message_type, link_target, caller, request_deadline, trace, incoming) =
+        if invocation.is_null() {
+            (
+                0,
+                None,
+                crate::actor_caller::HewCallerStamp::default(),
+                crate::request_deadline::RequestDeadline::default(),
+                crate::tracing::HewTraceContext::default(),
+                crate::call_metadata::DeliveryContext::default(),
+            )
+        } else {
+            // SAFETY: activation ownership keeps the parked invocation live here.
+            let invocation = unsafe { &*invocation.cast::<crate::coro_state::HewCoroState>() };
+            (
+                invocation.execution().actor_message_type,
+                invocation.execution().actor_link_target(),
+                invocation.execution().actor_caller,
+                invocation.execution().request_deadline,
+                invocation.execution().trace,
+                invocation.execution().incoming.clone(),
+            )
+        };
     let stashed_reply = a.suspended_reply_channel.load(Ordering::Acquire);
     let stashed_cancel_token = a.suspended_cancel_token.load(Ordering::Acquire);
     let mut resume_context = HewExecutionContext {
@@ -365,7 +370,8 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
         flags: crate::execution_context::HEW_CTX_FLAG_UNWIND_BOUNDARY_INSTALLED,
         cancel_token: stashed_cancel_token.cast(),
         task_scope: std::ptr::null_mut(),
-        trace: crate::tracing::HewTraceContext::default(),
+        trace,
+        incoming,
         prev_context: crate::execution_context::current_context(),
         lock_seat: dispatch_lock_seat_for_actor(actor),
         reply_channel: stashed_reply,
@@ -882,6 +888,10 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 let (msg_type, caller, envelope_ptr) =
                     (msg_ref.msg_type, msg_ref.caller, msg_ref.envelope);
                 let trace = msg_ref.trace_context;
+                let incoming = crate::call_metadata::DeliveryContext {
+                    trace,
+                    metadata: envelope.delivery.metadata.clone(),
+                };
                 // SAFETY: the worker exclusively owns this field of the dequeued node.
                 let reply_channel =
                     unsafe { std::mem::replace(&mut (*msg).reply_channel, std::ptr::null_mut()) };
@@ -894,6 +904,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     cancel_token: std::ptr::null_mut(),
                     task_scope: std::ptr::null_mut(),
                     trace,
+                    incoming,
                     prev_context: crate::execution_context::current_context(),
                     lock_seat: dispatch_lock_seat_for_actor(actor),
                     reply_channel,
@@ -1142,22 +1153,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         unsafe { crate::reply_channel::hew_reply_channel_retain(reply.cast()) };
                         a.parked_ask_channel.store(reply, Ordering::Release);
                         a.suspended_reply_channel.store(reply, Ordering::Release);
-                    }
-                    let invocation = a.checked_invocation.load(Ordering::Acquire);
-                    if !invocation.is_null() {
-                        // SAFETY: this activation owns the invocation until its
-                        // park is published; resume consumes the message identity.
-                        unsafe {
-                            (*invocation.cast::<crate::coro_state::HewCoroState>())
-                                .execution_mut()
-                                .actor_message_type = msg_type;
-                            (*invocation.cast::<crate::coro_state::HewCoroState>())
-                                .execution_mut()
-                                .set_actor_link_target(link_target);
-                            (*invocation.cast::<crate::coro_state::HewCoroState>())
-                                .execution_mut()
-                                .actor_caller = caller;
-                        }
                     }
                     // SAFETY: `ec_ptr` points at the live dispatch-local
                     // context; reading `cancel_token` through it avoids

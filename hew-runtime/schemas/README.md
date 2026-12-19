@@ -95,3 +95,17 @@ Envelope key 8 carries a bounded remaining ask budget or `nil`. It never holds
 an absolute clock value. Withdrawal uses message tag 2 with an exact target,
 positive request id, empty payload and nil source/budget. The receiver binds
 withdrawal to the authenticated connection publication that admitted the ask.
+
+### Request metadata and trace identifiers
+
+Version 15 carries metadata at key 9 and the sender's trace context at key 10.
+Each metadata entry contains the declaration fingerprint, the wire schema
+fingerprint and the CBOR encoding of one value. Send entries in strictly
+increasing declaration order. The receiver accepts up to 256 entries and
+1 MiB of value bytes in total. It rejects duplicate keys, malformed values
+and schema mismatches for keys it recognizes before mailbox admission.
+
+The trace array carries the high and low halves of the trace identifier, the
+sending span, its parent and the trace flags. The receiving span is separate.
+Replies, withdrawals and wait probes carry an empty metadata array and a
+`nil` trace.

@@ -293,6 +293,12 @@ fn scan_expr_for_vec_index_gate_inner(
                 scan_expr_for_vec_index_gate(v, expr_types, diagnostics);
             }
         }
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                scan_expr_for_vec_index_gate(&binding.value, expr_types, diagnostics);
+            }
+            scan_block_for_vec_index_gate(body, expr_types, diagnostics);
+        }
         Expr::ScopeDeadline { duration, body } => {
             scan_expr_for_vec_index_gate(duration, expr_types, diagnostics);
             scan_block_for_vec_index_gate(body, expr_types, diagnostics);

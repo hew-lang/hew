@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::call_metadata::{DeliveryContext, Entry, Metadata};
 use hew_codec::{Format, Member, Sink, Source, Table, Value as CodecValue};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -397,6 +398,9 @@ pub struct EnvelopeFrame {
     /// Remaining request budget in nanoseconds; never an absolute clock value.
     /// CDDL key 8. Absent for untimed requests, replies and withdrawals.
     pub budget_ns: Option<u64>,
+
+    /// Immutable request metadata and originating trace (CDDL keys 9 and 10).
+    pub delivery: DeliveryContext,
 }
 
 /// Top-level wire-frame dispatch.
@@ -645,7 +649,7 @@ impl Serialize for EnvelopeFrame {
     where
         S: Serializer,
     {
-        let mut map = serializer.serialize_map(Some(8))?;
+        let mut map = serializer.serialize_map(Some(10))?;
         map.serialize_entry(&1u64, &self.version)?;
         map.serialize_entry(&2u64, &FRAME_TYPE_ENVELOPE)?;
         map.serialize_entry(&3u64, &location_option_to_value(self.target))?;
@@ -654,6 +658,15 @@ impl Serialize for EnvelopeFrame {
         map.serialize_entry(&6u64, &PayloadBytes(&self.payload))?;
         map.serialize_entry(&7u64, &self.request_id)?;
         map.serialize_entry(&8u64, &self.budget_ns)?;
+        let entries = self
+            .delivery
+            .metadata
+            .entries()
+            .iter()
+            .map(|entry| (entry.key, entry.schema, PayloadBytes(&entry.bytes)))
+            .collect::<Vec<_>>();
+        map.serialize_entry(&9u64, &entries)?;
+        map.serialize_entry(&10u64, &self.delivery.trace_fields())?;
         map.end()
     }
 }
@@ -1024,6 +1037,12 @@ impl EnvelopeFrame {
         {
             return Err("only asks may carry a request budget");
         }
+        if !matches!(self.message, EnvelopeMessage::Service { .. })
+            && self.delivery != DeliveryContext::default()
+        {
+            return Err("only service requests carry delivery context");
+        }
+        self.delivery.validate()?;
         match &self.message {
             EnvelopeMessage::Service {
                 handler, grant_id, ..
@@ -1104,6 +1123,8 @@ impl EnvelopeFrame {
         Member::new("payload", 6, 0),
         Member::new("request_id", 7, 0),
         Member::new("budget_ns", 8, 0),
+        Member::new("metadata", 9, 0),
+        Member::new("trace", 10, 0),
     ];
 
     fn write(&self, sink: &mut Sink<'_>) {
@@ -1126,6 +1147,18 @@ impl EnvelopeFrame {
         match self.budget_ns {
             Some(budget) => sink.u64(budget),
             None => sink.null(),
+        }
+        sink.field(8);
+        self.delivery.metadata.write(sink);
+        sink.field(9);
+        if let Some(fields) = self.delivery.trace_fields() {
+            sink.seq_begin(fields.len());
+            for value in fields {
+                sink.u64(value);
+            }
+            sink.seq_end();
+        } else {
+            sink.null();
         }
         sink.record_end();
     }
@@ -1163,6 +1196,10 @@ pub fn encode_envelope_frame(frame: &EnvelopeFrame) -> Result<Vec<u8>, EncodeErr
 /// `payload` must be valid for `payload_len` readable bytes, or null when
 /// `payload_len` is zero.
 #[cfg(not(target_arch = "wasm32"))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "payload borrow and complete wire envelope"
+)]
 pub(crate) unsafe fn encode_envelope_frame_from_raw_parts(
     target: Option<Location>,
     source: Option<Location>,
@@ -1171,6 +1208,7 @@ pub(crate) unsafe fn encode_envelope_frame_from_raw_parts(
     payload_len: usize,
     request_id: u64,
     budget_ns: Option<u64>,
+    delivery: DeliveryContext,
 ) -> Result<Vec<u8>, EncodeError> {
     let payload = if payload_len == 0 {
         Vec::new()
@@ -1188,6 +1226,7 @@ pub(crate) unsafe fn encode_envelope_frame_from_raw_parts(
         payload,
         request_id,
         budget_ns,
+        delivery,
     })
 }
 
@@ -2154,9 +2193,126 @@ fn control_frame_from_map(map: &BTreeMap<u64, &CodecValue>) -> Result<ControlFra
     })
 }
 
+const MAX_METADATA_ENTRIES: usize = 256;
+const MAX_METADATA_BYTES: usize = 1 << 20;
+
+impl Metadata {
+    pub(crate) fn write(&self, sink: &mut Sink<'_>) {
+        let entries = self.entries();
+        sink.seq_begin(entries.len());
+        for entry in entries {
+            sink.seq_begin(3);
+            sink.u64(entry.key);
+            sink.u64(entry.schema);
+            sink.bytes(&entry.bytes);
+            sink.seq_end();
+        }
+        sink.seq_end();
+    }
+
+    fn decode(metadata: &CodecValue, bounded: bool) -> Result<Self, DecodeError> {
+        let malformed = || DecodeError::MalformedField {
+            key: 9,
+            expected: "a bounded sequence of declaration, schema and value triples",
+        };
+        let CodecValue::Seq(items) = metadata else {
+            return Err(malformed());
+        };
+        if bounded && items.len() > MAX_METADATA_ENTRIES {
+            return Err(malformed());
+        }
+        let mut entries = Vec::with_capacity(items.len());
+        let mut remaining = if bounded {
+            MAX_METADATA_BYTES
+        } else {
+            usize::MAX
+        };
+        for item in items {
+            let CodecValue::Seq(fields) = item else {
+                return Err(malformed());
+            };
+            let [key, schema, CodecValue::Bytes(bytes)] = fields.as_slice() else {
+                return Err(malformed());
+            };
+            remaining = remaining.checked_sub(bytes.len()).ok_or_else(malformed)?;
+            entries.push(Entry {
+                key: value_to_u64(key, 9)?,
+                schema: value_to_u64(schema, 9)?,
+                bytes: bytes.as_slice().into(),
+            });
+        }
+        Ok(Self(
+            (!entries.is_empty()).then(|| std::sync::Arc::new(entries)),
+        ))
+    }
+
+    pub(crate) fn recover(bytes: &[u8]) -> Result<Self, DecodeError> {
+        Self::decode(&parse_cbor_value(bytes)?, false)
+    }
+}
+
+impl DeliveryContext {
+    fn trace_fields(&self) -> Option<[u64; 5]> {
+        let trace = self.trace;
+        (trace.span_id != 0).then_some([
+            trace.trace_id_hi,
+            trace.trace_id_lo,
+            trace.span_id,
+            trace.parent_span_id,
+            u64::from(trace.flags),
+        ])
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        let entries = self.metadata.entries();
+        if entries.len() > MAX_METADATA_ENTRIES
+            || entries.windows(2).any(|pair| pair[0].key >= pair[1].key)
+        {
+            return Err("too many, duplicate or unordered metadata keys");
+        }
+        let mut remaining = MAX_METADATA_BYTES;
+        for entry in entries {
+            remaining = remaining
+                .checked_sub(entry.bytes.len())
+                .ok_or("metadata exceeds the wire budget")?;
+            Source::new(Format::Cbor, &entry.bytes).map_err(|_| "invalid metadata CBOR")?;
+        }
+        Ok(())
+    }
+
+    fn decode(metadata: &CodecValue, trace: &CodecValue) -> Result<Self, DecodeError> {
+        let metadata = Metadata::decode(metadata, true)?;
+        let malformed = || DecodeError::MalformedField {
+            key: 10,
+            expected: "a nonzero trace and span, parent and flags",
+        };
+        let trace = match trace {
+            CodecValue::Null => crate::tracing::HewTraceContext::default(),
+            CodecValue::Seq(items) => {
+                let [hi, lo, span, parent, flags] = items.as_slice() else {
+                    return Err(malformed());
+                };
+                let value = crate::tracing::HewTraceContext {
+                    trace_id_hi: value_to_u64(hi, 10)?,
+                    trace_id_lo: value_to_u64(lo, 10)?,
+                    span_id: value_to_u64(span, 10)?,
+                    parent_span_id: value_to_u64(parent, 10)?,
+                    flags: value_to_u8(flags, 10)?,
+                };
+                if value.span_id == 0 || (value.trace_id_hi == 0 && value.trace_id_lo == 0) {
+                    return Err(malformed());
+                }
+                value
+            }
+            _ => return Err(malformed()),
+        };
+        Ok(Self { metadata, trace })
+    }
+}
+
 fn envelope_frame_from_map(map: &BTreeMap<u64, &CodecValue>) -> Result<EnvelopeFrame, DecodeError> {
     ensure_frame_type(map, FRAME_TYPE_ENVELOPE)?;
-    ensure_exact_keys(map, &[1, 2, 3, 4, 5, 6, 7, 8])?;
+    ensure_exact_keys(map, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])?;
     let frame = EnvelopeFrame {
         version: value_to_u8(required(map, 1)?, 1)?,
         target: value_to_location_option(required(map, 3)?, 3)?,
@@ -2164,6 +2320,7 @@ fn envelope_frame_from_map(map: &BTreeMap<u64, &CodecValue>) -> Result<EnvelopeF
         message: EnvelopeMessage::from_value(required(map, 5)?)?,
         payload: value_to_bytes(required(map, 6)?, 6)?,
         request_id: value_to_u64(required(map, 7)?, 7)?,
+        delivery: DeliveryContext::decode(required(map, 9)?, required(map, 10)?)?,
         budget_ns: match required(map, 8)? {
             CodecValue::Null => None,
             value => Some(value_to_u64(value, 8)?),

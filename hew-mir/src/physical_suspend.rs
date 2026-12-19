@@ -4,8 +4,8 @@ use super::{CallableId, PhysicalError, PhysicalModule, PhysicalTerminator};
 use hew_sir::ReleaseDisposition;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn verify_task_scopes(function: &super::PhysicalFunction) -> Result<(), PhysicalError> {
-    use super::{PhysicalOp, TaskScopeId};
+fn verify_scope_declarations(function: &super::PhysicalFunction) -> Result<(), PhysicalError> {
+    use super::PhysicalOp;
     let mut declared = BTreeSet::new();
     for op in function
         .blocks
@@ -20,21 +20,33 @@ pub(super) fn verify_task_scopes(function: &super::PhysicalFunction) -> Result<(
             }
         }
     }
+    Ok(())
+}
+
+pub(super) fn verify_task_scopes(function: &super::PhysicalFunction) -> Result<(), PhysicalError> {
+    use super::{PhysicalOp, TaskScopeId};
+    verify_scope_declarations(function)?;
     let blocks: BTreeMap<_, _> = function
         .blocks
         .iter()
         .map(|block| (block.id, block))
         .collect();
     let mut states = BTreeMap::new();
-    states.insert(function.entry, Vec::<(TaskScopeId, bool)>::new());
+    states.insert(function.entry, (Vec::<(TaskScopeId, bool)>::new(), 0_usize));
     let mut pending = vec![function.entry];
     while let Some(id) = pending.pop() {
         let Some(block) = blocks.get(&id) else {
             continue;
         };
-        let mut stack = states[&id].clone();
+        let (mut stack, mut metadata_depth) = states[&id].clone();
         for op in block.operations() {
             match op {
+                PhysicalOp::MetadataScope { enter: true } => metadata_depth += 1,
+                PhysicalOp::MetadataScope { enter: false } => {
+                    metadata_depth = metadata_depth.checked_sub(1).ok_or_else(|| {
+                        PhysicalError::new("physical metadata exit lacks an active scope")
+                    })?;
+                }
                 PhysicalOp::TaskScopeEnter { scope, parent, .. } => {
                     if stack.last().map(|(scope, _)| scope) != parent.as_ref()
                         || stack.iter().any(|(active, _)| active == scope)
@@ -87,15 +99,26 @@ pub(super) fn verify_task_scopes(function: &super::PhysicalFunction) -> Result<(
                 block.terminator
             )));
         }
+        if edges.is_empty()
+            && metadata_depth != 0
+            && !matches!(block.terminator, PhysicalTerminator::Unreachable)
+        {
+            return Err(PhysicalError::new("physical exit leaves metadata active"));
+        }
         for edge in edges {
-            if let Some(previous) = states.get(&edge.target) {
+            if let Some((previous, depth)) = states.get(&edge.target) {
+                if metadata_depth != *depth {
+                    return Err(PhysicalError::new(
+                        "physical merge disagrees on metadata scope lifetime",
+                    ));
+                }
                 if previous != &stack {
                     return Err(PhysicalError::new(
                         "physical merge disagrees on task scope lifetime",
                     ));
                 }
             } else {
-                states.insert(edge.target, stack.clone());
+                states.insert(edge.target, (stack.clone(), metadata_depth));
                 pending.push(edge.target);
             }
         }

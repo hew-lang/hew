@@ -854,6 +854,7 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
                             .raw(),
                             waker.descriptor(),
                             crate::request_state::RequestKind::CallWait,
+                            crate::call_metadata::DeliveryContext::default(),
                         )
                     }
                 } else {

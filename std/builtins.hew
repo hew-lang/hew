@@ -89,6 +89,11 @@ pub enum Caller {
     Node(NodeId);
 }
 
+/// A declaration-bound key for a wire-encodable value carried by an actor call.
+/// Declare a constant with `MetaKey.new()` and bind it in a `with` expression.
+pub type MetaKey<T> {
+}
+
 /// One handler delivery, consumed by exactly one of `proceed` or `refuse`.
 #[linear]
 pub type Call<A> {
@@ -229,6 +234,7 @@ pub type Message<Target, Payload, Policy> {
     target: Target;
     message_id: u32;
     payload: Payload;
+    metadata: bytes;
 }
 
 /// Internal owner of an unaccepted completion request.

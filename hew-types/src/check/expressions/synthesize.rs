@@ -360,6 +360,10 @@ impl Checker {
                 ty
             }
 
+            Expr::With { bindings, body, .. } => {
+                self.check_metadata_bindings(bindings);
+                self.check_block(body, None)
+            }
             Expr::Block(block) => self.check_block(block, None),
 
             Expr::If {

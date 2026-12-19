@@ -1705,6 +1705,10 @@ impl<'m> Walker<'m> {
                     .map(|def| value_def(def, &self.managed_ids))
                     .collect::<Vec<_>>(),
             },
+            SemOpKind::MetadataScope { enter } => wire::OpKind::MetadataScope {
+                dst: None,
+                enter: *enter,
+            },
             SemOpKind::TaskScopeEnter {
                 scope,
                 parent,
@@ -2304,6 +2308,15 @@ impl<'m> Walker<'m> {
                         wire::CodecDirection::TestInput
                     } else {
                         wire::CodecDirection::Decode
+                    },
+                    metadata: match codec.direction {
+                        hew_types::CodecDirection::MetaSet(key)
+                        | hew_types::CodecDirection::MetaGet(key) => Some((
+                            key.identity.to_string(),
+                            key.schema.to_string(),
+                            self.result_shape(result),
+                        )),
+                        _ => None,
                     },
                     decoded,
                     callbacks,

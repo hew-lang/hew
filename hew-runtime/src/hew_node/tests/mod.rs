@@ -411,6 +411,7 @@ unsafe fn ask_for_test(
             .raw(),
             waker.descriptor(),
             crate::request_state::RequestKind::CallReject,
+            crate::call_metadata::DeliveryContext::default(),
         )
     };
     // SAFETY: this thread exclusively drives the live call.
@@ -1068,6 +1069,7 @@ fn wave4a_remote_call_service_and_inbound_null_guards_fail_closed() {
             0,
             0,
             crate::request_state::RequestKind::CallWait as u8,
+            ptr::null(),
         );
         super::inbound::node_inbound_router(
             location,
@@ -1082,6 +1084,7 @@ fn wave4a_remote_call_service_and_inbound_null_guards_fail_closed() {
             0,
             0,
             crate::request_state::RequestKind::CallWait as u8,
+            ptr::null(),
         );
     }
 }

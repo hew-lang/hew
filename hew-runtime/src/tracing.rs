@@ -43,7 +43,7 @@ use std::sync::Mutex;
 /// Follows the W3C Trace Context model: a 128-bit trace ID identifies
 /// the entire trace, and 64-bit span IDs identify individual operations.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct HewTraceContext {
     /// Upper 64 bits of the 128-bit trace ID.
     pub trace_id_hi: u64,
@@ -1266,21 +1266,18 @@ pub extern "C" fn hew_trace_new_span() -> u64 {
 /// Creates a child span under the current context and records a
 /// `SPAN_BEGIN` event.
 pub extern "C" fn hew_trace_begin(actor_id: u64, msg_type: i32) {
-    let Some(generation) = recording_generation() else {
-        return;
-    };
     let Some(parent) = trace_context() else {
         return;
     };
     let span_id = next_random_id();
 
     let ctx = HewTraceContext {
-        trace_id_hi: if parent.trace_id_hi != 0 {
+        trace_id_hi: if parent.trace_id_hi != 0 || parent.trace_id_lo != 0 {
             parent.trace_id_hi
         } else {
             next_random_id()
         },
-        trace_id_lo: if parent.trace_id_lo != 0 {
+        trace_id_lo: if parent.trace_id_hi != 0 || parent.trace_id_lo != 0 {
             parent.trace_id_lo
         } else {
             next_random_id()
@@ -1293,6 +1290,9 @@ pub extern "C" fn hew_trace_begin(actor_id: u64, msg_type: i32) {
     if !write_trace_context(ctx) {
         return;
     }
+    let Some(generation) = recording_generation() else {
+        return;
+    };
 
     record_event_for_generation(
         generation,
@@ -1311,26 +1311,24 @@ pub extern "C" fn hew_trace_begin(actor_id: u64, msg_type: i32) {
 
 /// End the current span and record a `SPAN_END` event.
 pub extern "C" fn hew_trace_end(actor_id: u64, msg_type: i32) {
-    let Some(generation) = recording_generation() else {
-        return;
-    };
     let Some(ctx) = trace_context() else {
         return;
     };
-
-    record_event_for_generation(
-        generation,
-        HewTraceEvent {
-            trace_id_hi: ctx.trace_id_hi,
-            trace_id_lo: ctx.trace_id_lo,
-            span_id: ctx.span_id,
-            parent_span_id: ctx.parent_span_id,
-            actor_id,
-            event_type: SPAN_END,
-            msg_type,
-            timestamp_ns: monotonic_ns(),
-        },
-    );
+    if let Some(generation) = recording_generation() {
+        record_event_for_generation(
+            generation,
+            HewTraceEvent {
+                trace_id_hi: ctx.trace_id_hi,
+                trace_id_lo: ctx.trace_id_lo,
+                span_id: ctx.span_id,
+                parent_span_id: ctx.parent_span_id,
+                actor_id,
+                event_type: SPAN_END,
+                msg_type,
+                timestamp_ns: monotonic_ns(),
+            },
+        );
+    }
 
     // Restore parent context.
     let _ = write_trace_context(HewTraceContext {
@@ -1378,34 +1376,17 @@ pub unsafe extern "C" fn hew_trace_get_context(out: *mut HewTraceContext) {
 }
 
 pub(crate) fn current_context() -> HewTraceContext {
-    if let Some(ctx) = trace_context() {
+    // The sender's identity travels even when no trace events are recorded.
+    // Never fabricate a parent for an external send.
+    if let Some(ctx) = trace_context_silent().filter(|ctx| ctx.span_id != 0) {
         return ctx;
-    }
-
-    // TRACE-CONTEXT COMPLETENESS (S3, external-send seam): no execution context
-    // is installed, so this `msg_node_alloc` is an external send originating
-    // OUTSIDE any actor dispatch (e.g. `hew_actor_send` from `main`). Returning
-    // the all-zero default here would sever the causal chain: the receiving
-    // dispatch would synthesize a fresh, UNSAMPLED trace from a zero parent,
-    // and the message node would carry an orphan zero-id context.
-    //
-    // Instead mint a fresh SAMPLED root (same id source + flags convention as
-    // `io_accept_span_begin`) so the message node carries a real trace root and
-    // the receiver parents its dispatch span under a valid, sampled trace id.
-    // Each external send is its own trace root, which is the correct causal
-    // shape for an unsolicited boundary-crossing message.
-    //
-    // Fast path preserved: when tracing is disabled this returns the cheap
-    // all-zero default without minting (the receiver never traces anyway).
-    if !TRACING_ENABLED.load(Ordering::Acquire) {
-        return HewTraceContext::default();
     }
     HewTraceContext {
         trace_id_hi: next_random_id(),
         trace_id_lo: next_random_id(),
         span_id: next_random_id(),
         parent_span_id: 0,
-        flags: 1, // sampled
+        flags: u8::from(TRACING_ENABLED.load(Ordering::Acquire)),
     }
 }
 
@@ -2363,8 +2344,7 @@ mod tests {
     /// S3 (external-send seam): with tracing enabled and NO execution context
     /// installed (a send originating outside any actor dispatch), the captured
     /// context is a fresh SAMPLED root with a non-zero trace id and a zero
-    /// parent — not an all-zero orphan. With tracing disabled it stays the cheap
-    /// zero default.
+    /// parent. Disabling event recording still supplies unsampled identifiers.
     #[test]
     fn current_context_mints_sampled_root_on_external_send() {
         let _runtime_guard = crate::runtime_test_guard();
@@ -2389,12 +2369,11 @@ mod tests {
             (ctx2.trace_id_hi, ctx2.trace_id_lo)
         );
 
-        // Disabled tracing returns the cheap zero default (no minting).
         hew_trace_enable(0);
         let off = current_context();
-        assert_eq!(off.trace_id_hi, 0);
-        assert_eq!(off.trace_id_lo, 0);
-        assert_eq!(off.span_id, 0);
+        assert_ne!((off.trace_id_hi, off.trace_id_lo), (0, 0));
+        assert_ne!(off.span_id, 0);
+        assert_eq!(off.flags, 0);
 
         hew_trace_reset();
     }
@@ -2720,9 +2699,8 @@ mod tests {
         assert_eq!(events[0].span_id, events[1].span_id);
     }
 
-    /// Verify that `io_recv_span_begin` sets the canonical trace lane so that
-    /// a mailbox-enqueue (which captures `current_context()`) sees the `io_recv`
-    /// span as its parent — this is the causal link to the actor-dispatch span.
+    /// Transport work observes the receive span. A request with a sealed
+    /// sender trace carries its own origin across the mailbox boundary.
     #[test]
     fn io_recv_span_propagates_context_to_mailbox_boundary() {
         let _guard = setup();
@@ -2752,7 +2730,7 @@ mod tests {
         io_recv_span_end(saved);
 
         // After end the canonical trace lane is restored to the prior default.
-        let ctx_after = current_context();
+        let ctx_after = trace_context_silent().expect("installed reader context");
         assert_eq!(
             ctx_after.span_id, 0,
             "trace lane must be restored after io_recv_span_end"

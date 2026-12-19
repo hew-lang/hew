@@ -175,6 +175,8 @@ pub struct HewExecutionContext {
     pub task_wait: *const crate::actor_native::wait_graph::TaskWait,
     /// Bound actor stream awaiting terminal fault publication after crash ruling.
     pub deferred_actor_stream: DeferredActorStream,
+    /// Immutable incoming delivery, independent of this dispatch span.
+    pub incoming: crate::call_metadata::DeliveryContext,
 }
 
 /// The message type of an execution that handles no message. Declared handlers
@@ -203,6 +205,7 @@ impl Default for HewExecutionContext {
             actor_link_target: None,
             task_wait: std::ptr::null(),
             deferred_actor_stream: DeferredActorStream::default(),
+            incoming: crate::call_metadata::DeliveryContext::default(),
         }
     }
 }

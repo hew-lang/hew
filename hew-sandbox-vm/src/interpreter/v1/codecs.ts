@@ -4,6 +4,7 @@ import {
   vectorItems,
   UNIT,
   stringValue,
+  type DeliveryContext,
   type VmValue,
 } from "../values.js";
 import { runtimeTag, type PackageV1, type TermV1 } from "./package.js";
@@ -238,18 +239,50 @@ function* fromBridge(
     : { kind: "record", typeId: name, shape: aggregate, fields: values };
 }
 
+function metadataOption(
+  pkg: PackageV1,
+  shape: number | null,
+  value?: VmValue,
+): VmValue {
+  if (shape === null) throw new Error("metadata lookup lacks its option shape");
+  const variant = pkg.variants[shape]!;
+  return {
+    kind: "enum",
+    typeId: variant.name,
+    shape,
+    tag: runtimeTag(variant, value ? "OptionSome" : "OptionNone"),
+    payload: value ? [value] : [],
+  };
+}
+
 export function* executeCodec(
   pkg: PackageV1,
   term: CodecTerm,
   input: VmValue,
   bridge: CodecBridge | undefined,
   propertyInput: number[],
+  frame: { incoming?: DeliveryContext; outgoing?: DeliveryContext["metadata"] },
 ): ValueProgram {
   if (!bridge)
     throw new Error("typed codecs require the hew-wasm executeCodec bridge");
   const encoded = pkg.codecs?.[term.codec];
   if (encoded === undefined) throw new Error("codec shape is absent");
   const shape = JSON.parse(encoded) as Shape;
+  const metadata = term.metadata;
+  let incoming: Uint8Array | undefined;
+  if (metadata) {
+    const [key, schema] = metadata;
+    const read = term.direction === "decode";
+    const entry = (read ? frame.incoming?.metadata : frame.outgoing)?.get(key);
+    if (entry && entry.schema !== schema) {
+      yield { kind: "fault", message: "incompatible metadata schema" };
+      return UNIT;
+    }
+    if (read) {
+      if (!entry) return metadataOption(pkg, metadata[2]);
+      incoming = entry.bytes;
+    }
+  }
   const request = {
     shape: encoded,
     format: term.format,
@@ -263,8 +296,9 @@ export function* executeCodec(
             ordinal: input.kind === "i64" ? Number(input.value) : -1,
           }
         : {
-            input:
-              input.kind === "string"
+            input: incoming
+              ? [...incoming]
+              : input.kind === "string"
                 ? [...new TextEncoder().encode(input.value)]
                 : fields(input).map((byte) =>
                     byte.kind === "i64" ? Number(byte.value) : -1,
@@ -278,7 +312,7 @@ export function* executeCodec(
     failure?: string;
   };
   if (result.failure !== undefined) {
-    if (term.direction === "encode") {
+    if (metadata || term.direction === "encode") {
       yield { kind: "fault", message: result.failure };
       return UNIT;
     }
@@ -286,6 +320,14 @@ export function* executeCodec(
   }
   if (term.direction === "encode") {
     const bytes = array(result.value).map(Number);
+    if (metadata) {
+      const [key, schema] = metadata;
+      frame.outgoing = new Map(frame.outgoing).set(key, {
+        schema,
+        bytes: Uint8Array.from(bytes),
+      });
+      return { kind: "bool", value: true };
+    }
     return term.format === 0 || term.format === 4
       ? bytesValue(bytes)
       : stringValue(
@@ -294,6 +336,10 @@ export function* executeCodec(
             ignoreBOM: true,
           }).decode(new Uint8Array(bytes)),
         );
+  }
+  if (metadata && !result.ok) {
+    yield { kind: "fault", message: "invalid metadata value" };
+    return UNIT;
   }
   const root = result.ok ? shape.root : term.decoded!.error_root;
   const context = {
@@ -330,6 +376,7 @@ export function* executeCodec(
       context,
     );
   }
+  if (metadata) return metadataOption(pkg, metadata[2], decoded);
   if (!term.decoded) return decoded;
   return {
     kind: "enum",

@@ -1270,6 +1270,12 @@ pub enum TypeErrorKind {
     InterceptEscape,
     /// A delivery interceptor waits outside its continuation.
     InterceptWait,
+    /// A metadata key was not declared by a constant constructor.
+    MetaKey,
+    /// A single metadata scope assigned the same declaration twice.
+    MetaDuplicate,
+    /// A metadata value is incompatible with its wire schema.
+    MetaSchema,
     /// Mutation of borrowed storage requires an independent clone or owner.
     OwnMutateBorrowed,
     /// A linear value written where a type that would release it on drop is
@@ -1919,6 +1925,9 @@ impl TypeErrorKind {
             Self::UseAfterConsume => "E_USE_AFTER_CONSUME",
             Self::InterceptEscape => "E_INTERCEPT_ESCAPE",
             Self::InterceptWait => "E_INTERCEPT_WAIT",
+            Self::MetaKey => "E_META_KEY",
+            Self::MetaDuplicate => "E_META_DUPLICATE",
+            Self::MetaSchema => "E_META_SCHEMA",
             Self::OwnMutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::OwnLinearErasure => "E_OWN_LINEAR_ERASURE",
             Self::ResourceCloseMustConsume => "E_RESOURCE_CLOSE_MUST_CONSUME",
@@ -2158,6 +2167,9 @@ impl TypeErrorKind {
             Self::UseAfterMove => "Owned value was used after being moved.",
             Self::UseAfterConsume => "Linear value was used after being consumed.",
             Self::InterceptEscape => "Actor interceptor `Call` or `Outcome` token escaped its protocol.",
+            Self::MetaKey => "Metadata requires a constant declared with `MetaKey.new()`.",
+            Self::MetaDuplicate => "A metadata scope binds the same key twice.",
+            Self::MetaSchema => "A metadata value must be Send and match its key’s wire schema.",
             Self::InterceptWait => "An interceptor may wait only through `call.proceed()`.",
             Self::OwnMutateBorrowed => {
                 "Mutating a borrowed place requires ownership or an independent copy."
@@ -2458,6 +2470,9 @@ impl TypeErrorKind {
             Self::UseAfterConsume,
             Self::InterceptEscape,
             Self::InterceptWait,
+            Self::MetaKey,
+            Self::MetaDuplicate,
+            Self::MetaSchema,
             Self::OwnMutateBorrowed,
             Self::OwnLinearErasure,
             Self::ResourceCloseMustConsume,

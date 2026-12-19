@@ -1054,6 +1054,7 @@ impl Parser<'_> {
                 | Expr::If { .. }
                 | Expr::IfLet { .. }
                 | Expr::Match { .. }
+                | Expr::With { .. }
                 | Expr::Scope { .. }
                 | Expr::ForkBlock { .. }
                 | Expr::ScopeDeadline { .. }
@@ -1077,7 +1078,14 @@ impl Parser<'_> {
             // `unsafe` → Expr::UnsafeBlock, `select` → Expr::Select. Each of
             // these openers has exactly one expression form, so the token alone
             // settles it. Scope may optionally carry a deadline.
-            Some(Token::If | Token::Match | Token::Unsafe | Token::Select | Token::Scope) => true,
+            Some(
+                Token::If
+                | Token::Match
+                | Token::Unsafe
+                | Token::Select
+                | Token::With
+                | Token::Scope,
+            ) => true,
             // Expr::Block — but a `{` that opens a map literal is not a block,
             // and `parse_primary` splits the two on exactly this lookahead.
             Some(Token::LeftBrace) => !self.peek_opens_map_literal(),

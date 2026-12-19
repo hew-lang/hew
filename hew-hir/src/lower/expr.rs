@@ -318,9 +318,16 @@ impl LowerCtx<'_> {
                             IntentKind::Read
                         },
                     ),
-                    args.iter()
-                        .map(|arg| self.lower_expr(arg.expr(), IntentKind::Read))
-                        .collect(),
+                    if matches!(
+                        operation,
+                        hew_types::actor_delivery::InterceptorOperation::Meta(_)
+                    ) {
+                        Vec::new()
+                    } else {
+                        args.iter()
+                            .map(|arg| self.lower_expr(arg.expr(), IntentKind::Read))
+                            .collect()
+                    },
                 ),
                 (ActorDeliveryCall::MailboxSetBound { .. }, Expr::MethodCall { args, .. })
                 | (
@@ -800,6 +807,39 @@ impl LowerCtx<'_> {
                         result_ty,
                     )
                 }
+            }
+            Expr::With { bindings, body, .. } => {
+                let Some(result_ty) = self
+                    .checked_expr_type(&self.mk_key(&span))
+                    .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
+                else {
+                    return self
+                        .unsupported_expr(span, "metadata block lacks a checked result type");
+                };
+                let mut checked = Vec::with_capacity(bindings.len());
+                for binding in bindings {
+                    let occurrence = match &binding.key.0 {
+                        Expr::FieldAccess { field, .. } => &field.1,
+                        _ => &binding.key.1,
+                    };
+                    let Some(Resolution::Def(declaration)) =
+                        self.resolutions.get(&self.mk_key(occurrence))
+                    else {
+                        return self
+                            .unsupported_expr(span, "metadata binding lacks a key declaration");
+                    };
+                    let Some(&key) = self.metadata_keys.get(declaration) else {
+                        return self.unsupported_expr(span, "metadata binding lacks a wire schema");
+                    };
+                    checked.push((key, self.lower_expr(&binding.value, IntentKind::Read)));
+                }
+                (
+                    HirExprKind::With {
+                        bindings: checked,
+                        body: self.lower_block(body, &result_ty),
+                    },
+                    result_ty,
+                )
             }
             Expr::Scope { body } => {
                 check_scope_target_gate(self, &span);

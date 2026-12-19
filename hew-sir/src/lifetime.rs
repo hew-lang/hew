@@ -957,6 +957,7 @@ fn is_cleanup(op: &crate::SemOp, handback: bool) -> bool {
     matches!(
         op.kind,
         SemOpKind::EndBorrow { .. }
+            | SemOpKind::MetadataScope { enter: false }
             | SemOpKind::TaskScopeClose { .. }
             | SemOpKind::DestroyValue { .. }
             | SemOpKind::Abandon { .. }

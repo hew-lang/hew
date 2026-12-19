@@ -351,6 +351,7 @@ impl FunctionLowerer<'_> {
                     .map(|duration| self.value(duration.value))
                     .transpose()?,
             }),
+            SemOpKind::MetadataScope { enter } => one(PhysicalOp::MetadataScope { enter: *enter }),
             SemOpKind::TaskScopeClose { scope } => {
                 one(PhysicalOp::TaskScopeClose { scope: *scope })
             }

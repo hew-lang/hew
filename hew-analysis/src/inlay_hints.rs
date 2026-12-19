@@ -627,6 +627,12 @@ fn collect_inlay_hints_from_expr_inner(
         Expr::Block(block) | Expr::Scope { body: block } | Expr::ForkBlock { body: block } => {
             collect_inlay_hints_from_block(source, block, tc, index, hints);
         }
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                collect_inlay_hints_from_expr(source, &binding.value.0, tc, index, hints);
+            }
+            collect_inlay_hints_from_block(source, body, tc, index, hints);
+        }
         Expr::ScopeDeadline { duration, body } => {
             collect_inlay_hints_from_expr(source, &duration.0, tc, index, hints);
             collect_inlay_hints_from_block(source, body, tc, index, hints);

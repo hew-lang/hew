@@ -690,6 +690,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         payload_release: PointerValue<'ctx>,
         payload_layout: PointerValue<'ctx>,
         source: StorageId,
+        snapshot: inkwell::values::StructValue<'ctx>,
         unwind: Option<&PhysicalEdge>,
         policy: hew_types::actor_delivery::SendPolicy,
         admission: hew_types::actor_delivery::Admission,
@@ -758,6 +759,26 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             SendPolicy::Declared => RequestKind::SendDeclared,
             SendPolicy::Reject => RequestKind::SendReject,
         };
+        // The returned message owns its encoded context. Borrow it only while
+        // sealing the next attempt, before admission can park the caller.
+        let slot = self
+            .value_emitter()
+            .entry_scratch(snapshot.get_type().into(), "submission.snapshot")?;
+        self.builder
+            .build_store(slot, snapshot)
+            .llvm_ctx("lend metadata to admission")?;
+        let recover = get_or_declare_external(
+            self.llvm,
+            "hew_meta_recover",
+            self.ctx.i32_type().fn_type(&[ptr.into(); 2], false),
+        )?;
+        let recovered = self
+            .runtime_call_value(
+                recover,
+                &[frame.state.into(), slot.into()],
+                "metadata.recovered",
+            )?
+            .into_int_value();
         let stamp = self.sender_stamp()?;
         let mut args = CallArgs::new();
         args.push(call_slot);
@@ -783,6 +804,26 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let operation = args
             .value(&self.builder, new, "submission.operation")?
             .into_pointer_value();
+        let leave = self.ctx.append_basic_block(self.value, "metadata.restore");
+        let ready = self.ctx.append_basic_block(self.value, "metadata.restored");
+        let active = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                recovered,
+                self.ctx.i32_type().const_zero(),
+                "metadata.recovery",
+            )
+            .llvm_ctx("test recovered context")?;
+        self.builder
+            .build_conditional_branch(active, leave, ready)
+            .llvm_ctx("restore surrounding context")?;
+        self.builder.position_at_end(leave);
+        self.emit_op(&PhysicalOp::MetadataScope { enter: false })?;
+        self.builder
+            .build_unconditional_branch(ready)
+            .llvm_ctx("finish metadata recovery")?;
+        self.builder.position_at_end(ready);
         coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, stamp)?;
         if let Some(wrapper) = inline_wrapper {
             coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, wrapper)?;
@@ -847,7 +888,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         // Immediate admission has already transferred the message or retained
         // an unpublished request. No wait edge or parking continuation exists.
         if !immediate {
-            self.wait_for_submission(frame, operation, unwind)?;
+            self.wait_for_submission(frame, operation, snapshot, unwind)?;
         }
         let refused = self
             .value_emitter()
@@ -930,6 +971,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         &self,
         frame: &coro::Frame<'ctx>,
         operation: PointerValue<'ctx>,
+        snapshot: inkwell::values::StructValue<'ctx>,
         unwind: Option<&PhysicalEdge>,
     ) -> CodegenResult<()> {
         let edge = self.new_actor_wait_edge_for_call(operation, 1)?;
@@ -1010,6 +1052,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.leave(&mut join, suspend::EXIT_UNWIND)?;
         self.enter_join(&join)?;
         self.free_handle("hew_actor_wait_edge_free", edge)?;
+        self.drop_submission_snapshot(snapshot)?;
         self.release_handle(release::Handle::ActorCall, operation)?;
         if let Some(unwind) = unwind {
             self.emit_edge(unwind)?;

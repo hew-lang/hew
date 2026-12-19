@@ -391,6 +391,12 @@ fn esc_visit_expr_inner(
         Expr::ForkBlock { body } => {
             esc_visit_block(body, name, /* in_fork = */ true, acc);
         }
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                esc_visit_expr(&binding.value.0, name, in_fork, acc, false);
+            }
+            esc_visit_block(body, name, in_fork, acc);
+        }
         Expr::ScopeDeadline { duration, body } => {
             esc_visit_expr(&duration.0, name, in_fork, acc, false);
             esc_visit_block(body, name, in_fork, acc);

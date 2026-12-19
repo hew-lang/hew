@@ -34,7 +34,7 @@ fn format(code: i32) -> Format {
     }
 }
 
-fn owned_bytes(bytes: &[u8]) -> Option<BytesTriple> {
+pub(crate) fn owned_bytes(bytes: &[u8]) -> Option<BytesTriple> {
     let len = u32::try_from(bytes.len()).ok()?;
     let ptr = if len == 0 {
         core::ptr::null_mut()
@@ -53,7 +53,7 @@ fn owned_bytes(bytes: &[u8]) -> Option<BytesTriple> {
 
 /// # Safety
 /// `bytes` is a live managed byte carrier.
-unsafe fn bytes_of<'a>(bytes: *const BytesTriple) -> &'a [u8] {
+pub(crate) unsafe fn bytes_of<'a>(bytes: *const BytesTriple) -> &'a [u8] {
     // SAFETY: the caller supplies a live carrier.
     let value = unsafe { &*bytes };
     if value.len == 0 || value.ptr.is_null() {
@@ -319,6 +319,15 @@ pub unsafe extern "C" fn hew_ser_finish_bytes(s: *mut c_void, out: *mut BytesTri
     unsafe { out.write(value) };
 }
 
+/// Take the encoded CBOR value unless the schema walk refused it.
+/// # Safety
+/// The caller transfers the single live encoder.
+pub(crate) unsafe fn finish_wire(s: *mut c_void) -> Option<Vec<u8>> {
+    // SAFETY: the caller transfers its sole handle here.
+    let encoder = unsafe { Box::from_raw(s.cast::<General>()) };
+    (!encoder.refused).then(|| encoder.writer.finish())
+}
+
 /// Consume the sink and return its document in a runtime buffer (freed by
 /// `hew_ser_free_bytes`), for the actor envelope's payload slot.
 ///
@@ -328,13 +337,11 @@ pub unsafe extern "C" fn hew_ser_finish_bytes(s: *mut c_void, out: *mut BytesTri
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_finish_raw(s: *mut c_void, out_len: *mut usize) -> *mut u8 {
     // SAFETY: the actor encoder transfers its sole handle here.
-    let encoder = unsafe { Box::from_raw(s.cast::<General>()) };
-    if encoder.refused {
+    let Some(document) = (unsafe { finish_wire(s) }) else {
         // SAFETY: the caller provides a writable length.
         unsafe { out_len.write(0) };
         return core::ptr::null_mut();
-    }
-    let document = encoder.writer.finish();
+    };
     let buffer = crate::mem::buf_try_alloc(document.len()).cast::<u8>();
     assert!(
         !buffer.is_null(),

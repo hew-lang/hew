@@ -949,6 +949,15 @@ impl Checker {
                 );
                 true
             }
+            Some(delivery::SealedFields::MetadataKey) => {
+                self.report_error(
+                    TypeErrorKind::MetaKey,
+                    span,
+                    "metadata key fields are sealed. Declare a constant with `MetaKey.new()`"
+                        .into(),
+                );
+                true
+            }
             Some(delivery::SealedFields::Delivery) => {
                 self.report_error(TypeErrorKind::InvalidOperation, span,
                     "actor message and view fields are sealed; use receive calls, `mailbox`, `policy`, `.retry` and `.to`".to_string());

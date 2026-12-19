@@ -665,6 +665,7 @@ export type OpV1 = {
       capacity: number;
       results: Array<ValueDef>;
     }
+  | { op: "metadata.scope"; dst?: number | null | null; enter: boolean }
   | {
       op: "task_scope.enter";
       dst?: number | null | null;
@@ -1285,6 +1286,7 @@ export type TermV1 = { span?: SpanV1 | null | null; source_site?: number } & (
       codec: number;
       format: number;
       direction: CodecDirection;
+      metadata?: [string, string, number | null] | null;
       decoded: DecodedCodec | null;
       callbacks: { [key in string]: Array<number> };
     }
@@ -1543,6 +1545,7 @@ export const OP_NAMES = [
   "generator.make",
   "actor.ingress_adapter",
   "stream.pipe",
+  "metadata.scope",
   "task_scope.enter",
   "task_scope.close",
   "task.spawn",

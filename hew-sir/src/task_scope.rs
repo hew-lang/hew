@@ -5,7 +5,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-pub(crate) fn verify(function: &SemFunction) -> Result<(), String> {
+fn verify_declarations(function: &SemFunction) -> Result<(), String> {
     let mut declared = BTreeSet::new();
     let mut invocation_loans = BTreeMap::new();
     for block in &function.blocks {
@@ -36,6 +36,11 @@ pub(crate) fn verify(function: &SemFunction) -> Result<(), String> {
             }
         }
     }
+    Ok(())
+}
+
+pub(crate) fn verify(function: &SemFunction) -> Result<(), String> {
+    verify_declarations(function)?;
     let blocks: BTreeMap<_, _> = function.blocks.iter().map(|b| (b.id, b)).collect();
     let mut entries = BTreeMap::<BlockId, TaskState>::new();
     entries.insert(function.entry, TaskState::default());
@@ -57,6 +62,13 @@ pub(crate) fn verify(function: &SemFunction) -> Result<(), String> {
                 return Err("task scope drain requires the active innermost scope".into());
             }
             state.scopes.last_mut().unwrap().1 = true;
+        }
+        if let SemTerminator::WireCodec { codec, .. } = &block.terminator {
+            if matches!(codec.direction, hew_types::CodecDirection::MetaSet(_))
+                && state.metadata == 0
+            {
+                return Err("metadata binding requires a lexical scope".into());
+            }
         }
         let mut successors = Vec::new();
         if let SemTerminator::Materialize {
@@ -83,8 +95,17 @@ pub(crate) fn verify(function: &SemFunction) -> Result<(), String> {
         {
             return Err("function exit leaves an undrained task scope".into());
         }
+        if successors.is_empty()
+            && state.metadata != 0
+            && !matches!(block.terminator, SemTerminator::Unreachable)
+        {
+            return Err("function exit leaves a metadata scope active".into());
+        }
         for (target, next) in successors {
             if let Some(previous) = entries.get_mut(&target) {
+                if previous.metadata != next.metadata {
+                    return Err("control-flow merge disagrees on metadata scope lifetime".into());
+                }
                 if previous.scopes != next.scopes {
                     return Err("control-flow merge disagrees on task scope lifetime".into());
                 }
@@ -107,6 +128,9 @@ pub(crate) fn verify(function: &SemFunction) -> Result<(), String> {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct TaskState {
+    // Separate lexical blocks can share the same infallible cleanup rung.
+    // Each entry owes one pop, irrespective of which key set it installed.
+    metadata: usize,
     scopes: Vec<(TaskScopeId, bool)>,
     invocation_loans: BTreeMap<ValueId, TaskScopeId>,
 }
@@ -114,6 +138,13 @@ struct TaskState {
 impl TaskState {
     fn apply(&mut self, op: &SemOp) -> Result<(), String> {
         match &op.kind {
+            SemOpKind::MetadataScope { enter: true } => self.metadata += 1,
+            SemOpKind::MetadataScope { enter: false } => {
+                self.metadata = self
+                    .metadata
+                    .checked_sub(1)
+                    .ok_or("metadata exit requires an active scope")?;
+            }
             SemOpKind::TaskScopeEnter { scope, parent, .. } => {
                 if self.scopes.last().map(|(id, _)| *id) != *parent
                     || self.scopes.iter().any(|(id, _)| id == scope)

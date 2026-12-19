@@ -2179,7 +2179,13 @@ impl Builder<'_, '_> {
             &ResolvedTy::U32,
             crate::SemOpKind::ConstInteger(i128::from(handler.message_id)),
         )?;
-        self.make_delivery_record(expression, vec![target, message, payload])
+        let empty = self.service.intern_bytes(&[]);
+        let metadata = self.emit_typed(
+            crate::Provenance::Site(expression.site),
+            &ResolvedTy::Bytes,
+            crate::SemOpKind::ConstBytes(empty),
+        )?;
+        self.make_delivery_record(expression, vec![target, message, payload, metadata])
     }
 
     fn lower_actor_timer(
@@ -2363,9 +2369,11 @@ impl Builder<'_, '_> {
                     shape,
                     crate::Provenance::Site(expression.site),
                 )?;
-                let [original, _, payload] = fields.as_slice() else {
+                let [original, _, payload, metadata] = fields.as_slice() else {
                     return Err("sealed request lacks its address and payload owner".into());
                 };
+                // Completion requests keep the snapshot inside the envelope.
+                self.emit_destroy(metadata.id)?;
                 let (target, target_ty) = destination.unwrap_or((original.id, original.ty.clone()));
                 let actor = self.service.require_actor(&target_ty)?;
                 let handler = self.service.actors[actor.0 as usize]
@@ -2504,12 +2512,15 @@ impl Builder<'_, '_> {
                     shape,
                     crate::Provenance::Site(expression.site),
                 )?;
-                let [_, message, payload] = fields.as_slice() else {
+                let [_, message, payload, metadata] = fields.as_slice() else {
                     return Err(
                         "message description must contain its target, member and payload".into(),
                     );
                 };
-                self.make_delivery_record(expression, vec![target, message.id, payload.id])
+                self.make_delivery_record(
+                    expression,
+                    vec![target, message.id, payload.id, metadata.id],
+                )
             }
             ActorDeliveryCall::Submit { .. } => self
                 .lower_actor_boundary(expression)?

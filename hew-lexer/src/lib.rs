@@ -635,6 +635,8 @@ pub enum Token<'src> {
     RestForOne,
     #[token("simple_one_for_one")]
     SimpleOneForOne,
+    #[token("with")]
+    With,
     #[token("scope")]
     Scope,
     #[token("fork")]
@@ -1121,6 +1123,7 @@ define_keywords! {
     OneForAll  => "one_for_all" : SupervisorStrategy,
     RestForOne => "rest_for_one" : SupervisorStrategy,
     SimpleOneForOne => "simple_one_for_one" : SupervisorStrategy,
+    With       => "with" : ControlFlow,
     Scope      => "scope" : ControlFlow,
     Fork       => "fork" : Actors,
     Spawn      => "spawn" : Actors,

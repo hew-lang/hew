@@ -581,6 +581,7 @@ impl NodeVisitor for EffectVisitor<'_> {
             Expr::Clone(_) => self.method(&key, span, "clone"),
             Expr::Spawn { .. }
             | Expr::SpawnLambdaActor { .. }
+            | Expr::With { .. }
             | Expr::Scope { .. }
             | Expr::ForkChild { .. }
             | Expr::ForkBlock { .. }

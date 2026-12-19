@@ -566,6 +566,10 @@ impl Checker {
         expected: &Ty,
     ) -> Ty {
         match expr {
+            Expr::With { bindings, body, .. } => {
+                self.check_metadata_bindings(bindings);
+                self.check_block_expr_with_expected(expr, body, span, expected)
+            }
             Expr::Block(block) => self.check_block_expr_with_expected(expr, block, span, expected),
             // An `unsafe` block is a block: its tail flows to the surrounding
             // expectation, so `.Ok(x)` resolves inside one.
@@ -1126,7 +1130,7 @@ impl Checker {
                 expected.clone()
             }
 
-            (Expr::Block(_) | Expr::UnsafeBlock(_), _) => {
+            (Expr::Block(_) | Expr::UnsafeBlock(_) | Expr::With { .. }, _) => {
                 self.check_expr_with_expected(expr, span, expected)
             }
             // Array repeat coercion to Array<T, N> type. The declared length

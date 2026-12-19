@@ -342,10 +342,10 @@ impl<'src> Parser<'src> {
 
     /// Whether the current token opens a block-like expression that ends its
     /// statement at the closing `}`: a block (not a map literal), `unsafe`,
-    /// `scope`, `select`, `fork { }`, `gen { }` or a lambda `actor`.
+    /// `with`, `scope`, `select`, `fork { }`, `gen { }` or a lambda `actor`.
     pub(crate) fn peek_opens_statement_block(&self) -> bool {
         match self.peek() {
-            Some(Token::Unsafe | Token::Scope | Token::Select) => true,
+            Some(Token::Unsafe | Token::With | Token::Scope | Token::Select) => true,
             Some(Token::Fork | Token::Gen) => self.peek_at(self.pos + 1) == Some(&Token::LeftBrace),
             Some(Token::Actor) => {
                 matches!(self.peek_at(self.pos + 1), Some(Token::Pipe | Token::Move))

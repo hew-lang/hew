@@ -61,6 +61,7 @@ import {
   stringValue,
   toJsonValue,
   type VmValue,
+  type DeliveryContext,
   type RcOwner,
 } from "../values.js";
 import { DEFAULT_RELEASE_ORDER } from "./instructions.generated.js";
@@ -205,6 +206,9 @@ const MAX_FRAME_DEPTH = 20_000;
 type WaitOwner = ActorInstance | { readonly identity: 0n };
 
 interface FrameContext {
+  incoming?: DeliveryContext;
+  outgoing?: DeliveryContext["metadata"];
+  activeTrace?: DeliveryContext["trace"];
   stage?: number;
   periodic?: boolean;
   /** Set when the context's first frame is activated. */
@@ -297,6 +301,7 @@ interface DeliveryTimer extends ActorTimer {
 }
 
 interface ActorMessage {
+  delivery: DeliveryContext;
   managedLease?: ManagedLease;
   timer?: DeliveryTimer;
   requestDeadline?: number;
@@ -676,6 +681,7 @@ interface Activation {
   managedCleanup: Set<{ roots: readonly ManagedRoot[]; lease: ManagedLease }>;
   managedChildren: Set<Activation>;
   scopes: Map<number, TaskGroup>;
+  savedMetadata?: DeliveryContext["metadata"][];
   places: Map<number, Cell>;
   fault: Fault | null;
   /// Faults parked by the `enter_defer` boundaries this activation is inside,
@@ -897,6 +903,7 @@ class ExecutorV1 {
   private readonly tasks = new Map<string, TaskEntry>();
   private completedTasks = 0;
   private actorIdentity = 0n;
+  private spanIdentity = 0n;
   private arenaIdentity = 0n;
   private nextObservationId = 0n;
   private readonly monitorByRef = new Map<bigint, string>();
@@ -2479,6 +2486,14 @@ class ExecutorV1 {
         this.pipes.freePair(pair);
         return;
       }
+      case "metadata.scope":
+        if (op.enter) (act.savedMetadata ??= []).push(act.context.outgoing);
+        else {
+          if (!act.savedMetadata?.length)
+            throw new Error("metadata scope exited without an entry");
+          act.context.outgoing = act.savedMetadata.pop();
+        }
+        return;
       case "task_scope.enter": {
         const group: TaskGroup = {
           tasks: [],
@@ -2727,6 +2742,8 @@ class ExecutorV1 {
           id: task.id,
           actor: act.context.actor,
           task: true,
+          outgoing: act.context.outgoing,
+          activeTrace: act.context.activeTrace,
           stage: act.context.stage,
           turn: task.turn,
           retainsTransferableFrame:
@@ -3115,8 +3132,10 @@ class ExecutorV1 {
             return;
           }
           case "context_trace_span":
-            // The sandbox installs no external tracing span in actor turns.
-            this.completeShim(act, term, { kind: "i64", value: 0n });
+            this.completeShim(act, term, {
+              kind: "i64",
+              value: act.context.activeTrace?.spanId ?? 0n,
+            });
             return;
           case "process_exit": {
             // `exit(code)` ends the run at once: no stop order, no hooks.
@@ -3387,6 +3406,7 @@ class ExecutorV1 {
             args[0]!,
             this.options[CODEC_REGISTRATION.bridge],
             this.options.propertyInput ?? [],
+            act.context,
           ),
         );
         return;
@@ -6688,6 +6708,9 @@ class ExecutorV1 {
       actor,
       task: invoker?.context.task,
       copySteps: invoker?.context.copySteps,
+      incoming: invoker?.context.incoming,
+      outgoing: invoker?.context.outgoing,
+      activeTrace: invoker?.context.activeTrace,
       stage: invoker?.context.stage,
       retainsTransferableFrame:
         !!retainedBy?.context.generator ||
@@ -7030,6 +7053,26 @@ class ExecutorV1 {
     return actor;
   }
 
+  // Replay uses a deterministic span sequence, independent of trace recording.
+  private nextSpan(
+    parent?: DeliveryContext["trace"],
+  ): DeliveryContext["trace"] {
+    const spanId = ++this.spanIdentity;
+    return {
+      traceIdHi: parent?.traceIdHi ?? BigInt(this.trace.replay.seed),
+      traceIdLo: parent?.traceIdLo ?? spanId,
+      spanId,
+      parentSpanId: parent?.spanId ?? 0n,
+    };
+  }
+
+  private captureDelivery(context: FrameContext): DeliveryContext {
+    return {
+      trace: (context.activeTrace ??= this.nextSpan()),
+      metadata: context.outgoing,
+    };
+  }
+
   private actorCall(
     act: Activation,
     term: Extract<TermV1, { op: "actor.call" }>,
@@ -7303,6 +7346,7 @@ class ExecutorV1 {
           );
           return;
         }
+        const delivery = this.captureDelivery(act.context);
         let phase: "scheduled" | "fired" | "started" | "cancelled" | "overdue" =
           "scheduled";
         let pending: VmValue | null = payload;
@@ -7379,6 +7423,7 @@ class ExecutorV1 {
             handler,
             payload.fields,
             operation.policy,
+            delivery,
           );
         });
         // A request cancels everything future-dated, including what an
@@ -7490,6 +7535,7 @@ class ExecutorV1 {
             }
             this.pipes.submitted(sink);
             actor.mailbox.push({
+              delivery: this.captureDelivery(act.context),
               managedLease,
               caller,
               handler,
@@ -7608,6 +7654,10 @@ class ExecutorV1 {
           throw new Error("invalid message description");
         const shapes = term.submission_shapes;
         if (!shapes) throw new Error("submission lacks its result shapes");
+        // A returned message carries the original context through readdressing.
+        const delivery = (payload.delivery ??= this.captureDelivery(
+          act.context,
+        ));
         const accepted = (discarded: boolean) =>
           this.variant(term.result_shape, "ResultOk", [
             this.variant(
@@ -7664,6 +7714,7 @@ class ExecutorV1 {
           );
           if (!handler) throw new Error("submission names no actor handler");
           const message: ActorMessage = {
+            delivery,
             caller,
             handler,
             payload: payload.fields,
@@ -8148,6 +8199,11 @@ class ExecutorV1 {
     };
     const target = inputs[0]!;
     const payload = protocol.sealed ? fieldsOf(inputs[1]!) : inputs.slice(1);
+    const delivery =
+      protocol.sealed && inputs[1]?.kind === "record"
+        ? inputs[1].delivery
+        : this.captureDelivery(sender.context);
+    if (!delivery) throw new Error("sealed request lost its delivery context");
     let closed = false;
     let closeFault: Fault | null = null;
     const closeWaiters: Array<(fault: Fault | null) => void> = [];
@@ -8197,6 +8253,7 @@ class ExecutorV1 {
       });
       const requestOwner: VmValue = {
         kind: "record",
+        delivery,
         typeId: "",
         fields: payload,
       };
@@ -8205,6 +8262,9 @@ class ExecutorV1 {
         target,
         { kind: "i64", value: BigInt(protocol.message) },
         request,
+        // The opaque owner retains the context. Only native submissions
+        // serialize the snapshot into the recovery record's fourth field.
+        bytesValue([]),
       ]);
       finish(
         record(shapes.failure, [this.variant(shapes.reason, reason), message]),
@@ -8264,6 +8324,7 @@ class ExecutorV1 {
       for (const lease of sender.managedInputs.splice(0)) lease.release();
       receiver = actor;
       message = {
+        delivery,
         managedLease,
         caller,
         handler,
@@ -8532,8 +8593,10 @@ class ExecutorV1 {
     handler: ActorMessage["handler"],
     payload: VmValue[],
     policy: SendPolicy,
+    delivery: DeliveryContext = { trace: this.nextSpan() },
   ): void {
     const message: ActorMessage = {
+      delivery,
       timer,
       caller: { kind: "Timer" },
       handler,
@@ -9099,6 +9162,8 @@ class ExecutorV1 {
           id: actor.id,
           actor,
           caller: message.caller,
+          incoming: message.delivery,
+          activeTrace: this.nextSpan(message.delivery.trace),
           stage: message.handler.stage ?? 1,
           periodic: message.timer?.periodic === true,
           requestDeadline: message.requestDeadline,

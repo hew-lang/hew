@@ -183,6 +183,36 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let builder = self.ctx.create_builder();
         builder.position_at_end(self.ctx.append_basic_block(init, "entry"));
         let size_ty = self.ctx.ptr_sized_int_type(self.target_data, None);
+        if !self.module.target.triple.starts_with("wasm32") {
+            let keys = self
+                .module
+                .functions
+                .iter()
+                .flat_map(|function| &function.blocks)
+                .filter_map(|block| match &block.terminator {
+                    PhysicalTerminator::WireCodec {
+                        codec:
+                            hew_types::Codec {
+                                direction: hew_types::CodecDirection::MetaGet(key),
+                                ..
+                            },
+                        ..
+                    } => Some(*key),
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            for key in keys {
+                self.codec_runtime(
+                    &builder,
+                    "hew_meta_register",
+                    None,
+                    &[
+                        self.ctx.i64_type().const_int(key.identity, false).into(),
+                        self.ctx.i64_type().const_int(key.schema, false).into(),
+                    ],
+                )?;
+            }
+        }
         for (
             dispatch,
             message,

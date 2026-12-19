@@ -644,6 +644,7 @@ struct LowerCtx<'checked> {
     default_receivers: Vec<DefaultReceiver>,
     compile_time_values: &'checked HashMap<SpanKey, hew_types::compile_time::ConstantValue>,
     typed_constants: &'checked HashMap<hew_types::DefId, hew_types::compile_time::TypedConstant>,
+    metadata_keys: &'checked HashMap<hew_types::DefId, hew_types::actor_delivery::MetaKey>,
     ids: IdGen,
     checked_sites: HashMap<SiteId, SpanKey>,
     /// Binding metadata for capture analysis; keyed by the HIR binding id.

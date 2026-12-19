@@ -138,6 +138,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             value_sites: HashMap::new(),
             scope_loans: Vec::new(),
             scope_loan_floors: vec![0],
+            metadata_scopes: Vec::new(),
             binding_loans: Vec::new(),
             ended_loans: std::collections::HashSet::new(),
             branch_depth: 0,
@@ -1254,6 +1255,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             scope_exit_sites: self.scope_exit_sites.clone(),
             scope_loans: self.scope_loans.clone(),
             scope_loan_floors: self.scope_loan_floors.clone(),
+            metadata_scopes: self.metadata_scopes.clone(),
             ended_loans: self.ended_loans.clone(),
             defers: self.defers.clone(),
             task_scopes: self.task_scopes.clone(),
@@ -1278,6 +1280,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.scope_exit_sites.clone_from(&state.scope_exit_sites);
         self.scope_loans.clone_from(&state.scope_loans);
         self.scope_loan_floors.clone_from(&state.scope_loan_floors);
+        self.metadata_scopes.clone_from(&state.metadata_scopes);
         self.ended_loans.clone_from(&state.ended_loans);
         self.defers.clone_from(&state.defers);
         self.task_scopes.clone_from(&state.task_scopes);

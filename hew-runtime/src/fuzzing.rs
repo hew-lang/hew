@@ -568,6 +568,7 @@ fn envelope_frames() -> Vec<EnvelopeFrame> {
             payload: b"\xa1\x01\x02".to_vec(),
             request_id: 3,
             budget_ns: Some(1_000_000),
+            delivery: crate::call_metadata::DeliveryContext::default(),
         },
         EnvelopeFrame {
             version: WIRE_VERSION,
@@ -577,6 +578,7 @@ fn envelope_frames() -> Vec<EnvelopeFrame> {
             payload: b"reply".to_vec(),
             request_id: 3,
             budget_ns: None,
+            delivery: crate::call_metadata::DeliveryContext::default(),
         },
         EnvelopeFrame {
             version: WIRE_VERSION,
@@ -589,6 +591,7 @@ fn envelope_frames() -> Vec<EnvelopeFrame> {
             payload: Vec::new(),
             request_id: 3,
             budget_ns: None,
+            delivery: crate::call_metadata::DeliveryContext::default(),
         },
     ]
 }

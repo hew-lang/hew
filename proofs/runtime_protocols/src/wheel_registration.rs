@@ -29,7 +29,7 @@ unsafe fn in_expected_list(wheel: &WheelInner, deadline: u64, target: *mut HewTi
         if head == target {
             return true;
         }
-        head = (*head).next;
+        head = (*head).next_entry();
     }
     false
 }

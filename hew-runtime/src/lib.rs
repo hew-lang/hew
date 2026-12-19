@@ -688,7 +688,6 @@ pub mod peer_binding;
 pub mod phi_accrual;
 pub mod pid;
 pub(crate) mod platform;
-pub mod pool;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 /// The I/O reactor: readiness for waiting operations and the timer wheel's

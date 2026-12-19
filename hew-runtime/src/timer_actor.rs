@@ -535,4 +535,113 @@ mod tests {
             crate::timer_wheel::hew_timer_wheel_free(wheel);
         }
     }
+
+    #[test]
+    fn one_shot_timer_arm_and_cancel_visit_constant_entries() {
+        use crate::coro_state::{hew_coro_state_free, hew_coro_state_new, rebind_value_owner};
+        use crate::owned_value_budget::transfer::DestinationBinding;
+        use crate::timer_periodic::{timer_count_for_actor, ProcessWheelGuard};
+        use crate::timer_wheel::{BUCKET_VISITS, ENTRY_VISITS};
+        use crate::wake::blocking::Readiness;
+
+        unsafe extern "C" fn noop_drop(_: *mut c_void) {}
+
+        fn measure(n: usize, delay_ms: i64) -> ([usize; 3], [usize; 3]) {
+            let (_ready, waker) = Readiness::new();
+            let duration_ns = delay_ms * 1_000_000;
+            let payload: u64 = 0x1234;
+            // SAFETY: this test owns the actor, mailbox, invocation state and
+            // every timer handle, and cancels/releases all timers before teardown.
+            unsafe {
+                let mailbox = mailbox::hew_mailbox_new_with_policy(4, OverflowPolicy::Block);
+                let mut stub = stub_actor();
+                stub.mailbox = mailbox.cast();
+                let actor = TrackedTestActor::install(stub);
+                let state = hew_coro_state_new(waker.descriptor(), ptr::null_mut());
+                rebind_value_owner(
+                    state,
+                    None,
+                    Some(DestinationBinding {
+                        actor_turn: actor.incarnation(),
+                        rc_owner: None,
+                    }),
+                );
+                let arm_timer = || {
+                    let handle = hew_actor_timer_new_inline(
+                        actor.local_pid_id,
+                        7,
+                        (&raw const payload).cast(),
+                        size_of::<u64>(),
+                        noop_drop,
+                        None,
+                        duration_ns,
+                        0,
+                        false,
+                        false,
+                        state,
+                        ptr::null(),
+                    );
+                    assert!(!handle.is_null(), "one-shot timer arm must succeed");
+                    handle
+                };
+
+                let tail_target = arm_timer();
+                let mut background = Vec::with_capacity(n - 1);
+                for _ in 1..n {
+                    background.push(arm_timer());
+                }
+                assert_eq!(timer_count_for_actor(actor.ptr()), n);
+
+                ENTRY_VISITS.set(0);
+                BUCKET_VISITS.set(0);
+                let head_target = arm_timer();
+                let arm_idx = ENTRY_VISITS.replace(0);
+                let arm_bucket = BUCKET_VISITS.replace(0);
+                assert_eq!(timer_count_for_actor(actor.ptr()), n + 1);
+
+                ENTRY_VISITS.set(0);
+                BUCKET_VISITS.set(0);
+                hew_actor_timer_cancel(tail_target);
+                let cancel_tail_idx = ENTRY_VISITS.replace(0);
+                let cancel_tail_bucket = BUCKET_VISITS.replace(0);
+                assert_eq!(timer_count_for_actor(actor.ptr()), n);
+
+                ENTRY_VISITS.set(0);
+                BUCKET_VISITS.set(0);
+                hew_actor_timer_cancel(head_target);
+                let cancel_head_idx = ENTRY_VISITS.replace(0);
+                let cancel_head_bucket = BUCKET_VISITS.replace(0);
+                assert_eq!(timer_count_for_actor(actor.ptr()), n - 1);
+
+                hew_actor_timer_release(tail_target);
+                hew_actor_timer_release(head_target);
+                for timer in background {
+                    hew_actor_timer_cancel(timer);
+                    hew_actor_timer_release(timer);
+                }
+                assert_eq!(timer_count_for_actor(actor.ptr()), 0);
+                hew_coro_state_free(state);
+                drop(actor);
+                mailbox::hew_mailbox_free(mailbox);
+                (
+                    [arm_idx, cancel_tail_idx, cancel_head_idx],
+                    [arm_bucket, cancel_tail_bucket, cancel_head_bucket],
+                )
+            }
+        }
+
+        let _guard = ProcessWheelGuard::new();
+        for delay_ms in [
+            ProcessWheelGuard::far_delay_ms(),
+            ProcessWheelGuard::OVERFLOW_DELAY_MS,
+        ] {
+            let small = measure(256, delay_ms);
+            let large = measure(1024, delay_ms);
+            assert_eq!(
+                small, large,
+                "one-shot timer (delay_ms={delay_ms}) must be O(1) in pending timers"
+            );
+            assert_eq!(small, ([4, 4, 4], [1, 2, 2]));
+        }
+    }
 }

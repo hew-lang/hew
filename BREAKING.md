@@ -372,8 +372,7 @@ Old spellings and layouts quoted below are history, not current guidance.
     `hew_msg_*`, `hew_reply_wait_timeout` and the `hew_reply_channel_*`
     setters);
   - the C supervision API (`hew_supervisor_new`, `_start`, `_add_child_*`,
-    `_set_child_*`, `_get_child*`, pool members and role sends) and
-    `hew_pool_*`;
+    `_set_child_*`, `_get_child*`, pool members and role sends);
   - the C cluster, connection-manager, node-registration and registry APIs
     (`hew_cluster_*`, `hew_connmgr_*`, `hew_node_new`, `_connect`,
     `_register`, `_stop`, `_free`, `hew_registry_*`, `hew_pid_*`);
@@ -393,6 +392,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   `hew_host_*` host API and `hew_actor_drain_set`.
   `scripts/runtime-export-classification.toml` lists every symbol that is
   still exported.
+
+- **Rust callers of `hew-runtime` and C embedders:** `hew_runtime::pool`
+  (`HewActorPool`, `PoolStrategy` and `hew_pool_*`) has been removed. Use a
+  supervisor or track worker actors in Hew instead.
 
 - **C embedders and `extern "rt"` declarations:** the typed vector entry
   points are gone. The runtime no longer exports, and `hew-cabi` no longer

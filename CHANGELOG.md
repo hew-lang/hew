@@ -64,6 +64,8 @@
 
 ### Changed (breaking)
 
+- Removed the unused `hew_runtime::pool` module (`HewActorPool`, `PoolStrategy`
+  and `hew_pool_*`). Use a supervisor or track worker actors in Hew instead.
 - HTTP request and response header lookups reject empty or malformed names.
   `msgpack.to_json` rejects non-finite floats with `MsgpackError.UnsupportedValue`.
 - The Rust runtime adds `Dns`, `TlsConnect`, `QuicWait`, `Url`, `Password`,

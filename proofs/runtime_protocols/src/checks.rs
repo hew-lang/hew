@@ -237,17 +237,12 @@ fn core_timer_removal_preserves_sibling_links() {
     let mut head = std::ptr::null_mut();
     let mut live = Live::default();
     for i in 0..3 {
-        let node = Box::into_raw(Box::new(HewTimerEntry {
-            fraction_ns: 0,
-            deadline_ms: 1,
-            generation: i as u64 + 1,
-            cb: Some(timer_count),
-            data: std::ptr::from_ref(&payloads[i]).cast_mut().cast(),
-            cancelled: 0,
-            bucket: Bucket::Overflow,
-            prev: std::ptr::null_mut(),
-            next: std::ptr::null_mut(),
-        }));
+        let node = Box::into_raw(Box::new(HewTimerEntry::new(
+            crate::timer_deadline::Deadline::from_millis(1),
+            i as u64 + 1,
+            Some(timer_count),
+            std::ptr::from_ref(&payloads[i]).cast_mut().cast(),
+        )));
         nodes[i] = node;
         live.insert(node as usize, node);
         prepend(&mut head, node, Bucket::Overflow);
@@ -272,7 +267,7 @@ fn core_timer_removal_preserves_sibling_links() {
                 head, nodes[i],
                 "protocol: timer removal corrupted a sibling link"
             );
-            head = unsafe { (*head).next };
+            head = unsafe { (*head).next_entry() };
             unsafe {
                 drop(Box::from_raw(nodes[i]));
             }
@@ -300,17 +295,15 @@ fn core_timer_removal_and_collection_have_one_payload_owner() {
     let remove_first: bool = kani::any();
     let count = Cell::new(0usize);
     let data = std::ptr::from_ref(&count).cast_mut().cast();
-    let node = Box::into_raw(Box::new(HewTimerEntry {
-        fraction_ns: fraction,
-        deadline_ms: deadline,
+    let node = Box::into_raw(Box::new(HewTimerEntry::new(
+        crate::timer_deadline::Deadline {
+            millis: deadline,
+            fraction_ns: fraction,
+        },
         generation,
-        cb: Some(timer_count),
+        Some(timer_count),
         data,
-        cancelled: 0,
-        bucket: Bucket::Overflow,
-        prev: std::ptr::null_mut(),
-        next: std::ptr::null_mut(),
-    }));
+    )));
     let mut live = Live::default();
     live.insert(node as usize, node);
     let mut head = node;

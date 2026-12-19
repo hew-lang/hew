@@ -202,10 +202,10 @@ fn cascade_l1_to_l0(w: &mut WheelInner) {
 
     while !entry.is_null() {
         // SAFETY: entry is a valid node formerly in the L1 slot.
-        let next = unsafe { (*entry).next };
+        let next = unsafe { (*entry).next_entry() };
         // SAFETY: entry is a valid node being re-inserted; caller holds the lock.
         unsafe {
-            (*entry).next = ptr::null_mut();
+            (*entry).set_next(ptr::null_mut());
         }
         insert_entry(w, entry);
         entry = next;
@@ -217,7 +217,7 @@ fn cascade_overflow(w: &mut WheelInner) {
     let mut entry = std::mem::replace(&mut w.overflow, ptr::null_mut());
     while !entry.is_null() {
         // SAFETY: the detached list belongs to this wheel under lock.
-        let next = unsafe { (*entry).next };
+        let next = unsafe { (*entry).next_entry() };
         insert_entry(w, entry);
         entry = next;
     }
@@ -335,9 +335,9 @@ fn advance_large_gap(w: &mut WheelInner, now: Deadline, expired: &mut Vec<Expire
         while !entry.is_null() {
             entries.push(entry);
             // SAFETY: every entry is owned by one wheel list under this lock.
-            let next = unsafe { (*entry).next };
+            let next = unsafe { (*entry).next_entry() };
             // SAFETY: the entry is detached before it is classified.
-            unsafe { (*entry).next = ptr::null_mut() };
+            unsafe { (*entry).set_next(ptr::null_mut()) };
             entry = next;
         }
     };
@@ -423,17 +423,12 @@ unsafe fn timer_wheel_schedule_handle_inner(
     let generation = w.next_generation;
     w.next_generation = w.next_generation.wrapping_add(1);
 
-    let entry = Box::into_raw(Box::new(HewTimerEntry {
-        deadline_ms: deadline.millis,
-        fraction_ns: deadline.fraction_ns,
+    let entry = Box::into_raw(Box::new(HewTimerEntry::new(
+        deadline,
         generation,
-        cb: Some(cb),
+        Some(cb),
         data,
-        cancelled: 0,
-        bucket: Bucket::Overflow,
-        prev: ptr::null_mut(),
-        next: ptr::null_mut(),
-    }));
+    )));
 
     w.live.insert(entry as usize, entry);
     insert_entry(&mut w, entry);
@@ -664,7 +659,7 @@ fn list_earliest(mut entry: *mut HewTimerEntry) -> Option<Deadline> {
                     d.min((*entry).deadline())
                 }));
             }
-            entry = (*entry).next;
+            entry = (*entry).next_entry();
         }
     }
     earliest
@@ -744,7 +739,7 @@ pub(crate) unsafe fn timer_wheel_earliest_abs_deadline_ms(tw: *mut HewTimerWheel
                 if (*e).cancelled == 0 && (*e).deadline_ms < earliest {
                     earliest = (*e).deadline_ms;
                 }
-                e = (*e).next;
+                e = (*e).next_entry();
             }
         }
     };
@@ -835,7 +830,7 @@ pub(crate) unsafe fn timer_wheel_cursor_ms(tw: *mut HewTimerWheel) -> u64 {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-pub(crate) use entry::ENTRY_VISITS;
+pub(crate) use entry::{BUCKET_VISITS, ENTRY_VISITS};
 
 #[cfg(test)]
 mod tests {
@@ -854,7 +849,7 @@ mod tests {
 
     #[test]
     fn timer_arm_cancel_and_remove_visit_constant_entries() {
-        fn visits(n: usize, deadline: u64) -> [usize; 3] {
+        fn visits(n: usize, deadline: u64) -> ([usize; 3], [usize; 3]) {
             // SAFETY: this test owns the wheel and never fires a callback.
             unsafe {
                 let wheel = make_timer_wheel(0);
@@ -864,20 +859,30 @@ mod tests {
                     timer_wheel_schedule_at_handle(wheel, deadline, test_cb, ptr::null_mut());
                 }
                 ENTRY_VISITS.set(0);
+                BUCKET_VISITS.set(0);
                 timer_wheel_schedule_at_handle(wheel, deadline + 1, test_cb, ptr::null_mut());
                 let arm = ENTRY_VISITS.replace(0);
+                let arm_bucket = BUCKET_VISITS.replace(0);
                 hew_timer_wheel_cancel(wheel, target.entry, target.generation);
                 let cancel = ENTRY_VISITS.replace(0);
+                let cancel_bucket = BUCKET_VISITS.replace(0);
                 hew_timer_wheel_remove(wheel, target.entry, target.generation);
                 let remove = ENTRY_VISITS.replace(0);
+                let remove_bucket = BUCKET_VISITS.replace(0);
                 hew_timer_wheel_free(wheel);
-                [arm, cancel, remove]
+                (
+                    [arm, cancel, remove],
+                    [arm_bucket, cancel_bucket, remove_bucket],
+                )
             }
         }
         for deadline in [5, 500, 50_000] {
-            let small = visits(256, deadline);
-            assert_eq!(small, visits(1024, deadline));
-            assert_eq!(small, [1, 1, 2]);
+            let (small_idx, small_bucket) = visits(256, deadline);
+            let (large_idx, large_bucket) = visits(1024, deadline);
+            assert_eq!(small_idx, large_idx);
+            assert_eq!(small_bucket, large_bucket);
+            assert_eq!(small_idx, [1, 1, 2]);
+            assert_eq!(small_bucket, [1, 0, 2]);
         }
     }
 
@@ -1052,17 +1057,7 @@ mod tests {
             let entry = storage.as_mut_ptr().cast::<HewTimerEntry>();
             ptr::write(
                 entry,
-                HewTimerEntry {
-                    fraction_ns: 0,
-                    deadline_ms: 1,
-                    generation: 41,
-                    cb: Some(test_cb),
-                    data,
-                    cancelled: 0,
-                    bucket: Bucket::Overflow,
-                    prev: ptr::null_mut(),
-                    next: ptr::null_mut(),
-                },
+                HewTimerEntry::new(Deadline::from_millis(1), 41, Some(test_cb), data),
             );
             let stale_entry = entry;
             let stale_generation = (*entry).generation;
@@ -1070,17 +1065,7 @@ mod tests {
 
             ptr::write(
                 entry,
-                HewTimerEntry {
-                    fraction_ns: 0,
-                    deadline_ms: 10,
-                    generation: 42,
-                    cb: Some(test_cb),
-                    data,
-                    cancelled: 0,
-                    bucket: Bucket::Overflow,
-                    prev: ptr::null_mut(),
-                    next: ptr::null_mut(),
-                },
+                HewTimerEntry::new(Deadline::from_millis(10), 42, Some(test_cb), data),
             );
             let mut w = make_wheel_at(0);
             w.live.insert(entry as usize, entry);

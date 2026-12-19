@@ -1273,6 +1273,12 @@ fn parse_and_resolve_file_internal(
 
     diagnostics.extend(parse_diagnostics);
     let mut import_items = result.program.items;
+    let is_std_regex =
+        canonical_direct_stdlib_module_for_source(canonical, ctx.std_roots, ctx.documents)
+            .is_some_and(|id| id == ModulePath::new(["std", "text", "regex"]));
+    if !is_std_regex {
+        crate::module_graph::inject_implicit_imports(&mut import_items, &source);
+    }
     resolve_file_imports_internal(canonical, &mut import_items, ctx, diagnostics)?;
     Ok(import_items)
 }

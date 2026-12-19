@@ -401,6 +401,80 @@ fn a_buffer_without_a_file_gets_the_implicit_regex_import() {
     );
 }
 
+/// Regex literals nested inside f-string interpolations must also trigger the
+/// implicit `std.text.regex` import and lower cleanly.
+#[test]
+fn fstring_interpolated_regex_literal_gets_the_implicit_regex_import() {
+    let source = concat!(
+        "fn main() {\n",
+        "    println(f\"{re\"[0-9]+\".is_match(\"123\")}\");\n",
+        "    println(f\"{f\"{re\"[0-9]+\".is_match(\"456\")}\"}\");\n",
+        "}\n",
+    );
+    let state = run_source_frontend(source, "<buffer>", &FrontendOptions::default());
+    assert!(
+        state.stopped.is_none(),
+        "f-string interpolated regex literals must type-check without explicit import: {:#?}",
+        state.diagnostics
+    );
+    let tco = state
+        .typecheck_result
+        .as_ref()
+        .and_then(|result| result.tco.as_ref())
+        .expect("typecheck output");
+    let program = state
+        .parse_result
+        .as_ref()
+        .map(|result| &result.program)
+        .expect("parsed program");
+    Session::new(SessionTarget::native(), DiagnosticPolicy::default())
+        .lower_program(program, tco)
+        .expect("f-string interpolated regex literals must lower cleanly");
+}
+
+/// Regex literals inside an imported dependency's f-string interpolation must
+/// also receive the implicit `std.text.regex` load without introducing a
+/// lexical `regex` binding that collides with a user module named `regex`.
+#[test]
+fn imported_dependency_fstring_regex_and_local_regex_module_do_not_collide() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    write_source(
+        dir.path(),
+        "helper.hew",
+        "pub fn check() -> string { f\"{re\"[0-9]+\".is_match(\"123\")}\" }\n",
+    );
+    write_source(
+        dir.path(),
+        "regex.hew",
+        "pub fn local_tag() -> string { \"user-regex\" }\n",
+    );
+    let main = write_source(
+        dir.path(),
+        "main.hew",
+        concat!(
+            "import helper;\n",
+            "import regex;\n",
+            "fn main() {\n",
+            "    println(f\"{helper.check()} {regex.local_tag()} {re\"[a-z]+\".is_match(\"abc\")}\");\n",
+            "}\n",
+        ),
+    );
+    let options = FrontendOptions {
+        project_dir: Some(dir.path().to_path_buf()),
+        ..Default::default()
+    };
+    let state = run_file_frontend_to_typecheck(&main, &options)
+        .unwrap_or_else(|failure| panic!("{}: {:#?}", failure.message, failure.diagnostics));
+    let tco = state
+        .typecheck_result
+        .tco
+        .as_ref()
+        .expect("typecheck output");
+    Session::from_frontend_options(&options)
+        .lower_program(&state.program, tco)
+        .expect("dependency f-string regex and local regex module must lower cleanly");
+}
+
 /// The editors need the checker output of a run that reported errors, not
 /// only the failure.
 #[test]

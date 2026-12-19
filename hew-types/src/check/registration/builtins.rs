@@ -18,11 +18,39 @@ use crate::BuiltinType;
 use hew_parser::ast::Ident;
 use hew_parser::ast::WireMetadata;
 
-struct EmbeddedReceiverModule {
+struct ReceiverModuleSpec {
     module_short: &'static str,
+    receiver_names: &'static [&'static str],
     extra_type_names: &'static [&'static str],
-    parsed: Option<CachedStdlibReceiverModule>,
+    embedded_source: &'static str,
 }
+
+const RECEIVER_MODULE_SPECS: [ReceiverModuleSpec; 4] = [
+    ReceiverModuleSpec {
+        module_short: "string",
+        receiver_names: &["string"],
+        extra_type_names: &["NumberError"],
+        embedded_source: include_str!("../../../../std/string.hew"),
+    },
+    ReceiverModuleSpec {
+        module_short: "io",
+        receiver_names: &["bytes"],
+        extra_type_names: &[],
+        embedded_source: include_str!("../../../../std/io.hew"),
+    },
+    ReceiverModuleSpec {
+        module_short: "option",
+        receiver_names: &["Option"],
+        extra_type_names: &[],
+        embedded_source: include_str!("../../../../std/option.hew"),
+    },
+    ReceiverModuleSpec {
+        module_short: "result",
+        receiver_names: &["Result"],
+        extra_type_names: &[],
+        embedded_source: include_str!("../../../../std/result.hew"),
+    },
+];
 
 struct CachedFailureItems {
     all: Vec<Spanned<Item>>,
@@ -44,51 +72,19 @@ fn cached_embedded_builtin_program() -> std::sync::Arc<Program> {
     }))
 }
 
-fn cached_embedded_receiver_modules() -> &'static [EmbeddedReceiverModule] {
-    static MODULES: std::sync::OnceLock<[EmbeddedReceiverModule; 4]> = std::sync::OnceLock::new();
+fn cached_embedded_receiver_modules() -> &'static [Option<CachedStdlibReceiverModule>] {
+    static MODULES: std::sync::OnceLock<
+        [Option<CachedStdlibReceiverModule>; RECEIVER_MODULE_SPECS.len()],
+    > = std::sync::OnceLock::new();
     MODULES.get_or_init(|| {
-        [
-            EmbeddedReceiverModule {
-                module_short: "string",
-                extra_type_names: &["NumberError"],
-                parsed: CachedStdlibReceiverModule::parse(
-                    "string",
-                    include_str!("../../../../std/string.hew"),
-                    &["string"],
-                    &["NumberError"],
-                ),
-            },
-            EmbeddedReceiverModule {
-                module_short: "io",
-                extra_type_names: &[],
-                parsed: CachedStdlibReceiverModule::parse(
-                    "io",
-                    include_str!("../../../../std/io.hew"),
-                    &["bytes"],
-                    &[],
-                ),
-            },
-            EmbeddedReceiverModule {
-                module_short: "option",
-                extra_type_names: &[],
-                parsed: CachedStdlibReceiverModule::parse(
-                    "option",
-                    include_str!("../../../../std/option.hew"),
-                    &["Option"],
-                    &[],
-                ),
-            },
-            EmbeddedReceiverModule {
-                module_short: "result",
-                extra_type_names: &[],
-                parsed: CachedStdlibReceiverModule::parse(
-                    "result",
-                    include_str!("../../../../std/result.hew"),
-                    &["Result"],
-                    &[],
-                ),
-            },
-        ]
+        RECEIVER_MODULE_SPECS.map(|spec| {
+            CachedStdlibReceiverModule::parse(
+                spec.module_short,
+                spec.embedded_source,
+                spec.receiver_names,
+                spec.extra_type_names,
+            )
+        })
     })
 }
 
@@ -150,7 +146,7 @@ fn cached_failure_items() -> Option<&'static CachedFailureItems> {
 impl Checker {
     /// Prefer the resolver-selected canonical source over compiler-embedded
     /// text. Whitespace changes must not create a second set of declaration
-    /// occurrences under the same builtin owner.
+    /// occurrences under the same builtin or stdlib receiver owner.
     pub(in crate::check) fn select_builtin_program(&mut self, program: &Program) {
         self.selected_builtin_program = program.module_graph.as_ref().and_then(|graph| {
             let module = graph
@@ -169,6 +165,33 @@ impl Checker {
                 })
             })
         });
+        self.selected_receiver_modules.clear();
+        if let Some(graph) = program.module_graph.as_ref() {
+            for spec in RECEIVER_MODULE_SPECS {
+                let module_full_path = format!("std.{}", spec.module_short);
+                let Some(module) = graph.modules.get(&hew_parser::module::ModulePath::new([
+                    "std",
+                    spec.module_short,
+                ])) else {
+                    continue;
+                };
+                let canonical = !module.source_paths.is_empty()
+                    && module.source_paths.iter().all(|source| {
+                        self.module_registry
+                            .is_std_source(source, &module_full_path)
+                    });
+                if !canonical {
+                    continue;
+                }
+                let selected = CachedStdlibReceiverModule::from_items(
+                    &module.items,
+                    spec.receiver_names,
+                    spec.extra_type_names,
+                );
+                self.selected_receiver_modules
+                    .insert(spec.module_short, std::sync::Arc::new(selected));
+            }
+        }
     }
 
     /// Materialize the fallback only when no canonical graph source was
@@ -623,12 +646,22 @@ impl Checker {
             StdlibBarePublication::Prelude,
         );
         self.current_module_idx = saved_index;
-        for module in cached_embedded_receiver_modules() {
-            if let Some(parsed) = &module.parsed {
+        for (index, spec) in RECEIVER_MODULE_SPECS.iter().enumerate() {
+            if let Some(selected) = self
+                .selected_receiver_modules
+                .get(spec.module_short)
+                .cloned()
+            {
                 self.register_compiled_stdlib_receiver_impls(
-                    module.module_short,
+                    spec.module_short,
+                    &selected,
+                    spec.extra_type_names,
+                );
+            } else if let Some(parsed) = cached_embedded_receiver_modules()[index].as_ref() {
+                self.register_compiled_stdlib_receiver_impls(
+                    spec.module_short,
                     parsed,
-                    module.extra_type_names,
+                    spec.extra_type_names,
                 );
             }
         }

@@ -3918,7 +3918,9 @@ unsafe fn close_mailbox(mb: *mut HewMailbox, flags: usize) {
         // coalesce key/drop callback. Always use the protocol: a sender may
         // already be parked even if coalesce configuration changed afterward.
         mb.notify_not_full_all();
-        mb.capacity_readiness().notify();
+        // A role waiter can reuse its waker on the replacement mailbox.
+        // Retiring this mailbox's queued nodes must not wake it again.
+        mb.capacity_readiness().finish();
     }
 }
 

@@ -500,6 +500,12 @@ mod tests {
                     ready.take_ready(),
                     "close must wake a sender without admitting its payload"
                 );
+                (*mailbox).capacity_readiness().notify();
+                assert!(!ready.take_ready(), "close ends the subscription");
+                mailbox::hew_mailbox_free(mailbox);
+
+                let mailbox = mailbox::hew_mailbox_new_with_policy(1, policy);
+                (*mailbox).capacity_readiness().register(&registration);
                 drop(registration);
                 assert_eq!(Arc::strong_count(&ready), 1);
                 (*mailbox).capacity_readiness().notify();

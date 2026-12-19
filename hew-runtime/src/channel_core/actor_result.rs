@@ -187,6 +187,7 @@ impl ChannelCore {
         }
         let cancellation = inner.actor_stream_cancellation.take();
         drop(inner);
+        self.cancel_pending_admission();
         if let Some(cancel) = cancellation {
             cancel.close_reader();
         }

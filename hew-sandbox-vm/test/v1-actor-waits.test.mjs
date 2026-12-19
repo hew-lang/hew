@@ -193,6 +193,7 @@ test("only reading a terminal failure releases a buffered actor stream", () => {
     item,
     () => {},
     () => {},
+    () => {},
     () => releases++,
   );
   pipes.submitted(sink);
@@ -209,4 +210,38 @@ test("only reading a terminal failure releases a buffered actor stream", () => {
   pipes.receive(stream, true, (value) => assert.equal(value, null));
   pipes.close(stream);
   assert.equal(releases, 1);
+});
+
+test("pausing an unadmitted actor stream releases its wait and allows a later read", () => {
+  const pipes = new Pipes();
+  const pair = pipes.create("items", 1);
+  const sink = pipes.extract(pair, "sink");
+  const stream = pipes.extract(pair, "stream");
+  const item = { kind: "enum", tag: 0, payload: [] };
+  const expired = { ...item, tag: 1 };
+  let starts = 0;
+  let pauses = 0;
+  let withdrawals = 0;
+  pipes.deferStart(
+    sink,
+    item,
+    () => starts++,
+    () => pauses++,
+    () => withdrawals++,
+    () => {},
+  );
+  pipes.prepareStreamResult(sink, expired, expired, 1);
+  pipes.start(stream);
+  pipes.start(stream);
+  assert.equal(starts, 1);
+  pipes.pauseStart(stream);
+  pipes.pauseStart(stream);
+  assert.equal(pauses, 1);
+  assert.equal(withdrawals, 0);
+  pipes.start(stream);
+  assert.equal(starts, 2);
+  pipes.expireStreamResult(stream);
+  assert.equal(withdrawals, 1);
+  pipes.start(stream);
+  assert.equal(starts, 2);
 });

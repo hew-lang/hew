@@ -214,12 +214,42 @@ impl ChannelCore {
         if bound {
             producer.rebind(state.binding.as_ref().map(|b| b.actor_turn));
         }
-        if eof {
-            let completion = inner.actor_stream_cancellation.clone();
-            drop(inner);
-            if let Some(completion) = completion {
-                completion.acknowledge();
-            }
+        let completion = eof
+            .then(|| inner.actor_stream_cancellation.clone())
+            .flatten();
+        drop(inner);
+        if let Some(completion) = completion {
+            completion.acknowledge();
+        }
+        self.cancel_pending_admission();
+    }
+
+    /// Withdraw any registered mailbox waiter while no read is polling this
+    /// unpublished stream request, keeping the request intact for a later read
+    /// or consuming close.
+    pub(super) fn cancel_pending_admission(&self) {
+        let mut request = {
+            let mut inner = self.locked();
+            let Some(producer) = inner
+                .typed
+                .as_mut()
+                .and_then(|state| state.producer.as_mut())
+            else {
+                return;
+            };
+            let Some(request) = producer.request.take() else {
+                return;
+            };
+            request
+        };
+        request.admission.cancel_wait();
+        let mut inner = self.locked();
+        if let Some(producer) = inner
+            .typed
+            .as_mut()
+            .and_then(|state| state.producer.as_mut())
+        {
+            producer.request = Some(request);
         }
     }
 

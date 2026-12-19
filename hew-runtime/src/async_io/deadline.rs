@@ -15,6 +15,8 @@ use crate::util::MutexExt;
 pub(super) struct Deadline {
     wheel: *mut HewTimerWheel,
     timer: HewTimerHandle,
+    absolute_ns: u64,
+    from_reader: bool,
 }
 
 // SAFETY: access is serialized by the operation's deadline mutex; the runtime
@@ -25,13 +27,14 @@ unsafe impl Send for Deadline {}
 struct Expiry {
     operation: Weak<HewAsyncIo>,
     failure: fn() -> IoFailure,
+    from_reader: bool,
 }
 
 unsafe extern "C" fn expired(context: *mut c_void) {
     // SAFETY: firing or successful removal owns this Box, never both.
     let expiry = unsafe { Box::from_raw(context.cast::<Expiry>()) };
     if let Some(operation) = expiry.operation.upgrade() {
-        operation.complete(Err((expiry.failure)()));
+        operation.complete_deadline_expiry(expiry.failure, expiry.from_reader);
     }
 }
 
@@ -56,6 +59,16 @@ impl Drop for Deadline {
 }
 
 impl HewAsyncIo {
+    pub(super) fn complete_deadline_expiry(&self, failure: fn() -> IoFailure, from_reader: bool) {
+        let action_guard = self.native.net.as_ref().map(super::net::NetOp::lock_action);
+        if !from_reader {
+            self.native
+                .socket_timeout_fired
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.complete_with_guard(Err(failure()), action_guard);
+    }
+
     /// Incoming request expiry is a read error. The cancellation token
     /// independently owns lexical scope cancellation.
     pub(super) fn arm_reader_deadline(self: &Arc<Self>, socket_timeout: Option<Duration>) -> bool {
@@ -66,12 +79,77 @@ impl HewAsyncIo {
         let now = crate::clock::runtime_now_ns();
         let duration = Duration::from_nanos(expiry.saturating_sub(now));
         let wheel = crate::timer_periodic::global_wheel();
+        if let Some(timeout) = socket_timeout {
+            if let Some(socket_abs) = crate::timer_deadline::after(now, timeout) {
+                let mut saved = self.native.socket_deadline_ns.lock_or_recover();
+                if saved.is_none() {
+                    *saved = Some(socket_abs.saturated_nanos());
+                }
+            }
+        }
         if let Some(timeout) = socket_timeout.filter(|timeout| *timeout < duration) {
-            self.set_deadline_on_wheel(timeout, || timed_out("TCP read"), now, wheel);
+            self.set_deadline_on_wheel(timeout, || timed_out("TCP read"), now, wheel, false);
         } else {
-            self.set_deadline_on_wheel(duration, IoFailure::read_timeout, now, wheel);
+            self.set_deadline_on_wheel(duration, IoFailure::read_timeout, now, wheel, true);
         }
         self.is_pending()
+    }
+
+    /// Synchronize an already-pending transport read's timer with the current
+    /// reader's request deadline (for example when a primed generator adapter is
+    /// polled from a turn with a tighter or cleared deadline).
+    pub(super) fn sync_reader_deadline(self: &Arc<Self>) {
+        // Regular-file pool reads have no reactor wait and must deliver their
+        // ready chunk or EOF even when the reader's deadline already expired.
+        if !self.is_pending() || (self.native.net.is_none() && !self.has_deadline()) {
+            return;
+        }
+        let req_raw = crate::request_deadline::RequestDeadline::current().raw();
+        let now = crate::clock::runtime_now_ns();
+        let wheel = crate::timer_periodic::global_wheel();
+        let socket_abs = *self.native.socket_deadline_ns.lock_or_recover();
+        let current = {
+            let guard = self.native.deadline.lock_or_recover();
+            guard.as_ref().map(|d| (d.absolute_ns, d.from_reader))
+        };
+        if let Ok(expiry) = u64::try_from(req_raw) {
+            let effective = socket_abs.map_or((expiry, true), |sock| {
+                if sock < expiry {
+                    (sock, false)
+                } else {
+                    (expiry, true)
+                }
+            });
+            if current == Some(effective) {
+                return;
+            }
+            if effective.1 {
+                let duration = Duration::from_nanos(effective.0.saturating_sub(now));
+                // Before expiring an immediately elapsed reader deadline, let a
+                // ready socket or descriptor win over expiry.
+                if duration.is_zero() {
+                    if let Some(net) = &self.native.net {
+                        if net.slot.watch_ready() {
+                            super::net::advance(self);
+                            if !self.is_pending() {
+                                return;
+                            }
+                        }
+                    }
+                }
+                self.set_deadline_on_wheel(duration, IoFailure::read_timeout, now, wheel, true);
+            } else {
+                let duration = Duration::from_nanos(effective.0.saturating_sub(now));
+                self.set_deadline_on_wheel(duration, || timed_out("TCP read"), now, wheel, false);
+            }
+        } else if let Some((_, true)) = current {
+            if let Some(sock) = socket_abs {
+                let duration = Duration::from_nanos(sock.saturating_sub(now));
+                self.set_deadline_on_wheel(duration, || timed_out("TCP read"), now, wheel, false);
+            } else {
+                self.clear_deadline();
+            }
+        }
     }
 
     /// Complete with `failure` after `duration` unless the operation finishes
@@ -80,7 +158,10 @@ impl HewAsyncIo {
         let wheel = crate::timer_periodic::global_wheel();
         // SAFETY: the process monotonic clock has no preconditions.
         let now_ns = u64::try_from(unsafe { crate::clock::hew_instant_now() }).unwrap_or(0);
-        self.set_deadline_on_wheel(duration, failure, now_ns, wheel);
+        if let Some(abs) = crate::timer_deadline::after(now_ns, duration) {
+            *self.native.socket_deadline_ns.lock_or_recover() = Some(abs.saturated_nanos());
+        }
+        self.set_deadline_on_wheel(duration, failure, now_ns, wheel, false);
     }
 
     fn set_deadline_on_wheel(
@@ -89,9 +170,10 @@ impl HewAsyncIo {
         failure: fn() -> IoFailure,
         now_ns: u64,
         wheel: *mut HewTimerWheel,
+        from_reader: bool,
     ) {
         if duration.is_zero() {
-            self.complete(Err(failure()));
+            self.complete_deadline_expiry(failure, from_reader);
             return;
         }
         if wheel.is_null() {
@@ -107,6 +189,7 @@ impl HewAsyncIo {
         let payload = Box::into_raw(Box::new(Expiry {
             operation: Arc::downgrade(self),
             failure,
+            from_reader,
         }));
         // Preserve both the start clock and the duration exactly.
         let Some(absolute) = crate::timer_deadline::after(now_ns, duration) else {
@@ -126,7 +209,12 @@ impl HewAsyncIo {
             drop(deadline);
             self.complete(Err(IoFailure::invalid("I/O timer registration failed")));
         } else {
-            let previous = deadline.replace(Deadline { wheel, timer });
+            let previous = deadline.replace(Deadline {
+                wheel,
+                timer,
+                absolute_ns: absolute.saturated_nanos(),
+                from_reader,
+            });
             drop(deadline);
             drop(previous);
         }
@@ -176,6 +264,7 @@ mod tests {
                     timeout,
                     base * 1_000_000 + offset,
                     wheel,
+                    false,
                 );
                 let expiry = base * 1_000_000 + offset + duration;
                 crate::timer_wheel::timer_wheel_tick_at(
@@ -209,8 +298,8 @@ mod tests {
             let base = timer_wheel_cursor_ms(wheel);
             let now = base * 1_000_000 + 900_000;
             let operation = HewAsyncIo::new(waker.descriptor());
-            operation.set_deadline_on_wheel(Duration::from_millis(1), timeout, now, wheel);
-            operation.set_deadline_on_wheel(Duration::from_millis(3), timeout, now, wheel);
+            operation.set_deadline_on_wheel(Duration::from_millis(1), timeout, now, wheel, false);
+            operation.set_deadline_on_wheel(Duration::from_millis(3), timeout, now, wheel, false);
             for tick in [base + 2, base + 3] {
                 timer_wheel_tick_to(wheel, tick);
                 assert_eq!(
@@ -245,8 +334,15 @@ mod tests {
                 timeout,
                 base * 1_000_000,
                 wheel,
+                false,
             );
-            operation.set_deadline_on_wheel(Duration::ZERO, timeout, base * 1_000_000, wheel);
+            operation.set_deadline_on_wheel(
+                Duration::ZERO,
+                timeout,
+                base * 1_000_000,
+                wheel,
+                false,
+            );
             assert_eq!(
                 operation.state.lock_or_recover().status(),
                 AsyncIoStatus::Error
@@ -268,7 +364,7 @@ mod tests {
         unsafe {
             let wheel = hew_timer_wheel_new();
             let operation = HewAsyncIo::new(waker.descriptor());
-            operation.set_deadline_on_wheel(Duration::MAX, timeout, 0, wheel);
+            operation.set_deadline_on_wheel(Duration::MAX, timeout, 0, wheel, false);
             assert!(
                 matches!(&*operation.state.lock_or_recover(), super::super::State::Ready(Err(error)) if error.message.contains("exceeds timer range"))
             );

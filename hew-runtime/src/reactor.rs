@@ -269,6 +269,10 @@ pub(crate) struct Slot {
     object: IoObject,
     closed: AtomicBool,
     nonblocking: AtomicBool,
+    /// A winning selection readiness watch observed this socket's read timeout.
+    /// The immediately following receive consumes this flag instead of restarting
+    /// the socket timeout.
+    read_timed_out: AtomicBool,
     state: Mutex<SlotState>,
     /// The poll buffers the kernel writes while an AFD poll is in flight.
     /// Touched only under `state` while no poll is in flight, or by the
@@ -338,6 +342,14 @@ pub(crate) fn cancelled_failure(operation: &str) -> IoFailure {
 impl Slot {
     pub(crate) fn handle(&self) -> c_int {
         self.handle
+    }
+
+    pub(crate) fn mark_read_timed_out(&self) {
+        self.read_timed_out.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_read_timed_out(&self) -> bool {
+        self.read_timed_out.swap(false, Ordering::SeqCst)
     }
 
     pub(crate) fn stream(&self) -> Option<&TcpStream> {
@@ -849,6 +861,7 @@ fn new_slot(handle: c_int, object: IoObject) -> Slot {
         object,
         closed: AtomicBool::new(false),
         nonblocking: AtomicBool::new(false),
+        read_timed_out: AtomicBool::new(false),
         state: Mutex::new(SlotState::default()),
         #[cfg(windows)]
         afd,

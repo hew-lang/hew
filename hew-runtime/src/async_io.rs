@@ -344,6 +344,29 @@ impl HewAsyncIo {
             .is_some_and(|net| net.started_by_root)
     }
 
+    /// Whether this operation ended because its socket-configured read timeout
+    /// expired; when a selection chooses this arm, mark the slot so the winning
+    /// receive reports that timeout immediately instead of starting a new timer.
+    pub(crate) fn mark_selected_read_timeout(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self
+            .native
+            .socket_timeout_fired
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Some(net) = &self.native.net {
+                let state = self.state.lock_or_recover();
+                if matches!(
+                    &*state,
+                    State::Ready(Err(err))
+                        if err.kind == crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+                ) {
+                    net.slot.mark_read_timed_out();
+                }
+            }
+        }
+    }
+
     pub(crate) fn is_pending(&self) -> bool {
         matches!(*self.state.lock_or_recover(), State::Pending(_))
     }
@@ -414,6 +437,9 @@ impl HewAsyncIo {
     unsafe fn advance_if_ready(_operation: *const Self) {}
 
     #[inline]
+    pub(crate) fn mark_selected_read_timeout(&self) {}
+
+    #[inline]
     fn advance_finish(&self) -> bool {
         true
     }
@@ -431,6 +457,16 @@ impl HewAsyncIo {
 impl HewAsyncIo {
     /// Publish the operation's result; one that already ended discards it.
     pub(crate) fn complete(&self, result: Result<IoValue, IoFailure>) {
+        self.complete_with_guard::<()>(result, None);
+    }
+
+    /// Publish the operation's result while holding an outer serialization
+    /// guard across the state transition, releasing that guard before waking.
+    pub(crate) fn complete_with_guard<G>(
+        &self,
+        result: Result<IoValue, IoFailure>,
+        guard: Option<G>,
+    ) {
         let result = match result {
             Ok(IoValue::Bytes(bytes)) if u32::try_from(bytes.len()).is_err() => {
                 Err(IoFailure::from_io(
@@ -458,6 +494,7 @@ impl HewAsyncIo {
                 }
             }
         };
+        drop(guard);
         drop(discarded);
         self.finish_content_publication(managed_publication);
         self.finish_completion_hooks();
@@ -677,6 +714,19 @@ pub(crate) unsafe fn take_managed_stream_item(
 ) -> (i32, Option<Arc<content::Content>>) {
     // SAFETY: the caller retains this live operation through readiness inspection and result transfer.
     unsafe { HewAsyncIo::advance_if_ready(operation) };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: the caller retains this live operation; bump and drop Arc without freeing it.
+        let this = unsafe { &*operation };
+        if this.is_pending() {
+            // SAFETY: creator retains `operation`; increment refcount for this temporary Arc handle.
+            let op_arc = unsafe {
+                Arc::increment_strong_count(operation);
+                Arc::from_raw(operation)
+            };
+            op_arc.sync_reader_deadline();
+        }
+    }
     // SAFETY: the caller retains this live operation through readiness inspection and result transfer.
     let operation = unsafe { &*operation };
     let mut state = operation.state.lock_or_recover();
@@ -751,6 +801,12 @@ mod native {
         pub(super) net: Option<net::NetOp>,
         pub(super) socket_cancel: Option<Arc<library::SocketCancellation>>,
         pub(super) deadline: Mutex<Option<deadline::Deadline>>,
+        /// Absolute socket-configured timeout deadline, preserved across reader
+        /// deadline rebinding.
+        pub(super) socket_deadline_ns: Mutex<Option<u64>>,
+        /// Set when a socket-configured read timeout (not a reader request
+        /// deadline) fired this operation's timer.
+        pub(super) socket_timeout_fired: std::sync::atomic::AtomicBool,
         /// The running pool job producing the result, told when its caller gives up.
         pub(super) detach: Mutex<Option<crate::blocking_pool::Detach>>,
     }

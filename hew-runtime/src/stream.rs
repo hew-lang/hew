@@ -180,6 +180,20 @@ trait StreamBacking: Send + std::fmt::Debug {
         SelectReadiness::Unsupported("select cannot observe this stream yet")
     }
 
+    /// Reactor handle watched by [`Self::arm_select_readiness`], so duplicate
+    /// arms in one selection share a single watch instead of failing with EBUSY.
+    fn select_watch_handle(&self) -> Option<i32> {
+        None
+    }
+
+    /// Whether a nonblocking read (`try_recv`) can execute without blocking.
+    /// Defaults to `true` for in-memory and reactor-backed streams; file
+    /// backings over pipes, FIFOs or devices probe their descriptor with
+    /// zero-timeout `poll`.
+    fn try_read_ready(&self) -> bool {
+        true
+    }
+
     /// Arm any reactor watch required to observe readiness of this backing.
     ///
     /// # Safety
@@ -319,6 +333,18 @@ impl HewStream {
         } else {
             self.inner.select_readiness()
         }
+    }
+
+    pub(crate) fn select_watch_handle(&self) -> Option<i32> {
+        if self.exhausted() {
+            None
+        } else {
+            self.inner.select_watch_handle()
+        }
+    }
+
+    pub(crate) fn try_read_ready(&self) -> bool {
+        self.exhausted() || self.inner.try_read_ready()
     }
 
     /// Arm any reactor watch required to observe readiness of this content
@@ -624,6 +650,35 @@ impl StreamBacking for FileReadStream {
         }
     }
 
+    #[cfg(unix)]
+    fn try_read_ready(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        if !self.reader.buffer().is_empty()
+            || self
+                .reader
+                .get_ref()
+                .metadata()
+                .is_ok_and(|metadata| file_read_is_immediate(metadata.file_type()))
+        {
+            return true;
+        }
+        let mut pfd = libc::pollfd {
+            fd: self.reader.get_ref().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: `pfd` points to one valid `pollfd` for this live descriptor.
+            let ready = unsafe { libc::poll(&raw mut pfd, 1, 0) };
+            if ready < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            return ready != 0;
+        }
+    }
+
     fn next(&mut self) -> Option<Item> {
         let mut buf = vec![0u8; self.chunk_size];
         match self.reader.read(&mut buf) {
@@ -882,6 +937,10 @@ mod native_backings {
             SelectReadiness::Ready
         }
 
+        fn select_watch_handle(&self) -> Option<i32> {
+            Some(self.connection)
+        }
+
         unsafe fn arm_select_readiness(
             &self,
             waker: *const crate::wake::HewWaker,
@@ -1040,6 +1099,10 @@ mod native_backings {
 
         fn select_readiness(&self) -> SelectReadiness {
             SelectReadiness::Ready
+        }
+
+        fn select_watch_handle(&self) -> Option<i32> {
+            Some(self.handle)
         }
 
         unsafe fn arm_select_readiness(
@@ -1314,6 +1377,10 @@ mod native_backings {
             SelectReadiness::Ready
         }
 
+        fn select_watch_handle(&self) -> Option<i32> {
+            Some(self.listener)
+        }
+
         unsafe fn arm_select_readiness(
             &self,
             waker: *const crate::wake::HewWaker,
@@ -1380,6 +1447,10 @@ mod native_backings {
 
         fn select_readiness(&self) -> SelectReadiness {
             SelectReadiness::Ready
+        }
+
+        fn select_watch_handle(&self) -> Option<i32> {
+            Some(self.handle)
         }
 
         unsafe fn arm_select_readiness(
@@ -2739,12 +2810,19 @@ pub unsafe extern "C" fn hew_stream_try_read_native(
     fault_out: *mut *mut crate::fault::HewFault,
     content: *const crate::vec::HewValueLayout,
 ) -> i32 {
+    if !fault_out.is_null() {
+        // SAFETY: caller provides writable fault_out when non-null.
+        unsafe { *fault_out = ptr::null_mut() };
+    }
+    cabi_guard!(
+        stream.is_null() || out.is_null() || layout.is_null() || fault_out.is_null(),
+        0
+    );
     // SAFETY: the caller lends disjoint live operands through this poll.
     unsafe {
         if !(*stream).is_transport() {
             return hew_stream_try_next_layout(stream, out, layout, fault_out);
         }
-        *fault_out = ptr::null_mut();
         if (*stream).exhausted() {
             return 0;
         }
@@ -5012,6 +5090,48 @@ mod tests {
                 crate::stream::native::hew_stream_operation_release_begin(ptr::null_mut())
                     .is_null()
             );
+            let mut fault: *mut crate::fault::HewFault = ptr::null_mut();
+            let mut slot = 0u64;
+            assert_eq!(
+                hew_stream_try_read_native(
+                    ptr::null_mut(),
+                    (&raw mut slot).cast(),
+                    ptr::null(),
+                    &raw mut fault,
+                    ptr::null(),
+                ),
+                0
+            );
+            assert!(fault.is_null());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_read_stream_try_read_ready_probes_pipe_without_descriptor_watch() {
+        use std::io::Write;
+        use std::os::fd::FromRawFd;
+
+        let mut fds: [libc::c_int; 2] = [0; 2];
+        // SAFETY: `fds` points to two writable file descriptor slots.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: both descriptors were freshly created by `pipe(2)`.
+        let (read_end, mut write_end) =
+            unsafe { (fs::File::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1])) };
+        // Omit `DescriptorWatch` to simulate fd exhaustion (`EMFILE`) or Apple FIFOs.
+        let backing = FileReadStream {
+            reader: BufReader::new(read_end),
+            chunk_size: 4096,
+            watch: None,
+        };
+        assert!(
+            !backing.try_read_ready(),
+            "empty pipe with live writer must not report ready"
+        );
+        write_end.write_all(b"hi").expect("write pipe");
+        assert!(
+            backing.try_read_ready(),
+            "pipe with pending bytes must report ready"
+        );
     }
 }

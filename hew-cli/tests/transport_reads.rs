@@ -110,6 +110,54 @@ mod tcp {
             },
         );
     }
+
+    #[test]
+    fn primed_adapter_and_socket_select_honour_deadlines_and_dedup_arms() {
+        support::require_codegen();
+        let dir = tempdir();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let source = include_str!("transport_reads/select_controls.hew")
+            .replace("ADDRESS", &listener.local_addr().unwrap().to_string());
+        fs::write(dir.path().join("select_controls.hew"), source).unwrap();
+        let binary = dir.path().join("select_controls");
+        let build = bounded_hew_command(
+            [
+                "build",
+                "select_controls.hew",
+                "--opt-level",
+                "0",
+                "-o",
+                "select_controls",
+            ],
+            dir.path(),
+            "build select controls",
+        );
+        assert_success(&build, "build select controls");
+        for deterministic in [false, true] {
+            let server = listener.try_clone().unwrap();
+            let peer = std::thread::spawn(move || {
+                // Hold all three connections idle until the client finishes.
+                let mut held = Vec::new();
+                for _ in 0..3 {
+                    let (sock, _) = server.accept().unwrap();
+                    let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    held.push(sock);
+                }
+                for mut sock in held {
+                    let mut buf = [0u8; 16];
+                    let _ = sock.read(&mut buf);
+                }
+            });
+            let mut command = Command::new(&binary);
+            if deterministic {
+                command.env("HEW_DETERMINISTIC", "seed=1");
+            }
+            let output = run_bounded_command(command, "select controls");
+            assert_success(&output, "select controls");
+            assert_eq!(output.stdout, b"primed-alive\nselect-controls-ok\n");
+            peer.join().unwrap();
+        }
+    }
 }
 
 #[test]

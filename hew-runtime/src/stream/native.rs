@@ -930,14 +930,16 @@ pub unsafe extern "C" fn hew_stream_operation_release_begin(
 
 /// # Safety
 /// The exclusive source loan survives this operation and its producer drain.
-pub(crate) unsafe fn read_content(stream: *mut HewStream) -> Result<Option<Vec<u8>>, IoFailure> {
+pub(crate) unsafe fn read_content(
+    stream: *mut HewStream,
+    deadline: crate::request_deadline::RequestDeadline,
+) -> Result<Option<Vec<u8>>, IoFailure> {
     // SAFETY: the producer owns the exclusive heap-handle loan.
     let stream = unsafe { &mut *stream };
     if std::mem::take(&mut stream.timeout_pending) {
         return Err(IoFailure::read_timeout());
     }
     let _ = crate::stream::take_last_error();
-    let deadline = crate::request_deadline::RequestDeadline::current();
     let started_in_time = !deadline.expired();
     let item = stream.inner.next();
     // A synchronous host read cannot be interrupted once it starts. A

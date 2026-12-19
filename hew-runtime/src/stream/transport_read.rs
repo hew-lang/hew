@@ -122,6 +122,10 @@ unsafe fn read_now(stream: &mut HewStream) -> Poll<Result<Option<Vec<u8>>, IoFai
         }
         _ => {}
     }
+    if !stream.try_read_ready() {
+        return Poll::Pending;
+    }
+    let deadline = crate::request_deadline::RequestDeadline::current();
     // SAFETY: the caller lends this file stream exclusively.
-    Poll::Ready(unsafe { super::native::read_content(stream) })
+    Poll::Ready(unsafe { super::native::read_content(stream, deadline) })
 }

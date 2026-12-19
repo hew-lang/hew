@@ -296,6 +296,7 @@ enum ObligationSlot {
     Callable(String),
     NowaitArgument,
     Callback(WaitSite),
+    PublicationFilter,
     /// A method called by implicit language operations.
     Method(MethodContract),
     /// A trait-object slot whose trait method is not `fn[suspends]`:
@@ -700,6 +701,11 @@ impl Checker {
     /// The publisher moves this predicate to a peer admission worker.
     pub(super) fn check_filter_transfer(&mut self, expr: &Expr, span: &Span, expected: &Ty) {
         let key = SpanKey::in_module(span, self.current_module_idx);
+        for obligation in &mut self.effect_graph.obligations {
+            if obligation.key == key && matches!(obligation.slot, ObligationSlot::Callable(_)) {
+                obligation.slot = ObligationSlot::PublicationFilter;
+            }
+        }
         let ty = self
             .expr_types
             .get(&key)
@@ -2004,8 +2010,10 @@ impl Checker {
             if failures.is_empty() {
                 // A pure concrete instantiation does not establish purity
                 // for every use of a generic declaration.
-                if matches!(obligation.slot, ObligationSlot::Callable(_))
-                    && !matches!(obligation.body, EffectBody::Declaration(id)
+                if matches!(
+                    obligation.slot,
+                    ObligationSlot::Callable(_) | ObligationSlot::PublicationFilter
+                ) && !matches!(obligation.body, EffectBody::Declaration(id)
                         if self.fn_sigs.get(&id).is_some_and(|sig| !sig.type_params.is_empty()))
                 {
                     output
@@ -2042,6 +2050,9 @@ impl Checker {
                 }
                 ObligationSlot::Method(MethodContract::ResourceClose) => format!(
                     "{subject} suspends via `{witness}`. Move the wait to an explicit operation before cleanup"
+                ),
+                ObligationSlot::PublicationFilter => format!(
+                    "{subject} suspends via `{witness}`. A publication filter must not wait. Do the waiting before publishing and capture the result"
                 ),
                 ObligationSlot::Callable(slot) => format!(
                     "{subject} suspends via `{witness}`; `{slot}` never suspends, write `fn[suspends]`"

@@ -537,6 +537,17 @@ impl Checker {
                 "type mismatch: closures require compatible callable shapes".to_string(),
                 vec!["use closures with matching parameter and return types".to_string()],
             );
+        } else if expected.is_shared_trait_object()
+            && *actual != Ty::Error
+            && !self
+                .type_satisfies_trait(actual, crate::DefTable::predicate(crate::Predicate::Clone))
+        {
+            self.report_error_with_suggestions(
+                kind,
+                span,
+                format!("`{actual_label}` cannot become `{expected_label}` because it does not implement `Clone`"),
+                vec!["omit `+ Clone` to transfer a single owner, or box a cloneable value".to_string()],
+            );
         } else if *expected != Ty::Error && *actual != Ty::Error {
             let help = self.unwrap_mismatch_help(expected, actual);
             self.report_error_with_spelling_suggestions(
@@ -816,14 +827,23 @@ impl Checker {
         // have rejected it).
         let trait_id = bound.trait_id?;
         if let Some(predicate) = crate::DefTable::as_predicate(trait_id) {
-            return (matches!(predicate, crate::Predicate::Send | crate::Predicate::Sync)
-                && bound.args.is_empty()
-                && bound.assoc_bindings.is_empty()
-                && self.type_has_marker(
+            if !predicate.is_object_bound()
+                || !bound.args.is_empty()
+                || !bound.assoc_bindings.is_empty()
+            {
+                return None;
+            }
+            // Clone requires a concrete copy recipe. A resource may have
+            // entirely copyable fields and still have only one owner.
+            let satisfied = if predicate == crate::Predicate::Clone {
+                self.type_satisfies_bound(concrete_type, &TraitRef::from_object_bound(bound)?)
+            } else {
+                self.type_has_marker(
                     concrete_type,
                     crate::traits::MarkerTrait::of_predicate(predicate),
-                ))
-            .then_some(false);
+                )
+            };
+            return satisfied.then_some(false);
         }
         let trait_info = self.trait_info(trait_id).cloned()?;
         if !Self::dyn_assoc_bindings_complete(&trait_info, bound) {

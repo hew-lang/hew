@@ -177,3 +177,22 @@ fn table_repeating_a_method_is_refused() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn shared_tables_require_the_checked_predicate_and_concrete_recipe() {
+    let mut module = lower(&TWO_BOUNDS.replace("Alpha + Beta", "Alpha + Beta + Clone"));
+    assert_eq!(verify_module(&module), Vec::new());
+    assert!(module.vtables[0].shared);
+    module.vtables[0].shared = false;
+    assert!(verify_module(&module).iter().any(|error| matches!(
+        &error.kind, SirDiagnosticKind::InvalidVtable { reason, .. }
+            if reason.contains("ownership")
+    )));
+    module.vtables[0].shared = true;
+    let key = hew_types::TypeInstanceKey(module.vtables[0].concrete_ty.clone());
+    module.type_facts.get_mut(&key).unwrap().clone = hew_types::CloneKind::None;
+    assert!(verify_module(&module).iter().any(|error| matches!(
+        &error.kind, SirDiagnosticKind::InvalidVtable { reason, .. }
+            if reason.contains("concrete clone recipe")
+    )));
+}

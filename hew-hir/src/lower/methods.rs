@@ -516,10 +516,13 @@ impl LowerCtx<'_> {
                 ResolvedTy::Unit,
             );
         }
-        // `dyn Trait` calls have no `method_call_rewrites` entry.
+        // A trait method has a dynamic target. Copying the carrier has a value rewrite.
         if let Some(dyn_call) = self.dyn_trait_method_calls.get(&key).cloned() {
-            let receiver_intent =
-                self.method_receiver_intent(&key, dyn_call.signature.consumes_receiver);
+            let receiver_intent = self.method_receiver_intent(
+                &key,
+                dyn_call.signature.consumes_receiver
+                    || dyn_call.signature.requires_mutable_receiver,
+            );
             let lowered_receiver = self.lower_expr(receiver, receiver_intent);
             let lowered_args = self.lower_call_args(args, &span);
             // Result type comes from the checker's expr_types side-table
@@ -556,12 +559,13 @@ impl LowerCtx<'_> {
                 ret_ty,
             );
         }
-        // Receiver typed as `Ty::TraitObject` but no side-table entry:
-        // fail-closed per `checker-output-boundary`. The checker MUST
-        // populate `dyn_trait_method_calls` for every accepted call on
-        // a trait-object receiver; missing entry is a hard diagnostic.
+        // Carrier copies use the checked copy recipe. Only calls through
+        // a slot require an entry in the dynamic dispatch table.
+        let rewrite = self.method_call_rewrites.get(&key).cloned();
         if let Some(receiver_ty) = self.checked_expr_type(&self.mk_key(&receiver.1)) {
-            if matches!(*receiver_ty, hew_types::Ty::TraitObject { .. }) {
+            let carrier_copy = receiver_ty.is_shared_trait_object()
+                && matches!(rewrite, Some(MethodCallRewrite::RecordCloneInplace { .. }));
+            if matches!(*receiver_ty, hew_types::Ty::TraitObject { .. }) && !carrier_copy {
                 self.diagnostics.push(HirDiagnostic::new(
                     HirDiagnosticKind::TraitObjectMethodNoSideTableEntry {
                         method: method.to_string(),
@@ -582,7 +586,6 @@ impl LowerCtx<'_> {
         // Runtime invocation facts already select an executable contract.
         // They supersede the ordinary source-body resolver verdict recorded
         // while checking the same declaration's public method signature.
-        let rewrite = self.method_call_rewrites.get(&key).cloned();
         let runtime_rewrite_selected = matches!(
             &rewrite,
             Some(MethodCallRewrite::RewriteToFunction {
@@ -1134,10 +1137,8 @@ impl LowerCtx<'_> {
                     ret_ty,
                 )
             }
-            // `clone p` or `p.clone()` on a user-defined record type: lower to a
-            // `RecordCloneCall` node. MIR lowers this to an alloca + memcpy +
-            // call to `__hew_record_clone_inplace_<record_name>`.
-            // Non-consuming read of the receiver — the original stays live.
+            // A non-consuming copy. SIR uses the exact result type to
+            // select the concrete recipe or a shared carrier retain.
             Some(MethodCallRewrite::RecordCloneInplace { record_name }) => {
                 let Some(ret_ty) = self.checker_expr_ty(&span, "record clone") else {
                     return (

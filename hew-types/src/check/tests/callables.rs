@@ -325,6 +325,8 @@ fn callable_joins_forget_guarantees_independently_of_arm_order() {
     for choice in [
         "if flag { a } else { b }",
         "if flag { b } else { a }",
+        "if let .Some(_) = .Some(flag) { a } else { b }",
+        "if let .Some(_) = .Some(flag) { b } else { a }",
         "match flag { true => a, false => b }",
         "match flag { true => b, false => a }",
     ] {

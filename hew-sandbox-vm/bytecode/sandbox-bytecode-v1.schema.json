@@ -1701,6 +1701,13 @@
         }
       ],
       "properties": {
+        "clone_impl": {
+          "description": "Checked, non-suspending concrete Clone implementation, when authored.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": ["integer", "null"]
+        },
         "id": {
           "format": "uint32",
           "maximum": 4294967295,
@@ -9033,6 +9040,10 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "shared": {
+          "description": "Copies retain this box. Mutable and consuming dispatch need uniqueness.",
+          "type": "boolean"
         },
         "slots": {
           "items": {

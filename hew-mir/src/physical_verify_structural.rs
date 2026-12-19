@@ -219,6 +219,15 @@ pub(crate) fn verify_physical_module(module: &PhysicalModule) -> Result<(), Phys
     }
     for vtable in &module.vtables {
         module.target.row(&vtable.concrete_ty)?;
+        verify_value_recipe(module, &vtable.concrete)?;
+        if vtable.concrete.ty != vtable.concrete_ty
+            || vtable.shared != vtable.dyn_ty.is_shared_trait_object()
+            || (vtable.shared && vtable.concrete.clone.is_none())
+        {
+            return Err(PhysicalError::new(
+                "physical vtable differs from its erased representation or concrete copy recipe",
+            ));
+        }
         for slot in &vtable.slots {
             for param in &slot.signature.params {
                 let layout = module.target.row(&param.ty)?;
@@ -948,23 +957,21 @@ pub(crate) fn set_glue(
         .ok_or_else(|| PhysicalError::new(format!("unknown physical set glue {}", id.0)))
 }
 
-pub(crate) fn verify_clone_action(
-    module: &PhysicalModule,
-    ty: &ResolvedTy,
-    own: OwnKind,
-    action: CloneAction,
-) -> Result<(), PhysicalError> {
-    let facts = semantic_type_facts(module, ty)?;
-    let clone_kind_matches = matches!(
-        (facts.clone, action),
+fn matches_clone_kind(kind: CloneKind, action: CloneAction) -> bool {
+    matches!(
+        (kind, action),
         (CloneKind::Bits, CloneAction::Bitwise)
-            | (CloneKind::DeepCopy, CloneAction::Encoding(_))
+            | (
+                CloneKind::DeepCopy,
+                CloneAction::Encoding(_) | CloneAction::User(_)
+            )
             | (
                 CloneKind::Retain,
                 CloneAction::StringRetain
                     | CloneAction::BytesRetain
                     | CloneAction::ActorRetain
                     | CloneAction::ChildrenRetain
+                    | CloneAction::TraitObjectRetain
                     | CloneAction::RcRetain
                     | CloneAction::WeakRetain
                     | CloneAction::Set(_)
@@ -979,11 +986,27 @@ pub(crate) fn verify_clone_action(
                 CloneKind::DeepCopy | CloneKind::FieldWise,
                 CloneAction::Callable | CloneAction::Array(_)
             )
-    );
+    )
+}
+
+pub(crate) fn verify_clone_action(
+    module: &PhysicalModule,
+    ty: &ResolvedTy,
+    own: OwnKind,
+    action: CloneAction,
+) -> Result<(), PhysicalError> {
+    let facts = semantic_type_facts(module, ty)?;
     let owned_builtin = |builtin| ty.is_builtin(builtin) && own == OwnKind::Owned;
-    let valid = clone_kind_matches
+    let valid = matches_clone_kind(facts.clone, action)
         && own == OwnKind::of_class(facts.class)
         && match action {
+            CloneAction::User(id) => module.callables.get(id.0 as usize).is_some_and(|callee| {
+                !callee.is_resumable
+                    && callee.has_return_slot()
+                    && callee.return_ty == *ty
+                    && matches!(callee.params.as_slice(), [receiver] if
+                        receiver.ty == *ty && receiver.passing == SemParamPassing::Borrow)
+            }),
             CloneAction::Encoding(format) => {
                 own == OwnKind::Owned && encoding_format(ty) == Some(format)
             }
@@ -1000,6 +1023,7 @@ pub(crate) fn verify_clone_action(
                 (ty.is_actor() || ty.is_builtin(BuiltinType::ActorFn)) && own == OwnKind::Owned
             }
             CloneAction::ChildrenRetain => owned_builtin(BuiltinType::Children),
+            CloneAction::TraitObjectRetain => own == OwnKind::Owned && ty.is_shared_trait_object(),
             CloneAction::RcRetain => owned_builtin(BuiltinType::Rc),
             CloneAction::WeakRetain => owned_builtin(BuiltinType::Weak),
             CloneAction::Aggregate(id) => {
@@ -1057,6 +1081,7 @@ pub(crate) fn verify_destroy_action(
     action: DestroyAction,
 ) -> Result<(), PhysicalError> {
     let own_from_facts = OwnKind::of_class(semantic_type_facts(module, ty)?.class);
+    let owned_builtin = |builtin| ty.is_builtin(builtin) && own == OwnKind::Owned;
     let valid = own == own_from_facts
         && match action {
             DestroyAction::Resource(id) => {
@@ -1076,8 +1101,10 @@ pub(crate) fn verify_destroy_action(
                         ResolvedTy::Function { .. } | ResolvedTy::Closure { .. }
                     )
             }
-            DestroyAction::TraitObject => {
-                own == OwnKind::Owned && matches!(ty, ResolvedTy::TraitObject { .. })
+            DestroyAction::TraitObject | DestroyAction::SharedTraitObject => {
+                own == OwnKind::Owned
+                    && matches!(ty, ResolvedTy::TraitObject { .. })
+                    && ty.is_shared_trait_object() == (action == DestroyAction::SharedTraitObject)
             }
             DestroyAction::StringRelease => ty == &ResolvedTy::String && own == OwnKind::Owned,
             DestroyAction::BytesRelease => ty == &ResolvedTy::Bytes && own == OwnKind::Owned,
@@ -1091,19 +1118,15 @@ pub(crate) fn verify_destroy_action(
                 ) || ty.is_builtin(BuiltinType::ActorFn))
                     && own == OwnKind::Owned
             }
-            DestroyAction::StartKeysRelease => {
-                ty.is_builtin(BuiltinType::StartKeys) && own == OwnKind::Owned
-            }
-            DestroyAction::ChildrenRelease => {
-                ty.is_builtin(BuiltinType::Children) && own == OwnKind::Owned
-            }
+            DestroyAction::StartKeysRelease => owned_builtin(BuiltinType::StartKeys),
+            DestroyAction::ChildrenRelease => owned_builtin(BuiltinType::Children),
             DestroyAction::RcRelease(id) => {
                 let glue = shared_glue(module, id)?;
                 glue.ty == *ty
                     && own == OwnKind::Owned
                     && glue.payload.destroy.is_some() == (glue.payload.own == OwnKind::Owned)
             }
-            DestroyAction::WeakRelease => ty.is_builtin(BuiltinType::Weak) && own == OwnKind::Owned,
+            DestroyAction::WeakRelease => owned_builtin(BuiltinType::Weak),
             DestroyAction::Aggregate(id) => {
                 let glue = aggregate_glue(module, id)?;
                 glue.ty == *ty

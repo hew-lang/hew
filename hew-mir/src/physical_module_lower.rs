@@ -347,6 +347,7 @@ fn lower_physical_with_inventory(
             target.row(&vtable.concrete_ty)?;
             Ok(PhysicalVtable {
                 id: PhysicalVtableId(vtable.id.0),
+                shared: vtable.shared,
                 dyn_ty: vtable.dyn_ty.clone(),
                 concrete_ty: vtable.concrete_ty.clone(),
                 concrete: physical_value_recipe(module, &ids, &vtable.concrete_ty)?,
@@ -505,6 +506,7 @@ fn project_frame_roots(
 
 /// One index for resolving type-directed actions to their concrete recipes.
 pub(crate) struct PhysicalGlueIds {
+    clone_impls: BTreeMap<ResolvedTy, hew_sir::CallableId>,
     pub(crate) resources: BTreeMap<ResolvedTy, PhysicalResourceId>,
     pub(crate) aggregates: BTreeMap<ResolvedTy, PhysicalAggregateId>,
     pub(crate) variants: BTreeMap<ResolvedTy, PhysicalVariantId>,
@@ -614,6 +616,7 @@ pub(crate) fn build_glue(
         })
         .collect::<Result<BTreeMap<_, _>, PhysicalError>>()?;
     let ids = PhysicalGlueIds {
+        clone_impls: module.clone_impls.clone(),
         resources,
         aggregates: aggregate_ids,
         variants: variant_ids,
@@ -817,6 +820,9 @@ pub(crate) fn clone_action_for_type(
 ) -> Result<Option<CloneAction>, PhysicalError> {
     let action = match clone {
         CloneKind::None => return Ok(None),
+        CloneKind::DeepCopy if ids.clone_impls.contains_key(ty) => {
+            CloneAction::User(ids.clone_impls[ty])
+        }
         CloneKind::Bits => CloneAction::Bitwise,
         CloneKind::Retain if ty == &ResolvedTy::String => CloneAction::StringRetain,
         CloneKind::Retain if ty == &ResolvedTy::Bytes => CloneAction::BytesRetain,
@@ -832,6 +838,7 @@ pub(crate) fn clone_action_for_type(
             CloneAction::ActorRetain
         }
         CloneKind::Retain if ty.is_builtin(BuiltinType::Children) => CloneAction::ChildrenRetain,
+        CloneKind::Retain if ty.is_shared_trait_object() => CloneAction::TraitObjectRetain,
         CloneKind::Retain if ty.is_builtin(BuiltinType::Rc) => CloneAction::RcRetain,
         CloneKind::Retain if ty.is_builtin(BuiltinType::Weak) => CloneAction::WeakRetain,
         CloneKind::DeepCopy if encoding_format(ty).is_some() => {
@@ -885,6 +892,7 @@ pub(crate) fn destroy_action_for_type(
         ResolvedTy::GenericCallable { .. }
         | ResolvedTy::Function { .. }
         | ResolvedTy::Closure { .. } => Some(DestroyAction::Callable),
+        _ if ty.is_shared_trait_object() => Some(DestroyAction::SharedTraitObject),
         ResolvedTy::TraitObject { .. } => Some(DestroyAction::TraitObject),
         ResolvedTy::String => Some(DestroyAction::StringRelease),
         ResolvedTy::Bytes => Some(DestroyAction::BytesRelease),

@@ -3207,10 +3207,9 @@ fn shout(t: dyn Tick) { println(t); }
     );
 }
 
-/// A trait object in a `receive fn` signature cannot cross the actor
-/// boundary; the hint points at a declared failure enum.
+/// Both a parameter and a failure need an explicit `Send` guarantee.
 #[test]
-fn receive_fn_refuses_a_trait_object_in_its_signature() {
+fn receive_fn_refuses_a_trait_object_without_send() {
     let output = check_source(
         r#"
 type Boom { code: i64; }
@@ -3232,7 +3231,7 @@ actor Store {
     assert_eq!(refusals.len(), 2, "{:?}", output.errors);
     assert!(refusals
         .iter()
-        .all(|e| e.suggestions.iter().any(|s| s.contains("declare an enum"))));
+        .all(|e| e.suggestions.len() == 1 && e.suggestions[0].contains("dyn (Trait + Send)")));
 }
 
 /// Control: a declared failure enum crosses the boundary.

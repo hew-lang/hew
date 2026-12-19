@@ -231,7 +231,7 @@ pub(super) fn managed_descriptor_for<'ctx>(
         .ok_or_else(|| CodegenError::FailClosed("managed descriptor declaration is missing".into()))
 }
 
-fn runtime_managed_visit(shape: &Shape) -> Option<&'static str> {
+fn runtime_managed_visit(ty: &ResolvedTy, shape: &Shape) -> Option<&'static str> {
     match shape {
         Shape::String => Some("hew_managed_visit_string"),
         Shape::Bytes => Some("hew_managed_visit_bytes"),
@@ -242,6 +242,7 @@ fn runtime_managed_visit(shape: &Shape) -> Option<&'static str> {
         Shape::Set { .. } => Some("hew_managed_visit_set"),
         Shape::Callable { .. } => Some("hew_managed_visit_callable"),
         Shape::Shared { weak: false, .. } => Some("hew_managed_visit_shared"),
+        Shape::Dynamic if ty.is_shared_trait_object() => Some("hew_managed_visit_shared_dynamic"),
         Shape::Dynamic => Some("hew_managed_visit_dynamic"),
         Shape::Generator { .. } => Some("hew_managed_visit_generator"),
         Shape::Provider {
@@ -520,7 +521,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         if !row.shape.has_managed_children() {
             return Ok(None);
         }
-        if let Some(runtime) = runtime_managed_visit(&row.shape) {
+        if let Some(runtime) = runtime_managed_visit(ty, &row.shape) {
             let function = self.llvm.get_function(runtime).ok_or_else(|| {
                 CodegenError::FailClosed(format!(
                     "managed runtime visit declaration `{runtime}` is missing"
@@ -626,11 +627,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         // Runtime-visited shapes place their `hew_managed_visit_*` symbol
         // directly in `.visit` (identical `i32 (ptr, ptr)` C ABI on native and
         // wasm32) instead of emitting a forwarding trampoline.
-        for row in self.module.managed_types.values() {
+        for (ty, row) in &self.module.managed_types {
             let index = row.id.0;
             let visit = if !row.shape.has_managed_children() {
                 pointer.const_null()
-            } else if let Some(runtime) = runtime_managed_visit(&row.shape) {
+            } else if let Some(runtime) = runtime_managed_visit(ty, &row.shape) {
                 get_or_declare_external(&self.llvm, runtime, callback)?
                     .as_global_value()
                     .as_pointer_value()
@@ -661,7 +662,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             ));
         }
         for (ty, row) in &self.module.managed_types {
-            if !row.shape.has_managed_children() || runtime_managed_visit(&row.shape).is_some() {
+            if !row.shape.has_managed_children() || runtime_managed_visit(ty, &row.shape).is_some()
+            {
                 continue;
             }
             let function = self
@@ -1386,7 +1388,7 @@ fn main() -> i64 {
                     .get_global(&global_name)
                     .unwrap_or_else(|| panic!("missing {global_name} on {triple}"));
                 let global_ir = global.print_to_string().to_string();
-                if let Some(runtime) = runtime_managed_visit(&row.shape) {
+                if let Some(runtime) = runtime_managed_visit(ty, &row.shape) {
                     assert!(
                         llvm.get_function(&format!("__hew_managed_visit_{}", row.id.0))
                             .is_none(),

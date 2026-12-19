@@ -203,6 +203,10 @@
 - Actor timers honour the destination's overflow policy and keep periodic
   phase while waiting for capacity. Observe reports destination refusals
   and timer rejections separately.
+- Plain trait objects transfer ownership and support borrowed vector reads.
+  Copies of `dyn (Trait + Clone)` share storage and clone the implementor
+  only when a mutable or consuming call needs a private value, including
+  across suspension, on native, WASI and the sandbox VM.
 
 ## [0.14.0] - 2026-12-14
 

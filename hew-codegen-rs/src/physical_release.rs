@@ -1084,6 +1084,14 @@ fn body<'ctx>(
                 Some(descriptor.as_pointer_value().into()),
             )
         }
+        DestroyAction::SharedTraitObject => cursor(
+            values,
+            frame,
+            source,
+            "hew_dyn_shared_release_begin",
+            true,
+            None,
+        ),
         DestroyAction::TraitObject => cursor(
             values,
             frame,

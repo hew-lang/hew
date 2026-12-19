@@ -368,6 +368,10 @@ export type ManagedType = {
    * Canonical width of a slot holding this value, encoded without JS rounding.
    */
   slot_bytes: string;
+  /**
+   * Checked, non-suspending concrete Clone implementation, when authored.
+   */
+  clone_impl?: number;
 } & (
   | { kind: "scalar" }
   | { kind: "handle"; category: ManagedHandle }
@@ -1442,7 +1446,14 @@ export type VecValueOp =
   | "Join"
   | "OpenSlot"
   | "RefillSlot";
-export type VtableShape = { id: number; slots: Array<VtableSlot> };
+export type VtableShape = {
+  id: number;
+  /**
+   * Copies retain this box. Mutable and consuming dispatch need uniqueness.
+   */
+  shared?: boolean;
+  slots: Array<VtableSlot>;
+};
 export type VtableSlot = {
   slot: number;
   method: string;

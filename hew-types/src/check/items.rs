@@ -2942,23 +2942,21 @@ impl Checker {
         );
     }
 
-    /// A `receive fn`'s message crosses an actor boundary, and a trait
-    /// object is not Send: its concrete type is erased, so nothing proves it
-    /// owns no actor-local state.
+    /// The object's bounds must prove that every concrete value stored
+    /// behind the erased type may cross the actor boundary.
     fn reject_dyn_message_type(&mut self, ty: &Ty, span: &Span) {
-        if !ty.contains_trait_object() {
+        if !ty.contains_trait_object() || self.type_is_send(ty) {
             return;
         }
         self.report_error_with_suggestions(
             TypeErrorKind::InvalidSend,
             span,
             format!(
-                "E_DYN_NOT_SEND: `{}` cannot cross an actor boundary: a trait object is not Send",
+                "E_DYN_NOT_SEND: `{}` cannot cross an actor boundary without a `Send` guarantee",
                 ty.user_facing()
             ),
             vec![
-                "declare an enum of the failures or values the handler can produce, \
-                 such as `fails StoreError`"
+                "add the built-in `Send` bound to the trait object, as in `dyn (Trait + Send)`"
                     .to_string(),
             ],
         );

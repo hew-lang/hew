@@ -696,12 +696,8 @@ fn main() {
     );
 }
 
-/// `clone` on a trait object is rejected with a message naming the limit and
-/// the supported ordering. The vtable carries no clone slot, so the concrete
-/// value cannot be reproduced; the previous behaviour reinterpreted the fat
-/// pointer as the concrete layout and printed raw memory.
 #[test]
-fn clone_on_a_trait_object_is_rejected_with_a_named_limit() {
+fn clone_on_a_plain_trait_object_names_the_shared_form() {
     let output = typecheck(
         r#"trait Named {
     fn name(self) -> string;
@@ -726,16 +722,11 @@ fn main() {
     let err = output
         .errors
         .iter()
-        .find(|e| matches!(e.kind, TypeErrorKind::UndefinedMethod))
+        .find(|e| matches!(e.kind, TypeErrorKind::NotCloneable))
         .unwrap_or_else(|| panic!("expected a rejection, got: {:#?}", output.errors));
     assert!(
-        err.message
-            .contains("`clone` is not supported on `dyn Named`")
-            && err.message.contains("no clone slot")
-            && err
-                .message
-                .contains("clone the concrete value before erasing it"),
-        "rejection must name the limit and the supported alternative; got: {}",
+        err.message.contains("dyn (Named + Clone)"),
+        "{}",
         err.message
     );
 }
@@ -863,4 +854,249 @@ fn early(cat: bool) -> dyn Named {
         "nested and early dyn returns must check cleanly: {:#?}",
         output.errors
     );
+}
+
+#[test]
+fn shared_dyn_counter_supports_copies_and_snapshots() {
+    let output = typecheck(
+        r"
+        trait Counter {
+            fn value(self) -> i64;
+            fn increment(var self);
+        }
+        type Count { n: i64; }
+        impl Counter for Count {
+            fn value(self) -> i64 { self.n }
+            fn increment(var self) { self.n = self.n + 1; }
+        }
+        fn main() {
+            let first: dyn (Counter + Clone) = Count { n: 1 };
+            var second = first.clone();
+            second.increment();
+            second.increment();
+            assert(first.value() == 1);
+            assert(second.value() == 3);
+            var items: Vec<dyn (Clone + Counter)> = Vec.new();
+            items.push(first);
+            let _first = items.get(0);
+            let snapshot = items.clone();
+            for item in snapshot.iter() { assert(item.value() == 1); }
+            let _readings = items.map(|item| item.value());
+        }
+        ",
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    assert!(output.borrowed_element_option_reads.is_empty());
+    let coercion = output.dyn_trait_coercions.values().next().unwrap();
+    let layout = &output.trait_object_layouts[&coercion.target];
+    assert!(layout.shared);
+    assert_eq!(layout.slots.len(), 2);
+}
+
+#[test]
+fn shared_dyn_requires_a_concrete_copy_operation() {
+    let output = typecheck(
+        r"
+        trait Counter { fn value(self) -> i64; }
+        #[resource]
+        type Handle { n: i64; }
+        impl Handle { fn close(consume self) {} }
+        impl Counter for Handle { fn value(self) -> i64 { self.n } }
+        fn main() {
+            let _plain: dyn Counter = Handle { n: 1 };
+            let _shared: dyn (Counter + Clone) = Handle { n: 2 };
+        }
+        ",
+    );
+    assert_eq!(output.dyn_trait_coercions.len(), 1, "{:?}", output.errors);
+    let coercion = output.dyn_trait_coercions.values().next().unwrap();
+    assert!(!output.trait_object_layouts[&coercion.target].shared);
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.message.contains("dyn (Counter + Clone)")
+                && e.message.contains("Handle")
+                && e.message.contains("does not implement `Clone`")),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn declared_trait_named_clone_adds_a_slot_without_sharing() {
+    let output = typecheck(
+        r"
+        trait Clone { fn snapshot(self) -> i64; }
+        type Count { n: i64; }
+        impl Clone for Count { fn snapshot(self) -> i64 { self.n } }
+        fn main() {
+            let counter: dyn Clone = Count { n: 1 };
+            let _n = counter.snapshot();
+        }
+        ",
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    let coercion = output.dyn_trait_coercions.values().next().unwrap();
+    let layout = &output.trait_object_layouts[&coercion.target];
+    assert!(!layout.shared);
+    assert_eq!(layout.slots.len(), 1);
+}
+
+#[test]
+fn assignment_of_a_plain_object_transfers_its_owner() {
+    let output = typecheck(
+        r"
+        trait Counter { fn value(self) -> i64; }
+        type Count { n: i64; }
+        impl Counter for Count { fn value(self) -> i64 { self.n } }
+        fn main() {
+            let original: dyn Counter = Count { n: 1 };
+            let moved = original;
+            let _valid = moved.value();
+            let _invalid = original.value();
+        }
+        ",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::UseAfterMove
+                && e.suggestions
+                    .iter()
+                    .any(|msg| msg.contains("dyn (Counter + Clone)"))),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn a_shadowed_clone_predicate_never_suggests_a_duplicate_bound() {
+    let output = typecheck(
+        r"
+        trait Clone { fn snapshot(self) -> i64; }
+        trait Counter { fn read(self) -> i64; }
+        type Count { n: i64; }
+        impl Count {
+            fn snapshot(self) -> i64 { self.n }
+            fn read(self) -> i64 { self.n }
+        }
+        fn main() {
+            let first: dyn (Counter + Clone) = Count { n: 1 };
+            let _copy = first.clone();
+            let second = first;
+            println(first.read() + second.read());
+        }
+        ",
+    );
+    for kind in [TypeErrorKind::UseAfterMove, TypeErrorKind::NotCloneable] {
+        let error = output
+            .errors
+            .iter()
+            .find(|error| error.kind == kind)
+            .unwrap_or_else(|| panic!("missing {kind:?}: {:?}", output.errors));
+        assert!(
+            error.message.contains("built-in `Clone`")
+                || error
+                    .suggestions
+                    .iter()
+                    .any(|msg| msg.contains("built-in `Clone`")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn mutable_bindings_do_not_grant_write_access_to_plain_dyn_loans() {
+    let output = typecheck(
+        r"
+        trait Counter { fn bump(var self); }
+        type Holder { item: dyn Counter; }
+        fn parameter(c: dyn Counter) {
+            let alias = c;
+            var local = alias;
+            local.bump();
+        }
+        fn slots(values: Vec<dyn Counter>, holders: Vec<Holder>) {
+            var direct = values[0];
+            direct.bump();
+            var nested = holders[0];
+            nested.item.bump();
+            var selected = if values.len() > 1 { holders[0] } else { holders[1] };
+            selected.item.bump();
+            var projection = holders[0].item;
+            projection.bump();
+            if let .Some(first) = values.get(0) {
+                var loan = first;
+                loan.bump();
+            }
+        }
+        ",
+    );
+    for name in [
+        "local",
+        "direct",
+        "nested",
+        "selected",
+        "projection",
+        "loan",
+    ] {
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|e| e.kind == TypeErrorKind::OwnMutateBorrowed && e.message.contains(name)),
+            "{name}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn owned_and_shared_dyn_bindings_keep_write_access() {
+    let output = typecheck(
+        r"
+        trait Counter { fn bump(var self); }
+        type Holder { item: dyn Counter; }
+        fn update(consume var owned: Holder, borrowed: dyn Counter,
+                  consume fresh: dyn Counter, values: Vec<dyn (Counter + Clone)>) {
+            owned.item.bump();
+            var local = borrowed;
+            local = fresh;
+            local.bump();
+            var copy = values[0];
+            copy.bump();
+        }
+        ",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
+fn actor_messages_move_plain_send_boxes_and_retain_shared_ones() {
+    let output = typecheck(
+        r"
+        trait Counter { fn read(self) -> i64; }
+        type Count { n: i64; }
+        impl Count { fn read(self) -> i64 { self.n } }
+        actor Worker {
+            receive fn take(c: dyn (Counter + Send)) -> i64 { c.read() }
+            receive fn copy(c: dyn (Counter + Clone + Send)) -> i64 { c.read() }
+        }
+        fn main() {
+            let worker = spawn Worker;
+            let plain: dyn (Counter + Send) = Count { n: 1 };
+            let shared: dyn (Counter + Clone + Send) = Count { n: 2 };
+            let _first = worker.take(plain);
+            let _second = worker.copy(shared);
+            println(shared.read());
+            println(plain.read());
+            stop(worker);
+        }
+        ",
+    );
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::UseAfterMove);
+    assert!(output.errors[0].message.contains("plain"));
 }

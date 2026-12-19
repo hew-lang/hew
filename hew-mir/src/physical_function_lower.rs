@@ -426,22 +426,25 @@ impl FunctionLowerer<'_> {
                             receiver,
                             slot,
                             method,
-                        } => super::PhysicalInvocationCallee::Dyn {
-                            receiver: self
-                                .argument_transfer(receiver.operand.value, receiver.decision)?,
-                            slot: *slot,
-                            method: *method,
-                            is_resumable: self.resumable_methods.contains(method),
-                            signature: {
-                                let sig = super::PhysicalCallSignature {
-                                    failure_domain: signature.failure_domain,
-                                    params: self.call_params(signature)?,
-                                    return_ty: signature.return_ty.clone(),
-                                };
-                                sig.return_layout(self.target)?;
-                                sig
-                            },
-                        },
+                        } => {
+                            let (receiver, access) = self.dyn_receiver(receiver)?;
+                            super::PhysicalInvocationCallee::Dyn {
+                                receiver,
+                                access,
+                                slot: *slot,
+                                method: *method,
+                                is_resumable: self.resumable_methods.contains(method),
+                                signature: {
+                                    let sig = super::PhysicalCallSignature {
+                                        failure_domain: signature.failure_domain,
+                                        params: self.call_params(signature)?,
+                                        return_ty: signature.return_ty.clone(),
+                                    };
+                                    sig.return_layout(self.target)?;
+                                    sig
+                                },
+                            }
+                        }
                         hew_sir::InvocationCallee::Indirect {
                             receiver,
                             specialization,

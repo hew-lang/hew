@@ -119,7 +119,7 @@ impl Checker {
                     SpanKey::in_module(span, self.current_module_idx),
                 )),
             );
-            self.reject_borrowed_parameter_mutation(root, &path, span);
+            self.reject_borrowed_mutation(root, &path, span);
         }
     }
 
@@ -895,8 +895,6 @@ impl Checker {
                 );
                 Ty::I64
             }
-            // A borrowed trait-object snapshot has no clone operation. The
-            // authored consuming constructor remains available.
             (
                 Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::Vec),
@@ -905,16 +903,8 @@ impl Checker {
                 "iter",
             ) if type_args
                 .first()
-                .is_some_and(|ty| matches!(self.subst.resolve(ty), Ty::TraitObject { .. })) =>
+                .is_some_and(|ty| self.reject_vec_snapshot(method, ty, span)) =>
             {
-                self.report_error(
-                    TypeErrorKind::InvalidOperation,
-                    span,
-                    "`Vec<dyn Trait>.iter()` is not supported because a borrowed iterator \
-                     needs an independent clone of each trait object; use `into_iter()` to \
-                     transfer the existing owners"
-                        .to_string(),
-                );
                 Ty::Error
             }
             // Vec methods
@@ -2124,7 +2114,7 @@ impl Checker {
                                         receiver,
                                         IndirectCallCandidates::unknown(),
                                     );
-                                    self.reject_borrowed_parameter_mutation(*n, &[], span);
+                                    self.reject_borrowed_mutation(*n, &[], span);
                                 }
                                 self.machine_method_dispatch.insert(
                                     SpanKey::in_module(span, self.current_module_idx),
@@ -2692,54 +2682,31 @@ impl Checker {
                         let (expr, sp) = arg.expr();
                         self.synthesize(expr, sp);
                     }
-                    let message = if resolved.is_numeric()
-                        && method.starts_with("to_")
-                        && matches!(
-                            &method["to_".len()..],
-                            "i8" | "i16"
-                                | "i32"
-                                | "i64"
-                                | "isize"
-                                | "u8"
-                                | "u16"
-                                | "u32"
-                                | "u64"
-                                | "usize"
-                                | "f32"
-                                | "f64"
-                        ) {
-                        format!(
-                            "no method `.{method}()` on numeric type `{}`; use `as` for numeric casts \
-                             or `.try_to_<W>()` for exact fallible conversion",
-                            resolved.user_facing()
-                        )
-                    } else if method == "clone" && args.is_empty() {
-                        // A trait object is a two-word fat pointer whose
-                        // concrete type is erased. Its vtable carries only
-                        // `drop_in_place`/`size_of`/`align_of` plus the trait's
-                        // own methods (see `hew-runtime/src/trait_object.rs`),
-                        // so no slot can reproduce the concrete value. Naming
-                        // the limit and the supported ordering keeps this a
-                        // user-facing rejection instead of a reinterpretation
-                        // of the fat pointer as the concrete layout.
-                        //
-                        // WHY (shim): duplicating a `dyn Trait` needs a clone
-                        // slot in the vtable prefix, which renumbers every
-                        // method slot across the runtime, MIR, and codegen.
-                        // WHEN-OBSOLETE: when the trait-object ABI grows that
-                        // slot and every coercion site emits a clone thunk.
-                        // WHAT (real solution): a `clone_in_place` vtable entry
-                        // emitted alongside `drop_in_place`.
-                        format!(
-                            "`clone` is not supported on `{ty}`: a trait object erases its \
-                             concrete type and its vtable carries no clone slot; clone the \
-                             concrete value before erasing it \
-                             (`let copy: {ty} = clone original;`)",
-                            ty = resolved.user_facing(),
-                        )
-                    } else {
-                        format!("no method `{method}` on `{}`", resolved.user_facing())
-                    };
+                    if method == "clone" && args.is_empty() {
+                        if !resolved.is_shared_trait_object() {
+                            let help = resolved.shared_object_alternative().map_or_else(
+                                || "Rename the user trait that shadows the built-in `Clone` predicate".to_string(),
+                                |shared| format!("Use `{shared}` if the concrete type implements `Clone`"),
+                            );
+                            self.report_error(
+                                TypeErrorKind::NotCloneable,
+                                span,
+                                format!(
+                                    "`{}` has one owner and cannot be copied. {help}",
+                                    resolved.user_facing()
+                                ),
+                            );
+                            return Ty::Error;
+                        }
+                        self.record_method_call_rewrite(
+                            span,
+                            MethodCallRewrite::RecordCloneInplace {
+                                record_name: resolved.user_facing().to_string(),
+                            },
+                        );
+                        return resolved;
+                    }
+                    let message = format!("no method `{method}` on `{}`", resolved.user_facing());
                     self.report_missing_method_with_shadow_note(receiver, method, span, message);
                     Ty::Error
                 }

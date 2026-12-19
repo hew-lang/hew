@@ -417,6 +417,8 @@ pub enum PhysicalConst {
 /// A clone selected once from an explicit SIR copy plus concrete type facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloneAction {
+    /// Run the selected non-suspending Clone implementation on a borrowed receiver.
+    User(CallableId),
     Encoding(EncodingFormat),
     Callable,
     Bitwise,
@@ -428,6 +430,8 @@ pub enum CloneAction {
     ChildrenRetain,
     /// Retain one more strong reference to a shared allocation.
     RcRetain,
+    /// Retain a counted erased value without copying its payload.
+    TraitObjectRetain,
     /// Retain one more weak reference to a shared allocation.
     WeakRetain,
     Aggregate(PhysicalAggregateId),
@@ -447,6 +451,8 @@ pub enum DestroyAction {
     /// concrete destructor, then the heap box is freed with the size and
     /// alignment the same table carries.
     TraitObject,
+    /// Drop the erased payload only on release of the last carrier.
+    SharedTraitObject,
     Encoding(EncodingFormat),
     Callable,
     StringRelease,
@@ -558,6 +564,24 @@ impl PhysicalCallSignature {
     }
 }
 
+/// Preparation required before exposing the concrete receiver to a vtable slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DynAccess {
+    Direct,
+    /// Ensure a shared receiver is unique before mutation or consumption.
+    Detach,
+}
+
+impl DynAccess {
+    pub(super) fn for_receiver(ty: &ResolvedTy, receiver: ArgumentTransfer) -> Self {
+        if ty.is_shared_trait_object() && !matches!(receiver, ArgumentTransfer::Borrow(_)) {
+            Self::Detach
+        } else {
+            Self::Direct
+        }
+    }
+}
+
 /// Module-local identity of one realized trait-object dispatch table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PhysicalVtableId(pub u32);
@@ -588,6 +612,7 @@ pub const VTABLE_PREFIX_WORDS: u32 = super::c_records::vtable::RECORD.field_coun
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalVtable {
     pub id: PhysicalVtableId,
+    pub shared: bool,
     pub dyn_ty: ResolvedTy,
     pub concrete_ty: ResolvedTy,
     /// Copy/drop recipe of the boxed concrete value, used to emit the table's
@@ -826,6 +851,7 @@ pub enum PhysicalInvocationCallee {
         recipe: PhysicalValueRecipe,
     },
     Dyn {
+        access: DynAccess,
         receiver: ArgumentTransfer,
         slot: u32,
         method: hew_types::DefId,
@@ -1487,6 +1513,7 @@ pub enum PhysicalTerminator {
     /// Load one slot from the receiver's vtable and call through it.
     /// `word` is `VTABLE_PREFIX_WORDS + slot`.
     DynCall {
+        access: DynAccess,
         receiver: ArgumentTransfer,
         /// Completion ABI shared by every table implementing this method.
         is_resumable: bool,

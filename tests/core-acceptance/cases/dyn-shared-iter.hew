@@ -1,0 +1,36 @@
+trait Counter {
+    fn read(self) -> i64;
+    fn finish(consume self) -> i64;
+}
+
+type Count {
+    n: i64;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn finish(consume self) -> i64 {
+        self.n
+    }
+}
+
+fn main() {
+    var counters: Vec<dyn (Counter + Clone)> = Vec.new();
+    counters.push(Count { n: 19 });
+    counters.push(Count { n: 23 });
+    var total = 0;
+    for counter in counters.iter() {
+        total = total + counter.read();
+    }
+    assert(total == 42);
+    let snapshot = counters.clone();
+    let readings = snapshot.map(|counter| counter.read());
+    assert(readings[0] == 19);
+    assert(readings[1] == 23);
+    let taken = counters.get(0).expect("first");
+    assert(taken.finish() == 19);
+    assert(counters[0].read() == 19);
+    println(counters.len());
+}

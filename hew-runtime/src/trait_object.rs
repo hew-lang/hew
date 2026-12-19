@@ -360,3 +360,6 @@ mod tests {
         );
     }
 }
+
+mod shared;
+pub use shared::*;

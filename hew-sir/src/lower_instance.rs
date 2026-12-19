@@ -64,6 +64,7 @@ impl<'a> InstanceService<'a> {
             completed_shape_closures: std::collections::HashSet::new(),
             string_literals: BTreeMap::new(),
             bytes_literals: BTreeMap::new(),
+            clone_impls: BTreeMap::new(),
             value_capabilities: BTreeMap::new(),
             structural_display: BTreeMap::new(),
             wire_plans: HashMap::new(),
@@ -482,7 +483,45 @@ impl<'a> InstanceService<'a> {
         }
         // Publish together: recursive graphs are complete only after every
         // reachable member has succeeded. A failed walk leaves no completion claim.
-        self.completed_shape_closures.extend(seen);
+        self.completed_shape_closures.extend(seen.iter().cloned());
+        for concrete in seen {
+            if matches!(
+                concrete,
+                ResolvedTy::Named {
+                    head: hew_types::TypeHead::Nominal(_),
+                    ..
+                }
+            ) && self.checked_facts.rows()[&TypeInstanceKey(concrete.clone())].clone
+                == hew_types::CloneKind::DeepCopy
+            {
+                self.require_authored_clone(concrete)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A clone can be reached solely through a value layout. Request its body
+    /// after the shape closes so specializing the receiver cannot re-enter it.
+    fn require_authored_clone(&mut self, concrete: ResolvedTy) -> Result<(), SirLoweringError> {
+        let context = self.checked_facts.context();
+        let selection = context.select_clone_method(&concrete).ok_or_else(|| {
+            SirLoweringError::from(format!(
+                "missing clone implementation for `{}`",
+                concrete.user_facing()
+            ))
+        })?;
+        let method = selection.declaration;
+        let id = if self.table.templates.contains_key(&method) {
+            let arguments = context
+                .trait_method_instance_arguments(selection, &[])
+                .map_err(SirLoweringError::from)?;
+            self.request_instance(method, arguments)?
+        } else {
+            self.admit_monomorphic(method)?
+        };
+        self.clone_impls.insert(concrete, id);
+        self.callable_facts.opaque_entries.insert(id);
+        self.request_body(id);
         Ok(())
     }
 
@@ -864,7 +903,10 @@ impl<'a> InstanceService<'a> {
                 )
                 .into());
             }
-            let return_ty = target.signature.erased_return_ty(receiver_passing)?.clone();
+            let return_ty = target
+                .signature
+                .erased_return_ty(receiver_passing, self.checked_facts.rows())?
+                .clone();
             let mut params = Vec::with_capacity(arguments.len());
             for argument in arguments {
                 let passing =
@@ -902,6 +944,7 @@ impl<'a> InstanceService<'a> {
         );
         self.vtables.push(crate::SemVtable {
             id,
+            shared: layout.shared,
             dyn_ty: dyn_ty.clone(),
             concrete_ty: concrete_ty.clone(),
             slots,
@@ -2130,6 +2173,7 @@ impl<'a> InstanceService<'a> {
             variant_shapes,
             string_literals,
             bytes_literals,
+            clone_impls,
             value_capabilities,
             structural_display,
             ..
@@ -2214,6 +2258,7 @@ impl<'a> InstanceService<'a> {
             string_literals,
             bytes_literals,
             regex_patterns,
+            clone_impls,
             value_capabilities,
             defs: std::sync::Arc::clone(&module.defs),
             offloads: self.offloads,

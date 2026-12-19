@@ -355,6 +355,18 @@ impl fmt::Display for BoundaryError {
 impl std::error::Error for BoundaryError {}
 
 impl ResolvedTy {
+    /// Suggested bound for a second owner of a plain trait object.
+    #[must_use]
+    pub fn shared_object_alternative(&self) -> Option<String> {
+        self.to_ty().shared_object_alternative()
+    }
+
+    /// Whether a trait object shares a counted box on copy.
+    #[must_use]
+    pub fn is_shared_trait_object(&self) -> bool {
+        matches!(self, Self::TraitObject { traits } if TraitObjectBound::shares_box(traits.iter().map(|bound| bound.trait_id)))
+    }
+
     /// The callable signature and environment beneath its own quantifiers.
     #[must_use]
     pub fn callable_body(&self) -> &Self {

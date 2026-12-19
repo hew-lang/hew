@@ -559,6 +559,14 @@ impl Checker {
                  use a single consuming call per binding",
                 self.subst.resolve(ty).user_facing()
             ));
+        } else if let Some(shared) = self.subst.resolve(ty).shared_object_alternative() {
+            err = err.with_suggestion(format!(
+                "use `{shared}` to keep a copy of `{name}` when the concrete type implements `Clone`"
+            ));
+        } else if matches!(ty, Ty::TraitObject { .. }) && !ty.is_shared_trait_object() {
+            err = err.with_suggestion(
+                "the user trait named `Clone` does not enable copying. Rename it to use the built-in `Clone` predicate".to_string()
+            );
         } else if self.deferred_body.is_some() {
             err = err.with_suggestion(format!(
                 "keep `{name}` live until this defer runs, or save the value you need before the consuming use"
@@ -744,6 +752,7 @@ impl Checker {
         let found = (|| {
             match ty {
                 Ty::CancellationToken | Ty::Generator { .. } => true,
+                Ty::TraitObject { .. } => !ty.is_shared_trait_object(),
                 Ty::Named { head, args, .. } => {
                     let builtin = head.builtin();
                     if builtin.is_some_and(BuiltinType::transfers_ownership_across_actor_boundary)

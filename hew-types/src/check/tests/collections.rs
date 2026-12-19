@@ -2322,93 +2322,48 @@ fn vec_trait_object_element_is_admitted_at_checker_boundary() {
 }
 
 #[test]
-fn vec_trait_object_clone_dependent_surfaces_remain_refused() {
+fn plain_trait_objects_lend_the_slot_to_get_and_direct_iteration() {
     let output = check_source(
         r"
-        trait Speaker {
-            fn speak(self) -> i64;
-        }
-
-        fn clone_vec(values: Vec<dyn Speaker>) {
-            let copied = values.clone();
-        }
-
-        fn clone_element(values: Vec<dyn Speaker>) {
-            let copied = values.get(0);
-        }
-
-        fn repeat_element(value: dyn Speaker) {
-            let copied = [value; 2];
-        }
-
-        fn iter_vec(values: Vec<dyn Speaker>) {
-            let cursor = values.iter();
-        }
-
-        fn for_vec(values: Vec<dyn Speaker>) {
-            for value in values {
-                let _ = value;
-            }
-        }
-
-        fn map_vec(values: Vec<dyn Speaker>) {
-            let mapped = values.map(|value| value);
+        trait Speaker { fn speak(self) -> i64; }
+        fn read(values: Vec<dyn Speaker>) {
+            if let .Some(first) = values.get(0) { println(first.speak()); }
+            for value in values { println(value.speak()); }
         }
         ",
     );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    assert_eq!(output.borrowed_element_option_reads.len(), 1);
+    assert!(output.for_loop_plans.values().any(|plan| matches!(
+        plan.kind,
+        crate::CheckedForLoopKind::Sequence { borrowed: true, .. }
+    )));
+}
 
-    let messages = output
-        .errors
-        .iter()
-        .map(|error| error.message.as_str())
-        .collect::<Vec<_>>();
-    assert!(
-        messages
-            .iter()
-            .any(|message| message.contains("Vec<dyn Trait>.clone()")
-                && message.contains("no semantic clone")),
-        "Vec clone must fail with the trait-object clone diagnostic: {:#?}",
-        output.errors
+#[test]
+fn plain_trait_object_copy_diagnostics_name_the_shared_bound() {
+    let output = check_source(
+        r"
+        trait Speaker { fn speak(self) -> i64; }
+        fn copy(values: Vec<dyn Speaker>, value: dyn Speaker) {
+            let _copied = values.clone();
+            let _cursor = values.iter();
+            let _mapped = values.map(|item| item.speak());
+            let _repeated = [value; 2];
+        }
+        ",
     );
-    assert!(
-        messages
-            .iter()
-            .any(|message| message.contains("Vec<dyn Trait>.get()")
-                && message.contains("semantic trait-object clone")),
-        "Vec get must fail with the trait-object clone diagnostic: {:#?}",
-        output.errors
-    );
-    assert!(
-        messages.iter().any(|message| message
-            .contains("array repeat copies the element into every slot")
-            && message.contains("dyn Speaker")
-            && message.contains("no copy operation")),
-        "array repeat must not duplicate a trait-object owner: {:#?}",
-        output.errors
-    );
-    assert!(
-        messages
-            .iter()
-            .any(|message| message.contains("Vec<dyn Trait>.iter()")
-                && message.contains("into_iter()")),
-        "Vec iter() must fail with the trait-object clone diagnostic naming into_iter(): {:#?}",
-        output.errors
-    );
-    assert!(
-        messages.iter().any(
-            |message| message.contains("direct `for` over `Vec<dyn Trait>`")
-                && message.contains("into_iter()")
-        ),
-        "direct for over Vec<dyn Trait> must fail naming into_iter(): {:#?}",
-        output.errors
-    );
-    assert!(
-        messages.iter().any(|message| message
-            .contains("`Vec.map` is not supported for trait-object elements")
-            && message.contains("into_iter()")),
-        "Vec::map on trait-object elements must fail naming into_iter(): {:#?}",
-        output.errors
-    );
+    for operation in ["Vec.clone", "Vec.iter", "Vec.map", "array repeat"] {
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.message.contains(operation)
+                    && error.message.contains("dyn (Speaker + Clone)")),
+            "{operation}: {:#?}",
+            output.errors
+        );
+    }
 }
 
 #[test]

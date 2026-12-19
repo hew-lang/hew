@@ -1,0 +1,24 @@
+trait Counter {
+    fn read(self) -> i64;
+}
+
+type Count {
+    n: i64;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+}
+
+fn read_generic<T: Counter>(t: T) -> i64 {
+    t.read()
+}
+
+fn main() {
+    let plain: dyn Counter = Count { n: 1 };
+    let shared: dyn (Counter + Clone) = Count { n: 2 };
+    println(read_generic(plain));
+    println(read_generic(shared));
+}

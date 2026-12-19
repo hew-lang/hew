@@ -720,6 +720,57 @@ fn main() {
 }
 
 #[test]
+fn shared_dyn_dispatch_requires_detach_and_a_concrete_copy_recipe() {
+    let semantic = lower_source(
+        r"
+        trait Counter { fn read(self) -> i64; fn bump(var self); }
+        type Count { n: i64; }
+        impl Counter for Count {
+            fn read(self) -> i64 { self.n }
+            fn bump(var self) { self.n = self.n + 1; }
+        }
+        fn main() -> i64 {
+            let first: dyn (Counter + Clone) = Count { n: 1 };
+            var second = first;
+            second.bump();
+            first.read() + second.read()
+        }
+        ",
+    );
+    let physical = lower_physical_module(&semantic, target_for_inventory(&semantic))
+        .unwrap()
+        .into_unverified();
+    let mut missing = physical.clone();
+    missing.vtables[0].concrete.clone = None;
+    verify_physical_module(&missing).expect_err("shared boxes require a concrete copy recipe");
+
+    let mut invalid = physical;
+    let mut reads = 0;
+    let mut writes = 0;
+    for block in invalid.functions.iter_mut().flat_map(|f| &mut f.blocks) {
+        if let PhysicalTerminator::DynCall {
+            receiver, access, ..
+        } = &mut block.terminator
+        {
+            match receiver {
+                ArgumentTransfer::Borrow(_) => {
+                    assert_eq!(*access, DynAccess::Direct);
+                    reads += 1;
+                }
+                ArgumentTransfer::BorrowMut(_) => {
+                    assert_eq!(*access, DynAccess::Detach);
+                    *access = DynAccess::Direct;
+                    writes += 1;
+                }
+                _ => panic!("unexpected transfer"),
+            }
+        }
+    }
+    assert_eq!((reads, writes), (2, 1));
+    verify_physical_module(&invalid).expect_err("a shared write cannot skip detachment");
+}
+
+#[test]
 fn physical_dyn_call_requires_the_exact_trait_method_at_its_slot() {
     let semantic = lower_source(
         r#"trait A {
@@ -922,6 +973,7 @@ fn module_with_return() -> SemModule {
         closures: Vec::new(),
         callable_specializations: Vec::new(),
         vtables: Vec::new(),
+        clone_impls: BTreeMap::new(),
         value_capabilities: BTreeMap::new(),
         callables: vec![callable],
         generic_templates: vec![],

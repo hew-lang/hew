@@ -1,0 +1,55 @@
+trait Counter {
+    fn read(self) -> i64;
+    fn bump(var self);
+}
+
+type Count {
+    n: i64;
+    label: string;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn bump(var self) {
+        self.n = self.n + 1;
+    }
+}
+
+actor Worker {
+    var kept: Vec<dyn (Counter + Clone + Send + Sync)> = Vec.new();
+
+    receive fn work(c: dyn (Counter + Clone + Send + Sync)) -> i64 {
+        var mine = c;
+        mine.bump();
+        self.kept.push(c);
+        assert(self.kept[0].read() == 40);
+        mine.read()
+    }
+
+    receive fn take(var c: dyn (Counter + Send)) -> i64 {
+        c.bump();
+        c.read()
+    }
+}
+
+fn main() {
+    let shared: dyn (Counter + Clone + Send + Sync) = Count { n: 40, label: "shared" };
+    let first = spawn Worker;
+    let second = spawn Worker;
+    let left = fork {
+        first.work(shared).expect("first")
+    };
+    let right = fork {
+        second.work(shared).expect("second")
+    };
+    println(await left + await right);
+    println(shared.read());
+    let plain: dyn (Counter + Send) = Count { n: 41, label: "owned" };
+    println(first.take(plain).expect("owned"));
+    stop(first);
+    stop(second);
+    stopped(first);
+    stopped(second);
+}

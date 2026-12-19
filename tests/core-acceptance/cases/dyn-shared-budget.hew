@@ -1,0 +1,64 @@
+trait Counter {
+    fn read(self) -> i64;
+    fn increment(var self);
+}
+
+type Count {
+    n: i64;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn increment(var self) {
+        self.n = self.n + 1;
+    }
+}
+
+fn exercise(fits: bool) {
+    let first: dyn (Counter + Clone) = Count { n: 40 };
+    var writer = first;
+    assert(first.read() == 40);
+    assert(writer.read() == 40);
+    let detached = scope {
+        writer.increment();
+        true
+    } handle failure { false };
+    assert(detached == fits);
+    if !fits {
+        assert(writer.read() == 40);
+        assert(first.read() == 40);
+        return;
+    }
+    writer.increment();
+    assert(first.read() == 40);
+    assert(writer.read() == 42);
+}
+
+#[max_heap(16)]
+actor Exact {
+    receive fn check() {
+        exercise(true);
+    }
+}
+
+#[max_heap(15)]
+actor Small {
+    receive fn check() {
+        exercise(false);
+    }
+}
+
+fn main() -> i64 {
+    let exact = spawn Exact;
+    exact.check().expect("two boxes fit");
+    stop(exact);
+    stopped(exact);
+    let small = spawn Small;
+    small.check().expect("failed detach preserves both owners");
+    stop(small);
+    stopped(small);
+    println("shared admission");
+    0
+}

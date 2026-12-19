@@ -8,6 +8,9 @@ import {
 import {
   byteVectorValue,
   cloneValue,
+  dynamicValue,
+  mutableDynamic,
+  releaseDynamic,
   mutableVector,
   releaseVector,
   stringValue,
@@ -491,3 +494,38 @@ for (const n of [32, 128]) {
     assert.equal(budget.liveBytes, 0n);
   });
 }
+
+test("a shared dynamic box charges one payload until a detach is admitted", () => {
+  const layouts = new ManagedLayouts([
+    ...rows,
+    { id: 4, slot_bytes: "16", kind: "dynamic" },
+  ]);
+  layouts.enableCounters();
+  const first = dynamicValue(0, true, integer(10), 0);
+  const second = cloneValue(first);
+  const roots = [first, second].map((value) => ({ value, type: 4 }));
+  const tight = new ManagedBudget(layouts, 8n);
+  const lease = tight.retainMany(roots);
+  assert.equal(tight.liveBytes, 8n);
+  tight.check([{ value: layouts.copy(first, 4), type: 4 }]);
+  assert.throws(() => tight.check([layouts.detachedDynamic(second)]), HeapExceeded);
+  assert.equal(first.storage, second.storage);
+  assert.equal(first.storage.owners, 2);
+  assert.equal(tight.liveBytes, 8n);
+  lease.release();
+  const roomy = new ManagedBudget(layouts, 16n);
+  const leases = roots.map((root) => roomy.retain(root));
+  assert.deepEqual(layouts.measure(roots), { live: 8n, allocated: 8n, freed: 0n });
+  roomy.checkPayload(0n, [layouts.detachedDynamic(second)]);
+  mutableDynamic(second);
+  roomy.changed();
+  assert.equal(roomy.liveBytes, 16n);
+  assert.deepEqual(layouts.measure(roots), { live: 16n, allocated: 16n, freed: 0n });
+  leases[0].release();
+  releaseDynamic(first);
+  assert.equal(roomy.liveBytes, 8n);
+  leases[1].release();
+  releaseDynamic(second);
+  assert.equal(roomy.liveBytes, 0n);
+  assert.deepEqual(layouts.measure([]), { live: 0n, allocated: 16n, freed: 16n });
+});

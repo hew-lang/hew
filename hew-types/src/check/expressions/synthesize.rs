@@ -1061,7 +1061,7 @@ impl Checker {
         }
         // An array repeat copies the element into every slot, so it admits
         // exactly the element types the value class gives a copy path — the
-        // same answer `xs[i]`, a range slice and cloning iteration get. A
+        // same answer a range slice and cloning iteration get. A plain
         // trait object and a `Stream` are drop-only in the class table
         // (`CloneKind::None`), so they refuse here without a second rule.
         if let Some(blocker) = self.element_clone_blocker(&elem_ty) {

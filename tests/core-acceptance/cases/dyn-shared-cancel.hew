@@ -1,0 +1,42 @@
+import std.stream;
+
+trait Counter {
+    fn read(self) -> i64;
+    fn[suspends] pause(var self, ready: Sink<i64>, gate: Stream<i64>) -> i64;
+}
+
+type Count {
+    n: i64;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn pause(var self, ready: Sink<i64>, gate: Stream<i64>) -> i64 {
+        self.n = self.n + 1;
+        ready.send(1).expect("ready");
+        gate.recv();
+        self.n
+    }
+}
+
+fn winner(started: Stream<i64>) -> i64 {
+    started.recv().expect("started");
+    7
+}
+
+fn main() {
+    let first: dyn (Counter + Clone + Send + Sync) = Count { n: 40 };
+    var second = first;
+    let (_hold, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
+    let picked = select {
+        n from winner(started) => n,
+        x from second.pause(ready, gate) => x,
+    };
+    assert(picked == 7);
+    assert(first.read() == 40);
+    assert(second.read() == 41);
+    println("cancelled");
+}

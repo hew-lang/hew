@@ -1087,6 +1087,22 @@ impl Checker {
         selected
     }
 
+    pub(crate) fn select_clone_method(
+        &mut self,
+        receiver: &ResolvedTy,
+    ) -> Option<SelectedTraitMethod> {
+        let bound = TraitRef::bare(crate::DefTable::predicate(crate::Predicate::Clone));
+        let candidates =
+            self.impl_method_candidates(&receiver.to_ty(), &bound, ImplMethodSlot::Clone);
+        let [(declaration, arguments)] = candidates.as_slice() else {
+            return None;
+        };
+        Some(SelectedTraitMethod {
+            declaration: *declaration,
+            impl_arguments: resolve_impl_arguments(arguments, receiver, &[])?,
+        })
+    }
+
     /// Resolve one statically dispatched trait slot, including the bindings
     /// established while proving the receiver and applied trait together.
     pub(crate) fn select_trait_method(

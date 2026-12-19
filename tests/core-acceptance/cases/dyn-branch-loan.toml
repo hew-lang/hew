@@ -1,0 +1,12 @@
+[[case]]
+id = "dyn-branch-loan"
+intent = "A borrowed vector element containing an owned object cannot leave a branch as an independent owner."
+source = "cases/dyn-branch-loan.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+line = 24
+column = 21

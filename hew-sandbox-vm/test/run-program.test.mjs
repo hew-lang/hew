@@ -957,6 +957,86 @@ test("actor-owned supervised restart releases the old incarnation before fresh c
   assert.equal(result.exit_code, 0, JSON.stringify(result));
 });
 
+test("a failed Clone releases earlier fields and honours the new box's budget", async () => {
+  // Two 16-byte boxes fit. The clone's extra 16-byte string does not.
+  const source = `import std.string;
+
+trait Counter {
+    fn bump(var self);
+    fn get(self) -> i64;
+}
+type Count { n: i64; tag: string; }
+impl Clone for Count {
+    fn clone(self) -> Count {
+        let n = scope { self.n } handle failure { -1 };
+        if n == 2 { panic("clone failed"); }
+        Count { n: n, tag: ("x").repeat(16) }
+    }
+}
+impl Counter for Count {
+    fn get(self) -> i64 { self.n }
+    fn bump(var self) { self.n = self.n + 1; }
+}
+type Pair { witness: Rc<i64>; count: Count; }
+
+#[max_heap(40)]
+actor Small {
+    receive fn check() {
+        let first: dyn (Counter + Clone) = Count { n: 40, tag: "a" };
+        var writer = first;
+        let copied = scope { writer.bump(); true } handle failure { false };
+        assert(!copied);
+        assert(first.get() == 40 && writer.get() == 40);
+    }
+}
+
+fn main() {
+    let witness = Rc.new(0);
+    let source = Pair { witness: witness.clone(), count: Count { n: 2, tag: "x" } };
+    let copied = scope {
+        let pair = source.clone();
+        println(pair.count.tag);
+        true
+    } handle failure { false };
+    assert(!copied);
+    assert(witness.strong_count() == 2);
+    assert(source.count.n == 2);
+    let small = spawn Small;
+    small.check().expect("rollback");
+    stop(small);
+    stopped(small);
+    println("preserved");
+}`;
+  const result = await runProgram(source, "");
+  assert.equal(result.stdout, "preserved\n", JSON.stringify(result));
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+});
+
+test("prepared consume self keeps the erased box charged until completion", async () => {
+  const source = `import std.observe;
+trait Measured {
+    fn[suspends] read(self) -> i64;
+    fn[suspends] take(consume self) -> i64;
+}
+type Count { n: i64; tag: string; }
+impl Measured for Count {
+    fn read(self) -> i64 { observe.read("heap.live_bytes") ?? 0 }
+    fn take(consume self) -> i64 { observe.read("heap.live_bytes") ?? 0 }
+}
+fn main() {
+    let counter: dyn (Measured + Clone + Send + Sync) = Count { n: 42, tag: "counter" };
+    let first = select { n from counter.read() => n, };
+    let last = select { n from counter.take() => n, };
+    assert(first > 0);
+    assert(last == first);
+    assert((observe.read("heap.live_bytes") ?? 0) < last);
+    println("released");
+}`;
+  const result = await runProgram(source, "");
+  assert.equal(result.stdout, "released\n", JSON.stringify(result));
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+});
+
 test("actor-owned final payload remains charged across suspended authored cleanup", async () => {
   const source = fs.readFileSync(
     path.join(

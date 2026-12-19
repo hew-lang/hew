@@ -1390,6 +1390,34 @@ impl Checker {
     ) {
         let trait_name = trait_bound.path.to_string();
         let primary = implemented_trait.trait_id;
+        if crate::DefTable::as_predicate(primary) == Some(crate::Predicate::Clone)
+            && method.name.name.as_str() == "clone"
+        {
+            let Some(receiver) = self.current_impl_target() else {
+                return;
+            };
+            if impl_sig.associated
+                || impl_sig.requires_mutable_receiver
+                || impl_sig.consumes_receiver
+                || method
+                    .type_params
+                    .as_ref()
+                    .is_some_and(|params| !params.is_empty())
+                || !impl_sig.params.is_empty()
+                || self.subst.resolve(&impl_sig.return_type) != self.subst.resolve(&receiver)
+            {
+                self.report_error(
+                    TypeErrorKind::TraitImplSignatureMismatch {
+                        trait_name,
+                        method_name: method.name.to_string(),
+                        detail: "clone signature",
+                    },
+                    &method.fn_span,
+                    format!("impl method `{type_name}.clone` must have signature `(self) -> Self`"),
+                );
+            }
+            return;
+        }
         if matches!(
             crate::DefTable::as_predicate(primary),
             Some(crate::Predicate::Ord | crate::Predicate::PartialOrd)
@@ -1838,6 +1866,7 @@ impl Checker {
     ) -> Option<crate::type_facts::ImplMethodSlot> {
         use crate::type_facts::{ImplMethodSlot, ValueCapability};
         match (crate::DefTable::as_predicate(trait_id), method_name) {
+            (Some(crate::Predicate::Clone), "clone") => Some(ImplMethodSlot::Clone),
             (Some(crate::Predicate::Hash), "hash") => {
                 Some(ImplMethodSlot::Value(ValueCapability::Hash))
             }

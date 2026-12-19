@@ -207,6 +207,9 @@ impl Builder<'_, '_> {
         let result =
             self.lower_block_with_temporaries(block, tail_binding_use, release_temporaries)?;
         if self.is_open() {
+            if let Some(result) = &result {
+                self.preserve_block_result_loan(result.value, floor, live_before.as_ref())?;
+            }
             self.end_scopes(floor)?;
             self.leave_scope();
             if let Some(live_before) = live_before {
@@ -216,6 +219,54 @@ impl Builder<'_, '_> {
             self.leave_scope();
         }
         Ok(result)
+    }
+
+    /// A block tail may lend an element from an enclosing collection. Move
+    /// only that loan and its ancestors to the surrounding scope, keeping
+    /// unrelated loans in this block's drain.
+    fn preserve_block_result_loan(
+        &mut self,
+        result: ValueId,
+        floor: usize,
+        live_before: Option<&std::collections::BTreeMap<ValueId, ResolvedTy>>,
+    ) -> Result<(), SirLoweringError> {
+        let start = self.scope_loan_floors[floor];
+        if !self.scope_loans[start..].contains(&result) {
+            return Ok(());
+        }
+        let expires = match self.value_borrow_root(result)? {
+            crate::OwnerRoot::Local(place) => self.scopes[floor].iter().any(|binding| {
+                self.source_bindings[self.binding_declarations[binding]].target
+                    == BindingTarget::Place(place)
+            }),
+            crate::OwnerRoot::Value(value) => {
+                self.owned_live.contains_key(&value)
+                    && live_before.is_some_and(|before| !before.contains_key(&value))
+            }
+            crate::OwnerRoot::Session(_) => false,
+        };
+        if expires {
+            return Err(SirLoweringError::Ownership {
+                kind: crate::SirOwnershipError::ConsumeBorrowed,
+                message: "this borrowed result outlives its owner in the block".into(),
+                span: self.current_span.clone(),
+                detail: None,
+            });
+        }
+        let mut loan = result;
+        let mut chain = Vec::new();
+        loop {
+            chain.push(loan);
+            let Some(crate::PlaceBase::Value(parent)) = self.borrow_parents.get(&loan) else {
+                break;
+            };
+            loan = *parent;
+        }
+        let loans = &mut self.scope_loans[start..];
+        loans.sort_by_key(|loan| !chain.contains(loan));
+        self.scope_loan_floors[floor] +=
+            loans.iter().take_while(|loan| chain.contains(loan)).count();
+        Ok(())
     }
 
     /// Temporaries end with their evaluation, in reverse creation order

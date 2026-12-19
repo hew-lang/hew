@@ -393,6 +393,11 @@ impl Predicate {
         Self::Resource,
     ];
 
+    /// Predicates that may accompany a trait without adding method slots.
+    pub(crate) const fn is_object_bound(self) -> bool {
+        matches!(self, Self::Send | Self::Sync | Self::Clone)
+    }
+
     /// The prelude spelling the predicate is bound under.
     #[must_use]
     pub const fn spelling(self) -> &'static str {

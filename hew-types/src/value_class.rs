@@ -29,7 +29,7 @@ pub enum ValueClass {
     View,
     /// Heap value with a retain path; one obligation per value.
     CowValue,
-    /// Refcounted share (closures, function values, trait objects).
+    /// Refcounted share (for example, an actor handle).
     PersistentShare,
     /// Single-owner value with an implicit destructor.
     AffineResource,
@@ -110,6 +110,11 @@ pub struct DeclaredType {
 /// its own registry and `type_defs` without copying them, and a unit test can
 /// answer from a hand-built map.
 pub trait ClassDeclarations {
+    /// A user copy hook makes even an all-scalar payload observable on copy.
+    fn has_clone_override(&self, _ty: &ResolvedTy) -> bool {
+        false
+    }
+
     /// The declaration's facts, or `None` when this lookup does not carry it.
     ///
     /// `None` is a refusal: the class rule turns it into
@@ -765,12 +770,6 @@ fn classify_uncached(
     let cow_retain = (ValueClass::CowValue, CloneKind::Retain);
     let affine_none = (ValueClass::AffineResource, CloneKind::None);
     let affine_retain = (ValueClass::AffineResource, CloneKind::Retain);
-    // A trait object erases its concrete type, and its vtable carries a drop
-    // slot but no clone slot, so there is nothing a copy could call. The
-    // checker already refuses `dyn T.clone()`; recording `CloneKind::None`
-    // keeps the physical stages from selecting a clone action that has no
-    // implementation behind it.
-    let share_none = (ValueClass::PersistentShare, CloneKind::None);
     let linear_none = (ValueClass::Linear, CloneKind::None);
 
     Ok(match ty {
@@ -829,7 +828,6 @@ fn classify_uncached(
                 affine_none
             }
         }
-        ResolvedTy::CancellationToken => affine_none,
         // Dropping a task releases its result, so a task with a linear result
         // is awaited or abandoned explicitly.
         ResolvedTy::Task(result) => {
@@ -840,7 +838,8 @@ fn classify_uncached(
             }
         }
         ResolvedTy::Slice(_) | ResolvedTy::Pointer { .. } | ResolvedTy::Borrow { .. } => view,
-        ResolvedTy::TraitObject { .. } => share_none,
+        ResolvedTy::TraitObject { .. } if ty.is_shared_trait_object() => cow_retain,
+        ResolvedTy::TraitObject { .. } | ResolvedTy::CancellationToken => affine_none,
         ResolvedTy::Function { capabilities, .. } => {
             if capabilities.clone {
                 (ValueClass::CowValue, CloneKind::FieldWise)
@@ -1022,7 +1021,17 @@ fn classify_uncached(
                 // marker, whether or not its name happens to collide with a
                 // compiler builtin (`Location`, `Handle`).
                 DeclarationMarker::None if declared.is_opaque => bits,
-                DeclarationMarker::None => classify_declaration(head, args, decls, walk)?,
+                DeclarationMarker::None => {
+                    let facts = classify_declaration(head, args, decls, walk)?;
+                    if matches!(facts.0, ValueClass::BitCopy | ValueClass::CowValue)
+                        && facts.1 != CloneKind::None
+                        && decls.declarations.has_clone_override(ty)
+                    {
+                        (ValueClass::CowValue, CloneKind::DeepCopy)
+                    } else {
+                        facts
+                    }
+                }
             }
         }
     })

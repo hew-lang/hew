@@ -81,7 +81,7 @@ export function* occupiedSlots(storage: MapStorage, start = 0) {
 
 function retain(storage: { owners: number }): void {
   if (!Number.isSafeInteger(storage.owners + 1) || storage.owners <= 0)
-    throw new Error("invalid collection reference count");
+    throw new Error("invalid storage reference count");
   storage.owners++;
 }
 
@@ -89,6 +89,52 @@ export function releaseMap(value: VmMap) {
   if (value.closed) return [];
   value.closed = true;
   return --value.storage.owners === 0 ? [...occupiedSlots(value.storage)] : [];
+}
+
+/** One erased handle per owner. Only a Clone-bound vtable may have
+ * multiple handles to the same storage. The descriptor belongs to the box,
+ * even when a suspended receiver returns a different value. */
+export interface VmDyn {
+  kind: "dyn";
+  vtable: number;
+  storage: {
+    shared: boolean;
+    owners: number;
+    value: VmValue;
+    managedPayload?: number;
+  };
+  closed?: boolean;
+}
+
+export function dynamicValue(
+  vtable: number,
+  shared: boolean,
+  value: VmValue,
+  managedPayload?: number,
+): VmDyn {
+  return {
+    kind: "dyn",
+    vtable,
+    storage: { shared, owners: 1, value, managedPayload },
+  };
+}
+
+/** Clone the concrete value only on the first write to shared storage. */
+export function mutableDynamic(owner: VmDyn): VmValue {
+  if (owner.closed) throw new Error("cannot write a released trait object");
+  const old = owner.storage;
+  if (old.owners !== 1) {
+    owner.storage = { ...old, owners: 1, value: cloneValue(old.value) };
+    old.owners--;
+  }
+  return owner.storage.value;
+}
+
+/** The final owner destroys the payload or transfers it to consume self. */
+export function releaseDynamic(owner: VmDyn): VmValue | undefined {
+  if (owner.closed) return undefined;
+  owner.closed = true;
+  return --owner.storage.owners === 0 ? owner.storage.value : undefined;
 }
 
 export type VmValue =
@@ -136,6 +182,7 @@ export type VmValue =
   | { kind: "regex"; source: string; handle: CompiledRegex }
   | {
       kind: "record";
+      cloneImpl?: (value: VmValue) => VmValue;
       typeId: string;
       shape?: number;
       fields: VmValue[];
@@ -143,6 +190,7 @@ export type VmValue =
     }
   | {
       kind: "enum";
+      cloneImpl?: (value: VmValue) => VmValue;
       typeId: string;
       shape: number;
       tag: number;
@@ -153,7 +201,7 @@ export type VmValue =
   /** A trait object: the vtable the checker selected, and the value it wraps.
    *  A `dyn.call` resolves its method through `vtable`, never through the
    *  wrapped value's shape. */
-  | { kind: "dyn"; vtable: number; value: VmValue; managedPayload?: number }
+  | VmDyn
   /** A first-class function reference materialised by `const.function`.
    *  `id` is the bytecode function id (e.g. `"fn:my_handler"`).
    *  Function values are immutable: `cloneValue` is identity. */
@@ -186,6 +234,43 @@ export function compareUtf8(a: string, b: string): number {
 }
 
 const I64_LITERAL_DECIMAL = /^(?:0|-?[1-9]\d*)$/;
+
+/** Storing an already-evaluated trivial value only separates the VM's
+ * mutable field arrays. It must not invoke an authored Clone a second time. */
+export function storeBits(value: VmValue): VmValue {
+  if (value.kind === "record")
+    return { ...value, fields: value.fields.map(storeBits) };
+  if (value.kind === "enum")
+    return { ...value, payload: value.payload.map(storeBits) };
+  return cloneValue(value);
+}
+
+/** A copy can fail after earlier members have acquired owners. Keep
+ * those members with the fault until the executor can unwind them. */
+export class FailedCopy extends Error {
+  readonly partial: VmValue[] = [];
+}
+
+/** Publish a group of copies only once every member has succeeded. */
+export function cloneItems(
+  count: number,
+  copy: (index: number) => VmValue,
+  result: VmValue[] = [],
+): VmValue[] {
+  const start = result.length;
+  try {
+    for (let index = 0; index < count; index++) result.push(copy(index));
+  } catch (error) {
+    if (error instanceof FailedCopy)
+      error.partial.push({
+        kind: "record",
+        typeId: "",
+        fields: start ? result.splice(start) : result,
+      });
+    throw error;
+  }
+  return result;
+}
 
 export function cloneValue(value: VmValue): VmValue {
   switch (value.kind) {
@@ -242,30 +327,35 @@ export function cloneValue(value: VmValue): VmValue {
       // requests an independent handle through the regex bridge.
       return value;
     case "record":
+      if (value.cloneImpl) return value.cloneImpl(value);
       return {
         kind: "record",
         typeId: value.typeId,
         shape: value.shape,
         managedCaptures: value.managedCaptures,
-        fields: value.fields.map(cloneValue),
+        fields: cloneItems(value.fields.length, (i) =>
+          cloneValue(value.fields[i]!),
+        ),
       };
     case "enum":
+      if (value.cloneImpl) return value.cloneImpl(value);
       return {
         kind: "enum",
         typeId: value.typeId,
         shape: value.shape,
         tag: value.tag,
-        payload: value.payload.map(cloneValue),
+        payload: cloneItems(value.payload.length, (i) =>
+          cloneValue(value.payload[i]!),
+        ),
       };
     case "vector":
       return cloneVector(value);
     case "dyn":
-      return {
-        kind: "dyn",
-        vtable: value.vtable,
-        value: cloneValue(value.value),
-        managedPayload: value.managedPayload,
-      };
+      if (value.closed) throw new Error("cannot copy a released trait object");
+      if (!value.storage.shared)
+        throw new Error("copying a trait object requires dyn (Trait + Clone)");
+      retain(value.storage);
+      return { ...value };
     case "closure":
       return {
         kind: "closure",
@@ -400,7 +490,9 @@ export function mutableVector(
   if (changed || appended?.length)
     value.prepareMutation?.(capacity, detached, appended);
   if (detached) {
-    const items = vectorItems(value).map(cloneValue);
+    const items = cloneItems(vectorLength(value), (i) =>
+      cloneValue(vectorElement(value, i)!),
+    );
     storage.owners--;
     storage = { bytes: storage.bytes, items, capacity, owners: 1 };
     value.storage = storage;
@@ -674,7 +766,7 @@ export function renderStdout(value: VmValue): string {
     case "map":
       return canonicalJson(mapEntriesJson(value));
     case "dyn":
-      return renderStdout(value.value);
+      return renderStdout(value.storage.value);
     case "function":
       return value.id;
     case "closure":
@@ -739,7 +831,7 @@ export function toJsonValue(value: VmValue): JsonValue {
     case "map":
       return mapEntriesJson(value);
     case "dyn":
-      return toJsonValue(value.value);
+      return toJsonValue(value.storage.value);
     case "function":
       return value.id;
     case "closure":

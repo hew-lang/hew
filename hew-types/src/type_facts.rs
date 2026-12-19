@@ -477,6 +477,7 @@ fn require_concrete_capability_type(ty: &ResolvedTy) -> Result<(), ClassError> {
 /// An authored method body attached to a checked trait impl row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ImplMethodSlot {
+    Clone,
     Declared(crate::DefId),
     Value(ValueCapability),
 }
@@ -595,6 +596,16 @@ impl TypeFactContext {
     pub(crate) fn with_trait_selection(mut self, selection: Option<TraitSelection>) -> Self {
         self.trait_selection = selection;
         self
+    }
+
+    /// Select an authored implementation of the builtin Clone predicate.
+    #[must_use]
+    pub fn select_clone_method(&self, receiver: &ResolvedTy) -> Option<SelectedTraitMethod> {
+        self.trait_selection
+            .as_ref()?
+            .lock()
+            .ok()?
+            .select_clone_method(receiver)
     }
 
     /// Resolve a concrete static trait slot through the checker's impl proof.
@@ -818,6 +829,10 @@ pub struct TypeFactService {
 }
 
 impl crate::value_class::ClassDeclarations for TypeFactContext {
+    fn has_clone_override(&self, ty: &ResolvedTy) -> bool {
+        self.select_clone_method(ty).is_some()
+    }
+
     fn declared_type(&self, id: crate::NominalId) -> Option<std::borrow::Cow<'_, DeclaredType>> {
         self.declarations.get(&id).map(std::borrow::Cow::Borrowed)
     }
@@ -2600,8 +2615,20 @@ fn main() {}"#,
                         assoc_bindings: vec![],
                     }],
                 },
-                ValueClass::PersistentShare,
+                ValueClass::AffineResource,
                 CloneKind::None,
+            ),
+            (
+                ResolvedTy::TraitObject {
+                    traits: vec![ResolvedTraitBound {
+                        trait_name: "Clone".to_string(),
+                        trait_id: Some(crate::DefTable::predicate(crate::Predicate::Clone)),
+                        args: vec![],
+                        assoc_bindings: vec![],
+                    }],
+                },
+                ValueClass::CowValue,
+                CloneKind::Retain,
             ),
             (
                 closure_over(vec![ResolvedTy::I64]),

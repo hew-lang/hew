@@ -783,6 +783,8 @@ fn value_clone_symbol(
             "hew.val.clone.toml".to_string()
         }
         CloneAction::Callable => "hew.val.clone.callable".to_string(),
+        CloneAction::TraitObjectRetain => "hew.val.clone.dyn.shared".to_string(),
+        CloneAction::User(id) => format!("hew.val.clone.user.{}", id.0),
         CloneAction::Bitwise => {
             return Err(CodegenError::FailClosed(
                 "bitwise clone has no value clone callback".into(),
@@ -865,6 +867,7 @@ fn value_drop_symbol(
             return Ok(format!("hew.val.drop.res.{}", id.0));
         }
         DestroyAction::TraitObject => "hew.val.drop.dyn".to_string(),
+        DestroyAction::SharedTraitObject => "hew.val.drop.dyn.shared".to_string(),
         DestroyAction::Encoding(hew_mir::physical::EncodingFormat::Json) => {
             "hew.val.drop.json".to_string()
         }
@@ -1067,7 +1070,27 @@ fn emit_value_clone_function<'ctx>(
     let original = builder
         .build_load(llvm_type(ctx, &layout.repr)?, source, "element.source")
         .llvm_ctx("load borrowed value")?;
-    let cloned = emitter.clone_loaded_value(original, layout, action)?;
+    let failure = if emitter.calls_clone(action) {
+        let (fault, status) = glue_fault_record(ctx, &builder)?;
+        let block = ctx.append_basic_block(function, "clone.failed");
+        builder.position_at_end(block);
+        raise_glue_fault_record(ctx, llvm, &builder, function, (fault, status))?;
+        let code = builder
+            .build_load(ctx.i32_type(), status, "clone.code")
+            .llvm_ctx("load clone status")?;
+        builder
+            .build_return(Some(&code))
+            .llvm_ctx("return failed clone status")?;
+        builder.position_at_end(body);
+        Some(value_emitter::CloneFailure {
+            fault,
+            status,
+            block,
+        })
+    } else {
+        None
+    };
+    let cloned = emitter.clone_with_failure(original, layout, action, failure)?;
     builder
         .build_store(destination, cloned)
         .llvm_ctx("initialize copied value")?;

@@ -4605,6 +4605,54 @@ case, call it through a `var` binding so the mutation updates the receiver.
 
 A trait method can carry a default body (`fn shout(self) -> string { self.greet() + "!!!" }` inside the trait declaration); an `impl` only needs to supply the methods it overrides, and an uncalled default falls back to the trait's body, dispatching through `self.method()` like any other trait call. Defaults work within a single file and across a file import (`import "other.hew";`, including a default that dispatches back through a required method declared in another file). Defaults also work when only the _trait_ comes from a directory module (`import mymod.{ Greet };`) and the implementing type is local. Defaults also work when the trait, implementing type and impl come from a directory module in a package (for example, `import gm.{ Dog };`), including defaults that call the type's required methods.
 
+### Choosing ownership for a trait object
+
+Use `dyn Counter` when one owner is enough. Reading through a method
+borrows the value. Assigning the object to another binding or passing it
+to a consuming parameter transfers the box. A vector of these objects
+lends its elements through `get` and a plain `for` loop. Use `pop`,
+`remove` or `into_iter()` to take ownership.
+
+Use `dyn (Counter + Clone)` when you need a second owner. The concrete
+type must support `Clone` when you put it in the box. Assigning it or
+calling `.clone()` shares the box. A mutable or consuming method gets a
+private copy if another owner still shares the value. If you implement
+`fn clone(self) -> Count` in `impl Clone for Count`, that method builds
+the private copy. Subsequent writes to the unique box keep it in place.
+
+```hew
+trait Counter {
+    fn read(self) -> i64;
+    fn increment(var self);
+}
+
+type Count { n: i64; }
+
+impl Counter for Count {
+    fn read(self) -> i64 { self.n }
+    fn increment(var self) { self.n = self.n + 1; }
+}
+
+fn main() {
+    let original: dyn (Counter + Clone) = Count { n: 40 };
+    var current = original;
+    current.increment(); // Copies the concrete Count once.
+    current.increment(); // Updates the private value in place.
+    println(original.read()); // 40
+    println(current.read()); // 42
+}
+```
+
+A `Vec<dyn (Counter + Clone)>` also supports `.iter()` snapshots.
+The snapshot keeps the values alive even if you clear the original vector.
+Calling `counters[i].increment()` updates the element in a mutable vector.
+A binding that borrows a plain trait object from a vector or a parameter
+cannot mutate it, even if you declare the binding with `var`.
+
+Use `dyn (Counter + Send)` to transfer a box to an actor, or
+`dyn (Counter + Clone + Send)` to keep a copy. The compiler checks the
+concrete type against those bounds when you create the box.
+
 ### Choosing between methods with the same name
 
 A dot-call prefers the type's inherent method. A generic bound or `dyn` view

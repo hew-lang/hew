@@ -341,6 +341,12 @@ impl<'m> Walker<'m> {
                 Ok(ManagedType {
                     id: child(ty)?,
                     slot_bytes: width.bytes.to_string(),
+                    clone_impl: self
+                        .module
+                        .clone_impls
+                        .get(ty)
+                        .map(|id| self.function_id(*id))
+                        .transpose()?,
                     layout,
                 })
             })
@@ -787,6 +793,7 @@ impl<'m> Walker<'m> {
                 .map(|vtable| {
                     Ok(Vtable {
                         id: vtable.id.0,
+                        shared: vtable.shared,
                         slots: vtable
                             .slots
                             .iter()

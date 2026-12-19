@@ -125,6 +125,22 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .frame
             .as_ref()
             .map_or(pointer.const_null(), |frame| frame.state);
+        // Prepared receivers are loans or pending moves. Establish uniqueness
+        // before the task snapshots its inputs so a refused clone leaves every
+        // owner on the managed operation's ordinary failure edge.
+        if let [PhysicalOp::TaskInvoke {
+            callee:
+                hew_mir::physical::PhysicalInvocationCallee::Dyn {
+                    receiver,
+                    access: hew_mir::physical::DynAccess::Detach,
+                    ..
+                },
+            ..
+        }] = operations
+        {
+            let status = self.detach_dyn_receiver(*receiver)?;
+            self.enter_acquired(status, failure)?;
+        }
         if let [operation @ PhysicalOp::Clone {
             dest,
             source,
@@ -132,9 +148,28 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }] = operations
         {
             let ty = &self.storage(*dest)?.ty;
+            let emitter = self.value_emitter();
+            if emitter.calls_clone(*action) {
+                let block = self.ctx.append_basic_block(self.value, "clone.failed");
+                let value = emitter.clone_with_failure(
+                    self.load(*source, "clone.source")?,
+                    self.slot_layout(*source)?,
+                    *action,
+                    Some(value_emitter::CloneFailure {
+                        fault: self.active_fault,
+                        status: self.active_status,
+                        block,
+                    }),
+                )?;
+                self.store(*dest, value)?;
+                self.emit_edge(normal)?;
+                self.builder.position_at_end(block);
+                return self.emit_edge(failure);
+            }
             if matches!(
                 action,
                 CloneAction::StringRetain
+                    | CloneAction::TraitObjectRetain
                     | CloneAction::BytesRetain
                     | CloneAction::Vector(_)
                     | CloneAction::Array(_)

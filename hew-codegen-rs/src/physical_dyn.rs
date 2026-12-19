@@ -10,7 +10,7 @@
 //! the concrete receiver's carrier.
 
 use super::*;
-use hew_mir::physical::{PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot};
+use hew_mir::physical::{DynAccess, PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot};
 use runtime_abi::{trait_object, vtable};
 
 pub(super) fn vtable_symbol(id: PhysicalVtableId) -> String {
@@ -53,6 +53,21 @@ fn dispatch_type<'ctx>(
     }
 }
 
+fn dyn_parts<'ctx>(
+    builder: &Builder<'ctx>,
+    object: inkwell::values::StructValue<'ctx>,
+) -> CodegenResult<(PointerValue<'ctx>, PointerValue<'ctx>)> {
+    let data = builder
+        .build_extract_value(object, trait_object::DATA, "dyn.data")
+        .llvm_ctx("read the erased data pointer")?
+        .into_pointer_value();
+    let table = builder
+        .build_extract_value(object, trait_object::VTABLE, "dyn.vtable")
+        .llvm_ctx("read the dispatch table pointer")?
+        .into_pointer_value();
+    Ok((data, table))
+}
+
 impl<'ctx> ModuleEmitter<'ctx, '_> {
     #[allow(
         clippy::too_many_lines,
@@ -65,6 +80,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         callee: &hew_mir::physical::PhysicalInvocationCallee,
     ) -> CodegenResult<()> {
         let hew_mir::physical::PhysicalInvocationCallee::Dyn {
+            access,
             receiver,
             slot,
             is_resumable,
@@ -107,14 +123,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             )
             .llvm_ctx("read prepared trait object")?
             .into_struct_value();
-        let data = builder
-            .build_extract_value(object, trait_object::DATA, "dyn.data")
-            .llvm_ctx("read erased receiver")?
-            .into_pointer_value();
-        let table = builder
-            .build_extract_value(object, trait_object::VTABLE, "dyn.table")
-            .llvm_ctx("read checked vtable")?
-            .into_pointer_value();
+        let (data, table) = dyn_parts(&builder, object)?;
         let word = hew_mir::physical::VTABLE_PREFIX_WORDS + *slot;
         // SAFETY: the checked physical slot belongs to this trait object.
         let entry = unsafe {
@@ -205,7 +214,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 value: function,
                 fault_sink: None,
             };
-            values.free_dyn_box(data, table)?;
+            values.free_dyn_box(data, table, *access)?;
         }
         let finish = get_or_declare_external(
             &self.llvm,
@@ -589,7 +598,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let word = self.ctx.ptr_sized_int_type(target, None);
         let alloc = get_or_declare_external(
             self.llvm,
-            hew_types::RuntimeCallFamily::DynBoxAlloc.c_symbol(),
+            if table.shared {
+                "hew_dyn_shared_alloc"
+            } else {
+                hew_types::RuntimeCallFamily::DynBoxAlloc.c_symbol()
+            },
             self.ctx
                 .ptr_type(AddressSpace::default())
                 .fn_type(&[word.into(), word.into()], false),
@@ -662,6 +675,76 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(())
     }
 
+    /// Mutate the owning carrier, even when a loan names a local copy of
+    /// its two words. The callee will hand the concrete value back to this box.
+    pub(super) fn detach_dyn_receiver(
+        &self,
+        receiver: ArgumentTransfer,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let slot = self.borrowed_slot(argument_source(&receiver))?;
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let detach = get_or_declare_external(
+            self.llvm,
+            "hew_dyn_shared_detach",
+            self.ctx.i32_type().fn_type(&[pointer.into()], false),
+        )?;
+        let emit = || {
+            Ok(self
+                .runtime_call_value(detach, &[slot.into()], "dyn.detach")?
+                .into_int_value())
+        };
+        let emitter = self.value_emitter();
+        if self.module.vtables.iter().any(|table| {
+            table.shared
+                && table
+                    .concrete
+                    .clone
+                    .is_some_and(|action| emitter.calls_clone(action))
+        }) {
+            emitter.emit_release_in_sink(emit)
+        } else {
+            emit()
+        }
+    }
+
+    fn prepare_dyn_receiver(
+        &self,
+        receiver: ArgumentTransfer,
+        args: &[ArgumentTransfer],
+        unwind: &PhysicalEdge,
+    ) -> CodegenResult<()> {
+        let status = self.detach_dyn_receiver(receiver)?;
+        let ready = self.ctx.append_basic_block(self.value, "dyn.ready");
+        let refused = self.ctx.append_basic_block(self.value, "dyn.refused");
+        let ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                self.ctx.i32_type().const_zero(),
+                "dyn.unique",
+            )
+            .llvm_ctx("check erased receiver detachment")?;
+        self.builder
+            .build_conditional_branch(ok, ready, refused)
+            .llvm_ctx("expose only a unique erased receiver")?;
+        self.builder.position_at_end(refused);
+        self.initialize_acquisition_fault()?;
+        // The unwind edge expects consumed operands to have left the caller.
+        // A refused detach never enters the implementation, so release here.
+        for transfer in std::iter::once(&receiver).chain(args).rev() {
+            if let ArgumentTransfer::Move(source) = transfer {
+                let ty = &self.storage(*source)?.ty;
+                if let Some(action) = self.module.managed_types[ty].recipe.destroy {
+                    self.destroy_owned_operand(*source, action)?;
+                }
+            }
+        }
+        self.emit_edge(unwind)?;
+        self.builder.position_at_end(ready);
+        Ok(())
+    }
+
     /// Load one slot from the receiver's table and call through it.
     #[expect(
         clippy::too_many_arguments,
@@ -669,6 +752,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     )]
     pub(super) fn emit_dyn_call(
         &self,
+        access: DynAccess,
         is_resumable: bool,
         receiver: ArgumentTransfer,
         word: u32,
@@ -684,28 +768,23 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 self.ctx.ptr_type(AddressSpace::default()).const_null(),
             )
             .llvm_ctx("clear active fault before dispatch")?;
-        let (source, consumed) = match receiver {
-            ArgumentTransfer::Borrow(source) | ArgumentTransfer::BorrowMut(source) => {
-                (source, false)
-            }
-            ArgumentTransfer::Move(source) => (source, true),
-            ArgumentTransfer::Clone { .. } => {
-                return Err(CodegenError::FailClosed(
-                    "a trait object has no clone; dispatch cannot copy its receiver".into(),
-                ))
-            }
-        };
-        let object = self.load(source, "dyn.receiver")?.into_struct_value();
-        let data = self
-            .builder
-            .build_extract_value(object, trait_object::DATA, "dyn.data")
-            .llvm_ctx("read the erased data pointer")?
-            .into_pointer_value();
-        let table = self
-            .builder
-            .build_extract_value(object, trait_object::VTABLE, "dyn.vtable")
-            .llvm_ctx("read the dispatch table pointer")?
-            .into_pointer_value();
+        let source = argument_source(&receiver);
+        let consumed = matches!(receiver, ArgumentTransfer::Move(_));
+        let object = if access == DynAccess::Detach {
+            let unwind = unwind.ok_or_else(|| {
+                CodegenError::FailClosed("shared dispatch requires a fault edge".into())
+            })?;
+            self.prepare_dyn_receiver(receiver, transfers, unwind)?;
+            self.value_emitter().load_value(
+                self.borrowed_slot(source)?,
+                self.slot_layout(source)?,
+                "dyn.unique.receiver",
+            )?
+        } else {
+            self.load(source, "dyn.receiver")?
+        }
+        .into_struct_value();
+        let (data, table) = dyn_parts(&self.builder, object)?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let slots = pointer.array_type(word + 1);
         let entry = unsafe {
@@ -815,7 +894,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         if consumed {
             // The concrete value moved into the callee, so only the box is
             // left; releasing it here keeps both continuations clean.
-            self.value_emitter().free_dyn_box(data, table)?;
+            self.value_emitter().free_dyn_box(data, table, access)?;
             self.clear_owned(source)?;
         }
         self.emit_call_outcome(status, result, normal, unwind)
@@ -823,20 +902,19 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
 }
 
 impl<'ctx> ValueEmitter<'_, 'ctx> {
+    pub(super) fn shared_dyn_op(
+        &self,
+        value: BasicValueEnum<'ctx>,
+        symbol: &str,
+    ) -> CodegenResult<()> {
+        let (data, table) = dyn_parts(self.builder, value.into_struct_value())?;
+        self.dyn_box_op(symbol, data, table)
+    }
+
     /// Release an erased value: run its own destructor through slot 0, then
     /// free the box with the size and alignment the same table carries.
     pub(super) fn destroy_trait_object(&self, value: BasicValueEnum<'ctx>) -> CodegenResult<()> {
-        let object = value.into_struct_value();
-        let data = self
-            .builder
-            .build_extract_value(object, trait_object::DATA, "dyn.drop.data")
-            .llvm_ctx("read the erased data pointer")?
-            .into_pointer_value();
-        let table = self
-            .builder
-            .build_extract_value(object, trait_object::VTABLE, "dyn.drop.vtable")
-            .llvm_ctx("read the dispatch table pointer")?
-            .into_pointer_value();
+        let (data, table) = dyn_parts(self.builder, value.into_struct_value())?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let drop = self
             .builder
@@ -851,26 +929,40 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
                 "",
             )
             .llvm_ctx("run the erased value's destructor")?;
-        self.free_dyn_box(data, table)
+        self.free_dyn_box(data, table, DynAccess::Direct)
     }
 
     /// Free one erased box using its table's `size_of`/`align_of` prefix.
-    pub(super) fn free_dyn_box(
+    fn free_dyn_box(
         &self,
+        data: PointerValue<'ctx>,
+        table: PointerValue<'ctx>,
+        access: DynAccess,
+    ) -> CodegenResult<()> {
+        let symbol = match access {
+            DynAccess::Direct => "hew_dyn_box_release",
+            DynAccess::Detach => "hew_dyn_shared_release",
+        };
+        self.dyn_box_op(symbol, data, table)
+    }
+
+    fn dyn_box_op(
+        &self,
+        symbol: &str,
         data: PointerValue<'ctx>,
         table: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let free = get_or_declare_external(
+        let function = get_or_declare_external(
             self.llvm,
-            "hew_dyn_box_release",
+            symbol,
             self.ctx
                 .void_type()
                 .fn_type(&[pointer.into(), pointer.into()], false),
         )?;
         self.builder
-            .build_call(free, &[data.into(), table.into()], "")
-            .llvm_ctx("release the erased box and defining code")?;
+            .build_call(function, &[data.into(), table.into()], "")
+            .llvm_ctx("update erased box and defining code ownership")?;
         Ok(())
     }
 }

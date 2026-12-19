@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-shared-suspend"
+intent = "Prepared mutable and consuming calls detach shared boxes. Suspended handback preserves a mutation on both success and failure and leaves the original untouched."
+source = "cases/dyn-shared-suspend.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "count 41\ncount 42\n"
+exit = 0

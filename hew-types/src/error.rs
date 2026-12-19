@@ -2146,7 +2146,7 @@ impl TypeErrorKind {
             Self::UseAfterConsume => "Linear value was used after being consumed.",
             Self::InterceptEscape => "Actor interceptor `Call` or `Outcome` token escaped its protocol.",
             Self::OwnMutateBorrowed => {
-                "Mutating a borrowed place requires an owned or mutable binding."
+                "Mutating a borrowed place requires ownership or an independent copy."
             }
             Self::OwnLinearErasure => {
                 "A linear value was erased into a type whose drop would release it."

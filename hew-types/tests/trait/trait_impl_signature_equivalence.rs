@@ -493,3 +493,26 @@ fn index_shorthand_infers_get_and_at_signature_arguments() {
     );
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }
+
+#[test]
+fn builtin_clone_requires_one_borrowed_receiver_and_a_matching_result() {
+    for method in [
+        "fn clone(consume self) -> Count { Count { n: self.n } }",
+        "fn clone(var self) -> Count { Count { n: self.n } }",
+        "fn clone(self) -> i64 { self.n }",
+        "fn clone(self, extra: i64) -> Count { Count { n: extra } }",
+    ] {
+        let output = common::typecheck(&format!(
+            "type Count {{ n: i64; }} impl Clone for Count {{ {method} }} fn main() {{}}"
+        ));
+        assert!(
+            output.errors.iter().any(|error| matches!(
+                &error.kind,
+                TypeErrorKind::TraitImplSignatureMismatch { trait_name, method_name, .. }
+                    if trait_name == "Clone" && method_name == "clone"
+            )),
+            "{method}: {:?}",
+            output.errors
+        );
+    }
+}

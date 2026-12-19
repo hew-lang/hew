@@ -755,6 +755,17 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
         if let Err(reason) = crate::model::require_dyn_trait_ids(&vtable.dyn_ty) {
             refuse(reason);
         }
+        if vtable.shared != vtable.dyn_ty.is_shared_trait_object() {
+            refuse("the table disagrees with the checked trait object's ownership".into());
+        }
+        if vtable.shared
+            && module
+                .type_facts
+                .get(&hew_types::TypeInstanceKey(vtable.concrete_ty.clone()))
+                .is_none_or(|facts| facts.clone == hew_types::CloneKind::None)
+        {
+            refuse("a shared table requires a concrete clone recipe".into());
+        }
         if !erasures.insert((vtable.dyn_ty.clone(), vtable.concrete_ty.clone())) {
             refuse("the same erasure is published twice".into());
         }
@@ -798,7 +809,10 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
                     .params
                     .iter()
                     .map(|param| &param.ty))
-                || callee.signature.erased_return_ty(slot.receiver) != Ok(&slot.signature.return_ty)
+                || callee
+                    .signature
+                    .erased_return_ty(slot.receiver, &module.type_facts)
+                    != Ok(&slot.signature.return_ty)
                 || arguments
                     .iter()
                     .zip(&slot.signature.params)
@@ -938,6 +952,31 @@ pub fn check_module(module: &SemModule) -> Result<CheckedModule<'_>, Vec<SirDiag
     check_module_impl(module, &release_effects, diagnostics)
 }
 
+fn verify_clone_impls(
+    module: &SemModule,
+    callables: &CallableContext<'_>,
+    diagnostics: &mut Vec<SirDiagnostic>,
+) {
+    for (ty, &id) in &module.clone_impls {
+        let valid = callables.by_id.get(&id).is_some_and(|callee| {
+            let signature = &callee.signature;
+            callee.kind == SemCallableKind::HewDirect
+                && signature.return_ty == *ty
+                && matches!(signature.params.as_slice(), [receiver]
+                    if receiver.ty == *ty && receiver.passing == SemParamPassing::Borrow)
+        }) && module
+            .type_facts
+            .get(&hew_types::TypeInstanceKey(ty.clone()))
+            .is_some_and(|row| row.clone == hew_types::CloneKind::DeepCopy);
+        if !valid {
+            diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
+                callable: id,
+                reason: format!("invalid clone recipe for `{}`", ty.user_facing()),
+            }));
+        }
+    }
+}
+
 fn check_module_impl<'a>(
     module: &'a SemModule,
     release_effects: &BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
@@ -959,6 +998,7 @@ fn check_module_impl<'a>(
         }
     }
 
+    verify_clone_impls(module, &callables, &mut diagnostics);
     for ((ty, capability), plan) in &module.value_capabilities {
         if let Err(reason) =
             crate::capability::verify_value_capability(module, ty, *capability, plan)
@@ -3395,7 +3435,7 @@ fn verify_callable_operation(
                         .ok_or("prepared mutable target is absent")?;
                     let mut expected = target.signature.clone();
                     let output = expected
-                        .erased_return_ty(crate::SemParamPassing::BorrowMut)?
+                        .erased_return_ty(crate::SemParamPassing::BorrowMut, facts)?
                         .clone();
                     let parameter = expected.params.remove(0);
                     expected.return_ty = output;

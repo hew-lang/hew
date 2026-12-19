@@ -800,7 +800,25 @@ impl Builder<'_, '_> {
         value: ValueId,
     ) -> Result<ValueId, SirLoweringError> {
         if self.value_own_kind(value) != Some(OwnKind::Owned) {
-            return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: "a consuming argument requires an owned value; declare the forwarding parameter consume".into(), span: None, detail: None });
+            let message = if matches!(argument.kind, HirExprKind::BorrowedIndex { .. }) {
+                let ty = self.ty(&argument.ty);
+                let mut message = format!(
+                    "indexing borrows `{}` from its collection and cannot transfer ownership",
+                    ty.user_facing()
+                );
+                if let Some(shared) = ty.shared_object_alternative() {
+                    message = format!("{message}. Use `{shared}` for a copyable element");
+                }
+                message
+            } else {
+                "a consuming argument requires an owned value; declare the forwarding parameter consume".into()
+            };
+            return Err(SirLoweringError::Ownership {
+                kind: SirOwnershipError::ConsumeBorrowed,
+                message,
+                span: None,
+                detail: None,
+            });
         }
         self.owned_live.remove(&value);
         self.emit(
@@ -953,7 +971,7 @@ impl Builder<'_, '_> {
         clippy::too_many_arguments,
         reason = "normal and prepared dispatch share the checked receiver and argument boundary"
     )]
-    fn lower_dyn_call_in_scope(
+    pub(super) fn lower_dyn_call_in_scope(
         &mut self,
         expr: &HirExpr,
         receiver: &HirExpr,
@@ -974,11 +992,10 @@ impl Builder<'_, '_> {
         let dispatch = self.dyn_dispatch_signature(args, &return_ty)?;
         // The slot's receiver mode is the trait declaration's, published in
         // the layout the erasure filled; no implementer's value class enters.
-        let layout_slot = self
-            .service
-            .module
-            .trait_object_layouts
+        let layouts = &self.service.module.trait_object_layouts;
+        let layout_slot = layouts
             .get(&receiver.ty)
+            .or_else(|| layouts.get(&self.ty(&receiver.ty)))
             .and_then(|layout| layout.slots.get(*slot as usize))
             .ok_or_else(|| {
                 SirLoweringError::from(format!(
@@ -992,13 +1009,14 @@ impl Builder<'_, '_> {
             hew_types::DynReceiver::Borrow => crate::BoundaryDecision::Borrow,
         };
         let effect = layout_slot.effect;
-        let value = if decision == crate::BoundaryDecision::Move {
-            self.lower_consuming_value(receiver)?
-        } else {
-            self.lower_borrowed_read(receiver, &mut loans)?.value
-        };
-        let lowered_args =
-            self.lower_user_arguments(args, evaluation_order, &dispatch.params, &mut loans)?;
+        let (receiver, lowered_args) = self.lower_dyn_inputs(
+            receiver,
+            decision,
+            args,
+            evaluation_order,
+            &dispatch,
+            &mut loans,
+        )?;
         if let Some(scope) = scope {
             retained_loans.extend(loans);
             return self
@@ -1006,10 +1024,7 @@ impl Builder<'_, '_> {
                     expr,
                     scope,
                     crate::InvocationCallee::Dyn {
-                        receiver: crate::BoundaryOperand {
-                            operand: Operand { value },
-                            decision,
-                        },
+                        receiver,
                         slot: *slot,
                         method: *method,
                     },
@@ -1022,10 +1037,7 @@ impl Builder<'_, '_> {
         self.record_send_arguments_at(&expr.span, &lowered_args);
         self.finish_user_call(
             PreparedCallee::Dyn {
-                receiver: crate::BoundaryOperand {
-                    operand: Operand { value },
-                    decision,
-                },
+                receiver,
                 slot: *slot,
                 method: *method,
                 effect,
@@ -1038,6 +1050,62 @@ impl Builder<'_, '_> {
             value_required,
             None,
         )
+    }
+
+    fn lower_dyn_inputs(
+        &mut self,
+        receiver: &HirExpr,
+        decision: crate::BoundaryDecision,
+        args: &[HirExpr],
+        evaluation_order: &[usize],
+        dispatch: &SemSignature,
+        loans: &mut Vec<ValueId>,
+    ) -> Result<(crate::BoundaryOperand, Vec<crate::BoundaryOperand>), SirLoweringError> {
+        let mutable = decision == crate::BoundaryDecision::BorrowMut;
+        let (value, lowered_args) = if mutable
+            && matches!(
+                self.projection_chain(receiver)?.0.kind,
+                HirExprKind::Index { .. } | HirExprKind::BorrowedIndex { .. }
+            ) {
+            // Evaluate each index once, then acquire the current element after
+            // argument effects. Its exclusive loan lasts until handback, even
+            // when a prepared invocation waits or loses a selection.
+            let path = self.resolve_writable_path(receiver)?;
+            let mut arguments =
+                self.lower_user_arguments(args, evaluation_order, &dispatch.params, loans)?;
+            let provenance = Provenance::Site(receiver.site);
+            let (owner, writeback) =
+                self.acquire_indexed_receiver(path, &mut arguments, loans, &provenance)?;
+            let loan = self.emit_typed(
+                provenance,
+                &self.ty(&receiver.ty),
+                SemOpKind::BeginBorrow {
+                    owner: Operand { value: owner },
+                },
+            )?;
+            self.indexed_receiver_loans.insert(loan, (owner, writeback));
+            loans.push(loan);
+            (loan, arguments)
+        } else {
+            // Consuming an indexed value takes an ordinary owned read. A
+            // cloneable element leaves the collection intact, and a loan
+            // cannot cross this boundary as an owner.
+            let value = if decision == crate::BoundaryDecision::Move {
+                self.lower_consuming_value(receiver)?
+            } else {
+                self.lower_place_read(receiver, loans, mutable)?.value
+            };
+            let arguments =
+                self.lower_user_arguments(args, evaluation_order, &dispatch.params, loans)?;
+            (value, arguments)
+        };
+        Ok((
+            crate::BoundaryOperand {
+                operand: Operand { value },
+                decision,
+            },
+            lowered_args,
+        ))
     }
 
     /// Direct and indirect user calls share argument capture and both cleanup paths.
@@ -1386,6 +1454,12 @@ impl Builder<'_, '_> {
         let task_ty = ResolvedTy::Task(Box::new(signature.return_ty.clone()));
         self.service.require_type_facts(&task_ty)?;
         for argument in callee.receiver_mut().into_iter().chain(&mut lowered_args) {
+            if self
+                .indexed_receiver_loans
+                .contains_key(&argument.operand.value)
+            {
+                continue;
+            }
             if matches!(
                 argument.decision,
                 crate::BoundaryDecision::Borrow | crate::BoundaryDecision::BorrowMut
@@ -1430,6 +1504,44 @@ impl Builder<'_, '_> {
         Ok(task)
     }
 
+    /// Specializing a bound with an erased type preserves the trait method's
+    /// identity. Only the vtable knows the concrete implementation.
+    pub(super) fn instantiated_dyn_target(
+        &self,
+        receiver: &ResolvedTy,
+        target: &CallTarget,
+    ) -> Result<Option<CallTarget>, SirLoweringError> {
+        let CallTarget::StaticTraitMethod {
+            declaring_trait,
+            method,
+        } = *target
+        else {
+            return Ok(None);
+        };
+        let ty = self.ty(receiver);
+        if !matches!(ty, ResolvedTy::TraitObject { .. }) {
+            return Ok(None);
+        }
+        let slot = self
+            .service
+            .module
+            .trait_object_layouts
+            .get(&ty)
+            .and_then(|layout| layout.slot_of(method))
+            .ok_or_else(|| {
+                SirLoweringError::from(format!(
+                    "no vtable slot for `{}` on `{}`",
+                    self.service.module.defs.path(method),
+                    ty.user_facing()
+                ))
+            })?;
+        Ok(Some(CallTarget::DynamicVtable {
+            declaring_trait,
+            method,
+            slot,
+        }))
+    }
+
     /// Lower a trait-method call reached through a where-clause bound.
     ///
     /// Once the implementation is selected the receiver is simply its first
@@ -1459,19 +1571,29 @@ impl Builder<'_, '_> {
             ..
         } = &expr.kind
         else {
-            return Err("static trait call lowering received a non-call"
-                .to_string()
-                .into());
+            return Err("static trait call lowering received a non-call".into());
         };
         let CallTarget::StaticTraitMethod {
             declaring_trait,
             method,
         } = target
         else {
-            return Err("static trait call requires a checker-selected trait method"
-                .to_string()
-                .into());
+            return Err("static trait call requires a checker-selected trait method".into());
         };
+        if let Some(object) = receiver.receiver() {
+            if let Some(dynamic) = self.instantiated_dyn_target(receiver.self_ty(), target)? {
+                return self.lower_dyn_call_in_scope(
+                    expr,
+                    object,
+                    &dynamic,
+                    args,
+                    evaluation_order,
+                    value_required,
+                    scope,
+                    retained_loans,
+                );
+            }
+        }
         let self_ty = self.ty(receiver.self_ty());
         let trait_args: Vec<ResolvedTy> = trait_args.iter().map(|arg| self.ty(arg)).collect();
         let callee = self.service.resolve_static_trait_call(
@@ -1912,9 +2034,10 @@ impl Builder<'_, '_> {
         )?;
         self.current = unwind;
         self.owned_live = live_at_call.clone();
-        self.end_call_loans(loans)?;
-        // The handed-back receiver returns to its place only on this edge.
+        // Ending an indexed receiver loan returns the element on each edge.
+        // Both edges must start with the original open path.
         let before_handback = self.control_state();
+        self.end_call_loans(loans)?;
         if let (Some(handback), Some(receiver)) = (handback, returned_receiver) {
             if receiver.own == OwnKind::Owned {
                 self.owned_live.insert(receiver.value, receiver.ty);

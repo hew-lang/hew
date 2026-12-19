@@ -1382,6 +1382,14 @@ const schema19 = {
         },
       ],
       properties: {
+        clone_impl: {
+          description:
+            "Checked, non-suspending concrete Clone implementation, when authored.",
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: ["integer", "null"],
+        },
         id: {
           format: "uint32",
           maximum: 4294967295,
@@ -6633,6 +6641,11 @@ const schema19 = {
           maximum: 4294967295,
           minimum: 0,
           type: "integer",
+        },
+        shared: {
+          description:
+            "Copies retain this box. Mutable and consuming dispatch need uniqueness.",
+          type: "boolean",
         },
         slots: { items: { $ref: "#/$defs/VtableSlot" }, type: "array" },
       },
@@ -53045,6 +53058,14 @@ const schema82 = {
     },
   ],
   properties: {
+    clone_impl: {
+      description:
+        "Checked, non-suspending concrete Clone implementation, when authored.",
+      format: "uint32",
+      maximum: 4294967295,
+      minimum: 0,
+      type: ["integer", "null"],
+    },
     id: { format: "uint32", maximum: 4294967295, minimum: 0, type: "integer" },
     slot_bytes: {
       description:
@@ -56898,11 +56919,12 @@ function validate264(
       } else {
         if (props0 !== true) {
           props0 = props0 || {};
+          props0.clone_impl = true;
           props0.id = true;
           props0.slot_bytes = true;
         }
-        if (data.id !== undefined) {
-          let data53 = data.id;
+        if (data.clone_impl !== undefined) {
+          let data53 = data.clone_impl;
           const _errs140 = errors;
           if (
             !(
@@ -56910,15 +56932,16 @@ function validate264(
               !(data53 % 1) &&
               !isNaN(data53) &&
               isFinite(data53)
-            )
+            ) &&
+            data53 !== null
           ) {
             validate264.errors = [
               {
-                instancePath: instancePath + "/id",
-                schemaPath: "#/properties/id/type",
+                instancePath: instancePath + "/clone_impl",
+                schemaPath: "#/properties/clone_impl/type",
                 keyword: "type",
-                params: { type: "integer" },
-                message: "must be integer",
+                params: { type: schema82.properties.clone_impl.type },
+                message: "must be integer,null",
               },
             ];
             return false;
@@ -56928,8 +56951,8 @@ function validate264(
               if (data53 > 4294967295 || isNaN(data53)) {
                 validate264.errors = [
                   {
-                    instancePath: instancePath + "/id",
-                    schemaPath: "#/properties/id/maximum",
+                    instancePath: instancePath + "/clone_impl",
+                    schemaPath: "#/properties/clone_impl/maximum",
                     keyword: "maximum",
                     params: { comparison: "<=", limit: 4294967295 },
                     message: "must be <= 4294967295",
@@ -56940,8 +56963,8 @@ function validate264(
                 if (data53 < 0 || isNaN(data53)) {
                   validate264.errors = [
                     {
-                      instancePath: instancePath + "/id",
-                      schemaPath: "#/properties/id/minimum",
+                      instancePath: instancePath + "/clone_impl",
+                      schemaPath: "#/properties/clone_impl/minimum",
                       keyword: "minimum",
                       params: { comparison: ">=", limit: 0 },
                       message: "must be >= 0",
@@ -56957,23 +56980,80 @@ function validate264(
           var valid26 = true;
         }
         if (valid26) {
-          if (data.slot_bytes !== undefined) {
+          if (data.id !== undefined) {
+            let data54 = data.id;
             const _errs142 = errors;
-            if (typeof data.slot_bytes !== "string") {
+            if (
+              !(
+                typeof data54 == "number" &&
+                !(data54 % 1) &&
+                !isNaN(data54) &&
+                isFinite(data54)
+              )
+            ) {
               validate264.errors = [
                 {
-                  instancePath: instancePath + "/slot_bytes",
-                  schemaPath: "#/properties/slot_bytes/type",
+                  instancePath: instancePath + "/id",
+                  schemaPath: "#/properties/id/type",
                   keyword: "type",
-                  params: { type: "string" },
-                  message: "must be string",
+                  params: { type: "integer" },
+                  message: "must be integer",
                 },
               ];
               return false;
             }
+            if (errors === _errs142) {
+              if (typeof data54 == "number" && isFinite(data54)) {
+                if (data54 > 4294967295 || isNaN(data54)) {
+                  validate264.errors = [
+                    {
+                      instancePath: instancePath + "/id",
+                      schemaPath: "#/properties/id/maximum",
+                      keyword: "maximum",
+                      params: { comparison: "<=", limit: 4294967295 },
+                      message: "must be <= 4294967295",
+                    },
+                  ];
+                  return false;
+                } else {
+                  if (data54 < 0 || isNaN(data54)) {
+                    validate264.errors = [
+                      {
+                        instancePath: instancePath + "/id",
+                        schemaPath: "#/properties/id/minimum",
+                        keyword: "minimum",
+                        params: { comparison: ">=", limit: 0 },
+                        message: "must be >= 0",
+                      },
+                    ];
+                    return false;
+                  }
+                }
+              }
+            }
             var valid26 = _errs142 === errors;
           } else {
             var valid26 = true;
+          }
+          if (valid26) {
+            if (data.slot_bytes !== undefined) {
+              const _errs144 = errors;
+              if (typeof data.slot_bytes !== "string") {
+                validate264.errors = [
+                  {
+                    instancePath: instancePath + "/slot_bytes",
+                    schemaPath: "#/properties/slot_bytes/type",
+                    keyword: "type",
+                    params: { type: "string" },
+                    message: "must be string",
+                  },
+                ];
+                return false;
+              }
+              var valid26 = _errs144 === errors;
+            } else {
+              var valid26 = true;
+            }
           }
         }
       }
@@ -84670,6 +84750,11 @@ validate348.evaluated = {
 const schema123 = {
   properties: {
     id: { format: "uint32", maximum: 4294967295, minimum: 0, type: "integer" },
+    shared: {
+      description:
+        "Copies retain this box. Mutable and consuming dispatch need uniqueness.",
+      type: "boolean",
+    },
     slots: { items: { $ref: "#/$defs/VtableSlot" }, type: "array" },
   },
   required: ["id", "slots"],
@@ -85035,51 +85120,71 @@ function validate352(
           var valid0 = true;
         }
         if (valid0) {
-          if (data.slots !== undefined) {
-            let data1 = data.slots;
+          if (data.shared !== undefined) {
             const _errs3 = errors;
-            if (errors === _errs3) {
-              if (Array.isArray(data1)) {
-                var valid1 = true;
-                const len0 = data1.length;
-                for (let i0 = 0; i0 < len0; i0++) {
-                  const _errs5 = errors;
-                  if (
-                    !validate353(data1[i0], {
-                      instancePath: instancePath + "/slots/" + i0,
-                      parentData: data1,
-                      parentDataProperty: i0,
-                      rootData,
-                      dynamicAnchors,
-                    })
-                  ) {
-                    vErrors =
-                      vErrors === null
-                        ? validate353.errors
-                        : vErrors.concat(validate353.errors);
-                    errors = vErrors.length;
-                  }
-                  var valid1 = _errs5 === errors;
-                  if (!valid1) {
-                    break;
-                  }
-                }
-              } else {
-                validate352.errors = [
-                  {
-                    instancePath: instancePath + "/slots",
-                    schemaPath: "#/properties/slots/type",
-                    keyword: "type",
-                    params: { type: "array" },
-                    message: "must be array",
-                  },
-                ];
-                return false;
-              }
+            if (typeof data.shared !== "boolean") {
+              validate352.errors = [
+                {
+                  instancePath: instancePath + "/shared",
+                  schemaPath: "#/properties/shared/type",
+                  keyword: "type",
+                  params: { type: "boolean" },
+                  message: "must be boolean",
+                },
+              ];
+              return false;
             }
             var valid0 = _errs3 === errors;
           } else {
             var valid0 = true;
+          }
+          if (valid0) {
+            if (data.slots !== undefined) {
+              let data2 = data.slots;
+              const _errs5 = errors;
+              if (errors === _errs5) {
+                if (Array.isArray(data2)) {
+                  var valid1 = true;
+                  const len0 = data2.length;
+                  for (let i0 = 0; i0 < len0; i0++) {
+                    const _errs7 = errors;
+                    if (
+                      !validate353(data2[i0], {
+                        instancePath: instancePath + "/slots/" + i0,
+                        parentData: data2,
+                        parentDataProperty: i0,
+                        rootData,
+                        dynamicAnchors,
+                      })
+                    ) {
+                      vErrors =
+                        vErrors === null
+                          ? validate353.errors
+                          : vErrors.concat(validate353.errors);
+                      errors = vErrors.length;
+                    }
+                    var valid1 = _errs7 === errors;
+                    if (!valid1) {
+                      break;
+                    }
+                  }
+                } else {
+                  validate352.errors = [
+                    {
+                      instancePath: instancePath + "/slots",
+                      schemaPath: "#/properties/slots/type",
+                      keyword: "type",
+                      params: { type: "array" },
+                      message: "must be array",
+                    },
+                  ];
+                  return false;
+                }
+              }
+              var valid0 = _errs5 === errors;
+            } else {
+              var valid0 = true;
+            }
           }
         }
       }
@@ -85100,7 +85205,7 @@ function validate352(
   return errors === 0;
 }
 validate352.evaluated = {
-  props: { id: true, slots: true },
+  props: { id: true, shared: true, slots: true },
   dynamicProps: false,
   dynamicItems: false,
 };

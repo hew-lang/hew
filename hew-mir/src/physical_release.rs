@@ -203,7 +203,7 @@ impl Tables {
             | DestroyAction::StartKeysRelease | DestroyAction::ChildrenRelease
             // A weak handle owns no payload; dropping one only decrements.
             | DestroyAction::WeakRelease => Effects::default(),
-            DestroyAction::Callable | DestroyAction::TraitObject => Effects {
+            DestroyAction::Callable | DestroyAction::TraitObject | DestroyAction::SharedTraitObject => Effects {
                 semantic: ReleaseProperties::ERASED, suspends: true,
             },
             DestroyAction::Resource(id) => self.resource[id.0 as usize],

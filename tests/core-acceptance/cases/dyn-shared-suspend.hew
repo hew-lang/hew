@@ -1,0 +1,57 @@
+trait Counter {
+    fn read(self) -> i64;
+    fn[suspends] bump(var self, fail: bool) -> i64;
+    fn[suspends] finish(consume self) -> string;
+}
+
+type Count {
+    n: i64;
+    label: string;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn bump(var self, fail: bool) -> i64 {
+        let step = fork {
+            1
+        };
+        self.n = self.n + await step;
+        if fail {
+            panic("after mutation");
+        }
+        self.n
+    }
+    fn finish(consume self) -> string {
+        let step = fork {
+            1
+        };
+        let n = self.n + await step;
+        f"{self.label} {n}"
+    }
+}
+
+fn main() {
+    let original: dyn (Counter + Clone + Send + Sync) = Count { n: 40, label: "count" };
+    var prepared = original;
+    let answer = select {
+        n from prepared.bump(false) => n,
+    };
+    assert(answer == 41);
+    assert(prepared.read() == 41);
+    var failed = original;
+    let recovered = scope {
+        failed.bump(true);
+        0
+    } handle failure { failed.read() };
+    assert(recovered == 41);
+    assert(failed.read() == 41);
+    let taken = original;
+    let text = select {
+        s from taken.finish() => s,
+    };
+    assert(original.read() == 40);
+    println(text);
+    println(prepared.finish());
+}

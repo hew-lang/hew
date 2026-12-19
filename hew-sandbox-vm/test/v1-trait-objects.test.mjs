@@ -13,6 +13,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runBytecode } from "../dist/interpreter/index.js";
+import { resolveRuntime } from "../dist/interpreter/v1/shims.js";
+import {
+  cloneValue,
+  dynamicValue,
+  mutableDynamic,
+  releaseDynamic,
+  releaseVector,
+  vectorStorage,
+} from "../dist/interpreter/values.js";
 
 const PRINT_LN = { id: 0, family: "Print", detail: { kind: "Str", newline: true } };
 const CONCAT = { id: 1, family: "StringConcat" };
@@ -204,7 +213,7 @@ test("a dyn call rejects a missing vtable slot", async () => {
   assert.deepEqual(trace.final_state.stdout, []);
 });
 
-test("a trait object copies with the value it wraps", async () => {
+test("only a shared trait object can be copied out of a place", async () => {
   // Take a copy of the trait object out of a place, then overwrite the place
   // with a different one. The copy must still carry the record it was made
   // from: if `load.copy` aliased the cell, `speak` would read the new name.
@@ -234,6 +243,11 @@ test("a trait object copies with the value it wraps", async () => {
     span: null
   };
 
+  const plain = await run(pkg);
+  assert.equal(plain.result, "runtime_failure");
+  assert.deepEqual(plain.final_state.stdout, []);
+
+  pkg.vtables[0].shared = true;
   const trace = await run(pkg);
   assert.equal(trace.result, "ok", JSON.stringify(trace.final_state.runtime_failures));
   assert.equal(trace.final_state.stdout.join(""), "hello Ada\n");
@@ -330,4 +344,99 @@ test("the slot's receiver decision is what reaches self", async () => {
   // nothing left to read.
   const moved = await twice("move");
   assert.equal(moved.result, "runtime_failure");
+});
+
+test("shared reads and copies never clone the payload and two writes clone it once", () => {
+  for (const n of [16, 64]) {
+    // The nested vector gets one extra owner for every concrete record clone.
+    const history = { kind: "vector", elementType: "i64", items: [] };
+    const backing = vectorStorage(history);
+    const value = {
+      kind: "record",
+      typeId: "Counter",
+      fields: [{ kind: "i64", value: 40n }, history],
+    };
+    const first = dynamicValue(0, true, value);
+    const second = cloneValue(first);
+    for (let i = 0; i < n; i++) {
+      const alias = cloneValue(first);
+      assert.equal(alias.storage.value.fields[0].value, 40n);
+      assert.equal(second.storage.value.fields[0].value, 40n);
+      assert.equal(backing.owners, 1);
+      assert.equal(releaseDynamic(alias), undefined);
+    }
+    for (const expected of [41n, 42n]) {
+      const fields = mutableDynamic(second).fields;
+      fields[0] = { kind: "i64", value: fields[0].value + 1n };
+      assert.equal(second.storage.value.fields[0].value, expected);
+      assert.equal(first.storage.value.fields[0].value, 40n);
+      assert.equal(backing.owners, 2);
+    }
+    releaseVector(releaseDynamic(second).fields[1]);
+    assert.equal(backing.owners, 1);
+    assert.equal(releaseDynamic(second), undefined);
+    releaseVector(releaseDynamic(first).fields[1]);
+    assert.equal(backing.owners, 0);
+  }
+});
+
+test("borrowed vector get exposes a plain object only while its slot owns it", () => {
+  const payload = { kind: "i64", value: 42n };
+  const owner = dynamicValue(0, false, payload);
+  const values = { kind: "vector", elementType: "", items: [owner] };
+  const host = { enumValue: (_shape, tag, fields) => ({ tag, fields }) };
+  const read = (detail, index) =>
+    resolveRuntime({ family: "Vector", detail }).shim(
+      host, [values, { kind: "i64", value: index }], {},
+    );
+  assert.throws(() => read("Get", 0n), /dyn \(Trait \+ Clone\)/);
+  assert.equal(read("GetBorrow", 0n).fields[0], owner);
+  assert.equal(read("GetBorrow", 1n).tag, "OptionNone");
+  assert.equal(releaseDynamic(releaseVector(values)[0]), payload);
+});
+
+test("erased dispatch calls the concrete Clone body only when detaching", async () => {
+  const pkg = traitPackage();
+  pkg.strings.push("Grace");
+  pkg.managed_types = [
+    { id: 0, kind: "string", slot_bytes: "8" },
+    { id: 1, kind: "aggregate", shape: 0, fields: [0], slot_bytes: "8", clone_impl: 3 },
+  ];
+  pkg.vtables[0].shared = true;
+  const main = pkg.functions[0].blocks[0];
+  main.ops[1].definitions = [{ value: 1, own: "owned", managed_type: 1 }];
+  main.ops.push({ op: "copy_value", source: 2, dst: 4, span: null });
+  main.term.args[0].value = 4;
+  pkg.functions.push({
+    id: 3,
+    name: "English::clone",
+    params: [{ value: 0, own: "guaranteed", managed_type: 1 }],
+    entry: 0,
+    places: [],
+    blocks: [{
+      id: 0,
+      params: [],
+      ops: [
+        { op: "const.str", dst: 1, str: 2, span: null },
+        { op: "aggregate.make", dst: 2, shape: 0, fields: [1], span: null }
+      ],
+      term: { op: "return", value: { value: 2, decision: "move" }, span: null }
+    }]
+  });
+  for (const receiver of ["borrow", "borrow_mut", "move"]) {
+    pkg.vtables[0].slots[0].receiver = receiver;
+    pkg.functions[2].blocks[0].term.receiver.decision = receiver;
+    const trace = await run(pkg);
+    assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
+    assert.equal(trace.final_state.stdout.join(""),
+      receiver === "borrow" ? "hello Ada\n" : "hello Grace\n");
+  }
+  // Invalid references and a function consuming its input are both refused
+  // during admission, before the caller can observe any output.
+  for (const invalid of [99, 2]) {
+    pkg.managed_types[1].clone_impl = invalid;
+    const trace = await run(pkg);
+    assert.equal(trace.result, "sandbox_rejected");
+    assert.equal(trace.final_state.step_count, 0);
+  }
 });

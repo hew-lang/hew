@@ -1,0 +1,40 @@
+trait Counter {
+    fn read(self) -> i64;
+    fn increment(var self);
+    fn finish(consume self) -> i64;
+}
+
+type Count {
+    n: i64;
+    label: string;
+}
+
+impl Counter for Count {
+    fn read(self) -> i64 {
+        self.n
+    }
+    fn increment(var self) {
+        self.n = self.n + 1;
+    }
+    fn finish(consume self) -> i64 {
+        self.n
+    }
+}
+
+fn exercise(n: i64) {
+    for i in 0..n {
+        let first: dyn (Counter + Clone) = Count { n: i, label: f"counter {i}" };
+        var second = first.clone();
+        second.increment();
+        let third = first;
+        assert(third.finish() == i);
+        assert(second.finish() == i + 1);
+        assert(first.read() == i);
+    }
+}
+
+fn main() {
+    exercise(16);
+    exercise(64);
+    println("released");
+}

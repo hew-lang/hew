@@ -46,6 +46,9 @@ struct HeapCounters {
     collection_retains: AtomicU64,
     collection_detaches: AtomicU64,
     string_copied_bytes: AtomicU64,
+    dyn_copied_bytes: AtomicU64,
+    dyn_detaches: AtomicU64,
+    dyn_retains: AtomicU64,
     collection_copied_elements: AtomicU64,
     collection_copied_bytes: AtomicU64,
     collection_traversed_slots: AtomicU64,
@@ -61,6 +64,9 @@ impl HeapCounters {
             collection_retains: AtomicU64::new(0),
             collection_detaches: AtomicU64::new(0),
             string_copied_bytes: AtomicU64::new(0),
+            dyn_copied_bytes: AtomicU64::new(0),
+            dyn_detaches: AtomicU64::new(0),
+            dyn_retains: AtomicU64::new(0),
             collection_copied_elements: AtomicU64::new(0),
             collection_copied_bytes: AtomicU64::new(0),
             collection_traversed_slots: AtomicU64::new(0),
@@ -106,6 +112,9 @@ pub struct HotCounterSnapshot {
     pub collection_retains_total: u64,
     pub collection_detaches_total: u64,
     pub string_copied_bytes_total: u64,
+    pub dyn_copied_bytes_total: u64,
+    pub dyn_detaches_total: u64,
+    pub dyn_retains_total: u64,
     pub collection_copied_elements_total: u64,
     pub collection_copied_bytes_total: u64,
     pub collection_traversed_slots_total: u64,
@@ -211,6 +220,26 @@ pub(crate) fn record_string_copy(bytes: usize) {
     HEAP_COUNTERS[current_shard()]
         .string_copied_bytes
         .fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
+/// Count erased carrier copies separately from concrete clones.
+pub(crate) fn record_dyn_retain() {
+    if observe_hot_tier_enabled() {
+        HEAP_COUNTERS[current_shard()]
+            .dyn_retains
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// One successful detach copies exactly one concrete payload.
+pub(crate) fn record_dyn_detach(width: usize) {
+    if observe_hot_tier_enabled() {
+        let counters = &HEAP_COUNTERS[current_shard()];
+        counters.dyn_detaches.fetch_add(1, Ordering::Relaxed);
+        counters
+            .dyn_copied_bytes
+            .fetch_add(width as u64, Ordering::Relaxed);
+    }
 }
 
 /// Count backing interests independently of allocator activity.
@@ -590,6 +619,9 @@ pub fn hot_counters_snapshot() -> HotCounterSnapshot {
         snapshot.collection_retains_total += counters.collection_retains.load(Ordering::Relaxed);
         snapshot.collection_detaches_total += counters.collection_detaches.load(Ordering::Relaxed);
         snapshot.string_copied_bytes_total += counters.string_copied_bytes.load(Ordering::Relaxed);
+        snapshot.dyn_copied_bytes_total += counters.dyn_copied_bytes.load(Ordering::Relaxed);
+        snapshot.dyn_detaches_total += counters.dyn_detaches.load(Ordering::Relaxed);
+        snapshot.dyn_retains_total += counters.dyn_retains.load(Ordering::Relaxed);
         snapshot.collection_copied_elements_total +=
             counters.collection_copied_elements.load(Ordering::Relaxed);
         snapshot.collection_copied_bytes_total +=
@@ -1620,6 +1652,9 @@ mod native {
             counters.collection_retains.store(0, Ordering::Relaxed);
             counters.collection_detaches.store(0, Ordering::Relaxed);
             counters.string_copied_bytes.store(0, Ordering::Relaxed);
+            counters.dyn_copied_bytes.store(0, Ordering::Relaxed);
+            counters.dyn_detaches.store(0, Ordering::Relaxed);
+            counters.dyn_retains.store(0, Ordering::Relaxed);
             counters
                 .collection_copied_elements
                 .store(0, Ordering::Relaxed);

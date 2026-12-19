@@ -1,4 +1,6 @@
 import {
+  dynamicValue,
+  type VmDyn,
   vectorElement,
   type VmMap,
   type MapStorage,
@@ -108,7 +110,7 @@ export class ManagedLayouts {
     )
       value.managedCaptures = row.captures;
     if (row.kind === "dynamic" && value.kind === "dyn")
-      value.managedPayload ??= this.types.get(value.value);
+      value.storage.managedPayload ??= this.types.get(value.storage.value);
     if (value.kind === "vector" && row.kind === "bytes")
       (value.storage ?? vectorStorage(value)).bytes = true;
   }
@@ -215,6 +217,9 @@ export class ManagedLayouts {
   copy(value: VmValue, type: number): VmValue {
     const row = this.row(type);
     this.stamp(value, type);
+    // An authored clone can construct a different graph. Its instructions
+    // account for their own allocations when the copy actually runs.
+    if (row.clone_impl != null) return value;
     switch (row.kind) {
       case "scalar":
       case "handle":
@@ -280,13 +285,9 @@ export class ManagedLayouts {
         return value;
       case "dynamic":
         if (value.kind !== "dyn") throw new Error("managed copy has no box");
-        return {
-          ...value,
-          value: this.copy(
-            value.value,
-            value.managedPayload ?? this.type(value.value),
-          ),
-        };
+        if (!value.storage.shared)
+          throw new Error("a plain trait object cannot be copied");
+        return value;
       case "generator":
         throw new Error("a generator cannot be copied");
       case "actor_call":
@@ -304,6 +305,21 @@ export class ManagedLayouts {
         if (row.provider === "task" || row.provider === "sink") return value;
         throw new HeapExceeded();
     }
+  }
+
+  /** Preview a fresh box and its concrete clone without retaining anything. */
+  detachedDynamic(value: VmDyn): ManagedRoot {
+    const { storage } = value;
+    const payload = storage.managedPayload ?? this.type(storage.value);
+    return {
+      value: dynamicValue(
+        value.vtable,
+        storage.shared,
+        this.copy(storage.value, payload),
+        payload,
+      ),
+      type: this.type(value),
+    };
   }
 
   measure(roots: Iterable<ManagedRoot>): {
@@ -526,13 +542,15 @@ export class ManagedLayouts {
         case "dynamic": {
           if (value.kind !== "dyn")
             throw new Error("managed dynamic value has no box");
-          const payload = value.managedPayload ?? this.types.get(value.value);
+          const { storage } = value;
+          const payload =
+            storage.managedPayload ?? this.types.get(storage.value);
           if (payload == null)
             throw new Error(
               "managed dynamic payload has no compiler descriptor",
             );
-          allocation(value, this.width(payload), () =>
-            visit(value.value, payload),
+          allocation(storage, this.width(payload), () =>
+            visit(storage.value, payload),
           );
           return;
         }

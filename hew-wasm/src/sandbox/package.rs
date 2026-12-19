@@ -72,6 +72,10 @@ pub struct ManagedType {
     pub id: u32,
     /// Canonical width of a slot holding this value, encoded without JS rounding.
     pub slot_bytes: String,
+    /// Checked, non-suspending concrete Clone implementation, when authored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub clone_impl: Option<u32>,
     #[serde(flatten)]
     pub layout: ManagedLayout,
 }
@@ -439,6 +443,9 @@ pub struct SupervisorChild {
 #[ts(rename = "VtableShape")]
 pub struct Vtable {
     pub id: u32,
+    /// Copies retain this box. Mutable and consuming dispatch need uniqueness.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     pub slots: Vec<VtableSlot>,
 }
 

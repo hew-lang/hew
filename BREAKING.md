@@ -355,10 +355,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   A last successful item alone does not release it. Calling back into the
   producer before that, including through a joined task, is a wait cycle
   that crashes the waiting turn with `CrashKind.WaitCycle`.
-- A one-way `.Reject` submission reports acceptance at once. When an
-  ownership transfer or remote acknowledgement would have to wait, it
-  returns the sealed request with `SendError.Backpressure` before
-  publication.
+- In an interceptor, a one-way `.Reject` submission reports acceptance at
+  once. When an ownership transfer or remote acknowledgement would have to
+  wait, it returns the sealed request with `SendError.Backpressure` before
+  publication. Ordinary sends, retries and redirects retain destination
+  acknowledgement.
 - Crash hooks and trapped replies report where a delivery trapped:
   `BeforeHandler` (including refusal cleanup), `InHandler` or
   `AfterHandler`. Lifecycle and system faults have no stage.

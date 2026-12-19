@@ -1126,6 +1126,12 @@ impl Checker {
         span: &Span,
     ) {
         if ownership != crate::ParameterOwnership::Consume {
+            if self.expr_place(expr).is_none() && !self.reads_affine_loan(expr, span) {
+                let key = super::SpanKey::in_module(span, self.current_module_idx);
+                if let Some(ty) = self.expr_types.get(&key).cloned() {
+                    self.record_expression_cleanup_effect(expr, span, &ty);
+                }
+            }
             return;
         }
         if self

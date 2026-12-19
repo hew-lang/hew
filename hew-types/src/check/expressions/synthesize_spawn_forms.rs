@@ -619,6 +619,12 @@ impl Checker {
             );
             self.record_arm_resolution(&arm.pattern.0, &arm.pattern.1, scrutinee_ty);
             self.record_pattern_value_sources(&arm.pattern, scrutinee_ty, scrutinee);
+            self.record_pattern_discard_cleanups(
+                &arm.pattern,
+                scrutinee_ty,
+                scrutinee,
+                scrutinee_loan,
+            );
 
             let mut guard_diverges = false;
             if let Some((guard, gs)) = &arm.guard {

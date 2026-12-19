@@ -170,6 +170,7 @@ impl crate::program_end::observer::Observers {
                 let failure = FailureSnapshot::without_detail(
                     crate::internal::types::HEW_TRAP_ACTOR_WAIT_CYCLE,
                     &message,
+                    None,
                 );
                 let _ = call.failure.set(Arc::new(failure));
                 return Some(call.wake.clone());

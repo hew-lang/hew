@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hew_parser::ast::{Expr, Span, Spanned};
+use hew_parser::ast::{Expr, NominalPatternPayload, Pattern, Span, Spanned};
 
 use super::effects::{EffectBody, EffectGraph};
 use super::{Checker, SpanKey, VariantDef};
@@ -198,6 +198,434 @@ impl Checker {
 
     pub(super) fn record_expression_cleanup_effect(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
         self.record_temporary_cleanup(ty, self.callable_candidates_for_expr(expr, span), span);
+    }
+
+    pub(super) fn record_projected_temporary_cleanup(
+        &mut self,
+        expr: &Expr,
+        span: &Span,
+        ty: &Ty,
+        field: &str,
+    ) {
+        let resolved = self.subst.resolve(ty);
+        let absent = if self.has_independent_fields(&resolved) {
+            vec![vec![field.to_string()]]
+        } else {
+            Vec::new()
+        };
+        self.record_cleanup(
+            CleanupValue {
+                ty: resolved,
+                absent,
+                owned: None,
+                own_close: false,
+                static_callable: false,
+                candidates: self.callable_candidates_for_expr(expr, span),
+            },
+            Some(span),
+        );
+    }
+
+    /// Record implicit releases for parts of an owned temporary that a pattern
+    /// discards (wildcards, omitted record fields, or payload-ignoring variant
+    /// patterns) instead of binding them to a local variable.
+    pub(super) fn record_pattern_discard_cleanups(
+        &mut self,
+        pattern: &Spanned<Pattern>,
+        ty: &Ty,
+        source: &Spanned<Expr>,
+        loan: bool,
+    ) {
+        if loan || self.expr_place(&source.0).is_some() {
+            return;
+        }
+        let candidates = self.callable_candidates_for_expr(&source.0, &source.1);
+        self.record_pattern_discard_cleanups_inner(
+            pattern,
+            ty,
+            &candidates,
+            Some(source),
+            &source.1,
+        );
+    }
+
+    pub(super) fn record_owned_element_pattern_discard_cleanups(
+        &mut self,
+        pattern: &Spanned<Pattern>,
+        ty: &Ty,
+        span: &Span,
+        loan: bool,
+    ) {
+        if loan {
+            return;
+        }
+        self.record_pattern_discard_cleanups_inner(
+            pattern,
+            ty,
+            &super::IndirectCallCandidates::unknown(),
+            None,
+            span,
+        );
+    }
+
+    fn record_record_pattern_discard_cleanups(
+        &mut self,
+        pattern_span: &Span,
+        fields: &[hew_parser::ast::PatternField],
+        owner: Option<crate::NominalId>,
+        candidates: Option<&super::IndirectCallCandidates>,
+        span: &Span,
+    ) {
+        let key = SpanKey::in_module(pattern_span, self.current_module_idx);
+        let Some(plan) = self.pending_pattern_plans.get(&key).cloned() else {
+            return;
+        };
+        for field in &plan.fields {
+            let field_candidates = match (owner, candidates) {
+                (Some(owner), Some(candidates)) => candidates.project_member(
+                    Some(owner),
+                    usize::try_from(field.decl_idx).expect("checked field index"),
+                ),
+                _ => super::IndirectCallCandidates::unknown(),
+            };
+            match &field.sub {
+                super::types::PlanSub::Wildcard => {
+                    self.record_temporary_cleanup(&field.ty, field_candidates, span);
+                }
+                super::types::PlanSub::Nested(_) => {
+                    if let Some(sub_pat) = fields
+                        .iter()
+                        .find(|source| source.name.name.as_str() == field.name)
+                        .and_then(|source| source.pattern.as_ref())
+                    {
+                        self.record_pattern_discard_cleanups_inner(
+                            sub_pat,
+                            &field.ty,
+                            &field_candidates,
+                            None,
+                            span,
+                        );
+                    }
+                }
+                super::types::PlanSub::Binding(_) | super::types::PlanSub::Literal(_) => {}
+            }
+        }
+    }
+
+    fn record_tuple_variant_pattern_discard_cleanups(
+        &mut self,
+        payload_tys: Option<&[Ty]>,
+        sub_patterns: &[Spanned<Pattern>],
+        span: &Span,
+    ) {
+        let Some(payload_tys) = payload_tys else {
+            return;
+        };
+        let unknown = super::IndirectCallCandidates::unknown();
+        for (sub_pat, payload_ty) in sub_patterns.iter().zip(payload_tys.iter()) {
+            self.record_pattern_discard_cleanups_inner(sub_pat, payload_ty, &unknown, None, span);
+        }
+    }
+
+    fn record_tuple_pattern_discard_cleanups(
+        &mut self,
+        sub_patterns: &[Spanned<Pattern>],
+        elem_tys: &[Ty],
+        candidates: &super::IndirectCallCandidates,
+        source: Option<&Spanned<Expr>>,
+        span: &Span,
+    ) {
+        let source_elems = source.and_then(|(expr, _)| match expr {
+            Expr::Tuple(elems) => Some(elems.as_slice()),
+            _ => None,
+        });
+        for (index, (sub_pat, elem_ty)) in sub_patterns.iter().zip(elem_tys.iter()).enumerate() {
+            let elem_source = source_elems.and_then(|elems| elems.get(index));
+            let elem_span = elem_source.map_or(span, |(_, elem_span)| elem_span);
+            let elem_candidates = elem_source.map_or_else(
+                || candidates.project_member(None, index),
+                |(expr, elem_span)| self.callable_candidates_for_expr(expr, elem_span),
+            );
+            self.record_pattern_discard_cleanups_inner(
+                sub_pat,
+                elem_ty,
+                &elem_candidates,
+                elem_source,
+                elem_span,
+            );
+        }
+    }
+
+    fn record_variant_pattern_discard_cleanups(
+        &mut self,
+        pattern_span: &Span,
+        variant_name: &str,
+        path: Option<&hew_parser::ast::Path>,
+        payload: Option<&NominalPatternPayload>,
+        resolved: &Ty,
+        span: &Span,
+    ) {
+        match payload {
+            Some(NominalPatternPayload::Record { fields, .. }) => {
+                self.record_record_pattern_discard_cleanups(pattern_span, fields, None, None, span);
+            }
+            Some(NominalPatternPayload::Tuple(sub_patterns)) => {
+                let payload_tys = match path {
+                    Some(path) if path.segments.len() > 1 => {
+                        self.lookup_variant_path_types(path, resolved, sub_patterns.len())
+                    }
+                    _ => self.lookup_variant_types(variant_name, resolved, sub_patterns.len()),
+                };
+                self.record_tuple_variant_pattern_discard_cleanups(
+                    payload_tys.as_deref(),
+                    sub_patterns,
+                    span,
+                );
+            }
+            None => {
+                self.record_discarded_variant_payload_cleanups(variant_name, resolved, span);
+            }
+        }
+    }
+
+    fn record_pattern_discard_cleanups_inner(
+        &mut self,
+        pattern: &Spanned<Pattern>,
+        ty: &Ty,
+        candidates: &super::IndirectCallCandidates,
+        source: Option<&Spanned<Expr>>,
+        span: &Span,
+    ) {
+        let resolved = self.normalize_for_use(ty);
+        if matches!(resolved, Ty::Var(_) | Ty::Error) {
+            return;
+        }
+        match &pattern.0 {
+            Pattern::Or(alternatives) => {
+                for alternative in alternatives {
+                    self.record_pattern_discard_cleanups_inner(
+                        alternative,
+                        &resolved,
+                        candidates,
+                        source,
+                        span,
+                    );
+                }
+            }
+            Pattern::Wildcard => {
+                self.record_temporary_cleanup(&resolved, candidates.clone(), span);
+            }
+            Pattern::Tuple(sub_patterns) => {
+                if let Ty::Tuple(elem_tys) = &resolved {
+                    self.record_tuple_pattern_discard_cleanups(
+                        sub_patterns,
+                        elem_tys,
+                        candidates,
+                        source,
+                        span,
+                    );
+                }
+            }
+            Pattern::RecordShorthand { fields, .. }
+            | Pattern::NominalPath {
+                payload: Some(NominalPatternPayload::Record { fields, .. }),
+                ..
+            } => {
+                let owner = match &resolved {
+                    Ty::Named { head, .. } => head.nominal(),
+                    _ => None,
+                };
+                self.record_record_pattern_discard_cleanups(
+                    &pattern.1,
+                    fields,
+                    owner,
+                    Some(candidates),
+                    span,
+                );
+            }
+            Pattern::ContextVariant(context) => self.record_variant_pattern_discard_cleanups(
+                &pattern.1,
+                context.name.name.as_str(),
+                None,
+                context.payload.as_ref(),
+                &resolved,
+                span,
+            ),
+            Pattern::NominalPath { path, payload } => {
+                if let Some(leaf) = path.segments.last() {
+                    self.record_variant_pattern_discard_cleanups(
+                        &pattern.1,
+                        leaf.0.name.as_str(),
+                        Some(path),
+                        payload.as_ref(),
+                        &resolved,
+                        span,
+                    );
+                }
+            }
+            Pattern::Identifier(name)
+                if self
+                    .resolve_variant_match(name.name.as_str(), &resolved)
+                    .is_some() =>
+            {
+                self.record_discarded_variant_payload_cleanups(name.name.as_str(), &resolved, span);
+            }
+            _ => {}
+        }
+    }
+
+    fn record_discarded_variant_payload_cleanups(
+        &mut self,
+        variant_name: &str,
+        scrutinee_ty: &Ty,
+        span: &Span,
+    ) {
+        let short_name = variant_name.rsplit("::").next().unwrap_or(variant_name);
+        if let Some(inner) = scrutinee_ty.as_option() {
+            if short_name == "Some" {
+                self.record_temporary_cleanup(
+                    inner,
+                    super::IndirectCallCandidates::unknown(),
+                    span,
+                );
+            }
+            return;
+        }
+        if let Some((ok_ty, err_ty)) = scrutinee_ty.as_result() {
+            match short_name {
+                "Ok" => self.record_temporary_cleanup(
+                    ok_ty,
+                    super::IndirectCallCandidates::unknown(),
+                    span,
+                ),
+                "Err" => self.record_temporary_cleanup(
+                    err_ty,
+                    super::IndirectCallCandidates::unknown(),
+                    span,
+                ),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(td) = self.ty_type_def(scrutinee_ty).cloned() {
+            if let Some(variant) = td.variants.get(short_name) {
+                let type_args = match scrutinee_ty {
+                    Ty::Named { args, .. } => args.as_slice(),
+                    _ => &[],
+                };
+                let subst_map: HashMap<ParamHead, Ty> = td
+                    .type_params
+                    .iter()
+                    .zip(type_args.iter())
+                    .map(|(p, a)| (*p, a.clone()))
+                    .collect();
+                let payload_tys: Vec<Ty> = match variant {
+                    VariantDef::Unit => Vec::new(),
+                    VariantDef::Tuple(tys) => tys.clone(),
+                    VariantDef::Struct(fields) => fields.iter().map(|(_, ty)| ty.clone()).collect(),
+                };
+                for raw_ty in payload_tys {
+                    let concrete = if subst_map.is_empty() {
+                        raw_ty
+                    } else {
+                        raw_ty.substitute_type_params_parallel(&subst_map)
+                    };
+                    self.record_temporary_cleanup(
+                        &concrete,
+                        super::IndirectCallCandidates::unknown(),
+                        span,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Record implicit releases for unmatched variants dropped on the failure
+    /// branch of an `if let`, `while let`, or `let ... else` over an owned
+    /// temporary enum scrutinee.
+    pub(super) fn record_refutable_pattern_mismatch_cleanups(
+        &mut self,
+        pattern: &Spanned<Pattern>,
+        ty: &Ty,
+        source: &Spanned<Expr>,
+        loan: bool,
+    ) {
+        if loan || self.expr_place(&source.0).is_some() {
+            return;
+        }
+        let resolved = self.normalize_for_use(ty);
+        if self.binding_refutable_kind(&pattern.0, &resolved).is_none() {
+            return;
+        }
+        let mut matched_variants = HashSet::new();
+        Self::collect_matched_variant_names(&pattern.0, &mut matched_variants);
+        if let Some(inner) = resolved.as_option() {
+            if !matched_variants.contains("Some") {
+                self.record_temporary_cleanup(
+                    inner,
+                    super::IndirectCallCandidates::unknown(),
+                    &source.1,
+                );
+            }
+            return;
+        }
+        if let Some((ok_ty, err_ty)) = resolved.as_result() {
+            if !matched_variants.contains("Ok") {
+                self.record_temporary_cleanup(
+                    ok_ty,
+                    super::IndirectCallCandidates::unknown(),
+                    &source.1,
+                );
+            }
+            if !matched_variants.contains("Err") {
+                self.record_temporary_cleanup(
+                    err_ty,
+                    super::IndirectCallCandidates::unknown(),
+                    &source.1,
+                );
+            }
+            return;
+        }
+        if let Some(td) = self.ty_type_def(&resolved).cloned() {
+            if td.kind == super::TypeDefKind::Enum {
+                let variants: Vec<String> = td.variants.keys().cloned().collect();
+                for name in variants {
+                    if !matched_variants.contains(name.as_str()) {
+                        self.record_discarded_variant_payload_cleanups(&name, &resolved, &source.1);
+                    }
+                }
+                return;
+            }
+        }
+        self.record_expression_cleanup_effect(&source.0, &source.1, &resolved);
+    }
+
+    fn collect_matched_variant_names(pattern: &Pattern, names: &mut HashSet<String>) {
+        match pattern {
+            Pattern::Or(alternatives) => {
+                for (alternative, _) in alternatives {
+                    Self::collect_matched_variant_names(alternative, names);
+                }
+            }
+            Pattern::ContextVariant(context) => {
+                names.insert(context.name.name.as_str().to_string());
+            }
+            Pattern::NominalPath { path, .. } => {
+                if let Some(leaf) = path.segments.last() {
+                    names.insert(leaf.0.name.as_str().to_string());
+                }
+            }
+            Pattern::Identifier(name) => {
+                let short = name
+                    .name
+                    .as_str()
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(name.name.as_str());
+                names.insert(short.to_string());
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn record_owned_cleanup_effect(&mut self, ty: &Ty, span: &Span) {

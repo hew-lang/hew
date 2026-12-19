@@ -38,6 +38,9 @@ natively, under `[case.env]` as written.
   case under `wasmtime` and in the sandbox VM and compare the manifest's stdout,
   exit and `reports`. The VM test also compares the sandbox with a native run
   under the driver row's schedule, or the first threads row's.
+  A browser VM case that requires an OPFS handle can declare
+  `capability = "directoryRoots.read"` or `"directoryRoots.write"` instead of
+  the Node `vm` engine. The parity check requires a matching browser directory run.
   A long-running case can supply a positive `vm_step_budget` for the parity
   runner. This bounds VM instructions separately from scheduler picks.
   The value stays outside the guest environment and the playground settings.

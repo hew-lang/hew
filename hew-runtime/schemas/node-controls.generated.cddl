@@ -31,6 +31,22 @@ service-offer = {
     6 => bstr, ; contract
 }
 
+lookup-request = {
+    1 => uint, ; request_id
+    2 => tstr, ; name
+    3 => bstr, ; contract
+}
+
+lookup-result = {
+    1 => uint, ; request_id
+    2 => 0..255, ; status
+    3 => bstr, ; grant
+}
+
+lookup-release = {
+    1 => uint, ; request_id
+}
+
 service-retract = {
     1 => uint, ; grant_id
     2 => wire-location, ; target
@@ -72,6 +88,11 @@ swim-control = {
 
 cluster-member = {
     1 => bstr, ; signer
+}
+
+regional-cluster-member = {
+    1 => bstr, ; signer
+    2 => tstr, ; region
 }
 
 cluster-enrollment = {

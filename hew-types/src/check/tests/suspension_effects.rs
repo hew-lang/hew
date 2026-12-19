@@ -2038,3 +2038,45 @@ fn dyn_iterator_requires_the_yield_type_and_affine_ownership() {
             .is_none());
     }
 }
+
+#[test]
+fn publication_filter_requires_a_sendable_synchronous_predicate() {
+    for (predicate, reason) in [
+        ("|peer| { sleep(1ms); true }", "suspends"),
+        ("move |peer| { let held = value; true }", "not proven Send"),
+    ] {
+        let source = format!(
+            "fn main() {{ let value = Rc.new(1); let v: Visibility = .Filter({predicate}); }}"
+        );
+        let output = check_source(&source);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.message.contains(reason)),
+            "{source}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn retired_naming_calls_explain_the_replacement() {
+    for (call, replacement) in [
+        (r#"Node.register("x", w)"#, "Node.publish"),
+        (r#"Node.unregister("x")"#, "publication.close()"),
+        (r#"whereis<Worker>("x")"#, "Node.lookup<A>"),
+        (r#"Node.lookup("x")"#, "Node.lookup<A>"),
+    ] {
+        let source = format!("actor Worker {{ receive fn ping() {{}} }} fn main() {{ let w = spawn Worker; let _ = {call}; }}");
+        let output = check_source(&source);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.message.contains(replacement)),
+            "{source}: {:?}",
+            output.errors
+        );
+    }
+}

@@ -347,10 +347,10 @@ impl Display for SendError {
 
 impl Error for SendError {}
 
-/// Error returned when `Node.lookup(name)` cannot resolve a discovery location.
+/// Error returned when `Node.lookup<A>(name)` cannot acquire an actor.
 ///
-/// Returned as `Err(LookupError.NotFound)` when no actor is registered
-/// under `name` on the current node (or any peer with a gossiped name).
+/// Returned as `Err(LookupError.NotFound)` when no visible publication
+/// answers the requested name.
 /// The variants below cover missing names, unavailable routes, stale
 /// references, and caller cancellation.
 #[open]
@@ -367,7 +367,7 @@ pub enum LookupError {
     LocalShutdown;
     /// The peer rejected the lookup because protocol or schema versions differ.
     VersionMismatch;
-    /// `whereis<A>` found the name registered as an actor of another type.
+    /// The requested actor type is incompatible with the publication.
     TypeMismatch;
 }
 
@@ -387,7 +387,7 @@ impl Display for LookupError {
 
 impl Error for LookupError {}
 
-/// Error returned when `Node.register(name, actor)` cannot bind a name.
+/// Error returned when `Node.publish` cannot bind a name.
 #[open]
 pub enum RegisterError {
     /// The name is empty or contains a NUL character.
@@ -406,6 +406,37 @@ impl Display for RegisterError {
 }
 
 impl Error for RegisterError {}
+
+/// Identity and region of the admitted peer requesting a publication.
+pub type PeerInfo {
+    id: NodeId;
+    region: string;
+}
+
+/// A filter runs synchronously on the publishing node at lookup.
+pub enum Visibility {
+    Local;
+    Cluster;
+    Filter(fn(PeerInfo) -> bool);
+}
+
+/// Closing this lease revokes every handle acquired through it.
+#[resource]
+#[opaque]
+pub type Publication<A> {
+}
+
+impl<A> Publication<A> {
+    pub fn close(consume self) {
+        self.release();
+    }
+}
+
+// Keep the native declaration separate from the executable prelude body.
+impl<A> Publication<A> {
+    #[extern_symbol(hew_publication_close)]
+    fn release(consume self) {}
+}
 
 /// The error of a handler that cannot fail.
 ///

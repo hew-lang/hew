@@ -1,90 +1,217 @@
-//! Actor names: `Node.register`, `Node.unregister` and `whereis<A>`.
-//!
-//! A runtime keeps one table of names. Each entry holds a handle value of the
-//! registered actor, supervisor role or actor role, and the identity of the
-//! actor type it was registered as. `whereis<A>` answers from this table alone
-//! and compares that identity with `A`, so a name never yields a handle of a
-//! type it was not registered as.
-//!
-//! Registration does not need a node. Once a node is running, a name is also
-//! published to the cluster registry as a `Location`; names registered before
-//! `Node.start` are published when it starts. A handle value does not keep its
-//! actor alive, so a name whose actor has ended answers `NotFound` and is
-//! dropped.
+//! Process-local publication leases. Only cluster visibility advertises a
+//! location. A filtered name is disclosed only by an admitted lookup.
 
 use std::ffi::{c_int, CString};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use hew_cabi::callable::HewCallableValue;
 use hew_cabi::string::{string_as_str, HewString};
+use hew_codec::contract::Contract;
 use rustc_hash::FxHashMap;
 
+use super::AskError;
+use crate::envelope::NodeSessionIdentity;
 use crate::lifetime::local_handles::{
-    current_handles, hew_actor_handle_release, hew_actor_handle_retain, HewLocalPidId,
+    admitted_actor, current_actor_role_root, current_handles, hew_actor_handle_release,
+    hew_actor_handle_retain, mint_lookup, HewLocalPidId, PublicationAuthority,
 };
+use crate::node_identity::HewNodeId;
 use crate::util::MutexExt;
 
-/// `Node.register` outcomes, matching `RegisterError`'s variant order after 0.
-pub const REGISTER_OK: c_int = 0;
-/// `RegisterError.InvalidName`: empty, or holding a NUL.
-pub const REGISTER_INVALID_NAME: c_int = 1;
-/// `RegisterError.Dead`: the actor has ended.
-pub const REGISTER_DEAD: c_int = 2;
-
-/// `whereis` outcomes.
-pub const WHEREIS_OK: c_int = 0;
-/// `LookupError.NotFound`.
-pub const WHEREIS_NOT_FOUND: c_int = 1;
-/// `LookupError.TypeMismatch`.
-pub const WHEREIS_TYPE_MISMATCH: c_int = 2;
-
-struct Entry {
-    /// A retained handle value; the table releases it when the name moves.
-    handle: HewLocalPidId,
-    /// The registered actor type's identity.
-    ty: u64,
+enum Visibility {
+    Local,
+    Cluster,
+    Filter(Mutex<Filter>),
 }
 
-/// One runtime's names.
+struct Filter(HewCallableValue);
+
+// SAFETY: the compiler requires Send captures. A mutex serializes invocation,
+// and the final owner releases the environment after the last invocation.
+unsafe impl Send for Filter {}
+
+impl Drop for Filter {
+    fn drop(&mut self) {
+        // SAFETY: the publication took the sole environment owner.
+        unsafe { crate::callable::hew_callable_drop(&raw mut self.0) };
+    }
+}
+
+#[repr(C)]
+struct PeerInfo {
+    id: HewNodeId,
+    region: *mut HewString,
+}
+
+impl Drop for PeerInfo {
+    fn drop(&mut self) {
+        // SAFETY: the predicate only borrowed this managed region.
+        unsafe { hew_cabi::string::string_release(self.region) };
+    }
+}
+
+impl Filter {
+    fn admits(&self, peer: HewNodeId, region: &str) -> bool {
+        // SAFETY: this monomorphic descriptor lives as long as its carrier.
+        let descriptor = unsafe { &*self.0.descriptor };
+        let mut info = PeerInfo {
+            id: peer,
+            // An enrolment without a region presents the empty string.
+            region: hew_cabi::string::string_from_str(region),
+        };
+        let argument = (&raw mut info).cast();
+        let mut accepted = false;
+        let mut fault = std::ptr::null_mut();
+        if let Some(invoke) = descriptor.invoke_borrow_sync {
+            // SAFETY: the checked predicate borrows one PeerInfo, returns bool
+            // and transfers any synchronous fault through the fourth slot.
+            let status = unsafe {
+                invoke(
+                    self.0.environment,
+                    &raw const argument,
+                    (&raw mut accepted).cast(),
+                    &raw mut fault,
+                )
+            };
+            if status == 0 {
+                return accepted;
+            }
+        }
+        // SAFETY: a failed invocation hands its fault to this caller.
+        unsafe { crate::fault::hew_fault_drop(fault.cast()) };
+        eprintln!("publication filter trapped for peer {peer:?}");
+        false
+    }
+}
+
+struct Entry {
+    handle: HewLocalPidId,
+    ty: Box<[u32]>,
+    contract: Option<Contract>,
+    visibility: Visibility,
+    authority: PublicationAuthority,
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        hew_actor_handle_release(self.handle);
+    }
+}
+
+impl Entry {
+    /// A repeat publication of the same binding keeps every lease in the
+    /// index. Filter environments may differ even for the same actor.
+    fn same_binding(&self, other: &Self) -> bool {
+        self.handle == other.handle
+            && self.ty == other.ty
+            && matches!(
+                (&self.visibility, &other.visibility),
+                (Visibility::Local, Visibility::Local) | (Visibility::Cluster, Visibility::Cluster)
+            )
+    }
+
+    fn advertised(&self) -> bool {
+        matches!(self.visibility, Visibility::Cluster)
+    }
+}
+
+/// The lease owns its generation even after the index moves to another actor.
+pub struct HewPublication(Arc<Entry>);
+
 #[derive(Default)]
 pub(crate) struct LocalNames {
-    entries: Mutex<FxHashMap<Box<str>, Entry>>,
+    // An Arc's identity is unique for the life of the lease. Repointing
+    // drops the old index references but never closes those leases.
+    entries: Mutex<FxHashMap<Box<str>, Vec<Arc<Entry>>>>,
 }
 
 impl LocalNames {
-    /// Every name with its handle, for publication when a node starts.
-    fn snapshot(&self) -> Vec<(Box<str>, HewLocalPidId)> {
-        self.entries
-            .lock_or_recover()
-            .iter()
-            .map(|(name, entry)| (name.clone(), entry.handle))
-            .collect()
+    fn current(&self, name: &str) -> Option<Arc<Entry>> {
+        self.entries.lock_or_recover().get(name)?.last().cloned()
+    }
+
+    fn bind(&self, name: &str, entry: &Arc<Entry>) -> bool {
+        let mut entries = self.entries.lock_or_recover();
+        // Terminal withdrawal takes this same lock. A retiring actor cannot
+        // acquire another name between withdrawal and releasing its identity.
+        if !live(entry.handle) || !entry.authority.is_live() {
+            return false;
+        }
+        let leases = entries.entry(name.into()).or_default();
+        let advertised = leases
+            .last()
+            .filter(|old| old.advertised())
+            .map(|old| old.handle);
+        if leases.last().is_some_and(|old| !entry.same_binding(old)) {
+            leases.clear();
+        }
+        leases.push(Arc::clone(entry));
+        let observer = if entry.advertised() {
+            publish(name, entry.handle)
+        } else if let Some(old) = advertised {
+            withdraw(name, old)
+        } else {
+            None
+        };
+        drop(entries);
+        if let Some(observer) = observer {
+            observer.notify();
+        }
+        true
+    }
+
+    fn close(&self, entry: &Entry) {
+        let mut entries = self.entries.lock_or_recover();
+        entry.authority.revoke();
+        // A lookup may itself have been published under another name. Remove
+        // all dependent bindings, leaving independent duplicate leases live.
+        let mut observers = Vec::new();
+        entries.retain(|name, leases| {
+            let advertised = leases
+                .last()
+                .filter(|current| current.advertised())
+                .map(|current| current.handle);
+            leases.retain(|lease| lease.authority.is_live());
+            if let Some(target) = advertised.filter(|_| leases.is_empty()) {
+                observers.extend(withdraw(name, target));
+            }
+            !leases.is_empty()
+        });
+        drop(entries);
+        for observer in observers {
+            observer.notify();
+        }
     }
 }
 
-/// Whether `handle` still names a running actor or a live role.
-fn live(handle: HewLocalPidId) -> bool {
+/// Use the same retirement test for the local index and discovery metadata.
+/// A vacant role still belongs to its live supervisor.
+pub(super) fn live(handle: HewLocalPidId) -> bool {
+    use crate::internal::types::HewActorState;
     if handle.actor_address().is_some() {
-        return crate::lifetime::live_actors::resolve_token(handle).is_some();
+        return crate::lifetime::live_actors::pin_actor(handle).is_some_and(|pin| {
+            let state = pin
+                .actor()
+                .actor_state
+                .load(std::sync::atomic::Ordering::Acquire);
+            !matches!(state, value if value == HewActorState::Stopping as i32
+                || value == HewActorState::Stopped as i32
+                || value == HewActorState::Crashing as i32
+                || value == HewActorState::Crashed as i32)
+        });
     }
-    crate::lifetime::local_handles::current_actor_role_root(handle)
-        .is_some_and(crate::supervisor::actor_role_authority_live)
+    current_actor_role_root(handle).is_some_and(crate::supervisor::actor_role_authority_live)
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains('\0')
-}
+type Changed = Option<Arc<super::observation::NodeObservation>>;
 
-/// Publish `name` to the running node's cluster registry, if there is one.
-fn publish(name: &str, handle: HewLocalPidId) {
-    let Ok(name) = CString::new(name) else {
-        return;
-    };
-    let Some(location) = super::service_api::local_actor_identity(handle) else {
-        return;
-    };
-    let observer = super::with_current_node_read(|current| {
-        // SAFETY: the current-node read guard pins the node and its registry.
-        let node = unsafe { (*current as *const super::HewNode).as_ref() }?;
+/// The index serializes changes with startup and retirement. Under its lock
+/// only mutate the registry and queue peer updates. Wake subscribers later.
+fn publish(name: &str, handle: HewLocalPidId) -> Changed {
+    let name = CString::new(name).ok()?;
+    let location = super::service_api::local_actor_identity(handle)?;
+    super::with_current_node_snapshot(|node| {
+        let node = node?;
         if node.state.load(std::sync::atomic::Ordering::Acquire) != super::NODE_STATE_RUNNING
             || node.auth.node_identity() != Some(location.node())
             || node.auth.session_incarnation() != Some(location.incarnation())
@@ -93,131 +220,205 @@ fn publish(name: &str, handle: HewLocalPidId) {
         }
         // SAFETY: the node is pinned and the owned name remains live.
         unsafe { super::register_location(node, name.as_ptr(), location) }.1
-    });
-    if let Some(observer) = observer {
-        observer.notify();
-    }
+    })
 }
 
-/// Withdraw `name` from the running node's cluster registry, if there is one.
-fn withdraw(name: &str) {
-    let Ok(name) = CString::new(name) else {
-        return;
-    };
-    super::with_current_node_read(|current| {
-        let node = *current as *mut super::HewNode;
-        if !node.is_null() {
-            // SAFETY: the read guard pins the node; the name is a live C string.
-            unsafe { super::hew_node_unregister(node, name.as_ptr()) };
+fn withdraw(name: &str, handle: HewLocalPidId) -> Changed {
+    let name = CString::new(name).ok()?;
+    let expected = super::service_api::local_actor_identity(handle)?;
+    super::with_current_node_snapshot(|node| {
+        let node = node?;
+        if node.state.load(std::sync::atomic::Ordering::Acquire) != super::NODE_STATE_RUNNING {
+            return None;
         }
-    });
+        // SAFETY: the read guard pins the node and the name is a live C string.
+        unsafe { super::remove_location(node, name.as_ptr(), Some(expected)) }.1
+    })
 }
 
-/// Publish every name registered before the node started.
+/// The same visibility gate covers startup and a live publication.
 pub(crate) fn publish_all() {
     let Some(handles) = current_handles() else {
         return;
     };
-    for (name, handle) in handles.names.snapshot() {
-        if live(handle) {
-            publish(&name, handle);
-        }
+    let entries = handles.names.entries.lock_or_recover();
+    let observers: Vec<_> = entries
+        .iter()
+        .filter_map(|(name, leases)| {
+            let entry = leases.last()?;
+            if entry.advertised() && entry.authority.is_live() {
+                publish(name, entry.handle)
+            } else {
+                None
+            }
+        })
+        .collect();
+    drop(entries);
+    for observer in observers {
+        observer.notify();
     }
 }
 
-/// `Node.register(name, actor)`: bind `name` to `handle` as an actor of type `ty`.
-///
-/// # Safety
-///
-/// `name` must be null or a live managed string, and `handle` a handle value
-/// the caller holds.
-#[no_mangle]
-pub unsafe extern "C" fn hew_node_name_register(
-    name: *const HewString,
-    handle: HewLocalPidId,
-    ty: u64,
-) -> c_int {
-    // SAFETY: the caller lends a live managed string for this call.
-    let name = unsafe { string_as_str(name) };
-    if !valid_name(name) {
-        return REGISTER_INVALID_NAME;
-    }
-    if !live(handle) {
-        return REGISTER_DEAD;
-    }
+fn retire(matches: impl Fn(HewLocalPidId) -> bool) {
     let Some(handles) = current_handles() else {
-        return REGISTER_DEAD;
-    };
-    let retained = hew_actor_handle_retain(handle);
-    let replaced = handles.names.entries.lock_or_recover().insert(
-        name.into(),
-        Entry {
-            handle: retained,
-            ty,
-        },
-    );
-    if let Some(replaced) = replaced {
-        hew_actor_handle_release(replaced.handle);
-    }
-    publish(name, handle);
-    REGISTER_OK
-}
-
-/// `Node.unregister(name)`: remove `name`, here and from the cluster registry.
-///
-/// # Safety
-///
-/// `name` must be null or a live managed string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_node_name_unregister(name: *const HewString) {
-    // SAFETY: the caller lends a live managed string for this call.
-    let name = unsafe { string_as_str(name) };
-    let removed =
-        current_handles().and_then(|handles| handles.names.entries.lock_or_recover().remove(name));
-    if let Some(removed) = removed {
-        hew_actor_handle_release(removed.handle);
-    }
-    withdraw(name);
-}
-
-/// `whereis<A>(name)`: the handle registered under `name` as type `ty`.
-///
-/// On success `out` receives a handle value the caller owns.
-///
-/// # Safety
-///
-/// `name` must be null or a live managed string and `out` writable.
-#[no_mangle]
-pub unsafe extern "C" fn hew_node_name_whereis(
-    name: *const HewString,
-    ty: u64,
-    out: *mut HewLocalPidId,
-) -> c_int {
-    // SAFETY: the caller lends a live managed string for this call.
-    let name = unsafe { string_as_str(name) };
-    let Some(handles) = current_handles() else {
-        return WHEREIS_NOT_FOUND;
+        return;
     };
     let mut entries = handles.names.entries.lock_or_recover();
-    let Some(entry) = entries.get(name) else {
-        return WHEREIS_NOT_FOUND;
-    };
-    if !live(entry.handle) {
-        let ended = entries.remove(name).map(|entry| entry.handle);
-        drop(entries);
-        if let Some(ended) = ended {
-            hew_actor_handle_release(ended);
+    entries.retain(|_, leases| {
+        if leases.last().is_some_and(|entry| matches(entry.handle)) {
+            for entry in leases {
+                entry.authority.revoke();
+            }
+            false
+        } else {
+            true
         }
-        return WHEREIS_NOT_FOUND;
+    });
+}
+
+pub(crate) fn retire_actor(handle: HewLocalPidId) {
+    retire(|target| target == handle);
+}
+
+pub(crate) fn retire_role(root: HewLocalPidId) {
+    retire(|target| current_actor_role_root(target) == Some(root));
+}
+
+/// Bind a local actor. The filter, when present, is consumed on all paths.
+///
+/// # Safety
+/// The name, local slot array and wire contract are borrowed for this call. A filter transfers
+/// one synchronous Send predicate. The caller supplies a fresh output slot.
+#[no_mangle]
+pub unsafe extern "C" fn hew_node_publish(
+    name: *const HewString,
+    handle: HewLocalPidId,
+    ty: *const u32,
+    ty_len: usize,
+    data: *const u8,
+    len: usize,
+    visibility: c_int,
+    filter: *mut HewCallableValue,
+    out: *mut *mut HewPublication,
+) -> c_int {
+    crate::node_hooks::install();
+    let visibility = match visibility {
+        0 => Visibility::Local,
+        1 => Visibility::Cluster,
+        // SAFETY: the caller transfers the filter payload exactly once.
+        2 if !filter.is_null() => Visibility::Filter(Mutex::new(Filter(unsafe { filter.read() }))),
+        _ => return 1,
+    };
+    // SAFETY: the name is borrowed from the caller.
+    let name = unsafe { string_as_str(name) };
+    if name.is_empty() || name.contains('\0') {
+        return 1;
     }
-    if entry.ty != ty {
-        return WHEREIS_TYPE_MISMATCH;
+    let Some(handles) = current_handles() else {
+        return 2;
+    };
+    let authority = PublicationAuthority::new(handle);
+    let Some(handle) = admitted_actor(handle) else {
+        return 2;
+    };
+    // SAFETY: the compiler supplies static type identity and contract bytes.
+    let ty = unsafe { std::slice::from_raw_parts(ty, ty_len) }.into();
+    let contract = if len == 0 {
+        None
+    } else {
+        // SAFETY: the caller supplies the complete descriptor.
+        Contract::decode(unsafe { std::slice::from_raw_parts(data, len) }).ok()
+    };
+    let entry = Arc::new(Entry {
+        handle: hew_actor_handle_retain(handle),
+        ty,
+        contract,
+        visibility,
+        authority,
+    });
+    if !handles.names.bind(name, &entry) {
+        return 2;
     }
-    // Retain under the table's lock, so a racing unregister cannot release
-    // the table's handle value first.
-    let handle = hew_actor_handle_retain(entry.handle);
-    drop(entries);
-    // SAFETY: the caller provides writable output storage.
-    unsafe { out.write(handle) };
-    WHEREIS_OK
+    // SAFETY: the caller provides writable storage for this sole lease.
+    unsafe { out.write(Box::into_raw(Box::new(HewPublication(entry)))) };
+    0
+}
+
+/// Revoke this generation before returning, even if another replaced it.
+///
+/// # Safety
+/// The caller transfers its unique live publication pointer.
+#[no_mangle]
+pub unsafe extern "C" fn hew_publication_close(publication: *mut HewPublication) {
+    if publication.is_null() {
+        return;
+    }
+    // SAFETY: publication is an unconsumed lease returned by hew_node_publish.
+    let lease = unsafe { Box::from_raw(publication) };
+    if let Some(handles) = current_handles() {
+        handles.names.close(&lease.0);
+    } else {
+        lease.0.authority.revoke();
+    }
+}
+
+pub(super) fn lookup_local(name: &str, ty: u32) -> Result<Option<HewLocalPidId>, AskError> {
+    let Some(entry) = current_handles().and_then(|handles| handles.names.current(name)) else {
+        return Ok(None);
+    };
+    if !live(entry.handle) || !entry.authority.is_live() {
+        return Err(AskError::StaleRef);
+    }
+    if let Visibility::Filter(filter) = &entry.visibility {
+        // Run user code after dropping the node guard, just as we do on a
+        // peer request. Without a node there is no admitted peer identity.
+        let identity = super::with_current_node_snapshot(|node| {
+            let auth = &node?.auth;
+            let region = auth
+                .admission()
+                .map(|admission| admission.region().to_owned());
+            Some((auth.node_identity()?, region.unwrap_or_default()))
+        });
+        if !identity
+            .is_some_and(|(peer, region)| filter.lock_or_recover().admits(peer.into(), &region))
+        {
+            return Err(AskError::StaleRef);
+        }
+    }
+    let grant = match entry.ty.as_ref() {
+        [actor, ..] if *actor == ty => entry.authority.clone(),
+        [_, interface, messages @ ..] if *interface == ty => entry.authority.project(messages),
+        _ => return Err(AskError::Refused),
+    };
+    entry
+        .authority
+        .claim(|| mint_lookup(entry.handle, grant))
+        .flatten()
+        .map(Some)
+        .ok_or(AskError::StaleRef)
+}
+
+pub(super) fn lookup_remote(
+    name: &str,
+    peer: NodeSessionIdentity,
+    region: &str,
+) -> Option<(HewLocalPidId, Option<Contract>, PublicationAuthority)> {
+    let entry = current_handles()?.names.current(name)?;
+    match &entry.visibility {
+        Visibility::Local => return None,
+        Visibility::Filter(filter)
+            if !filter.lock_or_recover().admits(peer.node_id.into(), region) =>
+        {
+            return None
+        }
+        _ => {}
+    }
+    if !live(entry.handle) || !entry.authority.is_live() {
+        return None;
+    }
+    Some((
+        hew_actor_handle_retain(entry.handle),
+        entry.contract.clone(),
+        entry.authority.clone(),
+    ))
 }

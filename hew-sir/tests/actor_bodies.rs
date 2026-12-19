@@ -172,7 +172,7 @@ fn service_acquisition_cannot_reuse_a_local_suspend_contract() {
         .expect("main observes actor completion");
     *kind = hew_sir::SuspendKind::ServiceAcquire {
         actor,
-        export: false,
+        operation: hew_types::runtime_call::ServiceOp::Receive,
     };
     assert!(verify_module(&module).iter().any(|diagnostic| matches!(
         &diagnostic.kind,

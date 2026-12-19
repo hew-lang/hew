@@ -6,7 +6,7 @@ use super::{
 use crate::envelope::{NodeSessionIdentity, ServiceOfferPayload};
 use crate::internal::types::AskError;
 use crate::lifetime::live_actors::{self, ActorIncarnation};
-use crate::lifetime::local_handles::{self, HewLocalPidId};
+use crate::lifetime::local_handles::{self, HewLocalPidId, PublicationAuthority};
 use crate::node_identity::{Location, Target};
 use crate::util::MutexExt;
 use hew_codec::contract::{Comparison, Contract};
@@ -30,6 +30,10 @@ const SERVICE_IMPORTED_LIMIT: usize = SERVICE_EXPORT_LIMIT;
 #[derive(Debug)]
 struct ExportRecord {
     authority: ExportAuthority,
+    /// Retain publication admission for both direct lookups and explicit
+    /// session exports of handles which were themselves acquired by lookup.
+    publication: Option<PublicationAuthority>,
+    lookup: bool,
     dispatch: usize,
     offer: ServiceOfferPayload,
     /// The recipient session acknowledges this offer on any of its
@@ -60,6 +64,14 @@ impl Drop for ExportRecord {
 }
 
 impl ExportRecord {
+    fn claim<R>(&self, claim: impl FnOnce() -> R) -> Result<R, AskError> {
+        if let Some(publication) = &self.publication {
+            publication.claim(claim).ok_or(AskError::StaleRef)
+        } else {
+            Ok(claim())
+        }
+    }
+
     fn awaiting_acknowledgement(&self) -> bool {
         self.session_scoped && !self.acknowledged
     }
@@ -233,7 +245,9 @@ impl ServiceState {
         else {
             return;
         };
-        if claim.peer_session() != recipient || !claim.service_sessions() {
+        if claim.peer_session() != recipient
+            || (ctrl_kind != crate::envelope::CTRL_LOOKUP_RELEASE && !claim.service_sessions())
+        {
             return;
         }
         let Ok(bytes) = crate::envelope::encode_control_frame(&crate::envelope::ControlFrame {
@@ -336,6 +350,10 @@ impl ServiceState {
 
 pub(crate) struct ServiceExports {
     state: Mutex<ServiceState>,
+    #[cfg(test)]
+    pub(super) lookup_issued: Arc<super::inbound::TestGate>,
+    #[cfg(test)]
+    pub(super) lookup_released: Arc<super::inbound::TestGate>,
 }
 
 impl std::fmt::Debug for ServiceExports {
@@ -347,6 +365,10 @@ impl std::fmt::Debug for ServiceExports {
 impl Default for ServiceExports {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            lookup_issued: Arc::default(),
+            #[cfg(test)]
+            lookup_released: Arc::default(),
             state: Mutex::new(ServiceState {
                 closed: false,
                 manager: std::ptr::null(),
@@ -452,6 +474,7 @@ impl ServiceExports {
             let failed = state
                 .exports
                 .values()
+                .filter(|record| !record.lookup)
                 .map(|record| record.offer.request_id)
                 .chain(state.waiters.iter().filter_map(|waiter| {
                     waiter.pending.upgrade().map(|pending| pending.request_id)
@@ -469,6 +492,7 @@ impl ServiceExports {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn export(
         self: &Arc<Self>,
         recipient: NodeSessionIdentity,
@@ -476,6 +500,25 @@ impl ServiceExports {
         location: Location,
         contract: Contract,
     ) -> Result<(ExportLease, ServiceOfferPayload), AskError> {
+        let offer = self.grant(recipient, request_id, location, contract, None, false)?;
+        Ok((
+            ExportLease {
+                owner: Arc::downgrade(self),
+                grant_id: offer.grant_id,
+            },
+            offer,
+        ))
+    }
+
+    pub(super) fn grant(
+        &self,
+        recipient: NodeSessionIdentity,
+        request_id: u64,
+        location: Location,
+        contract: Contract,
+        publication: Option<PublicationAuthority>,
+        lookup: bool,
+    ) -> Result<ServiceOfferPayload, AskError> {
         let (authority, dispatch) = export_metadata(location)?;
         let contract =
             crate::xnode_serial::local_contract(dispatch as *const std::ffi::c_void, contract)
@@ -483,6 +526,15 @@ impl ServiceExports {
         let mut state = self.state.lock_or_recover();
         if state.closed {
             return Err(AskError::LocalShutdown);
+        }
+        if lookup
+            && state.exports.values().any(|record| {
+                record.lookup
+                    && record.offer.request_id == request_id
+                    && record.offer.recipient == recipient
+            })
+        {
+            return Err(AskError::Unauthorized);
         }
         if state.exports.len() >= SERVICE_EXPORT_LIMIT {
             return Err(AskError::WorkerAtCapacity);
@@ -498,7 +550,7 @@ impl ServiceExports {
         };
         crate::envelope::encode_service_offer_payload(&offer)
             .map_err(|_| AskError::EncodeFailed)?;
-        if !authority.live() {
+        if !authority.live() || publication.as_ref().is_some_and(|owner| !owner.is_live()) {
             return Err(AskError::StaleRef);
         }
         state.next_grant = grant_id.checked_add(1).ok_or(AskError::WorkerAtCapacity)?;
@@ -506,6 +558,8 @@ impl ServiceExports {
             grant_id,
             ExportRecord {
                 authority,
+                publication,
+                lookup,
                 dispatch,
                 offer: offer.clone(),
                 session_scoped: false,
@@ -517,13 +571,42 @@ impl ServiceExports {
                 }),
             },
         );
-        Ok((
-            ExportLease {
-                owner: Arc::downgrade(self),
-                grant_id,
-            },
-            offer,
-        ))
+        Ok(offer)
+    }
+
+    /// A release can race the reply. Match the recipient's request, never
+    /// a locally issued export ID or a different session of that peer.
+    pub(super) fn release_lookup(&self, peer: NodeSessionIdentity, request: u64) {
+        let mut state = self.state.lock_or_recover();
+        state.exports.retain(|_, record| {
+            !(record.lookup && record.offer.recipient == peer && record.offer.request_id == request)
+        });
+        drop(state);
+        #[cfg(test)]
+        self.lookup_released.hit();
+    }
+
+    pub(super) fn relinquish(&self, issuer: NodeSessionIdentity, request: u64) {
+        let payload = crate::node_protocol_generated::LookupRelease {
+            request_id: request,
+        }
+        .encode(hew_codec::Format::Cbor);
+        self.state.lock_or_recover().send_to_session(
+            issuer,
+            crate::envelope::CTRL_LOOKUP_RELEASE,
+            payload,
+            None,
+            None,
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_lookup_for_test(&self, request: u64) -> bool {
+        self.state
+            .lock_or_recover()
+            .exports
+            .values()
+            .any(|record| record.lookup && record.offer.request_id == request)
     }
 
     /// Send an exported grant's offer and repeat it on each publication of the
@@ -696,7 +779,8 @@ impl ServiceExports {
         let Some(record) = state.exports.get_mut(&result.ref_id) else {
             return false;
         };
-        if record.offer.request_id != result.setup_id
+        if record.lookup
+            || record.offer.request_id != result.setup_id
             || record.offer.target != result.target
             || record.offer.recipient != peer
         {
@@ -766,51 +850,61 @@ impl ServiceExports {
         if !record.authority.observable() {
             return Err(AskError::StaleRef);
         }
-        Ok(claim())
+        record.claim(claim)
     }
 
     fn claim<R>(
         &self,
-        destination: (Location, ActorIncarnation),
-        peer: NodeSessionIdentity,
-        grant: u64,
-        handler: &str,
-        publication_removed: &AtomicBool,
-        claim: impl FnOnce() -> R,
+        admission: &RemoteAdmission,
+        claim: impl FnOnce(Option<&PublicationAuthority>) -> R,
     ) -> Result<R, AskError> {
         let state = self.state.lock_or_recover();
         if state.closed {
             return Err(AskError::LocalShutdown);
         }
-        let (location, target) = destination;
-        let dispatch = live_actors::with_live_incarnation(target, |pin| {
+        let dispatch = live_actors::with_live_incarnation(admission.target, |pin| {
             pin.actor().dispatch.map(|dispatch| dispatch as usize)
         })
         .flatten()
         .ok_or(AskError::StaleRef)?;
-        let record = state.exports.get(&grant).ok_or(AskError::Unauthorized)?;
-        if grant == 0
-            || record.offer.target != location
-            || !record.authority.accepts(target)
+        if admission.publication_removed.load(Ordering::Acquire) {
+            return Err(AskError::ConnectionDropped);
+        }
+        // Returning a lookup handle relinquishes future requests. It must
+        // not cancel a submission already admitted to the mailbox. Keep the
+        // publisher's authority through dispatch, even after that release.
+        if let Some(publication) = &admission.lookup {
+            return publication
+                .claim(|| claim(Some(publication)))
+                .ok_or(AskError::StaleRef);
+        }
+        let record = state
+            .exports
+            .get(&admission.grant)
+            .ok_or(AskError::Unauthorized)?;
+        if admission.grant == 0
+            || record.offer.target != admission.location
+            || !record.authority.accepts(admission.target)
             || record.dispatch != dispatch
-            || record.offer.recipient != peer
-            || !record.offer.contract.operations.contains_key(handler)
+            || record.offer.recipient != admission.peer
+            || !record
+                .offer
+                .contract
+                .operations
+                .contains_key(&admission.handler)
         {
             return Err(AskError::Unauthorized);
         }
         if !record.authority.live() {
             return Err(AskError::StaleRef);
         }
-        if publication_removed.load(Ordering::Acquire) {
-            return Err(AskError::ConnectionDropped);
-        }
-        Ok(claim())
+        record.claim(|| claim(record.publication.as_ref().filter(|_| record.lookup)))
     }
 }
 
 pub(super) struct ExportLease {
-    owner: Weak<ServiceExports>,
-    grant_id: u64,
+    pub(super) owner: Weak<ServiceExports>,
+    pub(super) grant_id: u64,
 }
 
 impl Drop for ExportLease {
@@ -844,6 +938,7 @@ impl Drop for ExportLease {
 
 #[derive(Debug)]
 pub(crate) struct RemoteAdmission {
+    lookup: Option<PublicationAuthority>,
     pub(crate) owner: Arc<ServiceExports>,
     pub(crate) location: Location,
     pub(crate) target: ActorIncarnation,
@@ -870,7 +965,8 @@ impl RemoteAdmission {
         let connection =
             crate::connection::claim_send_by_identity(manager, peer, Some(publication))
                 .ok_or(AskError::Unauthorized)?;
-        let admission = Self {
+        let mut admission = Self {
+            lookup: None,
             owner: Arc::clone(&manager.service_exports),
             location,
             target,
@@ -879,18 +975,15 @@ impl RemoteAdmission {
             handler: handler.to_owned(),
             publication_removed: connection.publication_removed(),
         };
-        admission.claim(|| ())?;
+        let mut lookup = None;
+        admission.owner.claim(&admission, |authority| {
+            lookup = authority.cloned();
+        })?;
+        admission.lookup = lookup;
         Ok(admission)
     }
 
     pub(crate) fn claim<R>(&self, claim: impl FnOnce() -> R) -> Result<R, AskError> {
-        self.owner.claim(
-            (self.location, self.target),
-            self.peer,
-            self.grant,
-            &self.handler,
-            &self.publication_removed,
-            claim,
-        )
+        self.owner.claim(self, |_| claim())
     }
 }

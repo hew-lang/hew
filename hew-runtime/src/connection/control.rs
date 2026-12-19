@@ -79,6 +79,25 @@ pub(super) fn handle_control_frame(
         | crate::envelope::CTRL_RELAY_CLOSE => {
             super::relay::handle_control(mgr, conn_id, claim_token, control);
         }
+        crate::envelope::CTRL_LOOKUP_REQUEST
+        | crate::envelope::CTRL_LOOKUP_RESULT
+        | crate::envelope::CTRL_LOOKUP_RELEASE => {
+            if super::supports_lookup(peer_feature_flags) {
+                if let Some((_, peer)) =
+                    authenticated_peer_identity(mgr, conn_id, claim_token, "lookup")
+                {
+                    // SAFETY: the reader pins this authenticated manager.
+                    let manager = unsafe { &*mgr };
+                    crate::hew_node::lookup::handle_frame(
+                        manager,
+                        conn_id,
+                        claim_token,
+                        peer,
+                        control,
+                    );
+                }
+            }
+        }
         crate::envelope::CTRL_SERVICE_OFFER
         | crate::envelope::CTRL_SERVICE_OFFER_RESULT
         | crate::envelope::CTRL_SERVICE_RETRACT => {
@@ -1031,6 +1050,7 @@ pub(super) fn refuse_unadmitted_request(
                         request.target,
                     )
                 }),
+            crate::envelope::CTRL_LOOKUP_REQUEST => crate::hew_node::lookup::refuse(control),
             crate::envelope::CTRL_SERVICE_OFFER => {
                 crate::envelope::decode_service_offer_payload(&control.payload)
                     .ok()

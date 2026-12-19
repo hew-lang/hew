@@ -198,3 +198,16 @@ fn structural_contract_support_is_signed_and_required() {
     assert!(!supports_structural_contracts(peer.feature_flags));
     assert!(!peer.authenticates(&[5; 32]));
 }
+
+#[test]
+fn lookup_requires_signed_support_and_structural_contracts() {
+    let mut peer = signed_handshake();
+    assert!(supports_lookup(peer.feature_flags));
+    assert!(!supports_lookup(
+        peer.feature_flags & !HEW_FEATURE_STRUCTURAL_CONTRACTS
+    ));
+    peer.feature_flags &= !HEW_FEATURE_LOOKUP;
+    let changed = HewHandshake::deserialize(&peer.serialize()).unwrap();
+    assert!(!supports_lookup(changed.feature_flags));
+    assert!(!changed.authenticates(&[5; 32]));
+}

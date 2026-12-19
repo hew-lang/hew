@@ -6,9 +6,10 @@ mod protocol;
 
 use hew_codec::Format;
 use protocol::{
-    CleanupFault, ClusterEnrollment, ClusterMember, DownReason, MonitorDown, MonitorDownWithFault,
-    NodeHandshake, RegistryGossip, RelayChunk, RelayClose, RelayOpen, ServiceOffer, ServiceRetract,
-    SwimControl, SwimGossip, WireLocation, WireSession,
+    CleanupFault, ClusterEnrollment, ClusterMember, DownReason, LookupRelease, LookupRequest,
+    LookupResult, MonitorDown, MonitorDownWithFault, NodeHandshake, RegionalClusterMember,
+    RegistryGossip, RelayChunk, RelayClose, RelayOpen, ServiceOffer, ServiceRetract, SwimControl,
+    SwimGossip, WireLocation, WireSession,
 };
 
 fn offer() -> ServiceOffer {
@@ -138,8 +139,39 @@ fn relay_close() -> RelayClose {
     RelayClose { circuit: 17 }
 }
 
+fn lookup_request() -> LookupRequest {
+    LookupRequest {
+        request_id: 3,
+        name: registry().name,
+        contract: offer().contract,
+    }
+}
+
+fn lookup_result() -> LookupResult {
+    LookupResult {
+        request_id: 3,
+        status: 0,
+        grant: offer().encode(Format::Cbor),
+    }
+}
+
+fn lookup_release() -> LookupRelease {
+    LookupRelease { request_id: 3 }
+}
+
+fn regional_member() -> RegionalClusterMember {
+    RegionalClusterMember {
+        signer: member().signer,
+        region: "eu".into(),
+    }
+}
+
 fn write_admission_values(dir: &std::path::Path, format: Format, extension: &str) {
     for (name, bytes) in [
+        ("regional-member", regional_member().encode(format)),
+        ("lookup-request", lookup_request().encode(format)),
+        ("lookup-result", lookup_result().encode(format)),
+        ("lookup-release", lookup_release().encode(format)),
         ("member", member().encode(format)),
         ("enrollment", enrollment().encode(format)),
         ("handshake", handshake().encode(format)),
@@ -152,6 +184,34 @@ fn write_admission_values(dir: &std::path::Path, format: Format, extension: &str
 }
 
 fn check_admission_values(dir: &std::path::Path, format: Format, extension: &str) {
+    let regional_member_bytes =
+        std::fs::read(dir.join(format!("hew-regional-member.{extension}"))).unwrap();
+    assert_eq!(
+        RegionalClusterMember::decode(format, &regional_member_bytes).unwrap(),
+        regional_member()
+    );
+    assert_eq!(regional_member_bytes, regional_member().encode(format));
+    let lookup_request_bytes =
+        std::fs::read(dir.join(format!("hew-lookup-request.{extension}"))).unwrap();
+    assert_eq!(
+        LookupRequest::decode(format, &lookup_request_bytes).unwrap(),
+        lookup_request()
+    );
+    assert_eq!(lookup_request_bytes, lookup_request().encode(format));
+    let lookup_result_bytes =
+        std::fs::read(dir.join(format!("hew-lookup-result.{extension}"))).unwrap();
+    assert_eq!(
+        LookupResult::decode(format, &lookup_result_bytes).unwrap(),
+        lookup_result()
+    );
+    assert_eq!(lookup_result_bytes, lookup_result().encode(format));
+    let lookup_release_bytes =
+        std::fs::read(dir.join(format!("hew-lookup-release.{extension}"))).unwrap();
+    assert_eq!(
+        LookupRelease::decode(format, &lookup_release_bytes).unwrap(),
+        lookup_release()
+    );
+    assert_eq!(lookup_release_bytes, lookup_release().encode(format));
     let member_bytes = std::fs::read(dir.join(format!("hew-member.{extension}"))).unwrap();
     let enrollment_bytes = std::fs::read(dir.join(format!("hew-enrollment.{extension}"))).unwrap();
     let handshake_bytes = std::fs::read(dir.join(format!("hew-handshake.{extension}"))).unwrap();

@@ -69,13 +69,15 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             } => self.emit_task_scope_join(*scope, *mode, normal, unwind),
             PhysicalTerminator::ServiceAcquire {
                 actor,
-                export,
+                operation,
                 args,
                 result,
                 normal,
                 cancel,
                 unwind,
-            } => self.emit_service_acquire(*actor, *export, args, *result, normal, cancel, unwind),
+            } => {
+                self.emit_service_acquire(*actor, *operation, args, *result, normal, cancel, unwind)
+            }
             PhysicalTerminator::SemaphoreAcquire {
                 operation,
                 args,

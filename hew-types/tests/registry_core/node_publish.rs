@@ -2,11 +2,9 @@ use crate::common;
 
 use hew_types::error::TypeErrorKind;
 
-// ── Deliverable 1: Node::register tightens 2nd arg to T ────────────
-
 /// Passing a freshly-spawned actor handle must typecheck without error.
 #[test]
-fn node_register_accepts_an_actor_handle() {
+fn node_publish_accepts_an_actor_handle() {
     let output = common::typecheck(
         r#"actor Worker {
     let n: i32;
@@ -15,13 +13,13 @@ fn node_register_accepts_an_actor_handle() {
 
 fn main() {
     let pid = spawn Worker { n: 0 };
-    let _ = Node.register("worker", pid);
+    let _ = Node.publish("worker", pid, visibility: .Local);
 }
 "#,
     );
     assert!(
         output.errors.is_empty(),
-        "Node::register with an actor handle should typecheck cleanly; got: {:#?}",
+        "Node::publish with an actor handle should typecheck cleanly; got: {:#?}",
         output.errors
     );
 }
@@ -30,11 +28,11 @@ fn main() {
 /// and the registered signature carries a free variable for the operand. The
 /// call site proves the operand instead: an integer literal is refused there.
 #[test]
-fn node_register_rejects_integer_literal() {
+fn node_publish_rejects_integer_literal() {
     let output = common::typecheck(
         r#"
         fn main() {
-            Node.register("worker", 42);
+            Node.publish("worker", 42, visibility: .Local);
         }
     "#,
     );
@@ -44,17 +42,17 @@ fn node_register_rejects_integer_literal() {
             .iter()
             .any(|e| e.kind == TypeErrorKind::InvalidOperation
                 && e.message.contains("expects an actor handle")),
-        "Node::register with an integer should be refused as a non-handle operand; got: {:#?}",
+        "Node::publish with an integer should be refused as a non-handle operand; got: {:#?}",
         output.errors
     );
 }
 
 /// Discovery metadata is not an actor reference that can be registered.
 #[test]
-fn node_register_rejects_location() {
+fn node_publish_rejects_location() {
     let output = common::typecheck(
         r#"fn register(location: Location) {
-    Node.register("worker", location);
+    Node.publish("worker", location, visibility: .Local);
 }
 "#,
     );
@@ -63,19 +61,17 @@ fn node_register_rejects_location() {
             error.kind == TypeErrorKind::InvalidOperation
                 && error
                     .message
-                    .contains("`Node.register` expects an actor handle")
+                    .contains("`Node.publish` expects an actor handle")
                 && error.message.contains("`Location` is not one")
         }),
-        "Node::register must reject discovery metadata: {:#?}",
+        "Node::publish must reject discovery metadata: {:#?}",
         output.errors
     );
 }
 
-// ── Deliverable 2: IntCmp accepts i32 operands ────────────────────────────────
-
-/// `Node::register` reports a refused registration as a typed error.
+/// `Node::publish` reports a refused registration as a typed error.
 #[test]
-fn node_register_returns_a_register_result() {
+fn node_publish_returns_a_register_result() {
     let output = common::typecheck(
         r#"actor Worker {
     let n: i32;
@@ -84,46 +80,45 @@ fn node_register_returns_a_register_result() {
 
 fn main() {
     let pid = spawn Worker { n: 0 };
-    let registered: Result<(), RegisterError> = Node.register("worker", pid);
-    let _ = registered;
-    Node.unregister("worker");
+    let registered: Result<Publication<Worker>, RegisterError> = Node.publish("worker", pid, visibility: .Local);
+    registered.expect("worker").close();
 }
 "#,
     );
     assert!(
         output.errors.is_empty(),
-        "Node::register should return Result<(), RegisterError>; got: {:#?}",
+        "Node::publish should return Result<Publication<Worker>, RegisterError>; got: {:#?}",
         output.errors
     );
 }
 
-/// `whereis<A>` names the actor type it expects and yields that handle.
+/// `Node.lookup<A>` names the actor type it expects and yields that handle.
 #[test]
-fn whereis_returns_the_named_actor_type() {
+fn lookup_returns_the_named_actor_type() {
     let output = common::typecheck(
         r#"actor Worker {
     receive fn n() -> i64 { 1 }
 }
 
 fn main() {
-    let found: Result<Worker, LookupError> = whereis<Worker>("worker");
+    let found: Result<Worker, LookupError> = Node.lookup<Worker>("worker");
     let _ = found;
 }
 "#,
     );
     assert!(
         output.errors.is_empty(),
-        "whereis<Worker> should typecheck as Result<Worker, LookupError>; got: {:#?}",
+        "Node.lookup<Worker> should typecheck as Result<Worker, LookupError>; got: {:#?}",
         output.errors
     );
 }
 
-/// `whereis` yields a local actor handle, so its type argument must be one.
+/// `Node.lookup` yields an actor handle, so its type argument must be one.
 #[test]
-fn whereis_rejects_a_non_actor_type() {
+fn lookup_rejects_a_non_actor_type() {
     let output = common::typecheck(
         r#"fn main() {
-    let _ = whereis<i64>("worker");
+    let _ = Node.lookup<i64>("worker");
 }
 "#,
     );
@@ -132,8 +127,8 @@ fn whereis_rejects_a_non_actor_type() {
             .errors
             .iter()
             .any(|e| e.kind == TypeErrorKind::InvalidOperation
-                && e.message.contains("`whereis` expects an actor handle")),
-        "whereis<i64> should be refused; got: {:#?}",
+                && e.message.contains("`Node.lookup` expects an actor handle")),
+        "Node.lookup<i64> should be refused; got: {:#?}",
         output.errors
     );
 }

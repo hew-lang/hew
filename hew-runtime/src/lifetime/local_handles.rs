@@ -121,6 +121,8 @@ struct LocalHandleState {
     supervisor_roles: FxHashMap<HewLocalPidId, SupervisorRole>,
     supervisor_role_tokens: FxHashMap<(HewLocalPidId, u32, SupervisorRoleKind), HewLocalPidId>,
     imports: crate::platform::host_io::ImportedActorRegistry,
+    #[cfg(not(target_arch = "wasm32"))]
+    lookups: FxHashMap<HewLocalPidId, lookup::Lookup>,
 }
 
 /// One supervisor incarnation's identity.
@@ -655,7 +657,7 @@ pub(crate) struct LocalHandles {
     state: PoisonSafe<LocalHandleState>,
     #[cfg(not(target_arch = "wasm32"))]
     import_count: AtomicUsize,
-    /// Names bound by `Node.register`.
+    /// Publications bound by `Node.publish`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) names: crate::hew_node::names::LocalNames,
     publication_gate: PublicationGate,
@@ -1149,6 +1151,24 @@ fn current_runtime_id() -> Option<RuntimeId> {
     crate::platform::executor::current_runtime_id()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod lookup;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use lookup::{lookup_authority, mint_lookup, PublicationAuthority};
+
+/// A borrowed handle's underlying target, provided the grant remains valid.
+#[inline]
+pub(crate) fn admitted_actor(token: HewLocalPidId) -> Option<HewLocalPidId> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        lookup::admitted(token)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(token)
+    }
+}
+
 /// Imported actor descriptor helpers on native runtimes.
 #[cfg(not(target_arch = "wasm32"))]
 mod imported_actors {
@@ -1188,6 +1208,8 @@ pub(crate) use imported_actors::{current_imported_actor, register_current_import
 /// Observe an actor's identity independently of descriptor allocation and grant liveness.
 #[no_mangle]
 pub extern "C" fn hew_actor_handle_identical(left: HewLocalPidId, right: HewLocalPidId) -> i32 {
+    #[cfg(not(target_arch = "wasm32"))]
+    let (left, right) = (lookup::identity(left), lookup::identity(right));
     if left == right {
         return 1;
     }
@@ -1213,6 +1235,11 @@ pub extern "C" fn hew_actor_handle_retain(token: HewLocalPidId) -> HewLocalPidId
     }
     if let Some(handles) = current_handles() {
         handles.state.access(|state| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(lookup) = state.lookups.get_mut(&token) {
+                lookup.refs += 1;
+                return;
+            }
             if !state.retain(token) {
                 state.imports.retain(token);
             }
@@ -1236,7 +1263,17 @@ pub extern "C" fn hew_actor_handle_release(token: HewLocalPidId) {
         return;
     }
     if let Some(handles) = current_handles() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut released_lookup = None;
         let dropped = handles.state.access(|state| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(lookup) = state.lookups.get_mut(&token) {
+                lookup.refs -= 1;
+                if lookup.refs == 0 {
+                    released_lookup = state.lookups.remove(&token);
+                }
+                return None;
+            }
             if state.release(token) {
                 return None;
             }
@@ -1247,7 +1284,9 @@ pub extern "C" fn hew_actor_handle_release(token: HewLocalPidId) {
             }
             Some(dropped)
         });
-        // An imported descriptor is dropped after the lock is released.
+        // Dropping a descriptor can re-enter this table to release a role.
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(released_lookup);
         drop(dropped);
     }
 }
@@ -1558,7 +1597,7 @@ pub(crate) fn close_current_supervisor(control: &SupervisorControl) -> bool {
 /// Resolve a direct actor token to its live actor in the current runtime.
 #[inline]
 pub(crate) fn resolve_current_actor(token: HewLocalPidId) -> Option<ActorIncarnation> {
-    crate::lifetime::live_actors::resolve_token(token)
+    crate::lifetime::live_actors::resolve_token(admitted_actor(token)?)
 }
 
 /// Pin the actor selected by a direct handle or a stable supervised role.
@@ -1567,6 +1606,7 @@ pub(crate) fn with_current_actor<R>(
     token: HewLocalPidId,
     f: impl FnOnce(*mut crate::actor::HewActor) -> R,
 ) -> Option<R> {
+    let token = admitted_actor(token)?;
     let pin = crate::lifetime::live_actors::pin_actor(token).or_else(|| {
         crate::lifetime::live_actors::pin_incarnation(
             crate::supervisor::current_actor_role_identity(token)?,
@@ -1584,6 +1624,7 @@ pub(crate) fn resolve_current_observation_actor(token: HewLocalPidId) -> Option<
 /// role. An empty role is still a valid observation target and retains its
 /// stable role token for the immediate terminal notification.
 pub(crate) fn resolve_current_observed_target(token: HewLocalPidId) -> Option<ObservedActorTarget> {
+    let token = admitted_actor(token)?;
     if let Some(target) = resolve_current_observation_actor(token) {
         return Some(ObservedActorTarget::Actor(target));
     }

@@ -99,7 +99,7 @@ fn send_registry_flush(
 ) {
     let mut sent = 0;
     while let Some(intent) = intents.get(sent) {
-        if send_registry_intent(mgr, conn_id, publication_token, intent) != 0 {
+        if send_registry_intent(mgr, conn_id, publication_token, intent, false) != 0 {
             // Re-park AT FRONT: a concurrent broadcast may have appended newer
             // frames to the entry while this drain ran; the unsent remainder
             // predates them, so it must go back ahead of them (FIFO).
@@ -191,35 +191,51 @@ fn send_registry_intent(
     conn_id: c_int,
     publication: u64,
     intent: &RegistryGossipPayload,
+    defer: bool,
 ) -> c_int {
     let Some(claim) = claim_send(manager, conn_id, Some(publication)) else {
         return -1;
     };
-    claim.send_gossip(|| {
-        // SAFETY: the claimed connection pins the manager and its borrowed node map.
-        let Some(registry) = (unsafe { manager.registry.as_ref() }) else {
-            return encode_registry_gossip_control(
+    // SAFETY: the caller pins this manager and its borrowed registry.
+    let Some(registry) = (unsafe { manager.registry.as_ref() }) else {
+        return claim.send_gossip(|| {
+            encode_registry_gossip_control(
                 &intent.name,
                 intent.location,
                 intent.op == REGISTRY_GOSSIP_OP_ADD,
-            );
+            )
+        });
+    };
+    let session = NodeSessionIdentity {
+        node_id: intent.location.node(),
+        session_incarnation: intent.location.incarnation(),
+    };
+    if manager.local_identity != Some(session.node_id)
+        || manager.local_session_incarnation != Some(session.session_incarnation)
+    {
+        return -1;
+    }
+    let current = registry.local_name_reader(session);
+    let name = intent.name.clone();
+    let location = intent.location;
+    // Recheck visibility under the channel's send lock. Only cluster
+    // publications enter the registry, so repointing to local or filtered
+    // visibility turns a delayed add into an exact removal.
+    let prepare = move || {
+        let latest = current(&name);
+        encode_registry_gossip_control(&name, latest.unwrap_or(location), latest.is_some())
+    };
+    if defer {
+        // A synchronous publish/close cannot wait on a peer while pinning
+        // the node. A failed write retires the channel, and the successor
+        // takes a fresh snapshot. Failure to schedule is parked for retry.
+        return if claim.submit(prepare, |_| {}).is_ok() {
+            0
+        } else {
+            -1
         };
-        let session = NodeSessionIdentity {
-            node_id: manager.local_identity?,
-            session_incarnation: manager.local_session_incarnation?,
-        };
-        if intent.location.node() != session.node_id
-            || intent.location.incarnation() != session.session_incarnation
-        {
-            return None;
-        }
-        let latest = registry.current_local_name(session, &intent.name);
-        encode_registry_gossip_control(
-            &intent.name,
-            latest.unwrap_or(intent.location),
-            latest.is_some(),
-        )
-    })
+    }
+    claim.send_gossip(prepare)
 }
 
 /// Retry a parked registry-gossip flush on inbound traffic from `conn_id`.
@@ -269,7 +285,7 @@ pub(super) fn retry_pending_registry_flush(mgr: &HewConnMgr, conn_id: c_int, cla
 
 /// Broadcast a registry-gossip control frame to active gossip-capable peers.
 ///
-/// Returns the number of successful sends.
+/// Returns the number of sends started or queued.
 ///
 /// # Safety
 ///
@@ -305,7 +321,7 @@ pub(crate) unsafe fn hew_connmgr_broadcast_registry_gossip(
             park_pending_registry_flush(mgr_ref, conn_id, token, vec![intent.clone()], 0, false);
             continue;
         }
-        if send_registry_intent(mgr_ref, conn_id, token, &intent) == 0 {
+        if send_registry_intent(mgr_ref, conn_id, token, &intent, true) == 0 {
             success_count += 1;
         } else {
             park_pending_registry_flush(mgr_ref, conn_id, token, vec![intent.clone()], 0, false);

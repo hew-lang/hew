@@ -110,6 +110,8 @@ fn typecheck_program_with_dependency_cache(
     checker.set_pointer_width(options.target.pointer_width());
     if options.target.is_wasm_target() {
         checker.enable_wasm_target();
+    } else if options.target.sandbox {
+        checker.enable_sandbox_target();
     }
     if options.repl_fragment {
         checker.set_repl_fragment();

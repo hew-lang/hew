@@ -464,6 +464,27 @@ fn shipped_receive_service_requires_its_actor_parameter_as_success_type() {
 }
 
 #[test]
+fn lookup_rejects_non_actor_types_through_generic_wrappers() {
+    for invalid in ["i64", "Location", "Group"] {
+        let source = format!(
+            r#"actor Echo {{ receive fn ping() {{}} }}
+               supervisor Group {{ child worker: Echo; }}
+               fn find<A>() -> Result<A, LookupError> {{ Node.lookup<A>("echo") }}
+               fn main() {{
+                   let _ = find<Echo>();
+                   let _ = find<{invalid}>();
+               }}"#
+        );
+        let parsed = hew_parser::parse(&source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let output = super::Checker::new(super::test_registry()).check_program(&parsed.program);
+        assert_eq!(output.errors.len(), 1, "{invalid}: {:?}", output.errors);
+        let span = output.errors[0].span.clone();
+        assert_eq!(&source[span], format!("find<{invalid}>()"));
+    }
+}
+
+#[test]
 fn service_arguments_are_checked_where_a_wrapper_selects_the_actor() {
     for (call, expected) in [
         ("acquire<i64>(peer)", "requires an actor or interface"),

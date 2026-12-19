@@ -112,10 +112,9 @@ mod node_builtin_catalog_tests {
                 "Node::identity_key",
                 "Node::lookup",
                 "Node::peer",
-                "Node::register",
+                "Node::publish",
                 "Node::shutdown",
                 "Node::start",
-                "Node::unregister",
             ]
         );
 
@@ -130,7 +129,9 @@ mod node_builtin_catalog_tests {
         }
         assert_eq!(
             checker.call_target_for_signature("Node::lookup"),
-            CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::NodeLookup),
+            CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::Service(
+                crate::runtime_call::ServiceOp::Lookup
+            )),
             "the concrete catalogue identity retains the canonical lookup runtime operation",
         );
     }

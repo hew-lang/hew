@@ -934,3 +934,158 @@ fn local_export_checks_the_registered_contract_before_allocating_a_grant() {
     drop(lease);
     pair.stop();
 }
+
+fn publish_ledger(pair: &Pair) -> *mut names::HewPublication {
+    let data = service_contract(HANDLER).encode().unwrap();
+    let name = hew_cabi::string::string_from_str("ledger");
+    let mut publication = ptr::null_mut();
+    // SAFETY: the pair holds the live actor, all descriptors are immutable and
+    // the publication output is writable for the duration of the call.
+    unsafe {
+        let token = crate::lifetime::live_actors::ActorIncarnation::of(pair.actor).token();
+        assert_eq!(
+            names::hew_node_publish(
+                name,
+                token,
+                [1].as_ptr(),
+                1,
+                data.as_ptr(),
+                data.len(),
+                1,
+                ptr::null_mut(),
+                &raw mut publication
+            ),
+            0
+        );
+        hew_cabi::string::string_release(name);
+    }
+    publication
+}
+
+/// Pause the reader after admission but before the reply is sent. Cancelling
+/// the operation must remove the pending waiter and return the issuer's grant,
+/// even if the reply subsequently crosses the withdrawal on the wire.
+#[test]
+fn cancelling_a_lookup_releases_the_in_flight_grant() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(681, 682);
+    let issuer = &pair.issuer_manager().service_exports;
+    let contract = service_contract(HANDLER);
+    let publication = publish_ledger(&pair);
+    let (_, waker) = crate::wake::blocking::Readiness::new();
+    issuer.lookup_issued.arm(true);
+    issuer.lookup_released.arm(false);
+    let release = ReleaseGate(Arc::clone(&issuer.lookup_issued));
+    let operation =
+        lookup::RemoteLookup::start(pair.recipient_manager(), "ledger", Some(contract), &waker)
+            .unwrap();
+    assert!(issuer.lookup_issued.wait_until_entered());
+    assert!(!operation.ready());
+    let request = operation.request_for_test();
+    assert!(reply_table().pending.lock().unwrap().contains_key(&request));
+    assert!(issuer.has_lookup_for_test(request));
+    drop(operation);
+    assert!(!reply_table().pending.lock().unwrap().contains_key(&request));
+    drop(release);
+    assert!(issuer.lookup_released.wait_until_entered());
+    assert!(!issuer.has_lookup_for_test(request));
+    // SAFETY: this test owns the sole publication lease.
+    unsafe { names::hew_publication_close(publication) };
+    pair.stop();
+}
+
+#[test]
+fn revoked_lookup_preserves_an_independent_session_grant() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(683, 684);
+    let publication = publish_ledger(&pair);
+    let issuer = &pair.issuer_manager().service_exports;
+    let (readiness, waker) = crate::wake::blocking::Readiness::new();
+    let acquire = |name, required| {
+        let operation =
+            lookup::RemoteLookup::start(pair.recipient_manager(), name, required, &waker).unwrap();
+        while !operation.ready() {
+            readiness.wait();
+        }
+        lookup::Lookup::Remote(operation)
+    };
+    assert_eq!(acquire("ledger", None).take(), Err(AskError::Refused));
+    assert_eq!(acquire("absent", None).take(), Err(AskError::StaleRef));
+    let handle = acquire("ledger", Some(service_contract(HANDLER)))
+        .take()
+        .unwrap();
+    let descriptor = crate::lifetime::local_handles::current_imported_actor(handle).unwrap();
+    let target = descriptor.identity();
+    let grant = descriptor.grant_for_test();
+    assert!(pair.admits(grant));
+    assert!(!pair
+        .recipient_manager()
+        .service_exports
+        .holds_offer(pair.issuer_session(), grant));
+    let (independent, offer) = pair.export(222_111);
+    // SAFETY: this test owns the sole publication lease.
+    unsafe { names::hew_publication_close(publication) };
+    let alive = AtomicBool::new(false);
+    assert_eq!(
+        issuer.claim_observation(target, pair.recipient_session(), grant, &alive, || ()),
+        Err(AskError::StaleRef)
+    );
+    assert_eq!(
+        issuer.claim_observation(target, pair.issuer_session(), grant, &alive, || ()),
+        Err(AskError::Unauthorized)
+    );
+    assert!(pair.admits(offer.grant_id));
+    drop(descriptor);
+    crate::lifetime::local_handles::hew_actor_handle_release(handle);
+    drop(independent);
+    pair.stop();
+}
+
+/// Once a submission enters the mailbox, dropping the client's final
+/// reference cannot withdraw it. Only the publisher controls revocation.
+#[test]
+fn queued_lookup_retains_publication_authority_after_client_release() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(685, 686);
+    let publication = publish_ledger(&pair);
+    let issuer = pair.issuer_manager();
+    let (readiness, waker) = crate::wake::blocking::Readiness::new();
+    let remote = lookup::RemoteLookup::start(
+        pair.recipient_manager(),
+        "ledger",
+        Some(service_contract(HANDLER)),
+        &waker,
+    )
+    .unwrap();
+    while !remote.ready() {
+        readiness.wait();
+    }
+    let handle = lookup::Lookup::Remote(remote).take().unwrap();
+    let descriptor = crate::lifetime::local_handles::current_imported_actor(handle).unwrap();
+    let grant = descriptor.grant_for_test();
+    let connection = connection::claim_send_by_identity(issuer, pair.recipient_id(), None).unwrap();
+    // SAFETY: the pair retains this actor while the request is queued.
+    let actor = unsafe { crate::lifetime::live_actors::ActorIncarnation::of(pair.actor) };
+    let admission = service::RemoteAdmission::new(
+        issuer,
+        descriptor.identity(),
+        actor,
+        pair.recipient_id(),
+        connection.publication_token,
+        grant,
+        HANDLER,
+    )
+    .unwrap();
+    drop(connection);
+    issuer.service_exports.lookup_released.arm(false);
+    drop(descriptor);
+    crate::lifetime::local_handles::hew_actor_handle_release(handle);
+    assert!(issuer.service_exports.lookup_released.wait_until_entered());
+    assert!(!pair.admits(grant));
+    assert_eq!(admission.claim(|| ()), Ok(()));
+    // SAFETY: this test owns the sole publication lease.
+    unsafe { names::hew_publication_close(publication) };
+    assert_eq!(admission.claim(|| ()), Err(AskError::StaleRef));
+    drop(admission);
+    pair.stop();
+}

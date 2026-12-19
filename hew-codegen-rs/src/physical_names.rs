@@ -1,30 +1,64 @@
-//! Actor names: `Node.register`, `Node.unregister` and `whereis<A>`.
-//!
-//! A registration records the identity of the actor type it binds, and
-//! `whereis<A>` presents the identity of `A`; the runtime answers only when the
-//! two agree. The identity is a stable hash of the checked actor type, so two
-//! instantiations of one generic actor are different types here too.
+//! Synchronous publication and typed completion of a lookup.
 
 use super::*;
 
-/// `hew_node_name_register` statuses beyond 0 and the `RegisterError`
-/// variant each selects.
-const REGISTER_FAILURES: [(u64, u32); 2] = [(1, 0), (2, 1)];
-/// `hew_node_name_whereis` statuses beyond 0 and the `LookupError` variant
-/// each selects: `NotFound` and `TypeMismatch`.
-const WHEREIS_FAILURES: [(u64, u32); 2] = [(1, 0), (2, 6)];
-
-/// The identity a registration and a lookup compare.
-fn actor_type_identity(ty: &ResolvedTy) -> u64 {
-    let rendered = format!("{ty:?}");
-    rendered.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
 impl<'ctx> FunctionEmitter<'_, 'ctx> {
-    fn storage_ty(&self, storage: StorageId) -> &ResolvedTy {
-        &self.function.storage[storage.0 as usize].ty
+    /// Interceptor specializations of one actor share its local identity.
+    /// The exact monomorphized type selects a module slot. This index is
+    /// process-local and never enters a remote contract.
+    pub(super) fn publication_actor(
+        &self,
+        ty: &ResolvedTy,
+    ) -> CodegenResult<&hew_mir::physical::SemActor> {
+        self.module
+            .actors
+            .iter()
+            .find(|actor| actor.handle_ty == *ty)
+            .ok_or_else(|| CodegenError::FailClosed("publication requires a checked actor".into()))
+    }
+
+    /// Emit the concrete slot, followed, when demanded, by the implemented
+    /// interface slot and the provider message ID for each interface method.
+    /// A provider may reorder methods and interleave private handlers.
+    fn publication_slots(
+        &self,
+        actor: &hew_mir::physical::SemActor,
+    ) -> CodegenResult<(PointerValue<'ctx>, u64)> {
+        let int = self.ctx.i32_type();
+        let slot = |value| int.const_int(u64::from(value), false);
+        let mut slots = vec![slot(actor.id.0)];
+        if let Some(interface) = actor.service_interface.as_ref().and_then(|instance| {
+            self.module.actors.iter().find(|candidate| {
+                candidate.handle_ty.actor_handle_instance().as_ref() == Some(instance)
+            })
+        }) {
+            slots.push(slot(interface.id.0));
+            for method in &interface.handlers {
+                let handler = actor
+                    .handlers
+                    .iter()
+                    .find(|handler| {
+                        handler.wire_declaration == method.wire_declaration
+                            && handler.params == method.params
+                            && handler.return_ty == method.return_ty
+                            && handler.declared_failure == method.declared_failure
+                    })
+                    .ok_or_else(|| {
+                        CodegenError::FailClosed("missing checked interface implementation".into())
+                    })?;
+                slots.push(slot(handler.message_id));
+            }
+        }
+        let name = format!("__hew_local_actor_{}", actor.id.0);
+        let global = self.llvm.get_global(&name).unwrap_or_else(|| {
+            let value = int.const_array(&slots);
+            let global = self.llvm.add_global(value.get_type(), None, &name);
+            global.set_initializer(&value);
+            global.set_constant(true);
+            global.set_linkage(inkwell::module::Linkage::Private);
+            global
+        });
+        Ok((global.as_pointer_value(), slots.len() as u64))
     }
 
     /// Write `Ok(payload)` for a zero `status`, or the error variant its
@@ -94,143 +128,145 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(())
     }
 
-    pub(super) fn emit_node_name_call(
+    pub(super) fn emit_publication(
         &self,
         action: PhysicalRuntimeAction,
         args: &[ArgumentTransfer],
-        result: Option<StorageId>,
+        destination: StorageId,
     ) -> CodegenResult<()> {
-        let source = |index: usize| {
-            args.get(index).map(argument_source).ok_or_else(|| {
-                CodegenError::FailClosed(format!("{:?} lacks argument {index}", action.family))
-            })
+        let PhysicalRuntimeCarrier::NodeResult { result, error } = action.carrier else {
+            return Err(CodegenError::FailClosed(
+                "publication lacks its Result".into(),
+            ));
         };
-        let carrier = || match action.carrier {
-            PhysicalRuntimeCarrier::NodeResult { result, error } => Ok((result, error)),
-            _ => Err(CodegenError::FailClosed(format!(
-                "{:?} has no Result carrier",
-                action.family
-            ))),
+        let [ArgumentTransfer::Borrow(name), ArgumentTransfer::Borrow(target), ArgumentTransfer::Move(visibility)] =
+            args
+        else {
+            return Err(CodegenError::FailClosed(
+                "invalid publication arguments".into(),
+            ));
         };
-        let required_result = || {
-            result.ok_or_else(|| {
-                CodegenError::FailClosed(format!("{:?} lacks result storage", action.family))
-            })
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let size = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let int = self.ctx.i32_type();
+        let actor = self.publication_actor(&self.storage(*target)?.ty)?;
+        let (identity, slots) = self.publication_slots(actor)?;
+        let (contract, len) = if actor.admits_service(true) {
+            actor_codec::service_descriptor(self.ctx, self.llvm, actor)?
+        } else {
+            (pointer.const_null(), 0)
         };
-        let ptr = self.ctx.ptr_type(AddressSpace::default());
-        let status_ty = self.ctx.i32_type();
-        let i64_ty = self.ctx.i64_type();
-        match action.family {
-            RuntimeCallFamily::NodeRegister => {
-                let (result_glue, error_glue) = carrier()?;
-                let actor = source(1)?;
-                let handle = self.load(actor, "node.register.handle")?.into_int_value();
-                let register = get_or_declare_external(
-                    self.llvm,
-                    "hew_node_name_register",
-                    status_ty.fn_type(
-                        &[ptr.into(), handle.get_type().into(), i64_ty.into()],
-                        false,
-                    ),
-                )?;
-                let identity = actor_type_identity(self.storage_ty(actor));
-                let status = self
-                    .runtime_call_value(
-                        register,
-                        &[
-                            self.load(source(0)?, "node.register.name")?.into(),
-                            handle.into(),
-                            i64_ty.const_int(identity, false).into(),
-                        ],
-                        "node.register",
-                    )?
-                    .into_int_value();
-                let result_case = self.value_emitter().variant_glue(result_glue)?;
-                let unit_ty = &result_case.variants[0].fields[0].ty;
-                let unit_layout = self.module.target.layout(unit_ty).ok_or_else(|| {
-                    CodegenError::FailClosed("Node.register Ok payload has no layout".into())
-                })?;
-                self.write_status_result(
-                    status,
-                    llvm_type(self.ctx, &unit_layout.repr)?.const_zero(),
-                    &REGISTER_FAILURES,
-                    required_result()?,
-                    (result_glue, error_glue),
-                    "node.register",
-                )
-            }
-            RuntimeCallFamily::NodeUnregister => {
-                let unregister = get_or_declare_external(
-                    self.llvm,
-                    "hew_node_name_unregister",
-                    self.ctx.void_type().fn_type(&[ptr.into()], false),
-                )?;
-                self.builder
-                    .build_call(
-                        unregister,
-                        &[self.load(source(0)?, "node.unregister.name")?.into()],
-                        "",
-                    )
-                    .llvm_ctx("call Node.unregister")?;
-                Ok(())
-            }
-            RuntimeCallFamily::NodeWhereis => {
-                let (result_glue, error_glue) = carrier()?;
-                let destination = required_result()?;
-                let ResolvedTy::Named {
-                    args: result_args, ..
-                } = self.storage_ty(destination)
-                else {
-                    return Err(CodegenError::FailClosed(
-                        "whereis result is not a Result".into(),
-                    ));
-                };
-                let actor_ty = result_args.first().ok_or_else(|| {
-                    CodegenError::FailClosed("whereis result names no actor".into())
-                })?;
-                let identity = actor_type_identity(actor_ty);
-                let actor_layout = self.module.target.layout(actor_ty).ok_or_else(|| {
-                    CodegenError::FailClosed("whereis actor handle has no layout".into())
-                })?;
-                let handle_repr = llvm_type(self.ctx, &actor_layout.repr)?;
-                let out = self
-                    .value_emitter()
-                    .entry_scratch(handle_repr, "whereis.handle")?;
-                self.builder
-                    .build_store(out, handle_repr.const_zero())
-                    .llvm_ctx("initialize whereis handle")?;
-                let whereis = get_or_declare_external(
-                    self.llvm,
-                    "hew_node_name_whereis",
-                    status_ty.fn_type(&[ptr.into(), i64_ty.into(), ptr.into()], false),
-                )?;
-                let status = self
-                    .runtime_call_value(
-                        whereis,
-                        &[
-                            self.load(source(0)?, "whereis.name")?.into(),
-                            i64_ty.const_int(identity, false).into(),
-                            out.into(),
-                        ],
-                        "whereis",
-                    )?
-                    .into_int_value();
-                let handle = self
-                    .builder
-                    .build_load(handle_repr, out, "whereis.handle.value")
-                    .llvm_ctx("load whereis handle")?;
-                self.write_status_result(
-                    status,
-                    handle,
-                    &WHEREIS_FAILURES,
-                    destination,
-                    (result_glue, error_glue),
-                    "whereis",
-                )
-            }
-            family => Err(CodegenError::FailClosed(format!(
-                "{family:?} is not an actor-name operation"
-            ))),
+        let values = self.value_emitter();
+        let layout = values.variant_layout(&self.storage(*visibility)?.ty)?;
+        if layout.is_indirect {
+            return Err(CodegenError::FailClosed(
+                "Visibility requires inline storage".into(),
+            ));
         }
+        let object = self.slots[visibility.0 as usize];
+        let tag = values.load_variant_tag(object, layout)?;
+        let tag = self
+            .builder
+            .build_int_cast(tag, int, "visibility")
+            .llvm_ctx("read visibility")?;
+        let filter = values.variant_payload_ptr(object, layout)?;
+        let handle = self.load(*target, "publication.target")?;
+        let output = values.entry_scratch(pointer.into(), "publication.lease")?;
+        self.builder
+            .build_store(output, pointer.const_null())
+            .llvm_ctx("initialize lease")?;
+        let publish = get_or_declare_external(
+            self.llvm,
+            "hew_node_publish",
+            int.fn_type(
+                &[
+                    pointer.into(),
+                    handle.get_type().into(),
+                    pointer.into(),
+                    size.into(),
+                    pointer.into(),
+                    size.into(),
+                    int.into(),
+                    pointer.into(),
+                    pointer.into(),
+                ],
+                false,
+            ),
+        )?;
+        let status = self
+            .runtime_call_value(
+                publish,
+                &[
+                    self.load(*name, "publication.name")?.into(),
+                    handle.into(),
+                    identity.into(),
+                    size.const_int(slots, false).into(),
+                    contract.into(),
+                    size.const_int(len, false).into(),
+                    tag.into(),
+                    filter.into(),
+                    output.into(),
+                ],
+                "publication",
+            )?
+            .into_int_value();
+        let payload = self
+            .builder
+            .build_load(pointer, output, "publication.value")
+            .llvm_ctx("read publication lease")?;
+        self.write_status_result(
+            status,
+            payload,
+            &[(1, 0), (2, 1)],
+            destination,
+            (result, error),
+            "publication",
+        )
+    }
+
+    pub(super) fn emit_lookup_result(
+        &self,
+        result: StorageId,
+        status: IntValue<'ctx>,
+        reply: PointerValue<'ctx>,
+    ) -> CodegenResult<()> {
+        use hew_runtime::internal::types::AskError;
+        let ty = &self.storage(result)?.ty;
+        let glue = self
+            .module
+            .variant_glue
+            .iter()
+            .find(|glue| glue.ty == *ty)
+            .ok_or_else(|| CodegenError::FailClosed("lookup lacks Result glue".into()))?;
+        let error_ty = &glue.variants[1].fields[0].ty;
+        let error = self
+            .module
+            .variant_glue
+            .iter()
+            .find(|glue| glue.ty == *error_ty)
+            .ok_or_else(|| CodegenError::FailClosed("lookup lacks error glue".into()))?;
+        let handle = self
+            .builder
+            .build_load(self.ctx.i64_type(), reply, "lookup.handle")
+            .llvm_ctx("read lookup handle")?;
+        // AskError to LookupError. A missing route or unpublished name is
+        // indistinguishable from a denial at the publishing node.
+        self.write_status_result(
+            status,
+            handle,
+            &[
+                (AskError::Refused as u64, 6),
+                (AskError::Cancelled as u64, 3),
+                (AskError::LocalShutdown as u64, 4),
+                (AskError::VersionMismatch as u64, 5),
+                (AskError::Partition as u64, 1),
+                (AskError::ConnectionDropped as u64, 1),
+                (AskError::Timeout as u64, 1),
+                (AskError::StaleRef as u64, 0),
+            ],
+            result,
+            (glue.id, error.id),
+            "lookup",
+        )
     }
 }

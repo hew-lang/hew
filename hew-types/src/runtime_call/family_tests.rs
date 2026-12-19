@@ -4,22 +4,28 @@ use super::*;
 use strum::IntoEnumIterator;
 
 #[test]
-fn node_lookup_requires_nongeneric_discovery_metadata() {
-    let contract = RuntimeCallFamily::NodeLookup.semantic_contract().unwrap();
+fn node_lookup_requires_an_actor_result() {
+    let contract = RuntimeCallFamily::Service(ServiceOp::Lookup)
+        .semantic_contract()
+        .unwrap();
     let defs = crate::DefTable::new();
     let location = ResolvedTy::named_builtin(BuiltinType::Location, Vec::new());
     let error = ResolvedTy::named_builtin(BuiltinType::LookupError, Vec::new());
     let result =
         |payload| ResolvedTy::named_builtin(BuiltinType::Result, vec![payload, error.clone()]);
-    assert!(contract.matches_signature(&defs, &[ResolvedTy::String], &result(location)));
+    assert!(!contract.matches_signature(&defs, &[ResolvedTy::String], &result(location)));
+    assert!(contract.matches_signature(
+        &defs,
+        &[ResolvedTy::String],
+        &result(ResolvedTy::actor_for_test("Echo", Vec::new()))
+    ));
     for payload in [
-        ResolvedTy::actor_for_test("Echo", Vec::new()),
         ResolvedTy::named_builtin(BuiltinType::Location, vec![ResolvedTy::I64]),
         ResolvedTy::user_for_test("Location", Vec::new()),
     ] {
         assert!(
             !contract.matches_signature(&defs, &[ResolvedTy::String], &result(payload)),
-            "lookup must not infer an actor capability or accept a malformed or same-named metadata type"
+            "lookup must reject a malformed or same-named metadata type"
         );
     }
 }

@@ -35,7 +35,9 @@ impl Builder<'_, '_> {
         };
         let actor = self.service.require_actor(actor_ty)?;
         let descriptor = &self.service.actors[actor.0 as usize];
-        if !descriptor.admits_service(export) {
+        if operation != hew_types::runtime_call::ServiceOp::Lookup
+            && !descriptor.admits_service(export)
+        {
             return Err("service acquisition lacks a complete wire interface".into());
         }
         if export
@@ -47,7 +49,7 @@ impl Builder<'_, '_> {
         }
         self.lower_borrowed_native_suspend(
             expression,
-            crate::SuspendKind::ServiceAcquire { actor, export },
+            crate::SuspendKind::ServiceAcquire { actor, operation },
             operation.row().contract.expect("service contract"),
             args,
         )

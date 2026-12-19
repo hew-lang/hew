@@ -118,7 +118,28 @@ fn authority_enrols_the_same_signer_by_public_key_or_key_file() {
         std::fs::read(bundle).unwrap(),
         std::fs::read(remote_bundle).unwrap()
     );
-    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 4);
+    let regional = directory.path().join("eu.enrollment");
+    let result = Command::new(env!("CARGO_BIN_EXE_hew"))
+        .args(["node", "admit", "--authority"])
+        .arg(&authority)
+        .args([
+            "--credential",
+            credential.trim(),
+            "--region",
+            "eu",
+            "--output",
+        ])
+        .arg(&regional)
+        .output()
+        .expect("enrol with region");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        loaded
+            .verify_peer_region(&std::fs::read(regional).unwrap(), loaded.signer())
+            .unwrap(),
+        "eu"
+    );
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 5);
 }
 
 #[test]

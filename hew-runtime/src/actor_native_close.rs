@@ -596,6 +596,9 @@ pub extern "C" fn hew_actor_terminate_native(token: local_handles::HewLocalPidId
 /// A role token addresses the request to the role (spec 5.10.3, rule 5); a
 /// direct handle, or `self`, to its incarnation.
 fn request_end_through(token: local_handles::HewLocalPidId, cause: EndCause) {
+    let Some(token) = local_handles::admitted_actor(token) else {
+        return;
+    };
     if let Some((owner, slot)) =
         local_handles::current_actor_role_owner_slot(token).filter(|(_, slot)| !slot.nested)
     {
@@ -722,6 +725,10 @@ pub unsafe extern "C" fn hew_actor_wait_new(
     token: local_handles::HewLocalPidId,
     waker: *const HewWaker,
 ) -> *mut HewNativeActorWait {
+    let Some(token) = local_handles::admitted_actor(token) else {
+        // SAFETY: a withdrawn grant is already terminal for this caller.
+        return unsafe { wait_from_target(None, waker) };
+    };
     let imported_wait =
         // SAFETY: the caller retains its live wake descriptor.
         unsafe { crate::platform::host_io::try_start_imported_actor_wait(token, waker) };

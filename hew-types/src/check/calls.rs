@@ -1488,6 +1488,9 @@ impl Checker {
                         let (expr, arg_span) = arg.expr();
                         let expected_ty = param_ty.substitute_type_params_parallel(&subst_map);
                         self.check_against(expr, arg_span, &expected_ty);
+                        if owner == crate::KnownDecl::Visibility.nominal() {
+                            self.check_filter_transfer(expr, arg_span, &expected_ty);
+                        }
                         self.record_value_transfer(expr, arg_span);
                     }
                 }
@@ -1637,12 +1640,12 @@ impl Checker {
     /// Check the resolved declaration so aliases and first-class references
     /// have the same platform support as direct calls.
     pub(super) fn report_wasm_callable_limit(&mut self, callable: crate::DefId, span: &Span) {
-        if !self.wasm_target {
+        if !self.wasm_target && !self.sandbox_target {
             return;
         }
         match self.call_target_for_callable(callable) {
             // The `Node::*` distributed cluster API (`Node::start`,
-            // `Node::connect`, `Node::identity_key`, `Node::register`,
+            // `Node::connect`, `Node::identity_key`, `Node::publish`,
             // `Node::lookup`, …) lowers to the native mesh transport
             // (`hew_node_api_*`), which is not compiled for wasm32. Reject at
             // check time so the call fails closed with a structured diagnostic
@@ -2687,6 +2690,9 @@ impl Checker {
                             param_ty.substitute_type_params_parallel(&subst_map)
                         };
                         self.check_against(expr, span, &expected_ty);
+                        if owner == crate::KnownDecl::Visibility.nominal() {
+                            self.check_filter_transfer(expr, span, &expected_ty);
+                        }
                         self.record_value_transfer(expr, span);
                     }
                 }
@@ -2951,6 +2957,14 @@ impl Checker {
             || func_name.clone(),
             |id| self.callable_spelling(id).to_string(),
         );
+        if declaration.is_none() && func_name == "whereis" {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                span,
+                "whereis was removed. Use Node.lookup<A>(name)".to_string(),
+            );
+            return Ty::Error;
+        }
         let actor_method = declaration.and_then(|id| Some((id, self.actor_method_owner(id)?)));
         if let Some((method, owner)) = actor_method {
             if self.current_actor_declaration() != Some(owner) {
@@ -3103,12 +3117,31 @@ impl Checker {
                 span,
             );
 
+            if let CallTarget::Runtime(crate::RuntimeCallFamily::Service(
+                op @ (crate::runtime_call::ServiceOp::Lookup
+                | crate::runtime_call::ServiceOp::Publish),
+            )) = target
+            {
+                if let Some(actor) = self
+                    .call_type_args
+                    .get(&SpanKey::in_module(span, self.current_module_idx))
+                    .and_then(|args| args.first())
+                    .cloned()
+                {
+                    self.require_service_interface(&actor, op, span);
+                }
+            }
             let target = self.check_actor_call_operand(target, args);
             if matches!(
                 target,
-                CallTarget::Runtime(crate::RuntimeCallFamily::NodeWhereis)
+                CallTarget::Runtime(crate::RuntimeCallFamily::Service(
+                    crate::runtime_call::ServiceOp::Lookup
+                ))
             ) {
-                self.check_whereis_type(&applied_sig.return_type, span);
+                if type_args.is_none() {
+                    self.report_error(TypeErrorKind::InvalidOperation, span, "Node.lookup requires an actor type. Use Node.lookup<A>(name) or cluster.wait_registered(name) for a Location".to_string());
+                }
+                self.check_lookup_type(&applied_sig.return_type, span);
             }
             if matches!(
                 &target,
@@ -3348,6 +3381,21 @@ impl Checker {
                 .chain(scoped_functions)
                 .chain(local_names.iter().copied()),
         );
+        if let Some((Expr::FieldAccess { object, field }, _)) = callee.expr() {
+            if let Expr::Ident(module) = object.0 {
+                if field.0.name.as_str() == "acquire"
+                    && self.canonical_module_import_owner(module) == "std.net.service"
+                {
+                    self.resolve_import_use(module);
+                    self.report_error(
+                        TypeErrorKind::InvalidOperation,
+                        span,
+                        "service.acquire was removed. Use Node.lookup<A>(name)".to_string(),
+                    );
+                    return Ty::Error;
+                }
+            }
+        }
         let help = module_qualified_intrinsic_spellings(&func_name);
         self.report_error_with_spelling_suggestions(
             TypeErrorKind::UndefinedFunction,
@@ -3387,8 +3435,8 @@ impl Checker {
         target
     }
 
-    /// `whereis<A>` produces a local handle, so `A` must be an actor type.
-    fn check_whereis_type(&mut self, return_type: &Ty, span: &Span) {
+    /// `Node.lookup<A>` produces a handle, so `A` must be an actor type.
+    fn check_lookup_type(&mut self, return_type: &Ty, span: &Span) {
         let Ty::Named { args, .. } = self.subst.resolve(return_type) else {
             return;
         };
@@ -3397,7 +3445,7 @@ impl Checker {
         };
         let operand = ActorOperand {
             slot: 0,
-            callee: "whereis",
+            callee: "Node.lookup",
             allows_view: false,
             observes_exit: false,
         };
@@ -3415,7 +3463,10 @@ impl Checker {
         operand: ActorOperand,
         span: &Span,
     ) -> bool {
-        if matches!(ty, Ty::Var(_)) {
+        if matches!(ty, Ty::Var(_))
+            || (ty.has_type_parameters()
+                && matches!(operand.callee, "Node.publish" | "Node.lookup"))
+        {
             // A defer body is checked again at each exit, each time with a
             // fresh variable: one requirement stands for the operand.
             let module = &self.current_module;
@@ -3452,7 +3503,7 @@ impl Checker {
             F::ActorLink => (0, "link", true),
             F::ActorUnlink => (0, "unlink", true),
             F::ActorMonitor => (0, "monitor", true),
-            F::NodeRegister => (1, "Node.register", false),
+            F::Service(crate::runtime_call::ServiceOp::Publish) => (1, "Node.publish", false),
             _ => return None,
         };
         Some(ActorOperand {
@@ -3510,6 +3561,17 @@ impl Checker {
                     "`{}` expects an actor handle; `{}` is not one",
                     operand.callee,
                     ty.user_facing()
+                ),
+            ));
+        }
+        if matches!(operand.callee, "Node.publish" | "Node.lookup") && self.is_supervisor_handle(ty)
+        {
+            return Some(TypeError::new(
+                TypeErrorKind::InvalidOperation,
+                span,
+                format!(
+                    "`{}` expects an actor handle, found a supervisor",
+                    operand.callee
                 ),
             ));
         }

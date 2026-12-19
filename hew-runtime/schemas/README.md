@@ -1,7 +1,7 @@
 # hew-runtime/schemas
 
 This directory contains structural CDDL for the Hew CBOR wire protocol.
-`protocol/node_controls.hew` owns handshake, cluster-enrolment, service-offer, registry-gossip, SWIM and
+`protocol/node_controls.hew` owns handshake, cluster-enrolment, lookup, service-offer, registry-gossip, SWIM and
 monitor-DOWN structures, including their nested location, session, reason and cleanup records. Ordinary
 checker data plans generate `src/node_protocol_generated.rs` and
 `schemas/node-controls.generated.cddl`; use `make node-protocol` to regenerate
@@ -28,7 +28,7 @@ with their manually maintained CDDL until they move to checked declarations.
 
 | File                           | Covers                                                                                                         |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `node-controls.generated.cddl` | Checked handshake, enrolment, service-offer, registry, membership and monitor-DOWN data structures             |
+| `node-controls.generated.cddl` | Checked handshake, enrolment, lookup, service-offer, registry, membership and monitor-DOWN data structures     |
 | `envelope.cddl`                | Control frames and data envelope frames (CBOR wire layer) — the transport CONTAINER                            |
 | `wire-body.cddl`               | The per-`#[wire]`-type CBOR body carried inside an envelope frame's `payload` (`bstr`) slot — the message BODY |
 
@@ -67,10 +67,25 @@ runtime. Any other version MUST be rejected by the decoder with an
 `UnknownVersion` error. The authenticated handshake also checks this version
 before publishing a route.
 
+### Publication lookup
+
+A signed cluster enrolment carries a canonical `cluster-member` for a signer
+alone or `regional-cluster-member` when the authority assigns a region. Both
+forms sign the entire member payload. A node without an assigned region
+presents the empty string to a publication filter.
+
+Peers advertising handshake bit 9 can exchange `lookup-request` and
+`lookup-result` controls. The issuer checks visibility before comparing the
+structural contract. A successful result carries a grant for this lookup
+alone. The full session identity, connection and request ID bind the reply.
+A `lookup-release` control gives up that session's request when the waiter
+cancels or the last imported handle leaves scope. The publication still
+controls dispatch for submissions that have reached the mailbox.
+
 ### Granted requests
 
-Every actor request carries its handler declaration, recipient-bound export
-grant and request kind. Its request id is positive, including for sends whose
+Every actor request carries its handler declaration, recipient-bound publication
+or session grant and request kind. Its request id is positive, including for sends whose
 completion reports mailbox admission. A text-only handler name cannot authorize
 delivery. Replies and withdrawals echo the original request id.
 

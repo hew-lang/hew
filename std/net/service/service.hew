@@ -1,6 +1,6 @@
-//! Discover typed actor services on authenticated nodes.
+//! Exchange actor grants with individual authenticated peers.
 //!
-//! Registration names locate peers. Only an explicit offer grants access.
+//! Use Node.publish and Node.lookup for named services.
 //! Keep the returned export alive while the peer uses the service. Leaving
 //! its scope revokes the grant. Use `scope within` to bound acquisition.
 
@@ -56,14 +56,6 @@ pub fn receive_from<A>(id: NodeId) -> A fails ServiceError {
     peer.receive_service<A>() handle reason {
         return error import_error(reason);
     }
-}
-
-/// Locate the named node and wait for its compatible offer.
-pub fn acquire<A>(name: string) -> A fails ServiceError {
-    let location = cluster.wait_registered(name) handle reason {
-        return error .Discovery(reason);
-    };
-    receive_from<A>(location.node_id())?
 }
 
 /// For two-node applications only. Wait for an admitted non-local member.

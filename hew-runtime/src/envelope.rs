@@ -119,6 +119,12 @@ pub const CTRL_RELAY_CLOSE: u64 = 15;
 /// The issuer closed a service grant. Sent only to peers that advertise the
 /// service-session handshake capability.
 pub const CTRL_SERVICE_RETRACT: u64 = 16;
+/// Request a typed grant from a named publication.
+pub const CTRL_LOOKUP_REQUEST: u64 = 17;
+/// Answer one lookup on its authenticated connection.
+pub const CTRL_LOOKUP_RESULT: u64 = 18;
+/// Cancel or relinquish a recipient session's lookup.
+pub const CTRL_LOOKUP_RELEASE: u64 = 19;
 pub const MAX_SERVICE_HANDLERS: usize = hew_codec::contract::MAX_OPERATIONS;
 pub const MAX_SERVICE_OFFER_BYTES: usize = hew_codec::contract::MAX_OFFER_BYTES;
 

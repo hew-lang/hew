@@ -28,7 +28,6 @@ fn main() {
     let current = spawn Updated { worker };
     let (release, gate): (Sink<bool>, Stream<bool>) = stream.pipe(1).expect("job gate");
     let retiring = spawn Original { owner: current, release: gate };
-    Node.register("provider", current).expect("register provider");
     Node.connect(address).expect("connect original");
     let first = cluster.wait_registered("legacy").expect("original client");
     let old = service.offer(first.node_id(), retiring).expect("original grant");
@@ -37,8 +36,9 @@ fn main() {
     Node.connect(second_address).expect("connect updated");
     let second = cluster.wait_registered("modern").expect("updated client");
     assert(first.node_id() != second.node_id());
-    let new = service.offer(second.node_id(), current).expect("updated grant");
-    println(f"OFFER updated to modern {second.node_id()}");
+    let modern = second.node_id();
+    let provider_publication = Node.publish("provider", current, visibility: .Filter(|peer| peer.id == modern)).expect("publish updated view");
+    println(f"CONNECTED modern {modern}");
     command("drain");
     let pending = current.stop_original().expect("stop admission");
     assert(pending == 1);
@@ -64,6 +64,6 @@ fn main() {
     assert(attempts == 2 && calls == 4);
     println(f"STOP provider original-attempts={attempts} worker-calls={calls}");
     receipt.close();
-    new.close();
+    provider_publication.close();
     Node.shutdown();
 }

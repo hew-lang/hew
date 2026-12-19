@@ -163,11 +163,10 @@ interface Exchange {
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
-    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [] }).expect("client start");
-    let local = spawn Marker;
-    Node.register("client", local).expect("register client");
     let port = fs.read(f"{kx}/server.ready").expect("server port");
-    Node.connect(f"tcp://127.0.0.1:{port}").expect("connect");
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [f"tcp://127.0.0.1:{port}"] }).expect("client start");
+    let local = spawn Marker;
+    let client_publication = Node.publish("client", local, visibility: .Cluster).expect("publish");
     let server = cluster.wait_registered("server").expect("discover server");
     let peer: net.PeerSession = Node.peer(server.node_id()).expect("server session");
     // A contract refusal is distinct from a missing route or authority.
@@ -189,7 +188,8 @@ fn main() {
         }
         assert(total == 42);
     } else if scenario == "open_reply" {
-        let worker = service.acquire<Worker>("worker").expect("acquire newer worker");
+        let _ = cluster.wait_registered("worker").expect("worker publication");
+        let worker = Node.lookup<Worker>("worker").expect("acquire newer worker");
         match worker.next().expect("new reply") {
             .A => panic("expected a fresh tag"),
             _ => {}

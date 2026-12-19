@@ -1,7 +1,7 @@
 import inbox;
 import view.{Stock};
 import std.io;
-import std.net.service;
+import std.net.cluster;
 
 fn proceed(command: string) {
     assert(io.read_line().expect("read command").expect("launcher") == command);
@@ -13,7 +13,8 @@ pub fn run() {
     let command = io.read_line().expect("read command").expect("launcher");
     if command == "reserve" {
         assert(pending.is_empty());
-        let first = service.acquire<Stock>("warehouse").expect("original worker");
+        let _ = cluster.wait_registered("warehouse").expect("wait for publication");
+        let first = Node.lookup<Stock>("warehouse").expect("original worker");
         let orders: Vec<inbox.Order> = [
             inbox.Order { number: 27, units: 2 },
             inbox.Order { number: 29, units: 1 },
@@ -33,7 +34,8 @@ pub fn run() {
     // original key and quantity before touching the next order.
     assert(command == "recover");
     println(f"RECOVERING depth={pending.len()}");
-    let replacement = service.acquire<Stock>("replacement").expect("replacement worker");
+    let _ = cluster.wait_registered("replacement").expect("wait for publication");
+    let replacement = Node.lookup<Stock>("replacement").expect("replacement worker");
     for order in pending {
         let left = replacement.reserve(order.number, order.units).expect("recover receipt");
         queue.complete(order.number).expect("confirm order");
@@ -47,7 +49,8 @@ pub fn run() {
     assert(replacement.reserve(27, 2).expect("original receipt") == 8);
     println("REPLAYED 27 left=8");
     proceed("rollback");
-    let original = service.acquire<Stock>("warehouse").expect("new warehouse grant");
+    let _ = cluster.wait_registered("warehouse").expect("wait for publication");
+    let original = Node.lookup<Stock>("warehouse").expect("new warehouse grant");
     assert(original.reserve(28, 3).expect("read newer receipt") == 5);
     assert(inbox.submit(queue, [inbox.Order { number: 30, units: 1 }]) == 1);
     let retry = queue.entries().expect("retry")[0];

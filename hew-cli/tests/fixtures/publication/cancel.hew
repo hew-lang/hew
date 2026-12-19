@@ -1,0 +1,35 @@
+extern "C" {
+    #[offload]
+    fn await_grant() -> i64;
+    fn released_grants() -> i64;
+}
+
+actor Ledger {
+    receive fn read() -> i64 {
+        7
+    }
+}
+
+fn acquire() -> i64 {
+    let found = Node.lookup<Ledger>("ledger").expect("lookup");
+    found.read().expect("read")
+}
+
+fn cancel_after_poll() -> i64 {
+    unsafe {
+        await_grant()
+    }
+}
+
+fn main() {
+    let ledger = spawn Ledger;
+    let lease = Node.publish("ledger", ledger, visibility: .Local).expect("publish");
+    let answer = await race [acquire(), cancel_after_poll()];
+    assert(answer == 42);
+    assert(unsafe {
+        released_grants()
+    } == 1);
+    assert(acquire() == 7);
+    lease.close();
+    println("cancelled");
+}

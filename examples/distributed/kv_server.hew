@@ -8,8 +8,6 @@
 // Then run `HEW_NODE_CLUSTER=server.enrollment kv_server [port]` and
 // `HEW_NODE_CLUSTER=client.enrollment kv_client [host] [port]`. Without
 // HEW_NODE_CLUSTER, each program prints its credential and exits.
-import std.net.service;
-
 import std.os;
 
 actor KeyValue {
@@ -46,23 +44,13 @@ fn main() {
     }
     let empty: HashMap<string, string> = HashMap.new();
     let store = spawn KeyValue { store: empty };
-    Node.register("kv", store).expect("register");
-    let peer = select {
-        peer from service.wait_peer() => peer.expect("authenticated client"),
-        _ from os.wait_for_shutdown() => {
-            Node.shutdown();
-            return;
-        }
-    };
-    let export = service.offer(peer, store).expect("client accepts KeyValue service");
-    println("[kv-server] KeyValue service offered to authenticated client");
-
-    // Keep the export alive while the client performs its round trips.
+    let publication = Node.publish("kv", store, visibility: .Cluster).expect("publish KeyValue");
+    println("[kv-server] KeyValue service published");
     select {
         _ from os.wait_for_shutdown() => {}
         after 30s => {}
     };
-    export.close();
+    publication.close();
     Node.shutdown();
     println("[kv-server] shutdown complete");
 }

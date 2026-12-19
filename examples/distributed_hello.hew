@@ -1,11 +1,8 @@
 //! Status: runnable
 //! Description: Node identity and actor discovery with local actor calls.
 
-// Demonstrates Node identity and registry discovery alongside local actor
-// calls. Node APIs are native-only; wasm/sandbox builds do not include mesh
-// networking. Registry names return Location metadata and do not authorize
-// actor calls. A remote client must receive an exported service over an
-// authenticated PeerSession before calling the actor.
+// A publication lets admitted peers look up a typed actor handle. A local
+// lookup works even before Node.start. Mesh networking requires native Hew.
 actor Counter {
     var count: i64;
     #[wire]
@@ -38,11 +35,10 @@ fn main() {
         .Some(id) => println(f"this node's key-derived identity: {id}"),
         .None => println("node identity unavailable"),
     }
-    Node.register("counter", counter).expect("register");
-    // A remote deployment can register this name for discovery, but the
-    // returned Location is not callable. The issuer must offer `counter` over
-    // an authenticated PeerSession, and the client must receive the service
-    // before calling its #[wire] `increment` handler.
+    let publication = Node.publish("counter", counter, visibility: .Cluster).expect("publish counter");
+    let found = Node.lookup<Counter>("counter").expect("counter");
+    assert(found is counter);
+    publication.close();
     Node.shutdown();
     println("Counter node demo complete");
 }

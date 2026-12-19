@@ -64,11 +64,13 @@ The upgraded worker declares `Worker: Compute + Status`. Both parents inherit
 `Identity.name`. The emitted interface includes `name()` once. One actor
 owns the mailbox and state for all three operations.
 
-Each registration locates a node. The cluster credentials authenticate the
-peer, and the worker explicitly offers that peer a grant. Only then does the
-coordinator check whether the offered operations satisfy its interface.
-The launcher expects `ServiceError.Incompatible` for a mismatch. A discovery,
-peer or grant error fails the example. The detailed schema differences in
+Each worker uses the coordinator as a seed and publishes its actor with
+`.Cluster` visibility. The node retries an interrupted handshake and
+advertises the publication when the session opens. The coordinator waits
+for the name to appear and calls `Node.lookup<Worker>(name)`. At
+lookup the worker checks the coordinator's contract before granting a
+handle. The launcher expects `LookupError.TypeMismatch` for incompatible
+contracts. Other lookup failures fail the example. The schema differences in
 the table come from the local files supplied to `hew wire check`.
 
 ## What to look for
@@ -93,8 +95,9 @@ REFUSED fallible
 DONE upgraded 5 64
 DONE B 6 81
 READY next
-OFFERED next
+CONNECTED next
 REFUSED B missing capacity
+CONNECTED next
 DONE capacity=1 7 100
 DONE upgraded 8 121
 STOP B calls=8
@@ -113,8 +116,8 @@ through its original grant.
 
 The second coordinator requires `capacity()`. B has a handler with that
 name, but its public contract omits it. The second coordinator refuses B
-without sending it a job. The upgraded worker grants access to the new
-coordinator separately. It reports one available slot and completes job 7.
+without sending it a job. The second coordinator looks up the same
+publication and gets an independent handle. It reports one available slot and completes job 7.
 
 The launcher stops the new coordinator and sends traffic back to the first.
 Job 8 uses the original handle to the same running worker. Its six calls
@@ -143,7 +146,9 @@ Both views declare `compute(value: i64) -> i64 fails string` so the
 provider can decline a job before it reaches the engine. The
 [updated view](retire/updated.hew) adds `capacity()`. The launcher checks
 compatibility in both directions, then matches the node ID printed by
-each client to the recipient of its grant.
+each client to the peer the provider authenticated. The legacy client gets
+a session export. The updated client looks up a publication restricted to
+its node ID.
 
 1. The [original view](retire/original.hew) admits job 9 and waits on a
    stream. The provider stops admitting original jobs and reports one
@@ -196,7 +201,7 @@ binary once. The newer coordinator gets both published interfaces.
 
 **Worker first.** The newer interface needs `available()`. The original
 worker keeps that operation private, so the first attempt prints
-`REFUSED warehouse missing available`. Once the replacement offers it,
+`REFUSED warehouse missing available`. Once the replacement publishes it,
 the new coordinator can check stock and reserve order 28. Stop that
 coordinator and the restarted one places order 29 with its own grant.
 Four units remain. Asking for order 27 again still returns eight, the

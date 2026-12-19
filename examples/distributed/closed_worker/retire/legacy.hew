@@ -1,7 +1,6 @@
 import view.{Worker};
 import audit.{Audit};
 import std.io;
-import std.net.cluster;
 import std.net.service;
 
 fn refused(worker: Worker) {
@@ -13,7 +12,7 @@ fn refused(worker: Worker) {
 }
 
 pub fn run() {
-    let provider = cluster.wait_registered("provider").expect("discover provider").node_id();
+    let provider = service.wait_peer().expect("provider session");
     let worker = service.receive_from<Worker>(provider).expect("original worker");
     assert(io.read_line().expect("read start").expect("launcher") == "start");
     let answer = worker.compute(9).expect("outstanding reply");

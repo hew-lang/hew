@@ -1148,3 +1148,49 @@ fn main() {
         "",
     );
 }
+
+/// Interrupt a real lookup after its grant is ready but before the compiler
+/// takes the result. The other branch waits on the poll probe's condition.
+#[cfg(target_os = "linux")]
+#[test]
+fn cancelling_a_ready_lookup_releases_its_untaken_handle() {
+    require_codegen();
+    let dir = tempdir();
+    let fixtures = support::repo_root().join("hew-cli/tests/fixtures/publication");
+    let object = dir.path().join("poll.o");
+    let mut cc = Command::new("cc");
+    cc.args(["-c", "-std=c11"])
+        .arg(fixtures.join("poll.c"))
+        .arg("-o")
+        .arg(&object);
+    support::assert_success(
+        &run_bounded_command(cc, "compile lookup probe"),
+        "lookup probe",
+    );
+    for opt in ["0", "2"] {
+        let binary = dir.path().join(format!("lookup-{opt}"));
+        let mut build = Command::new(hew_binary());
+        build
+            .arg("build")
+            .arg(fixtures.join("cancel.hew"))
+            .args([
+                "--opt-level",
+                opt,
+                "--link-lib",
+                "-Wl,--wrap=hew_remote_call_poll",
+                "--link-lib",
+                "-Wl,--wrap=hew_remote_call_free",
+                "--link-lib",
+            ])
+            .arg(&object)
+            .arg("-o")
+            .arg(&binary);
+        support::assert_success(
+            &run_bounded_command(build, "build lookup cancellation"),
+            "lookup cancellation",
+        );
+        let output = run_bounded_command(Command::new(binary), "cancel a ready lookup");
+        support::assert_success(&output, "cancel lookup");
+        assert_eq!(output.stdout, b"cancelled\n");
+    }
+}

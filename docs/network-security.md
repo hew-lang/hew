@@ -36,6 +36,11 @@ printed credential with `hew node admit --credential HEX`.
 [`examples/distributed`](../examples/distributed) has a complete client and
 server.
 
+For region-based visibility, have the operator include `--region eu` when
+issuing the client's enrolment. The authority signs the region with the
+credential. A filter such as `.Filter(|peer| peer.region == "eu")` excludes
+clients without that signed region.
+
 An empty cluster path permits isolated operation and refuses all peers.
 
 For managed deployments, [SPIFFE workload admission](spiffe.md) obtains
@@ -110,7 +115,7 @@ A Unix socket, loopback address or gateway never grants additional trust.
 | Node identity         | An Ed25519 node signer. The `NodeId` is derived from the public key, so a peer cannot claim another node's identity.                                                                                                      |
 | Cluster membership    | The runtime verifies a signed native enrolment or an authorized X.509-SVID, then verifies the node signer on the current TLS session.                                                                                     |
 | Traffic between nodes | Unix sockets, TCP and QUIC mesh use mutual TLS 1.3 with X25519MLKEM768. Direct and relayed node connections require hybrid key establishment and bind the handshake record (identity, session, enrolment) to the channel. |
-| Actor state           | An enrolled peer can call an actor only after the owner offers it with `peer.export(actor)`, and only through that actor's `#[wire]` handlers. A registered name gives a location, not access.                            |
+| Actor state           | A remote call needs a compatible grant from `Node.lookup<A>(name)` or `peer.export(actor)`. Only the public wire operations are available. A `Location` alone grants no access.                                           |
 | Restarts and replays  | Persistent restarts advance a durable session number. A connection from an earlier session, and a location that names one, is refused (`StaleRef`). Requests are never replayed across connections.                       |
 
 ## Who is trusted
@@ -123,13 +128,18 @@ A Unix socket, loopback address or gateway never grants additional trust.
     address or IPv6 /64. Local sockets share one source allowance.
   - A quic-mesh handshake has 5 seconds, and at most 64 run at once.
   - A handshake record is at most 8 KiB, and an application frame is at most 16 MiB.
-- **Enrolled peers are partly trusted.** They are cluster members: they take
-  part in membership (SWIM), name gossip, and the actor services offered to
-  them. Every frame they send is decoded with bounded, checked readers that
-  reject unknown, duplicate, missing or trailing fields. They cannot call actors
-  that were not offered to them, spawn actors, or run code on another node. A
-  node can relay another node's traffic, but it cannot vouch for that node's
-  identity: the endpoints authenticate each other end to end through the relay.
+- **Limit publication visibility.** Use `.Local` for this process, `.Cluster`
+  for every admitted member, or `.Filter(predicate)` to check the caller at
+  lookup. A denied lookup returns `LookupError.NotFound` even if its contract
+  is incompatible. Close the publication to revoke its grants. Repointing
+  a name leaves earlier grants live.
+- **Enrolled peers are partly trusted.** Members take part in membership
+  (SWIM), name gossip and authorized actor calls. Every frame they send is
+  decoded with bounded, checked readers that reject unknown, duplicate,
+  missing or trailing fields. A member cannot call an actor without a grant,
+  spawn actors or run its own code on another node. Relays forward traffic
+  without vouching for either endpoint. The endpoints authenticate each other
+  end to end through the relay.
 - **The local machine is trusted.** Hew creates keys, enrolments and session
   journals with owner-only access. It refuses files with wider permissions.
   Protect the parent directories and the local workload agent as well.

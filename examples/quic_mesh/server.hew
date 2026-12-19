@@ -10,9 +10,6 @@
 //   HEW_NODE_CLUSTER=client.enrollment hew run examples/quic_mesh/client.hew
 //
 // Without HEW_NODE_CLUSTER, each program prints its public signing key and exits.
-import std.net;
-import std.net.cluster;
-
 import std.os;
 
 actor Counter {
@@ -29,23 +26,6 @@ actor Counter {
     }
 }
 
-// This two-node example offers its service to the other enrolled member.
-fn authenticated_peer() -> net.PeerSession {
-    let local = Node.id().expect("local identity");
-    let observation = cluster.watch().expect("watch peers");
-    loop {
-        for member in observation.snapshot().expect("peer snapshot").members {
-            if member.id != local && member.state == cluster.State.Alive {
-                match Node.peer(member.id) {
-                    .Ok(peer) => return peer,
-                    .Err(_) => {}
-                }
-            }
-        }
-        assert(observation.changes.recv().is_some());
-    }
-}
-
 fn main() {
     let config = NodeConfig { listen: ["quic://127.0.0.1:9000"], key: "quic-mesh-server.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [] };
     Node.start(config).expect("QUIC mesh node starts");
@@ -55,18 +35,8 @@ fn main() {
         return;
     }
     let counter = spawn Counter { count: 0 };
-    Node.register("counter", counter).expect("register");
-    let peer = select {
-        peer from authenticated_peer() => peer,
-        _ from os.wait_for_shutdown() => {
-            Node.shutdown();
-            return;
-        }
-    };
-    let export = peer.export(counter).expect("client accepts Counter service");
-    println("[server] Counter service offered to authenticated client");
-
-    // Keep the grant alive while the client makes its completion calls.
+    let publication = Node.publish("counter", counter, visibility: .Cluster).expect("publish Counter");
+    println("[server] Counter service published");
     select {
         _ from os.wait_for_shutdown() => {}
         after 30s => {
@@ -75,7 +45,7 @@ fn main() {
             }
         }
     };
-    export.close();
+    publication.close();
     Node.shutdown();
     println("[server] shut down");
 }

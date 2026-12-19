@@ -35,11 +35,10 @@ fn registered(kx: string, number: i64) {
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
-    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [] }).expect("client start");
-    let local = spawn Marker;
-    Node.register("client", local).expect("register client");
     let port = fs.read(f"{kx}/server.ready").expect("port");
-    Node.connect(f"tcp://127.0.0.1:{port}").expect("connect");
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [f"tcp://127.0.0.1:{port}"] }).expect("client start");
+    let local = spawn Marker;
+    let client_publication = Node.publish("client", local, visibility: .Cluster).expect("publish");
     let id = cluster.wait_registered("server").expect("server").node_id();
     scope {
         let second = fork {
@@ -53,18 +52,19 @@ fn main() {
             let _ = service.receive_from<v3.Ledger>(id).expect("only V3");
         };
         registered(kx, 2);
-        if scenario == "pending_exact" {
+        let waiting = if scenario == "pending_exact" {
             let first = fork {
                 let ledger = service.receive_from<v1.Ledger>(id).expect("exact V1");
                 let receipt = ledger.post(v1.Entry { amount: v1.Value { value: 5 } }).expect("V1 post");
                 assert(receipt.amount.value == 42);
             };
             registered(kx, 3);
-            Node.register("waiting", local).expect("three receivers");
+            let waiting_publication = Node.publish("waiting", local, visibility: .Cluster).expect("publish");
             await first;
+            waiting_publication
         } else {
-            Node.register("waiting", local).expect("two receivers");
-        }
+            Node.publish("waiting", local, visibility: .Cluster).expect("publish")
+        };
         await third;
         let has_memo = await second;
         assert(has_memo == (scenario == "pending_exact"));

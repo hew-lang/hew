@@ -595,6 +595,7 @@ async fn send_response(
         return;
     };
     if !outgoing.can_start() {
+        outgoing.fail_timed_out();
         return;
     }
     let (status, content_type) = head;
@@ -1217,6 +1218,14 @@ pub unsafe extern "C" fn hew_http_respond_stream(
     status: i32,
     content_type: *const HewString,
 ) -> *mut HewSink {
+    clear_listen_error();
+    let deadline_ns = hew_runtime::io_deadline::current_deadline_ns();
+    if hew_runtime::io_deadline::deadline_expired(deadline_ns) {
+        let message = "http.respond_stream: deadline exceeded".to_owned();
+        set_last_error(message.clone());
+        set_listen_error(i64::from(library::TIMED_OUT_ERRNO), message);
+        return std::ptr::null_mut();
+    }
     // SAFETY: the caller borrows the managed string.
     let head = match unsafe { response_head(status, content_type) } {
         Ok(head) => head,
@@ -1245,7 +1254,8 @@ pub unsafe extern "C" fn hew_http_respond_stream(
     // Bounded — backpressure if the network is slower than the producer.
     let (sink, mut reader) = content_sink(64);
     let outgoing = Outgoing::Streamed {
-        _receipt: reader.take_receipt(),
+        receipt: reader.take_receipt(),
+        deadline_ns,
     };
     runtime.spawn(send_response(
         inner,

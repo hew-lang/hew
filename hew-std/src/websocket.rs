@@ -1738,10 +1738,23 @@ impl Drop for HewWsServer {
     }
 }
 
-fn accept_cancelled(inner: &HewWsServerInner, request: Option<&SocketCancellation>) -> bool {
-    inner.cancel.load(Ordering::Acquire)
+fn check_accept_abort(
+    inner: &HewWsServerInner,
+    request: Option<&SocketCancellation>,
+) -> Option<HewWsAcceptResult> {
+    if inner.cancel.load(Ordering::Acquire)
         || library::listeners_closed()
-        || request.is_some_and(SocketCancellation::is_cancelled)
+        || request.is_some_and(SocketCancellation::is_explicitly_cancelled)
+    {
+        return Some(HewWsAcceptResult::Cancelled);
+    }
+    if request.is_some_and(SocketCancellation::is_timed_out) {
+        return Some(HewWsAcceptResult::Error(
+            WS_TIMED_OUT,
+            "websocket.accept: deadline exceeded".to_owned(),
+        ));
+    }
+    None
 }
 
 fn accept_connection(
@@ -1749,14 +1762,14 @@ fn accept_connection(
     request: Option<&SocketCancellation>,
 ) -> HewWsAcceptResult {
     loop {
-        if accept_cancelled(inner, request) {
-            return HewWsAcceptResult::Cancelled;
+        if let Some(abort) = check_accept_abort(inner, request) {
+            return abort;
         }
 
         match inner.listener.accept() {
             Ok((stream, _addr)) => {
-                if accept_cancelled(inner, request) {
-                    return HewWsAcceptResult::Cancelled;
+                if let Some(abort) = check_accept_abort(inner, request) {
+                    return abort;
                 }
                 let mut stream = match DeadlineTcp::new(stream) {
                     Ok(stream) => stream,
@@ -1799,14 +1812,13 @@ fn accept_connection(
                 std::thread::sleep(READER_WAIT_POLL);
             }
             Err(err) => {
-                return if accept_cancelled(inner, request) {
-                    HewWsAcceptResult::Cancelled
-                } else {
-                    HewWsAcceptResult::Error(
-                        ws_io_errno(&err),
-                        format!("websocket.accept: listener accept failed: {err}"),
-                    )
-                };
+                if let Some(abort) = check_accept_abort(inner, request) {
+                    return abort;
+                }
+                return HewWsAcceptResult::Error(
+                    ws_io_errno(&err),
+                    format!("websocket.accept: listener accept failed: {err}"),
+                );
             }
         }
     }
@@ -1824,8 +1836,8 @@ fn accept_cancellable_handshake(
     let deadline = Instant::now() + SERVER_HANDSHAKE_TIMEOUT;
     let mut handshake = match tungstenite::accept_with_config(stream, Some(config)) {
         Ok(mut ws) => {
-            if accept_cancelled(inner, request) {
-                return HewWsAcceptResult::Cancelled;
+            if let Some(abort) = check_accept_abort(inner, request) {
+                return abort;
             }
             if let Err(err) = set_server_websocket_blocking(&mut ws) {
                 return HewWsAcceptResult::Error(
@@ -1845,8 +1857,8 @@ fn accept_cancellable_handshake(
     };
 
     loop {
-        if accept_cancelled(inner, request) {
-            return HewWsAcceptResult::Cancelled;
+        if let Some(abort) = check_accept_abort(inner, request) {
+            return abort;
         }
         if Instant::now() >= deadline {
             return HewWsAcceptResult::Error(
@@ -1857,8 +1869,8 @@ fn accept_cancellable_handshake(
         std::thread::sleep(READER_WAIT_POLL);
         match handshake.handshake() {
             Ok(mut ws) => {
-                if accept_cancelled(inner, request) {
-                    return HewWsAcceptResult::Cancelled;
+                if let Some(abort) = check_accept_abort(inner, request) {
+                    return abort;
                 }
                 if let Err(err) = set_server_websocket_blocking(&mut ws) {
                     return HewWsAcceptResult::Error(
@@ -1866,8 +1878,8 @@ fn accept_cancellable_handshake(
                         format!("websocket.accept: failed to restore blocking mode: {err}"),
                     );
                 }
-                if accept_cancelled(inner, request) {
-                    return HewWsAcceptResult::Cancelled;
+                if let Some(abort) = check_accept_abort(inner, request) {
+                    return abort;
                 }
                 return HewWsAcceptResult::Accepted(Box::new(ws));
             }

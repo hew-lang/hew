@@ -64,6 +64,7 @@ async function run(bytecode, options = {}) {
   return await runBytecode(bytecode, {
     fixtureId: "v1-test",
     traceId: "trace:v1-test",
+    directoryRoots: options.directoryRoots,
     replay: {
       seed: options.seed ?? 3,
       step_budget: options.stepBudget ?? 10_000,
@@ -1274,4 +1275,96 @@ test("v1: deadline_remaining reports virtual nanoseconds of the earliest scope",
   );
   assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
   assert.equal(stdout(trace), "50\n-1\n");
+});
+
+test("v1: positive file deadline waits for host promise without advancing virtual time", async () => {
+  const savedStorage = Object.getOwnPropertyDescriptor(
+    globalThis.navigator,
+    "storage",
+  );
+  const root = {
+    kind: "directory",
+    name: "root",
+    async resolve(target) {
+      return target === root ? [] : null;
+    },
+    async getFileHandle(name) {
+      assert.equal(name, "note.txt");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return {
+        kind: "file",
+        name,
+        async getFile() {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return new Blob(["from-host"]);
+        },
+      };
+    },
+  };
+  Object.defineProperty(globalThis.navigator, "storage", {
+    configurable: true,
+    value: {
+      async getDirectory() {
+        return root;
+      },
+    },
+  });
+  try {
+    const trace = await run(
+      pkg({
+        strings: ["note.txt"],
+        runtime_families: [
+          PRINT_LN,
+          { id: 1, family: "BytesDecodeUtf8Lossy" },
+        ],
+        externs: [
+          { id: 0, symbol: "hew_io_deadline_enter" },
+          { id: 1, symbol: "hew_io_deadline_leave" },
+          { id: 2, symbol: "hew_file_read_bytes" },
+        ],
+        functions: [
+          fn(0, "main", [
+            block(
+              0,
+              [
+                {
+                  op: "const.int",
+                  dst: 0,
+                  value: "3600000000000",
+                  ty: "i64",
+                  span: null,
+                },
+                { op: "const.str", dst: 1, str: 0, span: null },
+              ],
+              deadlineCall(0, 2, 1, [0]),
+            ),
+            block(1, [], {
+              op: "extern.call",
+              extern: 2,
+              args: [{ value: 1, decision: "borrow" }],
+              result: { value: 3, own: "owned" },
+              result_shape: null,
+              normal: { to: 2, args: [] },
+              unwind: null,
+              span: null,
+            }),
+            block(2, [], deadlineCall(1, null, 3, [2])),
+            block(3, [], decodeTerm(3, 4, 4)),
+            block(4, [], printTerm(4, 5)),
+            block(5, [], RETURN_UNIT),
+          ]),
+        ],
+      }),
+      { directoryRoots: { read: root } },
+    );
+    assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
+    assert.equal(stdout(trace), "from-host\n");
+    assert.equal(trace.final_state.virtual_clock.current_ms, 0);
+  } finally {
+    if (savedStorage) {
+      Object.defineProperty(globalThis.navigator, "storage", savedStorage);
+    } else {
+      delete globalThis.navigator.storage;
+    }
+  }
 });

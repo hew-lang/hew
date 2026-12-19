@@ -230,7 +230,7 @@ label = "Ambient I/O deadlines"
 prose_label = "`deadline_remaining()` and per-operation `timeout:`"
 checker = "pass"
 runtime = "cooperative"
-runtime_status = "Files and standard I/O use the earlier of the request deadline, the enclosing scope and the operation timeout. The browser VM uses virtual time. WASI checks expiry before and after synchronous host I/O. The native-only network and readiness operations below retain their capability refusals with a timeout."
+runtime_status = "Files and standard I/O use the earlier of the request deadline, the enclosing scope and the operation timeout. The browser VM uses virtual time. WASI checks expiry before synchronous host I/O and polls stdin readiness against the deadline; preview1 cannot interrupt a host file syscall already in progress. The native-only network and readiness operations below retain their capability refusals with a timeout."
 categories = ["runtime", "io"]
 
 [[feature]]

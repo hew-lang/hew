@@ -237,20 +237,29 @@ export class FrameScheduler {
         let next = this.deadline?.at ?? Infinity;
         for (const timer of this.timers) next = Math.min(next, timer.at);
         const now = this.trace.virtualTimeMs;
-        if (next < Infinity && (!this.frozenClock || next <= now)) {
-          if (!this.frozenClock)
-            this.trace.advanceVirtualClock(Math.max(0, next - now), null);
+        if (next <= now) {
+          this.ranSinceClock = false;
+          this.fireTimers();
+          continue;
+        }
+        // Host promises settle on the JS event loop without advancing virtual
+        // time. Wait for in-flight host work before jumping the virtual clock
+        // to a future timer, or a positive I/O deadline expires immediately.
+        if (this.pendingHostOperations.size > 0) {
+          await new Promise<void>((resolve) => {
+            this.hostReady = resolve;
+          });
+          continue;
+        }
+        if (next < Infinity && !this.frozenClock) {
+          this.trace.advanceVirtualClock(Math.max(0, next - now), null);
           this.ranSinceClock = false;
           this.fireTimers();
           continue;
         }
         // Background turns alone may still answer what `pending` waits for.
         if (this.ready.length === 0) {
-          if (this.pendingHostOperations.size === 0) return "stalled";
-          await new Promise<void>((resolve) => {
-            this.hostReady = resolve;
-          });
-          continue;
+          return "stalled";
         }
       }
       // Native driver budgets count picks. Leave the next frame queued so

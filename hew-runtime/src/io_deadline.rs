@@ -39,6 +39,18 @@ pub extern "C" fn hew_deadline_remaining() -> i64 {
     RequestDeadline::ambient().remaining().unwrap_or(-1)
 }
 
+/// Captured effective I/O deadline in raw monotonic nanoseconds, or -1 for none.
+#[must_use]
+pub fn current_deadline_ns() -> i64 {
+    RequestDeadline::io_cap().raw()
+}
+
+/// Whether a raw monotonic deadline returned by [`current_deadline_ns`] has expired.
+#[must_use]
+pub fn deadline_expired(deadline_ns: i64) -> bool {
+    RequestDeadline::from_raw(deadline_ns).expired()
+}
+
 fn replace_io_cap(next: impl FnOnce(RequestDeadline) -> RequestDeadline) -> i64 {
     // SAFETY: ordinary calls borrow the active segment's live context.
     if let Some(state) = unsafe { crate::turn_poll::published_invocation().as_ref() } {

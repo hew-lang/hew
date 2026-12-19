@@ -24,6 +24,7 @@ unsafe impl Send for Deadline {}
 /// The expiring operation and the failure it completes with.
 struct Expiry {
     operation: Weak<HewAsyncIo>,
+    generation: u64,
     failure: fn() -> IoFailure,
 }
 
@@ -31,7 +32,7 @@ unsafe extern "C" fn expired(context: *mut c_void) {
     // SAFETY: firing or successful removal owns this Box, never both.
     let expiry = unsafe { Box::from_raw(context.cast::<Expiry>()) };
     if let Some(operation) = expiry.operation.upgrade() {
-        operation.complete(Err((expiry.failure)()));
+        operation.complete_for_deadline(expiry.generation, Err((expiry.failure)()));
     }
 }
 
@@ -86,11 +87,19 @@ impl HewAsyncIo {
         // Hold registration through publication: an immediate callback may
         // complete the operation but cannot remove an unpublished handle.
         let mut deadline = self.native.deadline.lock_or_recover();
-        if !self.is_pending() {
-            return;
-        }
+        let generation = {
+            let state = self.state.lock_or_recover();
+            if !matches!(*state, super::State::Pending(_)) {
+                return;
+            }
+            self.native
+                .deadline_generation
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                + 1
+        };
         let payload = Box::into_raw(Box::new(Expiry {
             operation: Arc::downgrade(self),
+            generation,
             failure,
         }));
         // Preserve both the start clock and the duration exactly.
@@ -141,7 +150,12 @@ impl HewAsyncIo {
     }
 
     pub(super) fn clear_deadline(&self) {
-        let deadline = self.native.deadline.lock_or_recover().take();
+        let mut guard = self.native.deadline.lock_or_recover();
+        self.native
+            .deadline_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let deadline = guard.take();
+        drop(guard);
         drop(deadline);
     }
 }

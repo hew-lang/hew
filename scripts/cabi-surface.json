@@ -18864,6 +18864,26 @@
         "result": "none"
       },
       "signature": {
+        "native": "fn hew_stream_last_offload_started() -> bool",
+        "wasm32-wasip1": "fn hew_stream_last_offload_started() -> bool"
+      },
+      "symbol": "hew_stream_last_offload_started"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
         "native": "fn hew_stream_last_write_committed() -> i64",
         "wasm32-wasip1": "fn hew_stream_last_write_committed() -> i64"
       },

@@ -225,6 +225,8 @@ pub struct HewAsyncIo {
 
 #[derive(Default)]
 struct Cleanup {
+    /// Set under the state lock when an offload claims its arguments.
+    offload_started: bool,
     close_observer: Option<crate::program_end::CloseObserver>,
     producers: usize,
     waker: Option<OwnedWaker>,
@@ -524,7 +526,6 @@ impl HewAsyncIo {
         guard: Option<G>,
     ) {
         let result = match result {
-            _ if self.cap.expired() => Err(IoFailure::timed_out()),
             Ok(IoValue::Bytes(bytes)) if u32::try_from(bytes.len()).is_err() => {
                 Err(IoFailure::from_io(
                     "I/O result exceeds Hew bytes capacity",
@@ -1244,10 +1245,11 @@ pub unsafe extern "C" fn hew_async_io_restore_error(operation: *const HewAsyncIo
     match &*state {
         State::Ready(Err(error)) => {
             operation.restore_write_committed(error);
-            crate::stream_error::set_last_error_with_errno_and_kind(
+            crate::stream_error::restore_operation_error(
                 error.message.clone(),
                 error.errno,
                 error.kind,
+                operation.cleanup.lock_or_recover().offload_started,
             );
         }
         State::Ready(Ok(IoValue::Offload(env))) => env.error.restore(),

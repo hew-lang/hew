@@ -551,14 +551,6 @@ impl Display for CommitError {
 
 impl Error for CommitError {}
 
-// A detached write may still finish, so the caller cannot assume the
-// target was left untouched.
-impl From<OffloadError> for CommitError {
-    fn from(value: OffloadError) -> CommitError {
-        CommitError.Uncertain(IoError.from(value))
-    }
-}
-
 /// Replace `path` with `data` so readers see the old content or the new,
 /// never a mix, and the new content survives a crash once this returns `Ok`.
 ///
@@ -585,11 +577,21 @@ impl From<OffloadError> for CommitError {
 /// ```
 pub fn write_atomic(path: string, data: bytes) fails CommitError {
     match unsafe {
-        hew_file_write_atomic(path, data)?
+        hew_file_write_atomic(path, data)
     } {
-        0 => {}
-        1 => return error CommitError.NotCommitted(last_io_error()),
-        _ => return error CommitError.Uncertain(last_io_error()),
+        .Ok(0) => {}
+        .Ok(1) => return error CommitError.NotCommitted(last_io_error()),
+        .Ok(_) => return error CommitError.Uncertain(last_io_error()),
+        .Err(failure) => {
+            // A detached worker may still rename the file. A refused or
+            // unclaimed job can never reach the staging directory.
+            if unsafe {
+                hew_stream_last_offload_started()
+            } {
+                return error CommitError.Uncertain(IoError.from(failure));
+            }
+            return error CommitError.NotCommitted(IoError.from(failure));
+        }
     }
 }
 
@@ -1037,6 +1039,8 @@ extern "C" {
     fn hew_file_read_stream_is_valid(stream: FileReadStream) -> bool;
     fn hew_stream_has_error() -> bool;
     fn hew_stream_last_error() -> string;
+    #[runtime_capability(value)]
+    fn hew_stream_last_offload_started() -> bool;
     fn hew_stream_last_errno() -> i32; // INTERNAL-ABI: OS errno from thread-local; 0 when none recorded
     fn hew_stream_last_error_kind() -> i32; // INTERNAL-ABI: canonical cross-platform error-kind tag; 0 when none
     fn hew_errno_kind(errno: i32) -> i32; // INTERNAL-ABI: canonical tag for a raw errno in the running target's errno space

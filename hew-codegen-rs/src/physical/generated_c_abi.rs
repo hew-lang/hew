@@ -1064,6 +1064,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_stream_last_errno", Some(Abi::Scalar("i", "")), Some(Abi::Scalar("i", ""))),
     ("hew_stream_last_error", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_stream_last_error_kind", Some(Abi::Scalar("i", "")), Some(Abi::Scalar("i", ""))),
+    ("hew_stream_last_offload_started", Some(Abi::Scalar("b", "")), Some(Abi::Scalar("b", ""))),
     ("hew_stream_last_write_committed", Some(Abi::Scalar("l", "")), Some(Abi::Scalar("l", ""))),
     ("hew_stream_next_layout", Some(Abi::Scalar("pppi", "")), Some(Abi::Scalar("pppi", ""))),
     ("hew_stream_operation_fault_native", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),

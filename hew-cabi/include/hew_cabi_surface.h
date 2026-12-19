@@ -6178,6 +6178,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1364] = {
      "\"wasm32-wasip1\": \"fn hew_stream_last_error_kind() -> i32\"}",
      "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_stream_last_offload_started",
+     "{\"native\": \"fn hew_stream_last_offload_started() -> bool\", "
+     "\"wasm32-wasip1\": \"fn hew_stream_last_offload_started() -> bool\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_stream_last_write_committed",
      "{\"native\": \"fn hew_stream_last_write_committed() -> i64\", "
      "\"wasm32-wasip1\": \"fn hew_stream_last_write_committed() -> i64\"}",

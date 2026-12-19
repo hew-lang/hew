@@ -837,6 +837,10 @@ fn atomic_write_distinguishes_a_missing_grant_from_an_unconfirmed_rename() {
         dir.path().join("replace.hew"),
         r#"import std.fs;
 fn main() {
+    match fs.write_atomic("refused", b"never written", timeout: 0ns) {
+        .Err(fs.CommitError.NotCommitted(fs.IoError.TimedOut(_))) => {}
+        _ => panic("a refused replacement did not start"),
+    }
     match fs.write_atomic("state", "next\0receipt".to_bytes()) {
         .Err(fs.CommitError.NotCommitted(_)) => println("unchanged"),
         .Err(fs.CommitError.Uncertain(_)) => println("durability unknown"),

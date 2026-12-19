@@ -151,6 +151,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         async_io::hew_async_io_status,
         async_io::hew_async_io_take_offload,
         stream_error::hew_stream_last_error_kind,
+        stream_error::hew_stream_last_offload_started,
         turn_poll::hew_stackful_wait_begin,
         turn_poll::hew_stackful_wait,
         turn_poll::hew_stackful_wait_end,

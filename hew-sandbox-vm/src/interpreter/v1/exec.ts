@@ -5317,12 +5317,9 @@ class ExecutorV1 {
     // Actor tasks already belong to their actor's turn. Main depends only
     // on the tasks being joined; a runnable sibling is not a way to wake it.
     if (!act.context.actor && act.context.waitingOnTasks) {
-      const pending = new Set(act.context.waitingOnTasks);
-      for (const task of pending) {
+      for (const task of act.context.waitingOnTasks) {
         if (task.done || task.close) continue;
-        if (task.members) {
-          for (const member of task.members) pending.add(this.taskFor(member));
-        } else targets.push(task.turn?.actor ?? undefined);
+        targets.push(task.turn?.actor ?? undefined);
       }
     }
     const actors = targets.filter((target) => target !== undefined);

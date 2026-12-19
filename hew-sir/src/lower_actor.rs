@@ -1784,7 +1784,11 @@ impl Builder<'_, '_> {
                 self,
                 argument,
                 "actor construction argument",
-                OwnedBindingUse::Copy,
+                if argument.intent == hew_hir::IntentKind::Consume {
+                    OwnedBindingUse::Move
+                } else {
+                    OwnedBindingUse::Copy
+                },
             )?;
             if !self.is_open() {
                 return Ok(None);

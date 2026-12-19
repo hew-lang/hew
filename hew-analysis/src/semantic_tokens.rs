@@ -816,8 +816,10 @@ enum Mode { Ready { private: i64; } }
     fn contextual_words_are_keywords_exactly_where_the_parser_reads_them() {
         let source = r#"
 fn take(consume owned: string, consume: i64) -> i64 {
-    let f: fn[once, suspends](consume string) -> i64 = |consume value: string| 1;
+    let f: fn[once, send, suspends](consume string) -> i64 = |consume value: string| 1;
     defer err { }
+    let send = 0;
+    let nowait = 0;
     let consume = 1;
     let handle = 2;
     let err = 3;
@@ -835,12 +837,15 @@ fn work() -> i64 fails string { return error "no"; }
         assert!(keyword("consume", 0), "parameter modifier");
         assert!(keyword("once", 0));
         assert!(keyword("suspends", 0));
+        assert!(keyword("send", 0));
         assert!(keyword("handle", 1), "handle clause");
         assert!(keyword("err", 0), "defer err");
         // Parsed as ordinary names.
         assert!(!keyword("consume", 1), "parameter named consume");
         assert!(!keyword("handle", 0), "binding named handle");
         assert!(!keyword("err", 1), "binding named err");
+        assert!(!keyword("send", 1), "binding named send");
+        assert!(!keyword("nowait", 0), "binding named nowait");
     }
 
     /// Every word in the contextual table is promoted at a site the parser
@@ -924,6 +929,7 @@ fn run(original: string) -> i64 fails string {
 }
 
 fn twice(f: fn[once, clone, suspends]() -> i64) -> i64 { 1 }
+fn invoke(f: fn[send, nowait]() -> i64) -> i64 { f() }
 
 trait Step { fn[suspends] go(self); }
 interface Reader { receive fn read() -> i64; }

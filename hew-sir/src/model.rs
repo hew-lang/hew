@@ -483,6 +483,16 @@ pub struct SemSignature {
 }
 
 impl SemSignature {
+    /// The body can wait for a callback even when a specific application
+    /// has been proved non-waiting by the checker.
+    #[must_use]
+    pub fn has_transparent_callback(&self) -> bool {
+        self.params.iter().any(|param| {
+            matches!(param.ty.callable_body(), ResolvedTy::Function { capabilities, .. }
+                if capabilities.wait == hew_types::CallableWait::Parameter)
+        })
+    }
+
     /// A `var self` method: its first parameter is a receiver its caller sees
     /// again, in the dual return and handed back when it fails. An owning
     /// receiver is consumed and a plain one copied, so both come back whole.
@@ -1070,6 +1080,11 @@ pub struct SemStructuralRender {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SemModule {
+    /// Direct applications whose callback dependencies the checker proved
+    /// synchronous. The same callee can have other, waiting applications.
+    pub nonwaiting_applications: std::collections::BTreeSet<(CallableId, OpId, CallableId)>,
+    /// Generator values with a checker proof that releasing the producer cannot wait.
+    pub nonwaiting_generators: std::collections::BTreeSet<(CallableId, crate::ValueId)>,
     pub c_abi: hew_types::c_abi::SourceCAbi,
     pub coverage: crate::CoveragePlan,
     /// Checked rendering selections and alias-preserving child identities.
@@ -1433,11 +1448,14 @@ pub fn collection_value_dependencies(
                     ty.user_facing()
                 )
             })?;
-        // A bit-copyable component carries no ownership obligation, so there
+        // A bit-copyable component or raw handle owns no fields, so there
         // is nothing to describe. This covers the fixed-width compiler
         // carriers (`NodeId`, `Location`) whose source fields are not
         // constructible and so have no aggregate shape.
-        if fact.class == hew_types::ValueClass::BitCopy {
+        if matches!(
+            fact.class,
+            hew_types::ValueClass::BitCopy | hew_types::ValueClass::AffineHandle
+        ) {
             continue;
         }
         // Collections can own affine components. The selected operation's

@@ -187,6 +187,11 @@ declaration, not a name the emitter invented. `native_capability`, present
 only for a runtime endpoint the capability manifest marks native-only, is that
 row's label; a refusal names it, and admission still keys on `symbol`.
 
+An opaque constructor returning an owned value carries `result_resource`.
+A numeric index selects the resource's close method. Explicit `null` marks
+a raw affine handle with no automatic close. Only a bit-copyable handle
+omits the field.
+
 ## Functions
 
 ```jsonc

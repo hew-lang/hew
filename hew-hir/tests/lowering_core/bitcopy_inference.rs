@@ -132,9 +132,7 @@ fn struct_with_non_bitcopy_field_is_not_inferred_bitcopy() {
 fn zero_field_extern_backed_record_is_bitcopy_handle_stand_in() {
     // The FFI handle stand-in shape: a zero-field record produced and
     // consumed only by `#[extern_symbol]` methods. Its values exist behind the C ABI, so the
-    // record classifies as a pointer-width `BitCopy` stand-in — the same class
-    // the `#[opaque]` rule assigns — instead of falling to
-    // `Strategy::UnknownBlocked` at the MIR boundary.
+    // record classifies as a pointer-width `BitCopy` stand-in.
     let output = lower_checked(
         r"
         pub type Handle {
@@ -288,6 +286,18 @@ fn nested_generic_records_use_exact_checker_value_classes() {
         assert_ne!(
             facts.require(&owned).unwrap().class,
             hew_types::ValueClass::BitCopy
+        );
+    }
+}
+
+#[test]
+fn opaque_handles_and_their_wrappers_are_never_promoted_to_bitcopy() {
+    let output = lower_checked("#[opaque] type Handle {} type Owner { h: Handle; }");
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    for name in ["Handle", "Owner"] {
+        assert_eq!(
+            output.module.type_classes.get(name).map(|row| row.0),
+            Some(ResourceMarker::None)
         );
     }
 }

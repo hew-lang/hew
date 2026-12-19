@@ -19,8 +19,8 @@ use crate::type_facts::CloneKind;
 /// Ownership class of a value.
 ///
 /// The variant order is the join order of the Aggregate rule: a later variant
-/// wins over an earlier one, with `BitCopy` and `View` tied at the bottom and
-/// `CowValue` and `PersistentShare` tied one step above.
+/// wins over an earlier one. Views, shares and raw handles join at the rank
+/// of the aggregate that holds them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ValueClass {
     /// Bit-copyable, carries no obligation.
@@ -31,6 +31,8 @@ pub enum ValueClass {
     CowValue,
     /// Refcounted share (for example, an actor handle).
     PersistentShare,
+    /// A user FFI handle moves but has no implicit foreign destructor.
+    AffineHandle,
     /// Single-owner value with an implicit destructor.
     AffineResource,
     /// Single-owner value with **no** implicit destructor; must be consumed.
@@ -39,13 +41,13 @@ pub enum ValueClass {
 
 impl ValueClass {
     /// Join order of the aggregate rule: any field `Linear` → `Linear`;
-    /// else any field `AffineResource` → `AffineResource`; else any field
+    /// else any field `AffineResource` or `AffineHandle` → `AffineResource`; else any field
     /// `CowValue` or `PersistentShare` → `CowValue`; else `BitCopy`.
     const fn join_rank(self) -> u8 {
         match self {
             Self::BitCopy | Self::View => 0,
             Self::CowValue | Self::PersistentShare => 1,
-            Self::AffineResource => 2,
+            Self::AffineHandle | Self::AffineResource => 2,
             Self::Linear => 3,
         }
     }
@@ -97,6 +99,8 @@ pub struct DeclaredType {
     /// This checked declaration is the classification authority. Types may carry
     /// a copy for ABI/layout consumers; that annotation cannot change the class.
     pub is_opaque: bool,
+    /// Only canonical standard library pass-through IDs may copy opaque bits.
+    pub is_std_handle: bool,
     /// Every value owns an indirect enum box, independently of whether its
     /// payload is recursive or contains other managed values.
     pub is_indirect: bool,
@@ -1010,16 +1014,11 @@ fn classify_uncached(
             match declared.marker {
                 DeclarationMarker::Resource => affine_none,
                 DeclarationMarker::Linear => linear_none,
-                // A fieldless `#[opaque]` declaration with no ownership
-                // marker is an FFI pass-through id whose lifecycle is owned
-                // elsewhere: std's convention is a `#[resource]` wrapper
-                // around it that owns the close (`Deque` around
-                // `DequeHandle`, `Response` around `ResponseHandle`, …). The
-                // id itself carries no obligation - it round-trips through
-                // `extern "C"` as a bare pointer-width value - so it classes
-                // `BitCopy` exactly like any other opaque handle with no
-                // marker, whether or not its name happens to collide with a
-                // compiler builtin (`Location`, `Handle`).
+                // A raw handle's ABI width does not grant permission to copy it.
+                DeclarationMarker::None if declared.is_opaque && !declared.is_std_handle => {
+                    (ValueClass::AffineHandle, CloneKind::None)
+                }
+                // Standard library pass-through IDs retain their audited contracts.
                 DeclarationMarker::None if declared.is_opaque => bits,
                 DeclarationMarker::None => {
                     let facts = classify_declaration(head, args, decls, walk)?;
@@ -1133,7 +1132,7 @@ mod graph_tests {
         for ty in [&ordinary, &annotated] {
             assert_eq!(
                 classify_ty(ty, &ClassContext::new(&declarations)),
-                Ok((ValueClass::BitCopy, CloneKind::Bits))
+                Ok((ValueClass::AffineHandle, CloneKind::None))
             );
         }
     }

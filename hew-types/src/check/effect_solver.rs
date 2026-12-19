@@ -67,6 +67,9 @@ fn cleanup_parameters(targets: impl IntoIterator<Item = CleanupTarget>) -> Param
                 }
             }
             CleanupTarget::Unknown(ty) => type_parameters(&ty, &mut parameters, Demand::Cleanup),
+            CleanupTarget::Callable { ty, .. } if ty.as_generator().is_some() => {
+                type_parameters(&ty, &mut parameters, Demand::Exact);
+            }
             CleanupTarget::Callable { .. } | CleanupTarget::Suspends => {}
         }
     }
@@ -147,6 +150,11 @@ fn effect_parameters(
         else {
             continue;
         };
+        let demands = parameters.entry(owner.clone()).or_default();
+        if let Some(ty) = graph.generator_pull(site) {
+            values.insert(owner.clone());
+            type_parameters(ty, demands, Demand::Exact);
+        }
         if matches!(
             checker.effect_call_target(site),
             Some(CallTarget::IndirectFunctionValue | CallTarget::StaticTraitMethod { .. })
@@ -162,12 +170,7 @@ fn effect_parameters(
         {
             values.insert(owner.clone());
         }
-        let target = call_parameter_transfer(
-            checker,
-            site,
-            call,
-            parameters.entry(owner.clone()).or_default(),
-        );
+        let target = call_parameter_transfer(checker, site, call, demands);
         if let Some((body, actuals, inherited)) = target {
             users.entry(body).or_default().push(ParameterTransfer {
                 owner: owner.clone(),
@@ -370,6 +373,7 @@ enum EffectScope {
     Full,
     Calls,
     Captures,
+    Interceptor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -767,6 +771,28 @@ impl<'a> EffectSolver<'a> {
             },
             &mut dependencies,
         );
+        self.may_wait(dependencies)
+    }
+
+    pub(super) fn generator_may_wait(
+        &mut self,
+        candidates: &super::super::IndirectCallCandidates,
+    ) -> bool {
+        let mut dependencies = Dependencies::default();
+        self.generator_dependencies(
+            Some(candidates),
+            Application {
+                types: &Actuals::new(),
+                values: 0,
+                unknown: true,
+            },
+            "generator release",
+            &mut dependencies,
+        );
+        self.may_wait(dependencies)
+    }
+
+    fn may_wait(&mut self, dependencies: Dependencies) -> bool {
         let ids: Vec<_> = dependencies
             .bodies
             .into_iter()
@@ -777,10 +803,61 @@ impl<'a> EffectSolver<'a> {
             || ids.into_iter().any(|id| self.nodes[id].witness.is_some())
     }
 
+    fn apply_obligation_substitutions(
+        &self,
+        obligation: &super::SuspensionObligation,
+        actuals: &mut Actuals,
+    ) {
+        let EffectBody::Declaration(id) = &obligation.body else {
+            return;
+        };
+        match &obligation.slot {
+            // The coercion site selects the trait implementation for a
+            // generic function value independently of its enclosing body.
+            super::ObligationSlot::Callable(_) => {
+                let site = EffectCallSite::Authored(obligation.key.clone());
+                if matches!(self.checker.effect_call_target(&site),
+                    Some(CallTarget::User(target) | CallTarget::ImplMethod(target)) if target == id)
+                {
+                    actuals.extend(
+                        self.checker
+                            .call_cleanup_substitutions(*id, &site, None, actuals),
+                    );
+                }
+            }
+            super::ObligationSlot::Dyn { receiver, .. } => {
+                actuals.extend(
+                    self.checker
+                        .receiver_cleanup_substitutions(*id, receiver, actuals),
+                );
+                self.checker
+                    .complete_associated_schema_substitutions(actuals);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn obligation(
         &mut self,
         obligation: &super::SuspensionObligation,
     ) -> Vec<(SpanKey, Option<String>, String)> {
+        // Check the open declaration independently of construction. The
+        // abstract solve follows all concrete calls, deferring only effects
+        // that need a substitution. Report an unconditional wait once.
+        if matches!(
+            obligation.slot,
+            super::ObligationSlot::Method(super::MethodContract::Nowait)
+        ) && matches!(obligation.owner, Some(EffectBody::Declaration(id))
+                if self.checker.fn_sigs.get(&id).is_some_and(|sig| !sig.type_params.is_empty()))
+        {
+            if let Some(witness) = self.body(&obligation.body, false) {
+                return vec![(
+                    obligation.key.clone(),
+                    obligation.source_module.clone(),
+                    witness,
+                )];
+            }
+        }
         let contexts = obligation.owner.as_ref().map_or_else(
             || vec![(Actuals::new(), None)],
             |owner| {
@@ -790,36 +867,14 @@ impl<'a> EffectSolver<'a> {
         );
         let mut instances = Vec::new();
         for (mut actuals, boundary) in contexts {
-            // A generic function used as a value has its own application at
-            // the coercion site. The enclosing body's arguments alone cannot
-            // select a trait implementation inside that function.
-            if let (EffectBody::Declaration(id), super::ObligationSlot::Callable(_)) =
-                (&obligation.body, &obligation.slot)
-            {
-                let site = EffectCallSite::Authored(obligation.key.clone());
-                if matches!(self.checker.effect_call_target(&site),
-                    Some(CallTarget::User(target) | CallTarget::ImplMethod(target)) if target == id)
-                {
-                    actuals.extend(
-                        self.checker
-                            .call_cleanup_substitutions(*id, &site, None, &actuals),
-                    );
-                }
-            }
-            if let (
-                EffectBody::Declaration(declaration),
-                super::ObligationSlot::Dyn { receiver, .. },
-            ) = (&obligation.body, &obligation.slot)
-            {
-                let receiver_actuals =
-                    self.checker
-                        .receiver_cleanup_substitutions(*declaration, receiver, &actuals);
-                actuals.extend(receiver_actuals);
-                self.checker
-                    .complete_associated_schema_substitutions(&mut actuals);
-            }
+            self.apply_obligation_substitutions(obligation, &mut actuals);
             let scope = match obligation.slot {
-                super::ObligationSlot::Method(_) => EffectScope::Calls,
+                super::ObligationSlot::Method(
+                    super::MethodContract::ResourceClose | super::MethodContract::RuntimeHook,
+                ) => EffectScope::Calls,
+                super::ObligationSlot::Method(super::MethodContract::Interceptor) => {
+                    EffectScope::Interceptor
+                }
                 _ => EffectScope::Full,
             };
             let mut instance = Self::instance(&obligation.body, &actuals, true, scope);
@@ -828,6 +883,16 @@ impl<'a> EffectSolver<'a> {
                 instance.values = super::super::Checker::origin_type_environment(
                     &value_types,
                     0,
+                    &mut self.values.borrow_mut(),
+                );
+            }
+            if matches!(
+                obligation.slot,
+                super::ObligationSlot::Callable(_) | super::ObligationSlot::Dyn { .. }
+            ) {
+                instance.values = self.checker.transparent_environment(
+                    &obligation.body,
+                    instance.values,
                     &mut self.values.borrow_mut(),
                 );
             }
@@ -924,6 +989,18 @@ impl<'a> EffectSolver<'a> {
         }
         if let Some(calls) = self.calls.get(&instance.body) {
             for (site, invocation) in calls {
+                // Handing the turn to the intercepted handler is permitted.
+                // Its physical continuation still belongs to the full body.
+                if instance.scope == EffectScope::Interceptor
+                    && site.authored_span().is_some_and(|key| {
+                        matches!(
+                            self.checker.actor_delivery_calls.get(key),
+                            Some(crate::actor_delivery::ActorDeliveryCall::Intercept(_))
+                        )
+                    })
+                {
+                    continue;
+                }
                 // try_send never waits. Its element may need cleanup on refusal.
                 if instance.scope == EffectScope::Calls
                     && try_send_element(&self.checker, site, invocation).is_some()
@@ -1033,6 +1110,9 @@ impl<'a> EffectSolver<'a> {
                     witness,
                 );
             }
+            CleanupTarget::Callable { ty, candidates } if ty.as_generator().is_some() => {
+                self.generator_dependencies(Some(&candidates), application, witness, result);
+            }
             CleanupTarget::Callable { ty, candidates } => {
                 if let Ty::Closure { identity, .. } = ty.callable_body() {
                     let mut instance =
@@ -1112,6 +1192,118 @@ impl<'a> EffectSolver<'a> {
         }
     }
 
+    /// A pull and an early release both enter the lazy producer. Use the
+    /// constructor's bindings, including callbacks passed through helpers.
+    fn generator_dependencies(
+        &self,
+        candidates: Option<&super::super::IndirectCallCandidates>,
+        application: Application<'_>,
+        witness: &str,
+        result: &mut Dependencies,
+    ) {
+        let Some(candidates) = candidates else {
+            result.suspends(witness);
+            return;
+        };
+        let mut values = self.values.borrow_mut();
+        let context =
+            Checker::origin_type_environment(application.types, application.values, &mut values);
+        let (origins, complete) = self.checker.resolve_callable_values(
+            candidates,
+            context,
+            &mut values,
+            Some(self.graph),
+        );
+        if !complete || origins.is_empty() {
+            result.suspends(witness);
+        }
+        for origin in origins {
+            let mut add = |body: &EffectBody| {
+                let mut instance = Self::instance(
+                    body,
+                    values.types(origin.actuals),
+                    application.unknown,
+                    EffectScope::Full,
+                );
+                instance.values = origin.actuals;
+                result.body(instance, witness);
+            };
+            match origin.candidate {
+                CallableCandidate::Generator(id) => add(&EffectBody::Generator(id)),
+                CallableCandidate::GeneratorBlock(site) => add(&EffectBody::GeneratorBlock(site)),
+                CallableCandidate::GeneratorCall(site) => {
+                    match self
+                        .checker
+                        .expr_types
+                        .get(&site)
+                        .map(|ty| self.checker.normalize_for_use(ty))
+                    {
+                        Some(Ty::Generator { producers, .. }) if !producers.is_empty() => {
+                            for producer in producers {
+                                add(&producer.body);
+                            }
+                        }
+                        _ => result.suspends(witness),
+                    }
+                }
+                _ => result.suspends(witness),
+            }
+        }
+    }
+
+    fn callback_dependencies(
+        &self,
+        candidates: &super::super::IndirectCallCandidates,
+        site: Option<&SpanKey>,
+        application: Application<'_>,
+        name: &str,
+        result: &mut Dependencies,
+    ) {
+        // Storage, fork and defer constraints are discharged on the incoming
+        // argument edges. Do not blame a wrapper for the same wait.
+        if !candidates.may_be_unknown && !candidates.known.is_empty() && candidates.known.iter().all(|candidate| matches!(candidate, CallableCandidate::Formal(id) if self.graph.constrained.contains_key(id))) {
+            return;
+        }
+        let (origins, complete) = self.checker.resolve_callable_values(
+            candidates,
+            application.values,
+            &mut self.values.borrow_mut(),
+            Some(self.graph),
+        );
+        if !complete {
+            result.suspends(name);
+        }
+        for origin in origins {
+            let body = match origin.candidate {
+                CallableCandidate::Declaration(id) => EffectBody::Declaration(id),
+                CallableCandidate::Closure(key) => EffectBody::Closure(key),
+                _ => {
+                    result.suspends(name);
+                    continue;
+                }
+            };
+            let mut instance = Self::instance(
+                &body,
+                application.types,
+                application.unknown,
+                EffectScope::Full,
+            );
+            instance.values = if let Some(site) = site {
+                let value_types = self.body_value_types(&body, application.types);
+                self.checker.callable_environment(
+                    &body,
+                    Some(site),
+                    (&value_types, origin.actuals),
+                    None,
+                    &mut self.values.borrow_mut(),
+                )
+            } else {
+                origin.actuals
+            };
+            result.body(instance, name);
+        }
+    }
+
     fn callee_dependencies(
         &self,
         site: &EffectCallSite,
@@ -1132,9 +1324,56 @@ impl<'a> EffectSolver<'a> {
                 .callable_body()
                 .clone()
         }) {
-            Some(Ty::Function { capabilities, .. }) => {
-                if capabilities.suspends {
+            Some(Ty::Function {
+                capabilities,
+                params,
+                ..
+            }) => {
+                if capabilities.wait == crate::CallableWait::Parameter {
+                    let Some(candidates) = site
+                        .authored_span()
+                        .and_then(|key| self.checker.indirect_call_candidates.get(key))
+                    else {
+                        result.suspends(&invocation.name);
+                        return;
+                    };
+                    self.callback_dependencies(
+                        candidates,
+                        site.authored_span(),
+                        application,
+                        &invocation.name,
+                        result,
+                    );
+                } else if capabilities.wait == crate::CallableWait::Suspends {
                     result.suspends(&invocation.name);
+                } else if let Some(key) = site.authored_span() {
+                    // A stored function guarantees its own effect. Its
+                    // transparent parameters still contribute at application.
+                    for (slot, param) in params.iter().enumerate() {
+                        if param
+                            .ty
+                            .callable_signature()
+                            .is_none_or(|(caps, _, _)| caps.wait != crate::CallableWait::Parameter)
+                        {
+                            continue;
+                        }
+                        let Some(argument) = self
+                            .checker
+                            .generic_trait_call_arguments
+                            .get(key)
+                            .and_then(|args| args.iter().find(|arg| arg.slot == slot))
+                        else {
+                            result.suspends(&invocation.name);
+                            continue;
+                        };
+                        self.callback_dependencies(
+                            &argument.candidates,
+                            None,
+                            application,
+                            &invocation.name,
+                            result,
+                        );
+                    }
                 }
             }
             Some(Ty::Closure {
@@ -1174,6 +1413,27 @@ impl<'a> EffectSolver<'a> {
             self.checker
                 .instantiated_effect_target(site, invocation, application.types)
         else {
+            // A trait bound whose receiver is still a parameter has no
+            // selected implementation in the abstract declaration.
+            if !application.unknown
+                && matches!(
+                    self.checker.effect_call_target(site),
+                    Some(CallTarget::StaticTraitMethod { .. })
+                )
+                && invocation
+                    .receiver
+                    .iter()
+                    .chain(self.checker.effect_trait_args(site).into_iter().flatten())
+                    .any(|ty| {
+                        self.checker
+                            .subst
+                            .resolve(ty)
+                            .substitute_type_params_parallel(application.types)
+                            .has_type_parameters()
+                    })
+            {
+                return;
+            }
             result.suspends(&invocation.name);
             return;
         };
@@ -1197,6 +1457,16 @@ impl<'a> EffectSolver<'a> {
         application: Application<'_>,
         result: &mut Dependencies,
     ) {
+        if self.graph.generator_pull(site).is_some() {
+            let receiver = self
+                .checker
+                .generic_trait_call_arguments
+                .get(site.diagnostic_span())
+                .and_then(|args| args.iter().find(|arg| arg.slot == 0))
+                .map(|arg| &arg.candidates);
+            self.generator_dependencies(receiver, application, &invocation.name, result);
+            return;
+        }
         if let Some(suspends) = site
             .authored_span()
             .and_then(|key| self.graph.submission_effects.get(key))

@@ -74,11 +74,17 @@ fn separate_generic_calls_keep_their_actual_argument_origins() {
 }
 
 #[test]
-fn generic_fork_callback_requires_send_when_actual_values_arrive() {
-    let declaration = "fn run<T: Send>(consume value: T, callback: fn[clone](T) -> i64) -> i64 {
+fn generic_fork_callback_requires_send_at_the_declaration() {
+    let declaration =
+        "fn run<T: Send>(consume value: T, callback: fn[clone, send](T) -> i64) -> i64 {
         let task = fork callback(value);
         await task
     }";
+    let erased = common::typecheck(&declaration.replace(", send", ""));
+    assert!(erased
+        .errors
+        .iter()
+        .any(|error| error.kind == hew_types::error::TypeErrorKind::InvalidSend));
     let output = common::typecheck(declaration);
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
 

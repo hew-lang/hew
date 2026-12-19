@@ -1183,6 +1183,59 @@ reference types too, such as `fn(Worker, Worker) -> bool`. Generalization
 applies to directly bound literals; a call used as an initializer keeps the
 type returned by that call.
 
+### Callbacks that wait or cross a task boundary
+
+A callback parameter such as `f: fn(i64) -> i64` accepts both ordinary and
+waiting functions. Calling `f` contributes the wait of the argument supplied
+at that call. Writing `fn[suspends]` on the parameter gives the same result.
+A callback that the function never calls contributes no wait. The same
+parameter rule applies inside a stored function type. For example, a field
+of type `fn(fn(i64) -> i64, i64) -> i64` can hold a function that simply
+calls its first argument. Calling the field with a waiting argument can wait.
+
+If a helper forks its callback with `fork f()` or `fork { f() }`, the caller
+must supply a non-waiting callback. The same requirement applies when a
+helper captures and calls the callback in a closure it returns as a
+non-waiting value or invokes during `defer`. Through `dyn`, pass a non-waiting
+callback unless the trait declares the method `fn[suspends]`. A direct call
+to the implementation still takes its effect from the callback.
+
+Use `fn[nowait]` when the callback must finish without waiting, as in a
+deferred action. Put `#[nowait]` on a function or generator to check the whole
+body, including its callbacks. Creating a generator is lazy. Pulling a value
+with `for` or `.next()` and releasing the generator take the wait effect of
+the producer with the arguments you supplied.
+
+A stored callback in a field, collection, return type or annotated binding
+can wait only if you write `fn[suspends]`.
+
+```hew
+fn with_cleanup(work: fn(), cleanup: fn[nowait]()) {
+    defer cleanup();
+    work();
+}
+
+#[nowait]
+fn finish() {
+    println("done");
+}
+
+fn main() {
+    with_cleanup(|| println("working"), finish);
+    let base = 40;
+    let job: fn[send]() -> i64 = move || base + 2;
+    let child = fork job();
+    assert(await child == 42);
+}
+```
+
+Write `fn[send]` for callbacks that cross into a task or actor. Here the
+child can run `job` because its only capture, `base`, is sendable. Use
+`fn[send, suspends]` to store a sendable callback that may wait. A function
+with no captures is sendable. A closure is sendable when every capture is
+`Send`. If you capture an `Rc`, the checker reports the error where you
+supply the closure. Capture the owned value you need instead.
+
 ### A `var` parameter is the callee's own copy
 
 ```hew
@@ -5841,10 +5894,13 @@ opacity does not make a handle freely copyable or remove cleanup obligations.
 A resource's close method consumes its receiver and returns unit. Fallible
 completion is a separate operation whose result the caller handles.
 
-Supported local actor boundaries may transfer owned resources. Remote messages
-need serializable data, not process-local handles. Consult the particular
-module's declaration instead of assuming every opaque type has the same copy,
-release or actor-admission behaviour.
+A user-defined opaque handle has one owner. Binding it to a new name,
+storing it in a field or passing it to a `consume` parameter moves it.
+This also applies to values containing the handle. You can borrow a live
+handle for repeated foreign calls. Use a `consume` parameter to return
+the handle or transfer it into an actor at `spawn`. After that transfer,
+operate on the handle through the actor. A handle cannot satisfy `T: Send`,
+cross into a forked task or travel in a local or remote message.
 
 ### Pipes — `sink.send(x)` / `stream.recv()`
 
@@ -6117,9 +6173,9 @@ A complete response provides `status()` / `body()` / `header(name)` /
 `content_type()`. The server side uses `parse_request`, returning
 `Result<Option<Request>, RequestError>`, then reads `method()` / `path()` /
 `header(name)` from a complete request. `response_text` / `response_json` build
-replies with checked `BuildError` results. The `Listener` / `Connection` handles must be
-handler LOCALS — an opaque handle in actor state is rejected by the
-supervisor-restart clone gate. Full client+server program (two routes):
+replies with checked `BuildError` results. A handler can open its own `Listener` or `Connection`.
+An actor can also own a handle passed at construction. A supervisor that
+needs to restart a child must be able to recreate its inputs. Full client+server program (two routes):
 [`examples/net/http_await_service.hew`](../examples/net/http_await_service.hew)
 (run with `HEW_WORKERS=1` to exercise serving and fetching on one worker).
 

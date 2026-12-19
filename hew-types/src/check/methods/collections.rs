@@ -1577,7 +1577,7 @@ impl Checker {
                 let ret_ty = Ty::Var(TypeVar::fresh());
                 let expected_fn = Ty::Function {
                     capabilities: crate::CallableCapabilities {
-                        suspends: true,
+                        wait: crate::CallableWait::Suspends,
                         ..crate::CallableCapabilities::default()
                     },
                     params: vec![crate::CallableParameter::borrowed(elem_ty.clone())],
@@ -1603,7 +1603,7 @@ impl Checker {
                 self.check_arity(args, 1, "`Vec.filter`", span);
                 let expected_fn = Ty::Function {
                     capabilities: crate::CallableCapabilities {
-                        suspends: true,
+                        wait: crate::CallableWait::Suspends,
                         ..crate::CallableCapabilities::default()
                     },
                     params: vec![crate::CallableParameter::borrowed(elem_ty.clone())],
@@ -1640,7 +1640,7 @@ impl Checker {
                 };
                 let expected_fn = Ty::Function {
                     capabilities: crate::CallableCapabilities {
-                        suspends: true,
+                        wait: crate::CallableWait::Suspends,
                         ..crate::CallableCapabilities::default()
                     },
                     params: vec![
@@ -1675,7 +1675,7 @@ impl Checker {
                 };
                 let expected_fn = Ty::Function {
                     capabilities: crate::CallableCapabilities {
-                        suspends: true,
+                        wait: crate::CallableWait::Suspends,
                         ..crate::CallableCapabilities::default()
                     },
                     params: vec![

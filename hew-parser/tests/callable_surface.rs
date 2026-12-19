@@ -64,6 +64,7 @@ fn callable_qualifiers_preserve_nested_types_and_round_trip() {
         ("[var, clone]", CallableCallMode::Var, true, false),
         ("[once]", CallableCallMode::Once, false, false),
         ("[once, clone]", CallableCallMode::Once, true, false),
+        ("[send, nowait]", CallableCallMode::Read, false, false),
         ("[suspends]", CallableCallMode::Read, false, true),
         (
             "[once, clone, suspends]",
@@ -89,7 +90,10 @@ fn callable_qualifiers_preserve_nested_types_and_round_trip() {
         };
         assert_eq!(capabilities.call, call);
         assert_eq!(capabilities.clone, clone);
-        assert_eq!(capabilities.suspends, suspends);
+        assert_eq!(
+            capabilities.wait == hew_parser::ast::CallableWait::Suspends,
+            suspends
+        );
         assert!(
             matches!(return_type.0, TypeExpr::Function { capabilities, .. } if capabilities.clone)
         );
@@ -127,6 +131,10 @@ fn malformed_capture_prefixes_and_qualifiers_are_rejected() {
         "[var, var]",
         "[once, once]",
         "[clone, clone]",
+        "[send, send]",
+        "[nowait, nowait]",
+        "[nowait, suspends]",
+        "[suspends, nowait]",
         "[suspends, suspends]",
         "[Copy]",
         "[Clone]",
@@ -340,4 +348,25 @@ fn main() {
         &parsed.program,
         &reparsed.program
     ));
+}
+
+#[test]
+fn nowait_is_argument_free_and_qualifiers_are_contextual() {
+    let source = "#[nowait] fn send(nowait: i64) -> i64 { nowait }";
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let formatted = format_source(source, &parsed.program);
+    assert!(formatted.contains("#[nowait]"));
+    for invalid in ["#[nowait(1)] fn bad() {}", "#[nowait] type Bad {}"] {
+        assert!(!parse(invalid).errors.is_empty(), "{invalid}");
+    }
+}
+
+#[test]
+fn contradictory_effects_recover_at_the_rest_of_the_signature() {
+    for pair in ["nowait, suspends", "suspends, nowait", "nowait, nowait"] {
+        let parsed = parse(&format!("fn f(g: fn[{pair}]()) {{ g() }} fn main() {{}}"));
+        assert_eq!(parsed.errors.len(), 1, "{:?}", parsed.errors);
+        assert_eq!(parsed.program.items.len(), 2);
+    }
 }

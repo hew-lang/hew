@@ -197,3 +197,22 @@ fn opaque_handle_field_transfer_uses_its_exact_close_identity() {
         );
     }
 }
+
+#[test]
+fn borrowed_opaque_handle_cannot_escape_through_a_result_or_spawn() {
+    let declarations = r"
+        #[opaque] type Handle {}
+        type Wrapped { h: Handle; }
+        actor Keeper { let wrapped: Wrapped; receive fn ping() {} }
+    ";
+    for body in [
+        "fn same(h: Handle) -> Handle { h }",
+        "fn transfer(h: Handle) -> Keeper { spawn Keeper { wrapped: Wrapped { h: h } } }",
+    ] {
+        expect_refusal(
+            &format!("{declarations} {body} fn main() {{}}"),
+            SirOwnershipError::ConsumeBorrowed,
+            "h",
+        );
+    }
+}

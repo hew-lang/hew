@@ -128,6 +128,28 @@ impl Checker {
         );
     }
 
+    fn record_function_value_application(
+        &mut self,
+        declaration: crate::DefId,
+        parameters: &[crate::ParamHead],
+        arguments: &[Ty],
+        span: &Span,
+    ) {
+        self.record_generic_application(
+            super::types::GenericCallee::Function { declaration },
+            parameters,
+            arguments,
+            span,
+        );
+        self.record_concrete_call_type_args(span, arguments);
+        if !arguments.is_empty() {
+            self.effect_graph.value_uses.insert(
+                super::SpanKey::in_module(span, self.current_module_idx),
+                declaration,
+            );
+        }
+    }
+
     /// Instantiate a declaration used as a value through the same signature,
     /// bound and identity authorities as a direct call. Inference can settle
     /// from the destination type or a later invocation of the local binding.
@@ -200,13 +222,7 @@ impl Checker {
             .collect();
         self.enforce_signature_bounds(&sig, &method_arguments, span);
         arguments.extend(method_arguments);
-        self.record_generic_application(
-            super::types::GenericCallee::Function { declaration },
-            &declaration_params,
-            &arguments,
-            span,
-        );
-        self.record_concrete_call_type_args(span, &arguments);
+        self.record_function_value_application(declaration, &declaration_params, &arguments, span);
         if let Some(operation) = &lifecycle {
             self.actor_delivery_calls.insert(
                 super::SpanKey::in_module(span, self.current_module_idx),
@@ -227,17 +243,19 @@ impl Checker {
             },
             target => Ty::Function {
                 capabilities: CallableCapabilities {
-                    suspends: self.effect_graph.builtin_suspensions.contains(&target)
-                        || lifecycle.is_some_and(|operation| operation.lifecycle_suspends())
-                        || matches!(
-                            target,
-                            super::CallTarget::Runtime(
-                                crate::RuntimeCallFamily::ActorLink
-                                    | crate::RuntimeCallFamily::ActorMonitor
+                    wait: crate::CallableWait::inferred(
+                        self.effect_graph.builtin_suspensions.contains(&target)
+                            || lifecycle.is_some_and(|operation| operation.lifecycle_suspends())
+                            || matches!(
+                                target,
+                                super::CallTarget::Runtime(
+                                    crate::RuntimeCallFamily::ActorLink
+                                        | crate::RuntimeCallFamily::ActorMonitor
+                                )
                             )
-                        )
-                        || matches!(&target, super::CallTarget::Runtime(family)
+                            || matches!(&target, super::CallTarget::Runtime(family)
                             if family.is_async_suspending().is_some()),
+                    ),
                     ..CallableCapabilities::FUNCTION_ITEM
                 },
                 params,
@@ -760,7 +778,7 @@ impl Checker {
             } else {
                 ClosureCaptureConsumption::Retained
             };
-            fact.is_send = self.registry.implements_marker(&fact.ty, MarkerTrait::Send);
+            fact.is_send = self.type_is_send(&fact.ty);
             fact.is_sync = self.registry.is_sync(&fact.ty);
             let snapshot = self.capture_snapshot_support(&fact.ty);
             // Acquiring the capture, by move or by snapshot, is its use in the
@@ -858,7 +876,8 @@ impl Checker {
                     }
                     SnapshotSupport::Unavailable => false,
                 }),
-            suspends: false,
+            send: captures.iter().all(|fact| fact.is_send),
+            wait: crate::CallableWait::Omitted,
         }
     }
     /// Single checker authority for how a capture or boundary operand acquires
@@ -1419,7 +1438,8 @@ impl Checker {
                 let capabilities = CallableCapabilities {
                     call: lc.call.max(rc.call),
                     clone: lc.clone && rc.clone,
-                    suspends: lc.suspends || rc.suspends,
+                    send: lc.send && rc.send,
+                    wait: lc.wait.join(rc.wait),
                 };
                 let params = lp
                     .iter()

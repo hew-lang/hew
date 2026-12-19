@@ -50,6 +50,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 normal,
                 cancel,
                 unwind,
+                ..
             } => self.emit_generator_next(generator, *result, normal, cancel, unwind),
             PhysicalTerminator::StreamNext { .. } => self.emit_stream_next(block),
             PhysicalTerminator::StreamSend { .. } => self.emit_stream_send(block),
@@ -165,6 +166,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             PhysicalTerminator::DynCall {
                 access,
+                nonwaiting_application: _,
                 is_resumable,
                 receiver,
                 word,
@@ -241,6 +243,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 normal,
                 unwind,
                 handback,
+                ..
             } => self.emit_call(
                 place_frame,
                 *callee,

@@ -1501,6 +1501,7 @@ pub(crate) fn verify_terminator(
         }
         PhysicalTerminator::DynCall {
             access,
+            nonwaiting_application: _,
             is_resumable: _,
             receiver,
             word,
@@ -1721,6 +1722,7 @@ pub(crate) fn verify_terminator(
             normal,
             unwind,
             handback,
+            ..
         } => {
             let callee = callable_for(module, *callee)?;
             if handback.is_some() != callee.receiver_handback

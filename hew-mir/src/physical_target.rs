@@ -570,8 +570,7 @@ pub fn primitive_layout(
         // such as Generator<Never, T> and Option<Never>. This does not create
         // a value or a returning call edge for the semantic Never type.
         ResolvedTy::Unit | ResolvedTy::Never => Ok(TargetScalars::unit_layout()),
-        // An `#[opaque]` nominal with no resource descriptor is a bit-copied
-        // FFI id of pointer width; its lifecycle belongs to whatever owns it.
+        // An `#[opaque]` handle has pointer width independently of ownership.
         ResolvedTy::Named {
             head: hew_types::TypeHead::Nominal(_) | hew_types::TypeHead::Param(_),
             is_opaque: true,

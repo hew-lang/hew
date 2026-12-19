@@ -2,7 +2,7 @@ use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{lower_module, verify_module, BoundaryDecision, SemModule, SemOpKind, SemTerminator};
 use hew_types::{module_registry::ModuleRegistry, Checker};
 
-fn lower_source(source: &str) -> SemModule {
+fn lower_unverified(source: &str) -> SemModule {
     let parsed = hew_parser::parse(source);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     let mut checker = Checker::new(ModuleRegistry::new(Vec::new()));
@@ -25,13 +25,37 @@ fn lower_source(source: &str) -> SemModule {
         "{:?}",
         lowered.callable_statuses
     );
-    assert!(
-        verify_module(&lowered.module).is_empty(),
-        "{:?}\n{}",
-        verify_module(&lowered.module),
-        hew_sir::dump_sir(&lowered.module)
-    );
     lowered.module
+}
+
+fn lower_source(source: &str) -> SemModule {
+    let module = lower_unverified(source);
+    let diagnostics = verify_module(&module);
+    assert!(
+        diagnostics.is_empty(),
+        "{diagnostics:?}\n{}",
+        hew_sir::dump_sir(&module)
+    );
+    module
+}
+
+#[test]
+fn deferred_callback_copy_uses_the_actual_argument_release_effect() {
+    let program = |body: &str| {
+        format!(
+            "fn apply(f: fn[clone]() -> i64) -> i64 {{ let copy = f; copy() }}
+             fn callback() -> i64 {{ {body} }}
+             fn main() {{ defer println(apply(callback)); }}"
+        )
+    };
+    lower_source(&program("42"));
+    let waiting = lower_unverified(&program("sleep(1ms); 42"));
+    assert!(verify_module(&waiting).iter().any(|diagnostic| {
+        matches!(
+            diagnostic.kind,
+            hew_sir::SirDiagnosticKind::InvalidTerminator { .. }
+        )
+    }));
 }
 
 #[test]
@@ -849,7 +873,7 @@ fn borrowed_callable_weakening_preserves_parameter_ownership() {
         fn apply(callback: fn[suspends](i64) -> i64, value: i64) -> i64 {
             callback(value)
         }
-        fn reuse(callback: fn(i64) -> i64) -> i64 {
+        fn reuse(callback: fn[send](i64) -> i64) -> i64 {
             apply(callback, 1) + callback(2)
         }
         fn main() -> i64 { reuse(increment) }
@@ -864,8 +888,8 @@ fn borrowed_callable_weakening_preserves_parameter_ownership() {
         .flat_map(hew_sir::SemBlock::operations_mut)
         .filter(|operation| matches!(operation.kind, SemOpKind::BeginBorrow { .. }))
         .flat_map(|operation| &mut operation.results)
-        .find(|result| matches!(&result.ty, hew_types::ResolvedTy::Function { capabilities, .. } if capabilities.suspends))
-        .expect("weakening to suspends must retain a borrow");
+        .find(|result| matches!(&result.ty, hew_types::ResolvedTy::Function { capabilities, .. } if !capabilities.send))
+        .expect("forgetting Send must retain a borrow");
     let hew_types::ResolvedTy::Function { params, .. } = &mut result.ty else {
         unreachable!()
     };

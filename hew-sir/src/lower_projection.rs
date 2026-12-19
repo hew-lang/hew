@@ -47,7 +47,7 @@ impl OpenFields {
 }
 
 impl Builder<'_, '_> {
-    /// A marker-free opaque field is copyable at an ordinary FFI boundary.
+    /// A marker-free opaque field may be borrowed at an ordinary FFI boundary.
     /// Through a wrapper that releases it, only the wrapper's consuming
     /// close may read it by value. Destructuring the wrapper is a whole move.
     pub(super) fn require_projection_transfer(
@@ -176,16 +176,19 @@ impl Builder<'_, '_> {
         &mut self,
         place: &BindingPlace,
     ) -> Result<Option<PlaceId>, SirLoweringError> {
-        // A resource's release owns its members as a whole. Reads through it
-        // use aggregate loans, rather than inventing independently owned field
-        // places beneath the resource. An enclosing ordinary record may still
-        // partition the resource itself alongside its other fields.
-        if place
-            .projections
-            .iter()
-            .any(|(_, shape, _)| self.is_marked_record(*shape))
-        {
-            return Ok(None);
+        for (depth, (ty, shape, _)) in place.projections.iter().enumerate() {
+            let AggregateShapeRef::Record(id) = shape else {
+                continue;
+            };
+            let marker = self.service.aggregate_shapes[id.0 as usize].marker;
+            let close_receiver = depth == 0
+                && self.binding_declarations.get(&place.binding) == Some(&0)
+                && crate::resource::record_resource_lifecycle(self.service.module, ty).is_some_and(
+                    |lifecycle| lifecycle.close_declaration == self.callable.declaration,
+                );
+            if crate::projection::keeps_whole_owner(marker, close_receiver) {
+                return Ok(None);
+            }
         }
         let target = self.binding_target(place.binding)?;
         if self.target_ty(target)? != place.root_ty {
@@ -239,12 +242,6 @@ impl Builder<'_, '_> {
             self.service.checked_facts.rows(),
         )
         .map(Some)
-    }
-
-    fn is_marked_record(&self, shape: AggregateShapeRef) -> bool {
-        matches!(shape, AggregateShapeRef::Record(id)
-            if self.service.aggregate_shapes[id.0 as usize].marker
-                != hew_types::DeclarationMarker::None)
     }
 
     /// The seat a mutation beneath `place` takes whole: `place` lies beneath

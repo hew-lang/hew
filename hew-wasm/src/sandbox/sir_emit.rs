@@ -506,6 +506,23 @@ impl<'m> Walker<'m> {
         }
     }
 
+    /// An owned handle without a disposer still carries a checked lifetime.
+    /// Distinguish it from a missing close slot in an invalid package.
+    #[expect(
+        clippy::option_option,
+        reason = "v1 distinguishes omitted, present-null and present-value release slots"
+    )]
+    fn extern_result_resource(&self, result: &CallResult) -> Option<Option<u32>> {
+        if let Some(slot) = self.result_resource(result) {
+            return Some(Some(slot));
+        }
+        let CallResult::Value(def) = result else {
+            return None;
+        };
+        let facts = self.module.type_facts.get(&def.ty)?;
+        (facts.class == hew_types::ValueClass::AffineHandle).then_some(None)
+    }
+
     fn result_resource(&self, result: &CallResult) -> Option<u32> {
         let CallResult::Value(result) = result else {
             return None;
@@ -2049,7 +2066,7 @@ impl<'m> Walker<'m> {
                 unwind,
                 ..
             } => wire::TermKind::ExternCall {
-                result_resource: self.result_resource(result),
+                result_resource: self.extern_result_resource(result),
                 aggregate_result_shape: self.aggregate_result_shape(result).map(Some),
                 args: boundaries(args),
                 result: call_result(result, &self.managed_ids),
@@ -2150,7 +2167,7 @@ impl<'m> Walker<'m> {
                     .first()
                     .ok_or_else(|| EmitError::new("offload has no resume edge"))?;
                 wire::TermKind::ExternCall {
-                    result_resource: self.result_resource(result),
+                    result_resource: self.extern_result_resource(result),
                     aggregate_result_shape: None,
                     args: boundaries(inputs),
                     result: call_result(result, &self.managed_ids),
@@ -2744,7 +2761,9 @@ fn suspend_shape(
         SuspendKind::Timeout => ("Timeout", S::Timeout { detail: Some(None) }),
         SuspendKind::ScopeDeadline => ("ScopeDeadline", S::ScopeDeadline { detail: Some(None) }),
         SuspendKind::Yield => ("Yield", S::Yield { detail: Some(None) }),
-        SuspendKind::GeneratorNext => ("GeneratorNext", S::GeneratorNext { detail: Some(None) }),
+        SuspendKind::GeneratorNext { .. } => {
+            ("GeneratorNext", S::GeneratorNext { detail: Some(None) })
+        }
         SuspendKind::ServiceAcquire { actor, export } => (
             "ServiceAcquire",
             S::ServiceAcquire {

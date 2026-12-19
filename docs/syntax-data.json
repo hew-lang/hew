@@ -71,7 +71,9 @@
   "callable_qualifiers": [
     "var",
     "clone",
+    "nowait",
     "once",
+    "send",
     "suspends"
   ],
   "comment_styles": {
@@ -114,6 +116,7 @@
     "mailbox": "Actor mailbox configuration block",
     "max": "Maximum number of members of a children set",
     "method": "Macro attribute-fragment kind: $name: method; an ordinary identifier elsewhere.",
+    "nowait": "Non-waiting callable qualifier inside a written function type.",
     "once": "Consuming invocation capability inside written function type qualifiers: fn[once](...) -> T.",
     "overflow": "Mailbox overflow policy",
     "parallel": "Machine parallel-state declaration modifier (contextual before state).",
@@ -121,6 +124,7 @@
     "reenter": "Machine transition self-re-entry modifier (contextual after target state name)",
     "region": "Machine region declaration (contextual inside a parallel state).",
     "repeated": "Wire field qualifier",
+    "send": "Sendable callable qualifier inside a written function type.",
     "since": "Wire field version modifier: since N.",
     "stop": "Supervisor child graceful-stop deadline clause",
     "suspends": "Suspending invocation effect inside written function type qualifiers: fn[suspends](...) -> T; an ordinary identifier elsewhere.",
@@ -140,9 +144,11 @@
       "fallback",
       "intensity",
       "mailbox",
+      "nowait",
       "overflow",
       "parallel",
       "reenter",
+      "send",
       "suspends",
       "wired_to",
       "within"

@@ -4700,8 +4700,8 @@ Actor message handlers provide rich typing context:
 actor Calculator {
     var result: i64 = 0;
 
-    // receive fn signature provides context for message arguments
-    receive fn apply_operation(op: fn(i64, i64) -> i64, value: i64) {
+    // The callback crosses an actor boundary, so it must be sendable.
+    receive fn apply_operation(op: fn[send](i64, i64) -> i64, value: i64) {
         result = op(result, value);
     }
 
@@ -12575,10 +12575,6 @@ A row is removed when the toolchain enforces its rule.
 | Performance budgets and the cost model checked on every change | [§1.3](#13-performance-budgets) | Neither the budgets nor the cost model's detach counts are measured or gated in CI. |
 | The toolchain shows the waits, copies and closes it chose for each line | [§1.1](#11-tenets) | No such view exists yet. |
 | Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
-| A callable parameter is transparent: a call waits only when its argument waits | [§4.0](#40-suspension-normative) | A plain `fn(...)` parameter refuses a waiting argument with "write `fn[suspends]`", and whether a call through a `fn[suspends]` parameter counts as waiting depends on how the argument is written, not on whether it waits. |
-| `#[nowait]` and `fn[nowait]` | [§4.0](#40-suspension-normative), [§12.6](#126-attributes) | `#[nowait]` is `E_UNKNOWN_ATTRIBUTE`, and `nowait` is not a callable qualifier. |
-| `fn[send]` states that a callable type is `Send`; the error for a non-`Send` capture is reported at the caller | [§3.8.6](#386-type-inference) | `send` is not a callable qualifier. A callable's sendability is proved from where it was created, so a closure read back from a collection is refused, and the error is reported inside the helper that forks it. |
-| A user `#[opaque]` handle has one owner at a time and is not `Send` | [§3.9.6](#396-opaque-handle-types) | A user `#[opaque]` handle satisfies `T: Send` and can be captured by `fork`, by two concurrent tasks at once. |
 | A generator's `Send` is part of its type | [§4.12](#412-generators) | Sendability is proved from the construction site, so a generator returned from a helper or pulled once is refused with `E_NOT_SEND`. |
 | A generator that never waits fills `dyn Iterator`; `stream.from_generator` is public | [§4.12](#412-generators), [§6.4.1](#641-constructors-stdstream) | A `Generator` is refused by `dyn Iterator` (`E_TYPE_MISMATCH`), and `stream.from_generator` is private to `std.stream`. |
 | A `receive gen fn` may declare `fails E`, and every failing stream yields `Result` items | [§4.12](#412-generators), [§6.4.4](#644-failure-disclosure-normative) | `fails` on a `receive gen fn` is refused. |

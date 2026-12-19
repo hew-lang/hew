@@ -1776,7 +1776,7 @@ mod tests {
             let result = hover(source, &parsed, Some(&checked), offset)
                 .expect("an inferred callable has hover information");
             assert!(
-                result.contents.contains("fn[clone]<T0>(T0) -> T0"),
+                result.contents.contains("fn[clone, send]<T0>(T0) -> T0"),
                 "{}",
                 result.contents
             );

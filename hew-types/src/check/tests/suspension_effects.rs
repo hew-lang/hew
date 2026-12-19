@@ -683,7 +683,7 @@ fn fork_accepts_owning_arguments_and_send_callable_values() {
     for source in [
         "fn echo(value: string) -> string { value } fn main() { let task = fork echo(\"hello\"); let result = await task; }",
         "fn main() { let value = \"hello\"; let callback = || value; let task = fork callback(); let result = await task; }",
-        "type Job {\n    run: fn() -> i64;\n}\n\nfn main() {\n    let job = Job { run: || 1 };\n    let task = fork job.run();\n    let result = await task;\n}\n",
+        "type Job {\n    run: fn[send]() -> i64;\n}\n\nfn main() {\n    let job = Job { run: || 1 };\n    let task = fork job.run();\n    let result = await task;\n}\n",
         "fn work() -> i64 { 1 } fn main() { let callback = work; let task = fork callback(); let result = await task; }",
         "fn work(value: i64) -> i64 { value } fn main() { let tasks = fork [work(1), work(2)]; let result = await tasks; }",
     ] {
@@ -759,7 +759,7 @@ fn effect_graph_shared_descendants_remain_synchronous() {
 #[test]
 fn effect_graph_ignores_opaque_data_origins_in_shared_cleanup_calls() {
     let mut source = String::from(
-        "#[opaque] type Data {}\n#[resource] type Guard {}\nimpl Guard { fn close(consume self) {} }\nfn fresh(value: Data) -> Data { value }\nfn f0(value: Data) { let guard = Guard {}; }\n",
+        "#[opaque] type Data {}\n#[resource] type Guard {}\nimpl Guard { fn close(consume self) {} }\nextern \"C\" { fn fresh(value: Data) -> Data; }\nfn f0(value: Data) { let guard = Guard {}; }\n",
     );
     // Distinct call sites share descendants. Data provenance cannot change
     // Guard's close effect, so these calls must not multiply effect instances.
@@ -767,7 +767,7 @@ fn effect_graph_ignores_opaque_data_origins_in_shared_cleanup_calls() {
         let child = level - 1;
         writeln!(
             source,
-            "fn f{level}(value: Data) {{ f{child}(fresh(value)); f{child}(fresh(value)); }}"
+            "fn f{level}(value: Data) {{ f{child}(unsafe {{ fresh(value) }}); f{child}(unsafe {{ fresh(value) }}); }}"
         )
         .unwrap();
     }
@@ -1005,32 +1005,69 @@ fn scope_recovery_preserves_an_ordinary_result_value() {
 }
 
 #[test]
-fn higher_order_effects_follow_the_written_parameter_type() {
+fn transparent_callback_effects() {
     let source = "fn invoke(f: fn[suspends](i64) -> i64, x: i64) -> i64 { f(x) } fn pure(x: i64) -> i64 { x } fn work(x: i64) -> i64 { let t = fork { 1 }; x + await t } fn main() { let a = invoke(pure, 1); let b = invoke(work, 2); }";
+    for program in [source.to_owned(), source.replace("[suspends]", "")] {
+        assert_call_effect(&program, "invoke(pure, 1)", SuspensionEffect::Never);
+        assert_call_effect(&program, "invoke(work, 2)", SuspensionEffect::MaySuspend);
+    }
+}
+
+#[test]
+fn nowait_callback_constraint() {
+    let source = "#[nowait] fn id(x: i64) -> i64 { x } fn clean(f: fn[nowait]()) { defer f(); } fn pure() {} fn work() { let t = fork { 1 }; let _ = await t; } fn main() { clean(pure); }";
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
-    for call in ["f(x)", "invoke(pure, 1)", "invoke(work, 2)"] {
-        assert_eq!(
-            call_effects(&output, source, call),
-            vec![SuspensionEffect::MaySuspend],
-            "{call}"
+    let bad = source.replace("clean(pure)", "clean(work)");
+    let output = check_source(&bad);
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| &bad[e.span.clone()] == "work" && e.message.contains("fork")),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn send_callback_element() {
+    let output = check_source(
+        "fn main() { let calls: Vec<fn[send]() -> i64> = [|| 42]; let task = fork { calls[0]() }; println(await task); }",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
+fn send_callback_argument() {
+    let source = "fn run(f: fn[send]() -> i64) -> i64 { let t = fork f(); await t } fn main() { let x = Rc.new(42); println(run(|| x.get())); }";
+    let output = check_source(source);
+    assert!(
+        output.errors.iter().any(
+            |e| matches!(e.kind, crate::error::TypeErrorKind::InvalidSend)
+                && source[e.span.clone()].contains("|| x.get()")
+        ),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn opaque_concurrent_uses() {
+    for body in [
+        "require_send(h);",
+        "let a = fork { h is h }; let b = fork { h is h }; println(await a); println(await b);",
+    ] {
+        let source = format!(
+            "#[opaque] type Handle {{}} fn require_send<T: Send>(x: T) {{}} fn test(h: Handle) {{ {body} }} fn main() {{}}"
+        );
+        let output = check_source(&source);
+        assert!(
+            output.errors.iter().any(|e| e.message.contains("Send")),
+            "{body}: {:?}",
+            output.errors
         );
     }
-    let plain = source.replace("fn[suspends](i64)", "fn(i64)");
-    let output = check_source(&plain);
-    let start = plain.rfind("work, 2").unwrap();
-    assert_eq!(
-        output.errors.iter().map(|error| (error.span.clone(), error.message.as_str())).collect::<Vec<_>>(),
-        vec![(start..start + "work".len(), "function `work` suspends via `fork`; `fn(i64) -> i64` never suspends, write `fn[suspends]`")]
-    );
-    assert_eq!(
-        call_effects(&output, &plain, "f(x)"),
-        vec![SuspensionEffect::Never]
-    );
-    assert_eq!(
-        call_effects(&output, &plain, "invoke(pure, 1)"),
-        vec![SuspensionEffect::Never]
-    );
 }
 #[test]
 fn builtin_sleep_effect_does_not_apply_to_a_source_shadow() {
@@ -1117,9 +1154,9 @@ fn named_actor_handlers_publish_body_effects() {
 }
 
 #[test]
-fn method_callback_parameters_take_the_written_effect() {
+fn method_callbacks_inherit_the_argument_effect() {
     let source = "type Runner {} impl Runner { fn invoke(self, f: fn[suspends]() -> i64) -> i64 { f() } } fn main() { let runner = Runner {}; let value = runner.invoke(|| 3); }";
-    assert_call_effect(source, "runner.invoke(|| 3)", SuspensionEffect::MaySuspend);
+    assert_call_effect(source, "runner.invoke(|| 3)", SuspensionEffect::Never);
     assert_call_effect(
         &source.replace("fn[suspends]()", "fn()"),
         "runner.invoke(|| 3)",
@@ -1184,8 +1221,14 @@ fn distinct_closures_join_into_a_written_type_with_obligations() {
     let slow = source.replace("|| 1", "|| { sleep(1ms); 1 }");
     let output = check_source(&slow);
     assert_eq!(
-        output.errors.iter().map(|error| error.message.as_str()).collect::<Vec<_>>(),
-        vec!["closure suspends via `sleep(...)`; `fn[clone]() -> i64` never suspends, write `fn[suspends]`"]
+        output
+            .errors
+            .iter()
+            .map(|error| error.message.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "closure suspends via `sleep(...)`; `fn[clone, send]() -> i64` never suspends, write `fn[suspends]`"
+        ]
     );
     let annotated = slow.replace("let picked =", "let picked: fn[suspends]() -> i64 =");
     assert_call_effect(&annotated, "picked()", SuspensionEffect::MaySuspend);
@@ -1224,18 +1267,14 @@ fn generic_instantiation_keeps_closure_effects() {
 }
 
 #[test]
-fn suspending_callable_types_do_not_coerce_into_plain_ones() {
-    let output = check_source("fn accept(f: fn() -> i64) -> i64 { f() } fn forward(f: fn[suspends]() -> i64) -> i64 { accept(f) } fn main() {}");
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| matches!(error.kind, crate::error::TypeErrorKind::Mismatch { .. })),
-        "{:?}",
-        output.errors
+fn forwarding_preserves_callback_effects() {
+    let source = "fn accept(f: fn() -> i64) -> i64 { f() } fn forward(f: fn[suspends]() -> i64) -> i64 { accept(f) } fn main() { let a = forward(|| 1); let b = forward(|| { let t = fork { 2 }; await t }); }";
+    assert_call_effect(source, "forward(|| 1)", SuspensionEffect::Never);
+    assert_call_effect(
+        source,
+        "forward(|| { let t = fork { 2 }; await t })",
+        SuspensionEffect::MaySuspend,
     );
-    let source = "fn accept(f: fn[suspends]() -> i64) -> i64 { f() } fn forward(f: fn() -> i64) -> i64 { accept(f) } fn main() {}";
-    assert_call_effect(source, "accept(f)", SuspensionEffect::MaySuspend);
 }
 
 #[test]
@@ -1271,9 +1310,13 @@ fn await_on_a_plain_call_is_refused_and_await_on_a_value_is_rejected() {
 
 #[test]
 fn fork_bodies_prove_send_through_captured_record_fields() {
-    let output = check_source("type Job {\n    run: fn() -> i64;\n}\n\nfn main() {\n    let job = Job { run: || 1 };\n    let task = fork {\n        job.run();\n    };\n}\n");
+    let output = check_source(
+        "type Job {\n    run: fn[send]() -> i64;\n}\n\nfn main() {\n    let job = Job { run: || 1 };\n    let task = fork {\n        job.run();\n    };\n}\n",
+    );
     assert!(output.errors.is_empty(), "{:?}", output.errors);
-    let output = check_source("type Job {\n    run: fn() -> i64;\n}\n\nfn main() {\n    let value = Rc.new(1);\n    let job = Job { run: move || {\n        let held = value;\n        1\n    } };\n    let task = fork {\n        job.run();\n    };\n}\n");
+    let output = check_source(
+        "type Job {\n    run: fn() -> i64;\n}\n\nfn main() {\n    let value = Rc.new(1);\n    let job = Job { run: move || {\n        let held = value;\n        1\n    } };\n    let task = fork {\n        job.run();\n    };\n}\n",
+    );
     assert!(
         output
             .errors
@@ -1285,10 +1328,14 @@ fn fork_bodies_prove_send_through_captured_record_fields() {
 }
 
 #[test]
-fn collection_callbacks_follow_a_written_parameter_type() {
+fn collection_callbacks_depend_on_the_argument() {
     let source =
         "fn apply(f: fn(i64) -> i64, values: Vec<i64>) -> Vec<i64> { values.map(f) } fn main() {}";
-    assert_call_effect(source, "values.map(f)", SuspensionEffect::Never);
+    assert_call_effect(
+        &source.replace("fn main() {}", "fn main() { let a = apply(|x| x, [1]); }"),
+        "apply(|x| x, [1])",
+        SuspensionEffect::Never,
+    );
     assert_call_effect(
         &source.replace("f: fn(i64)", "f: fn[suspends](i64)"),
         "values.map(f)",
@@ -1296,7 +1343,14 @@ fn collection_callbacks_follow_a_written_parameter_type() {
     );
 
     let fold = "fn accumulate(f: fn(i64, i64) -> i64, values: Vec<i64>) -> i64 { values.fold(0, f) } fn main() {}";
-    assert_call_effect(fold, "values.fold(0, f)", SuspensionEffect::Never);
+    assert_call_effect(
+        &fold.replace(
+            "fn main() {}",
+            "fn main() { let a = accumulate(|x, y| x + y, [1]); }",
+        ),
+        "accumulate(|x, y| x + y, [1])",
+        SuspensionEffect::Never,
+    );
     assert_call_effect(
         &fold.replace("f: fn(i64, i64)", "f: fn[suspends](i64, i64)"),
         "values.fold(0, f)",
@@ -1312,8 +1366,14 @@ fn array_literals_join_distinct_callables_into_their_written_type() {
     let slow = source.replace("|x: i64| x + 2", "|x: i64| { sleep(1ms); x }");
     let output = check_source(&slow);
     assert_eq!(
-        output.errors.iter().map(|error| error.message.as_str()).collect::<Vec<_>>(),
-        vec!["closure suspends via `sleep(...)`; `fn[clone](i64) -> i64` never suspends, write `fn[suspends]`"]
+        output
+            .errors
+            .iter()
+            .map(|error| error.message.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "closure suspends via `sleep(...)`; `fn[clone, send](i64) -> i64` never suspends, write `fn[suspends]`"
+        ]
     );
 }
 
@@ -1569,7 +1629,7 @@ fn tuple_index_preserves_precise_effects_and_send_soundness() {
     );
 
     let captured_send_ok = "fn main() {\n\
-                                let pair: (fn() -> i64, fn() -> i64) = (|| 1, || 2);\n\
+                                let pair: (fn[send]() -> i64, fn[send]() -> i64) = (|| 1, || 2);\n\
                                 let task = fork { (pair.0)() };\n\
                                 let _ = await task;\n\
                             }\n";
@@ -1612,14 +1672,17 @@ fn tuple_index_preserves_precise_effects_and_send_soundness() {
                               }\n";
     let repaired_output = check_source(reassigned_send_ok);
     assert!(
-        repaired_output.errors.is_empty(),
+        repaired_output
+            .errors
+            .iter()
+            .any(|e| e.kind == crate::error::TypeErrorKind::InvalidSend),
         "{:#?}",
         repaired_output.errors
     );
 
     let reassigned_sibling_preserved = "fn main() {\n\
                                             let rc = Rc.new(1);\n\
-                                            var pair: (fn() -> i64, fn() -> i64) = (|| 1, || 2);\n\
+                                            var pair: (fn() -> i64, fn[send]() -> i64) = (|| 1, || 2);\n\
                                             pair.0 = move || { let _ = rc; 3 };\n\
                                             let unaffected = pair.1;\n\
                                             let task = fork { unaffected() };\n\
@@ -1791,4 +1854,144 @@ fn user_trait_names_do_not_acquire_runtime_hook_contracts() {
         fn main() {}",
     );
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}
+#[test]
+fn constraints_reach_the_supplying_argument() {
+    for use_site in [
+        "fn save(f: fn()) { let stored: fn() = f; }",
+        "fn save(f: fn()) -> fn() { f }",
+        "fn save(f: fn[nowait]()) {}",
+        "fn save(f: fn()) { defer f(); }",
+        "#[nowait] fn save(f: fn()) {}",
+    ] {
+        let source = format!(
+            "{use_site} fn forward(f: fn()) {{ save(f); }} fn work() {{ let task = fork {{ 1 }}; let _ = await task; }} fn main() {{ forward(work); }}"
+        );
+        let output = check_source(&source);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|e| &source[e.span.clone()] == "work" && !e.notes.is_empty()),
+            "{source}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn opaque_spawn_consumes_the_current_owner() {
+    let source = r#"#[opaque] type Handle {}
+    extern "C" { fn acquire() -> Handle; }
+    actor Owner { let h: Handle; receive fn ping() {} }
+    fn main() {
+        let h = unsafe { acquire() };
+        let second = h;
+        let a = spawn Owner { h: second };
+    }"#;
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    for use_site in [
+        "let b = spawn Owner { h: second };",
+        "let same = second is second;",
+    ] {
+        let bad = source.replace("h: second };", &format!("h: second }}; {use_site}"));
+        let output = check_source(&bad);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|e| e.kind == crate::error::TypeErrorKind::UseAfterMove
+                    && e.suggestions
+                        .iter()
+                        .any(|help| help.contains("actor that now owns it"))),
+            "{bad}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn nowait_checks_the_body_and_generator_producer() {
+    for source in [
+        "#[nowait] fn bad() { let child = fork { 1 }; let _ = await child; } fn main() {}",
+        "#[nowait] gen fn bad() -> i64 { let child = fork { 1 }; yield await child; } fn main() {}",
+    ] {
+        let output = check_source(source);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|e| e.message.contains("nowait") && !e.notes.is_empty()),
+            "{:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn nowait_bound_is_checked_at_each_instantiation() {
+    let source = r"
+        trait Source { fn read(self) -> i64; }
+        type Local {}
+        type Remote {}
+        impl Source for Local { fn read(self) -> i64 { 7 } }
+        impl Source for Remote { fn read(self) -> i64 { let t = fork { 8 }; await t } }
+        #[nowait]
+        fn total<S: Source>(s: S) -> i64 { s.read() }
+        fn main() { println(total(Local {})); println(total(Remote {})); }
+    ";
+    let output = check_source(source);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    let error = &output.errors[0];
+    assert_eq!(source[error.span.clone()].trim(), "total(Remote {})");
+    assert!(error
+        .notes
+        .iter()
+        .any(|(span, _, _)| source[span.clone()].trim() == "s.read()"));
+    assert_eq!(
+        call_effects(&output, source, "total(Local {})"),
+        vec![SuspensionEffect::Never]
+    );
+}
+
+#[test]
+fn recursive_forwarding_and_unused_callbacks_keep_separate_effects() {
+    let source = r"
+        fn repeat(f: fn(), n: i64) {
+            if n == 0 { f(); } else { repeat(f, n - 1); }
+        }
+        fn ignore(f: fn()) {}
+        fn work() { let t = fork { 2 }; println(await t); }
+        fn pure() {}
+        fn main() { repeat(pure, 2); repeat(work, 2); ignore(work); }
+    ";
+    assert_call_effect(source, "repeat(pure, 2)", SuspensionEffect::Never);
+    assert_call_effect(source, "repeat(work, 2)", SuspensionEffect::MaySuspend);
+    assert_call_effect(source, "ignore(work)", SuspensionEffect::Never);
+}
+
+#[test]
+fn callback_notes_keep_the_module_of_each_witness() {
+    let source = r"
+        fn work() { let child = fork { 1 }; let _ = await child; }
+        fn constrained(f: fn()) { defer f(); }
+        pub fn call() { constrained(work); }
+    ";
+    let output = super::check_source_in_module(source, vec!["demo".into()]);
+    let error = output
+        .errors
+        .iter()
+        .find(|error| &source[error.span.clone()] == "work")
+        .expect("waiting argument");
+    for witness in ["f()", "fork { 1 }"] {
+        assert!(
+            error
+                .notes
+                .iter()
+                .any(|(span, _, file)| file.as_deref() == Some("demo")
+                    && &source[span.clone()] == witness),
+            "{error:?}"
+        );
+    }
 }

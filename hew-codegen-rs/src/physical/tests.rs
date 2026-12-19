@@ -685,6 +685,8 @@ fn scalar_entry_module() -> SemModule {
         bindings: vec![],
     };
     SemModule {
+        nonwaiting_applications: std::collections::BTreeSet::new(),
+        nonwaiting_generators: std::collections::BTreeSet::new(),
         c_abi: hew_types::c_abi::SourceCAbi::default(),
         coverage: hew_sir::CoveragePlan::default(),
         offloads: Vec::new(),

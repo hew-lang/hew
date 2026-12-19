@@ -1,0 +1,61 @@
+gen fn twice(f: fn[clone]() -> i64) -> i64 {
+    yield f();
+    yield f();
+}
+
+gen fn pair() -> i64 {
+    yield 1;
+    yield 2;
+}
+
+#[nowait]
+gen fn single() -> i64 {
+    yield 3;
+}
+
+fn pure() -> i64 {
+    4
+}
+
+#[nowait]
+fn consume_all() -> i64 {
+    var total = 0;
+    for value in twice(pure) {
+        total += value;
+    }
+    for value in pair() {
+        total += value;
+    }
+    for value in single() {
+        total += value;
+    }
+    total
+}
+
+#[nowait]
+fn first() -> i64 {
+    let it = single();
+    match it.next() {
+        .Some(value) => value,
+        .None => 0,
+    }
+}
+
+fn release_without_pulling() {
+    let _cursor = twice(pure);
+    println("released");
+}
+
+fn main() {
+    defer release_without_pulling();
+    defer {
+        let _unused = single();
+        var total = 0;
+        for value in pair() {
+            total += value;
+        }
+        println(total);
+    }
+    println(consume_all());
+    println(first());
+}

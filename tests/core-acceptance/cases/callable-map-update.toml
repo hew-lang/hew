@@ -1,0 +1,11 @@
+[[case]]
+id = "callable-map-update"
+intent = "A consuming map update preserves a snapshot and refills a vector of sendable jobs before a task takes one."
+source = "cases/callable-map-update.hew"
+suites = ["acceptance"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "42\n"
+exit = 0

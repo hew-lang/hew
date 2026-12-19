@@ -1,0 +1,11 @@
+[[case]]
+id = "callable-effects"
+intent = "Apply pure and waiting callbacks, defer a certified callback and fork a sendable vector element."
+source = "cases/callable-effects.hew"
+suites = ["acceptance"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "clean\n42\n"
+exit = 0

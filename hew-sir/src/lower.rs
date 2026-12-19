@@ -1854,7 +1854,7 @@ fn is_concrete_variant_type(module: &HirModule, ty: &ResolvedTy) -> bool {
 
 /// An `#[opaque]` declaration with no ownership marker: an FFI pass-through
 /// id whose lifecycle a `#[resource]` wrapper owns. It is a value of
-/// pointer width with no obligation of its own.
+/// pointer width with no implicit foreign destructor.
 fn is_opaque_handle(facts: &TypeFactService, ty: &ResolvedTy) -> bool {
     matches!(
         ty,
@@ -1863,9 +1863,12 @@ fn is_opaque_handle(facts: &TypeFactService, ty: &ResolvedTy) -> bool {
             is_opaque: true,
             ..
         }
-    ) && facts
-        .classify(ty)
-        .is_ok_and(|(class, _)| class == hew_types::ValueClass::BitCopy)
+    ) && facts.classify(ty).is_ok_and(|(class, _)| {
+        matches!(
+            class,
+            hew_types::ValueClass::BitCopy | hew_types::ValueClass::AffineHandle
+        )
+    })
 }
 
 /// Opaque owners enter ordinary value flow only through an audited lifecycle:

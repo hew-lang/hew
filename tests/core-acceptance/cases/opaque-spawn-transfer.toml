@@ -1,0 +1,11 @@
+[[case]]
+id = "opaque-spawn-transfer"
+intent = "Spawn transfers a wrapped foreign handle to one actor, which closes it exactly once."
+source = "cases/opaque-spawn-transfer.hew"
+suites = ["acceptance"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "42\nclosed\n"
+exit = 0

@@ -3090,7 +3090,7 @@ fn main() { launch(); }
     fn invoked_closure_cannot_hide_stdin_read() {
         for source in [
             "import std.io;\nfn main() { let reader = || io.read_line().expect(\"standard I/O\") ?? \"\"; println(reader()); }",
-            "import std.io;\nactor Worker { receive fn read(reader: fn[suspends]() -> string) -> string { reader() } } fn main() { let worker = spawn Worker; let _ = worker.read(|| io.read_line().expect(\"standard I/O\") ?? \"\"); stop(worker); }",
+            "import std.io;\nactor Worker { receive fn read(reader: fn[send, suspends]() -> string) -> string { reader() } } fn main() { let worker = spawn Worker; let _ = worker.read(|| io.read_line().expect(\"standard I/O\") ?? \"\"); stop(worker); }",
         ] {
             let failure = check_source(source, HostAdmission::ProcessEntry).unwrap_err();
             assert!(

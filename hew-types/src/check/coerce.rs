@@ -525,6 +525,24 @@ impl Checker {
     /// Two closure literals never share a type; a binding that holds either
     /// needs the written callable type.
     fn report_type_mismatch(&mut self, expected: &Ty, actual: &Ty, span: &Span) {
+        if let (Some((_, required, _)), Some((_, supplied, _))) =
+            (expected.callable_signature(), actual.callable_signature())
+        {
+            if let Some(slot) = required.iter().zip(supplied).position(|(expected, actual)| {
+                matches!((expected.ty.callable_signature(), actual.ty.callable_signature()),
+                    (Some((a, _, _)), Some((b, _, _))) if a.wait == crate::CallableWait::Parameter && b.wait == crate::CallableWait::Nowait)
+            }) {
+                self.report_error(
+                    TypeErrorKind::Mismatch {
+                        expected: "transparent callback".into(),
+                        actual: "non-waiting callback".into(),
+                    },
+                    span,
+                    format!("parameter {} must accept a waiting callback (`fn` or `fn[suspends]`), but the supplied function requires a non-waiting callback", slot + 1),
+                );
+                return;
+            }
+        }
         let (expected_label, actual_label) = disambiguate_mismatch_labels(expected, actual);
         let kind = TypeErrorKind::Mismatch {
             expected: expected_label.clone(),
@@ -591,6 +609,49 @@ impl Checker {
         })
     }
 
+    fn reject_local_callback(&mut self, expected: &Ty, actual: &Ty, span: &Span) -> bool {
+        let Some((required, _, _)) = expected.callable_signature() else {
+            return false;
+        };
+        let Some((provided, _, _)) = actual.callable_signature() else {
+            return false;
+        };
+        if !required.send || provided.send {
+            return false;
+        }
+        let capture = match actual.callable_body() {
+            Ty::Closure {
+                identity: super::effects::EffectBody::Closure(key),
+                ..
+            } => self
+                .closure_capture_facts
+                .get(key)
+                .and_then(|captures| captures.iter().find(|capture| !capture.is_send)),
+            _ => None,
+        };
+        let reason = capture.map_or_else(
+            || {
+                format!(
+                    "the supplied callable `{}` does not guarantee Send",
+                    actual.user_facing()
+                )
+            },
+            |capture| {
+                format!(
+                    "capture `{}` of type `{}` is not Send",
+                    capture.name,
+                    capture.ty.user_facing()
+                )
+            },
+        );
+        self.report_error(
+            TypeErrorKind::InvalidSend,
+            span,
+            format!("cannot supply `{}`: {reason}", expected.user_facing()),
+        );
+        true
+    }
+
     pub(super) fn expect_type(&mut self, expected: &Ty, actual: &Ty, span: &Span) {
         // Re-project any `Ty::AssocType` carriers whose `base` has become
         // concrete via prior substitution. Carriers with still-abstract
@@ -599,6 +660,9 @@ impl Checker {
         let actual_projected = self.normalize_for_use(actual);
         let expected = &expected_projected;
         let actual = &actual_projected;
+        if self.reject_local_callback(expected, actual, span) {
+            return;
+        }
         if self.specialize_callable_value(expected, actual, span) {
             return;
         }

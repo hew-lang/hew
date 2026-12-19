@@ -29,6 +29,9 @@ pub struct ClosureInstanceKey {
 pub struct CallableTargets {
     pub known: Vec<CallableId>,
     pub may_be_unknown: bool,
+    /// A higher-order call can have a stricter effect than its possible
+    /// targets. The application includes the actual callback arguments.
+    pub application: Option<hew_types::check::effects::SuspensionEffect>,
 }
 
 impl CallableTargets {
@@ -38,8 +41,21 @@ impl CallableTargets {
     /// # Errors
     /// An open set with an unbounded suspension effect cannot run during cleanup.
     pub fn deferred_callees(&self, ty: &ResolvedTy) -> Result<&[CallableId], &'static str> {
+        if let Some(effect) = self.application {
+            return match effect {
+                hew_types::check::effects::SuspensionEffect::Never => Ok(&[]),
+                hew_types::check::effects::SuspensionEffect::MaySuspend => {
+                    Err("defer indirect call may suspend")
+                }
+            };
+        }
         if (self.may_be_unknown || self.known.is_empty())
-            && !callable_parts(ty).is_ok_and(|(_, _, capabilities)| !capabilities.suspends)
+            && !callable_parts(ty).is_ok_and(|(_, _, capabilities)| {
+                !matches!(
+                    capabilities.wait,
+                    hew_types::CallableWait::Suspends | hew_types::CallableWait::Parameter
+                )
+            })
         {
             return Err("defer indirect call has no proven non-suspending target");
         }
@@ -52,6 +68,7 @@ impl Default for CallableTargets {
         Self {
             known: Vec::new(),
             may_be_unknown: true,
+            application: None,
         }
     }
 }
@@ -269,7 +286,15 @@ pub fn verify_callable_coercion(
     if source_caps.call > target_caps.call || (!source_caps.clone && target_caps.clone) {
         return Err("callable coercion invents an invocation or Clone capability".into());
     }
-    if source_caps.suspends && !target_caps.suspends {
+    if target_caps.send && !source_caps.send {
+        return Err("callable coercion invents Send".into());
+    }
+    if source_caps.wait == hew_types::CallableWait::Suspends
+        && !matches!(
+            target_caps.wait,
+            hew_types::CallableWait::Suspends | hew_types::CallableWait::Parameter
+        )
+    {
         return Err("callable coercion removes a possible suspension".into());
     }
     if let ResolvedTy::Closure {
@@ -538,7 +563,8 @@ mod tests {
             ret: Box::new(ResolvedTy::I64),
             captures: vec![ResolvedTy::I64],
             capabilities: CallableCapabilities {
-                suspends: false,
+                send: false,
+                wait: hew_types::CallableWait::Omitted,
                 call: CallableCallMode::Var,
                 clone: true,
             },
@@ -659,7 +685,8 @@ mod tests {
             params: vec![hew_types::CallableParameter::borrowed(ResolvedTy::I64)],
             ret: Box::new(ResolvedTy::I64),
             capabilities: CallableCapabilities {
-                suspends: false,
+                send: false,
+                wait: hew_types::CallableWait::Omitted,
                 call: CallableCallMode::Once,
                 clone: false,
             },
@@ -668,9 +695,16 @@ mod tests {
         service.require(&target).unwrap();
         assert!(verify_callable_coercion(&source, &target, service.rows()).is_ok());
         assert!(verify_callable_coercion(&target, &source, service.rows()).is_err());
+        let mut local = source.clone();
+        if let ResolvedTy::Function { capabilities, .. } = &mut local {
+            capabilities.send = false;
+        }
+        service.require(&local).unwrap();
+        assert!(verify_callable_coercion(&source, &local, service.rows()).is_ok());
+        assert!(verify_callable_coercion(&local, &source, service.rows()).is_err());
         let mut suspending = source.clone();
         if let ResolvedTy::Function { capabilities, .. } = &mut suspending {
-            capabilities.suspends = true;
+            capabilities.wait = hew_types::CallableWait::Suspends;
         }
         service.require(&suspending).unwrap();
         assert!(verify_callable_coercion(&source, &suspending, service.rows()).is_ok());

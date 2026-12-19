@@ -893,9 +893,10 @@ pub enum TermKind {
     },
     #[serde(rename = "extern.call")]
     ExternCall {
-        /// Exact resource release slot selected from the checked result type.
+        /// Selected release slot, or explicit null for an affine raw handle.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        result_resource: Option<u32>,
+        #[serde(deserialize_with = "present_nullable")]
+        result_resource: Option<Option<u32>>,
         args: Vec<BoundaryOperand>,
         result: CallResult,
         #[serde(default, skip_serializing_if = "Option::is_none")]

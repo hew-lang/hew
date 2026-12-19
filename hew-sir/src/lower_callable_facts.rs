@@ -1,6 +1,7 @@
 //! Project checked value origins through admitted semantic instances.
 
 use super::{CallableId, DefId, HashMap, InstanceService, OpId, TypeCheckOutput};
+use hew_types::check::effects::SuspensionEffect;
 use hew_types::ty::EffectBody;
 use hew_types::{
     CallableCandidate, DefTable, IndirectCallCandidates, Predicate, SpanKey, TypeParamId,
@@ -9,6 +10,8 @@ use std::collections::HashSet;
 
 pub(super) struct CallableFacts<'a> {
     pub(super) checked: &'a TypeCheckOutput,
+    pub(super) nonwaiting_applications: std::collections::BTreeSet<(CallableId, OpId, CallableId)>,
+    pub(super) nonwaiting_generators: std::collections::BTreeSet<(CallableId, crate::ValueId)>,
     calls: HashMap<(CallableId, SpanKey), Vec<CallableId>>,
     values: HashMap<(CallableId, DefId), Vec<CallableId>>,
     pub(super) opaque_entries: HashSet<CallableId>,
@@ -96,6 +99,8 @@ impl<'a> CallableFacts<'a> {
             calls: HashMap::new(),
             values: HashMap::new(),
             opaque_entries: HashSet::new(),
+            nonwaiting_applications: std::collections::BTreeSet::new(),
+            nonwaiting_generators: std::collections::BTreeSet::new(),
             indirect_sites: HashMap::new(),
         }
     }
@@ -128,6 +133,7 @@ fn empty() -> crate::CallableTargets {
     crate::CallableTargets {
         known: Vec::new(),
         may_be_unknown: false,
+        application: None,
     }
 }
 
@@ -141,6 +147,44 @@ fn join(targets: &mut crate::CallableTargets, next: crate::CallableTargets) {
 }
 
 impl InstanceService<'_> {
+    pub(super) fn record_application_effect(
+        &mut self,
+        caller: CallableId,
+        operation: OpId,
+        site: hew_hir::SiteId,
+        target: CallableId,
+    ) {
+        let Some(key) = self.module.checked_sites.get(&site) else {
+            return;
+        };
+        let effects = &self.callable_facts.checked.suspension_effects;
+        let Some(body) = self.checked_body(target) else {
+            return;
+        };
+        if effects.calls.get(key) != Some(&SuspensionEffect::Never) {
+            return;
+        }
+        let Some(header) = self.callable(target) else {
+            return;
+        };
+        // Inferred passing can make a copied callback an owned parameter.
+        // Its erased type no longer says what the actual environment drops,
+        // even when the checker proved the whole source body synchronous.
+        let owns_copyable_callback = header.signature.params.iter().any(|param| {
+            param.passing == crate::SemParamPassing::Consume
+                && matches!(param.ty.callable_body(), hew_types::ResolvedTy::Function { capabilities, .. }
+                    if capabilities.clone)
+        });
+        if owns_copyable_callback
+            || (header.signature.has_transparent_callback()
+                && effects.bodies.get(&body) == Some(&SuspensionEffect::MaySuspend))
+        {
+            self.callable_facts
+                .nonwaiting_applications
+                .insert((caller, operation, target));
+        }
+    }
+
     pub(super) fn record_checked_call(
         &mut self,
         caller: CallableId,
@@ -197,15 +241,16 @@ impl InstanceService<'_> {
                 let Some(site) = self.callable_facts.indirect_sites.get(&(owner, *id)) else {
                     continue;
                 };
-                let Some(candidates) = self
-                    .callable_facts
-                    .checked
+                let checked = self.callable_facts.checked;
+                let mut targets = checked
                     .indirect_call_candidates
                     .get(site)
-                else {
-                    continue;
-                };
-                let mut targets = self.resolve_candidates(owner, candidates, &[], &mut Vec::new());
+                    .map_or_else(crate::CallableTargets::default, |candidates| {
+                        self.resolve_candidates(owner, candidates, &[], &mut Vec::new())
+                    });
+                if signature.has_transparent_callback() {
+                    targets.application = checked.suspension_effects.calls.get(site).copied();
+                }
                 targets.known.retain(|id| {
                     self.callable(*id).is_some_and(|target| {
                         let receiver = usize::from(matches!(
@@ -379,6 +424,7 @@ impl InstanceService<'_> {
                     |known| crate::CallableTargets {
                         known: known.clone(),
                         may_be_unknown: false,
+                        application: None,
                     },
                 )
             }
@@ -397,6 +443,7 @@ impl InstanceService<'_> {
                     .collect();
                 crate::CallableTargets {
                     may_be_unknown: known.is_empty(),
+                    application: None,
                     known,
                 }
             }

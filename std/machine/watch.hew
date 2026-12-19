@@ -49,7 +49,7 @@ impl Display for Lag {
 
 #[resource]
 pub type Owner<E, R> {
-    drive: fn[var, suspends](E) -> R;
+    drive: fn[var, send, suspends](E) -> R;
 }
 
 impl<E, R> Owner<E, R> {
@@ -61,7 +61,7 @@ impl<E, R> Owner<E, R> {
 }
 
 pub type Feed<M> {
-    subscribe_to: fn[clone, suspends]() -> Result<Subscription<M>, SubscribeError>;
+    subscribe_to: fn[clone, send, suspends]() -> Result<Subscription<M>, SubscribeError>;
 }
 
 impl<M> Feed<M> {
@@ -73,7 +73,7 @@ impl<M> Feed<M> {
 #[resource]
 pub type Subscription<M> {
     snapshot: Snapshot<M>;
-    receive_notice: fn[suspends]() -> Result<Option<Notice<M>>, Lag>;
+    receive_notice: fn[send, suspends]() -> Result<Option<Notice<M>>, Lag>;
 }
 
 impl<M> Subscription<M> {

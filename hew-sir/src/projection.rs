@@ -193,6 +193,16 @@ pub fn place_plan(
     shapes: &[SemAggregateShape],
     facts: &TypeFactTable,
 ) -> Result<PlacePlan, String> {
+    place_plan_for_body(defs, function, shapes, facts, &BTreeMap::new())
+}
+
+pub(crate) fn place_plan_for_body(
+    defs: &hew_types::DefTable,
+    function: &SemFunction,
+    shapes: &[SemAggregateShape],
+    facts: &TypeFactTable,
+    resources: &BTreeMap<ResolvedTy, crate::ResourceRelease>,
+) -> Result<PlacePlan, String> {
     if function.places.is_empty() {
         return Ok(PlacePlan::default());
     }
@@ -204,6 +214,7 @@ pub fn place_plan(
         declarations.insert(place.id, place);
     }
     let mut recipes = ProjectionRecipes {
+        close_seat: crate::PlaceLifetimes::record_close_seat(function, resources),
         defs,
         shapes,
         facts,
@@ -322,12 +333,27 @@ fn verify_session_contents(function: &SemFunction, plan: &PlacePlan) -> Result<(
     Ok(())
 }
 
+/// A resource close owns its fields separately. A linear receiver must
+/// stay whole until the verifier checks which fields its action consumed.
+pub(crate) fn keeps_whole_owner(
+    marker: hew_types::DeclarationMarker,
+    close_receiver: bool,
+) -> bool {
+    use hew_types::DeclarationMarker;
+    match marker {
+        DeclarationMarker::None => false,
+        DeclarationMarker::Resource => !close_receiver,
+        DeclarationMarker::Linear => true,
+    }
+}
+
 fn plain_field_recipes(
     defs: &hew_types::DefTable,
     shape: AggregateShapeRef,
     ty: &ResolvedTy,
     shapes: &[SemAggregateShape],
     facts: &TypeFactTable,
+    close_receiver: bool,
 ) -> Result<Vec<AggregateFieldRecipe>, String> {
     let recipes = aggregate_field_recipes(shape, ty, shapes, facts)?;
     if let AggregateShapeRef::Record(id) = shape {
@@ -348,7 +374,7 @@ fn plain_field_recipes(
         {
             return Err("aggregate ancestor descriptor has a different nominal identity".into());
         }
-        if descriptor.marker != hew_types::DeclarationMarker::None {
+        if keeps_whole_owner(descriptor.marker, close_receiver) {
             return Err(
                 "an ownership-marked record keeps one whole owner; read its fields through aggregate borrows"
                     .into(),
@@ -364,6 +390,7 @@ type FieldRecipes = HashMap<FieldGroup, Vec<AggregateFieldRecipe>>;
 /// Recipes are shared by all projections of the same exact parent in this
 /// function. Each entry still comes from the checked parent type and shape.
 struct ProjectionRecipes<'a> {
+    close_seat: Option<PlaceId>,
     defs: &'a hew_types::DefTable,
     shapes: &'a [SemAggregateShape],
     facts: &'a TypeFactTable,
@@ -398,8 +425,14 @@ impl ProjectionRecipes<'_> {
                 let parent_ty = selected.map_or(&root_recipe.ty, |(parent, field)| {
                     &self.fields[&parent][field].ty
                 });
-                let siblings =
-                    plain_field_recipes(self.defs, step.shape, parent_ty, self.shapes, self.facts)?;
+                let siblings = plain_field_recipes(
+                    self.defs,
+                    step.shape,
+                    parent_ty,
+                    self.shapes,
+                    self.facts,
+                    self.close_seat.map(PlaceBase::Place) == Some(base),
+                )?;
                 let count = siblings.len();
                 self.fields.insert(group, siblings);
                 count

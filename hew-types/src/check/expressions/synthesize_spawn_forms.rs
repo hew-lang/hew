@@ -713,7 +713,11 @@ impl Checker {
         // (return, panic, break) shouldn't constrain the match result type.
         if !matches!(arm_ty, Ty::Never | Ty::Error) {
             *result_ty = Some(if let Some(previous) = result_ty.take() {
-                if previous.contains_callable() || arm_ty.contains_callable() {
+                // Contextual arms have already been checked against this
+                // contract. Only inferred joins need a common capability set.
+                if resolved_expected.is_none_or(|ty| matches!(ty, Ty::Var(_) | Ty::Error))
+                    && (previous.contains_callable() || arm_ty.contains_callable())
+                {
                     self.unify_branches(&previous, &arm_ty, span)
                 } else {
                     previous
@@ -881,6 +885,9 @@ impl Checker {
             self.record_generator_callback(span);
         }
         let owner = super::effects::EffectBody::Closure(key.clone());
+        if is_fork_body {
+            self.effect_graph.constrained_closures.insert(owner.clone());
+        }
         if is_fork_body || is_actor_body {
             self.record_constructed_effect_body(&owner);
         }
@@ -1021,6 +1028,7 @@ impl Checker {
         for (i, p) in params.iter().enumerate() {
             let ty = if let Some(annotation) = &p.ty {
                 let (annotated_ty, hole_vars) = self.resolve_annotation_holes(annotation);
+                let annotated_ty = self.callback_parameter(annotated_ty, &annotation.1, false);
                 // Unify the annotated type against the expected param type regardless
                 // of whether the annotation contains holes.  The holes path (deferred
                 // inference) is orthogonal: a fully-concrete annotation (`|x: i64|`)
@@ -2040,7 +2048,7 @@ impl Checker {
                     format!("spawn of `{actor_name}` names `{field_name}` more than once"),
                 );
                 let ty_raw = typed.cloned().unwrap_or_else(|| self.synthesize(arg, as_));
-                self.enforce_actor_boundary_send(arg, as_, as_, &ty_raw);
+                self.enforce_spawn_transfer(arg, as_, &ty_raw);
                 continue;
             }
             // A field init initializes has no spawn value: one init
@@ -2065,7 +2073,7 @@ impl Checker {
                     ),
                 );
                 let ty_raw = typed.cloned().unwrap_or_else(|| self.synthesize(arg, as_));
-                self.enforce_actor_boundary_send(arg, as_, as_, &ty_raw);
+                self.enforce_spawn_transfer(arg, as_, &ty_raw);
                 continue;
             }
             if let Some(keys) = keys
@@ -2080,7 +2088,7 @@ impl Checker {
                     &key_span,
                 );
                 let ty_raw = typed.cloned().unwrap_or_else(|| self.synthesize(arg, as_));
-                self.enforce_actor_boundary_send(arg, as_, as_, &ty_raw);
+                self.enforce_spawn_transfer(arg, as_, &ty_raw);
                 continue;
             }
             let declared_init_param = init_params.as_ref().and_then(|signature| {
@@ -2129,7 +2137,7 @@ impl Checker {
                     None => self.synthesize(arg, as_),
                 }
             };
-            self.enforce_actor_boundary_send(arg, as_, as_, &ty_raw);
+            self.enforce_spawn_transfer(arg, as_, &ty_raw);
         }
     }
 

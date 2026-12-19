@@ -462,7 +462,7 @@ fn deferred_callees(
         | PhysicalTerminator::SleepUntil { .. }
         | PhysicalTerminator::TaskSelect { .. }
         | PhysicalTerminator::GeneratorYield { .. }
-        | PhysicalTerminator::GeneratorNext { .. }
+        | PhysicalTerminator::GeneratorNext { may_wait: true, .. }
         | PhysicalTerminator::StreamNext { park: true, .. }
         | PhysicalTerminator::StreamSend { park: true, .. }
         | PhysicalTerminator::TaskAwait { .. }
@@ -484,6 +484,14 @@ fn deferred_callees(
                 "physical defer call has unproven effects",
             ));
         }
+        PhysicalTerminator::Call {
+            nonwaiting_application: true,
+            ..
+        }
+        | PhysicalTerminator::DynCall {
+            nonwaiting_application: true,
+            ..
+        } => {}
         PhysicalTerminator::Call { .. }
         | PhysicalTerminator::DynCall { .. }
         | PhysicalTerminator::ValueCall { .. }

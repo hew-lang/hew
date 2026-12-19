@@ -226,6 +226,7 @@ impl OwnKind {
             ValueClass::BitCopy | ValueClass::View => Self::None,
             ValueClass::CowValue
             | ValueClass::PersistentShare
+            | ValueClass::AffineHandle
             | ValueClass::AffineResource
             | ValueClass::Linear => Self::Owned,
         }
@@ -568,7 +569,9 @@ pub enum SuspendKind {
     },
     ScopeDeadline,
     Yield,
-    GeneratorNext,
+    GeneratorNext {
+        may_wait: bool,
+    },
     /// Drain owned children through the existing place leaf mask or SSA owner.
     Sleep,
     SleepUntil,
@@ -737,6 +740,7 @@ mod tests {
             ValueClass::View,
             ValueClass::CowValue,
             ValueClass::PersistentShare,
+            ValueClass::AffineHandle,
             ValueClass::AffineResource,
             ValueClass::Linear,
         ] {

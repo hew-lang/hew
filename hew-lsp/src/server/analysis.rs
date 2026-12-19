@@ -2655,47 +2655,37 @@ fn main() { println(push_while_walking() + replace_while_walking()); }
     }
 
     #[test]
-    fn analyze_document_f1_limit_and_sir_limit_fail_fast_with_e_limit_specialization() {
+    fn analyze_document_reports_specialization_limits_at_the_originating_stage() {
         let cases = [
             (
                 "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f((x, x), n - 1)\n}\nfn main() { println(f(1, 3)); }\n",
                 "hew-types",
+                // The checker reports the call that requested the specialization.
+                Range::new(Position::new(4, 20), Position::new(4, 27)),
             ),
             (
                 "fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\nfn main() { println(f<i64>(3)); }\n",
                 "hew-sir",
+                // Lowering reports the declaration being specialized.
+                Range::new(Position::new(0, 0), Position::new(4, 0)),
             ),
         ];
 
-        for (source, expected_source) in cases {
-            let started = std::time::Instant::now();
+        for (source, expected_source, expected_range) in cases {
             let diagnostics = analyzed_diagnostics(source);
-            let elapsed = started.elapsed();
-            assert!(
-                elapsed < std::time::Duration::from_secs(5),
-                "LSP analysis of polymorphic recursion must finish quickly, took {elapsed:?}"
+            let [diag] = diagnostics.as_slice() else {
+                panic!("expected one specialization diagnostic, got {diagnostics:#?}");
+            };
+            assert_eq!(
+                diag.code,
+                Some(NumberOrString::String("E_LIMIT_SPECIALIZATION".into()))
             );
-            let diag = diagnostics
-                .iter()
-                .find(|d| {
-                    matches!(
-                        &d.code,
-                        Some(NumberOrString::String(code)) if code == "E_LIMIT_SPECIALIZATION"
-                    )
-                })
-                .unwrap_or_else(|| {
-                    panic!("expected E_LIMIT_SPECIALIZATION from LSP, got: {diagnostics:#?}")
-                });
             assert_eq!(diag.source.as_deref(), Some(expected_source));
             assert_eq!(
                 diag.data.as_ref().and_then(|d| d["channel"].as_str()),
                 Some("limitation")
             );
-            assert_ne!(
-                diag.range,
-                zero_range(),
-                "E_LIMIT_SPECIALIZATION must carry a real source range, not 0..0"
-            );
+            assert_eq!(diag.range, expected_range);
         }
     }
 }

@@ -2134,7 +2134,7 @@ fn postfix_try_preserves_opaque_payload_representation() {
             #[opaque]
             type Handle {}
 
-            fn pass(r: Result<Handle, string>) -> Handle fails string {
+            fn pass(consume r: Result<Handle, string>) -> Handle fails string {
                 let handle = r?;
                 handle
             }

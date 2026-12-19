@@ -281,7 +281,7 @@ impl RuntimeValueKind {
             Self::CodecEncoder => {
                 let source = receiver?;
                 if !matches!(source, ResolvedTy::Function { capabilities, params, ret } | ResolvedTy::Closure { capabilities, params, ret, .. }
-                    if capabilities.call == crate::CallableCallMode::Read && !capabilities.suspends && params.len() == 1 && **ret == ResolvedTy::Bytes)
+                    if capabilities.call == crate::CallableCallMode::Read && !matches!(capabilities.wait, crate::CallableWait::Suspends | crate::CallableWait::Parameter) && params.len() == 1 && **ret == ResolvedTy::Bytes)
                 {
                     return None;
                 }
@@ -433,6 +433,7 @@ impl RuntimeArgumentEffect {
                 crate::ValueClass::BitCopy | crate::ValueClass::View => Self::Borrow,
                 crate::ValueClass::CowValue
                 | crate::ValueClass::PersistentShare
+                | crate::ValueClass::AffineHandle
                 | crate::ValueClass::AffineResource
                 | crate::ValueClass::Linear => Self::Move,
             },

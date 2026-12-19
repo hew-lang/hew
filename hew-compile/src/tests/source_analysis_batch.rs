@@ -653,14 +653,23 @@ fn nested_collect_defaults_preserve_effects_with_cached_dependencies() {
                     .tco
                     .as_ref()
                     .unwrap();
-                assert!(
-                    output
-                        .errors
-                        .iter()
-                        .any(|error| error.message.contains("closure suspends via `sleep(...)`")),
-                    "{:?}",
-                    state.diagnostics
-                );
+                // fold passes the wait through to the row closure. map stores
+                // that closure in a non-waiting slot in both inference modes.
+                assert_eq!(output.errors.len(), 2, "{:?}", output.errors);
+                for error in &output.errors {
+                    assert!(source[error.span.clone()].starts_with("|row:"), "{error:?}");
+                    assert!(
+                        error.message.contains("suspends via `fold(...)`"),
+                        "{error:?}"
+                    );
+                    assert!(
+                        error.notes.iter().any(|(_, note, module)| {
+                            module.as_deref() == Some("std.iter")
+                                && note.contains("non-waiting callback")
+                        }),
+                        "{error:?}"
+                    );
+                }
             } else {
                 assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
             }

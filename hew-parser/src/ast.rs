@@ -68,6 +68,40 @@ impl<T> CallableParameter<T> {
     }
 }
 
+/// A callable slot's wait contract. Only the checker creates Parameter.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum CallableWait {
+    #[default]
+    Omitted,
+    Suspends,
+    Nowait,
+    /// An invocation depends on the supplied callback.
+    Parameter,
+}
+
+impl CallableWait {
+    #[must_use]
+    pub fn inferred(suspends: bool) -> Self {
+        if suspends {
+            Self::Suspends
+        } else {
+            Self::Omitted
+        }
+    }
+
+    #[must_use]
+    pub fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Suspends, _) | (_, Self::Suspends) => Self::Suspends,
+            (Self::Parameter, _) | (_, Self::Parameter) => Self::Parameter,
+            (Self::Nowait, Self::Nowait) => Self::Nowait,
+            _ => Self::Omitted,
+        }
+    }
+}
+
 /// Callable guarantees preserved when its concrete environment is erased.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -76,10 +110,8 @@ pub struct CallableCapabilities {
     pub call: CallableCallMode,
     /// Independent value duplication, not necessarily bitwise `Copy`.
     pub clone: bool,
-    /// Invocation may suspend the caller: `fn[suspends](...) -> T`. A written
-    /// callable type never suspends unless it says so; a closure literal or
-    /// named function infers the effect from its body instead.
-    pub suspends: bool,
+    pub send: bool,
+    pub wait: CallableWait,
 }
 
 impl CallableCapabilities {
@@ -87,7 +119,8 @@ impl CallableCapabilities {
     pub const FUNCTION_ITEM: Self = Self {
         call: CallableCallMode::Read,
         clone: true,
-        suspends: false,
+        send: true,
+        wait: CallableWait::Omitted,
     };
 }
 
@@ -105,8 +138,16 @@ impl std::fmt::Display for CallableCapabilities {
         if self.clone {
             qualifiers.push("clone");
         }
-        if self.suspends {
-            qualifiers.push("suspends");
+        if self.send {
+            qualifiers.push("send");
+        }
+        match self.wait {
+            CallableWait::Suspends => qualifiers.push("suspends"),
+            CallableWait::Nowait => qualifiers.push("nowait"),
+            CallableWait::Omitted | CallableWait::Parameter => {}
+        }
+        if qualifiers.is_empty() {
+            return Ok(());
         }
         write!(f, "[{}]", qualifiers.join(", "))
     }

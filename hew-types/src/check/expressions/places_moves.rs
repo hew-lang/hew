@@ -526,6 +526,7 @@ impl Checker {
         name: &str,
         ty: &Ty,
         span: &Span,
+        moved_at: Option<&Span>,
     ) -> TypeError {
         let is_linear = matches!(
             ty,
@@ -577,6 +578,12 @@ impl Checker {
                  consuming method only once"
                     .to_string(),
             );
+        } else if moved_at.is_some_and(|site| {
+            self.effect_graph
+                .spawn_moves
+                .contains(&SpanKey::in_module(site, self.current_module_idx))
+        }) {
+            err = err.with_suggestion("use the handle through the actor that now owns it");
         } else if self.registry.implements_marker(ty, MarkerTrait::Clone)
             && !self.place_read_transfers_ownership(ty)
         {
@@ -696,7 +703,7 @@ impl Checker {
                 continue;
             };
             let mut error = if carried.moved_path.is_empty() {
-                self.use_after_move_error(&name, &ty, &carried.use_span)
+                self.use_after_move_error(&name, &ty, &carried.use_span, carried.moved_at.as_ref())
             } else {
                 self.place_use_after_move_error(
                     Ident::new(&name),
@@ -755,7 +762,11 @@ impl Checker {
                 Ty::TraitObject { .. } => !ty.is_shared_trait_object(),
                 Ty::Named { head, args, .. } => {
                     let builtin = head.builtin();
-                    if builtin.is_some_and(BuiltinType::transfers_ownership_across_actor_boundary)
+                    if head
+                        .nominal()
+                        .is_some_and(|id| self.registry.user_handles.contains(&id))
+                        || builtin
+                            .is_some_and(BuiltinType::transfers_ownership_across_actor_boundary)
                         || head
                             .nominal()
                             .is_some_and(|id| self.registry.is_resource(id))
@@ -800,6 +811,24 @@ impl Checker {
         })();
         walk.active.pop();
         found
+    }
+
+    pub(super) fn enforce_spawn_transfer(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
+        let ty = self.normalize_for_use(ty);
+        if self.type_is_send(&ty)
+            || self.ty_message_payload_contains_opaque(&ty).is_none()
+            || !self.registry.spawn_transfer(&ty, &|param, marker| {
+                self.param_carries_marker(param.id, marker)
+            })
+        {
+            self.enforce_actor_boundary_send(expr, span, span, &ty);
+            return;
+        }
+        self.record_task_actor_transfer(expr, span);
+        self.mark_actor_transfer_moved(expr, span);
+        self.effect_graph
+            .spawn_moves
+            .insert(SpanKey::in_module(span, self.current_module_idx));
     }
 
     pub(in crate::check) fn enforce_actor_boundary_send(

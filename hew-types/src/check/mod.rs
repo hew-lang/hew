@@ -261,6 +261,7 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
         // program's own declarations by the checker's set and for an imported
         // handle by the module registry.
         let is_opaque = self.is_opaque_type(id);
+        let is_std_handle = is_opaque && !self.checker.registry.user_handles.contains(&id);
         let marker = if self.checker.registry.is_resource(id) {
             DeclarationMarker::Resource
         } else if self.checker.registry.is_linear(id) {
@@ -269,18 +270,20 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
             DeclarationMarker::None
         };
         let definition = self.checker.type_defs.get(&id);
+        let declared = |members| {
+            std::borrow::Cow::Owned(DeclaredType {
+                builtin: None,
+                marker,
+                is_opaque,
+                is_std_handle,
+                is_indirect: definition.is_some_and(|def| def.is_indirect),
+                type_params: definition.map_or_else(Vec::new, |def| def.type_params.clone()),
+                members,
+            })
+        };
         let Some(definition) = definition else {
             // A marker with no field table still decides the class outright.
-            return (marker != DeclarationMarker::None).then(|| {
-                std::borrow::Cow::Owned(DeclaredType {
-                    builtin: None,
-                    marker,
-                    is_opaque,
-                    is_indirect: false,
-                    type_params: Vec::new(),
-                    members: Vec::new(),
-                })
-            });
+            return (marker != DeclarationMarker::None).then(|| declared(Vec::new()));
         };
         let mut member_tys: Vec<Ty> = Vec::new();
         if definition.kind == TypeDefKind::Record && definition.fields.is_empty() {
@@ -343,41 +346,16 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
             // from its marker, not its members, so it keeps its row with no
             // members instead - consumers that need the fields refuse there.
             let Ok(resolved) = ResolvedTy::from_ty(&ty.materialize_literal_defaults()) else {
-                if marker == DeclarationMarker::None {
-                    return None;
-                }
-                return Some(std::borrow::Cow::Owned(DeclaredType {
-                    builtin: None,
-                    marker,
-                    is_opaque,
-                    is_indirect: definition.is_indirect,
-                    type_params: definition.type_params.clone(),
-                    members: Vec::new(),
-                }));
+                return (marker != DeclarationMarker::None).then(|| declared(Vec::new()));
             };
             let resolved = restore_member_opacity(resolved, &self.checker.defs, &|name| {
                 self.is_opaque_type(name)
             });
             members.push(resolved);
         }
-        // A declaration with no fields and no variants is still a declaration:
-        // the fieldless `#[opaque]` handle is the shape `std/path.hew` and
-        // `std/semaphore.hew` ship, and §1.1 decides it by its marker - an
-        // FFI pass-through id with no marker classes `BitCopy`, one with
-        // `#[resource]`/`#[linear]` classes over that marker instead.
-        // Answering `None` here sent the class rule to the builtin-name
-        // fallback instead, so an `#[opaque] type Location {}` published
-        // `BitCopy` while an identical `Handle` published nothing. The
-        // builtin row is for a name the checker has no declaration of at
-        // all.
-        Some(std::borrow::Cow::Owned(DeclaredType {
-            builtin: None,
-            marker,
-            is_opaque,
-            is_indirect: definition.is_indirect,
-            type_params: definition.type_params.clone(),
-            members,
-        }))
+        // Even a fieldless handle has a declaration. Its identity and marker
+        // determine ownership independently of any same-spelled builtin.
+        Some(declared(members))
     }
 
     fn instantiate_members(

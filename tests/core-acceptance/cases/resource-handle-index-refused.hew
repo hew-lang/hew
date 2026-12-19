@@ -2,10 +2,6 @@
 type Handle {
 }
 
-extern "C" {
-    fn hew_deque_free(consume handle: Handle);
-}
-
 #[resource]
 type Owner {
     handles: Vec<Handle>;
@@ -13,12 +9,7 @@ type Owner {
 }
 
 impl Owner {
-    fn close(consume self) {
-        unsafe {
-            hew_deque_free(self.handles[0]);
-            hew_deque_free(self.fixed[0]);
-        }
-    }
+    fn close(consume self) {}
 }
 
 fn inspect(owner: Owner) -> Handle {

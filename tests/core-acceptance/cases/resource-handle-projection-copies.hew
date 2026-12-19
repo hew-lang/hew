@@ -23,8 +23,9 @@ impl Owner {
         let first = self.phantom;
         let second = self.phantom;
         assert(first.tag == second.tag);
+        var handles = self.handles;
         unsafe {
-            hew_deque_free(self.handles[0])
+            hew_deque_free(handles.pop())
         };
     }
 }

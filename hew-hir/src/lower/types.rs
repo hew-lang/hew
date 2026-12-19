@@ -46,7 +46,7 @@ impl LowerCtx<'_> {
         let marker = match facts.marker {
             hew_types::value_class::DeclarationMarker::Resource => ResourceMarker::Resource,
             hew_types::value_class::DeclarationMarker::Linear => ResourceMarker::Linear,
-            hew_types::value_class::DeclarationMarker::None if facts.is_opaque => {
+            hew_types::value_class::DeclarationMarker::None if facts.is_std_handle => {
                 ResourceMarker::BitCopy
             }
             hew_types::value_class::DeclarationMarker::None => ResourceMarker::None,

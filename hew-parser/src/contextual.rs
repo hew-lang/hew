@@ -238,6 +238,12 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         description: "Macro attribute-fragment kind: $name: method; an ordinary identifier elsewhere.",
     },
     ContextualWord {
+        word: "nowait",
+        callable_qualifier: true,
+        position: ContextualPosition::Anywhere,
+        description: "Non-waiting callable qualifier inside a written function type.",
+    },
+    ContextualWord {
         word: "once",
         callable_qualifier: true,
         position: ContextualPosition::Structural,
@@ -278,6 +284,12 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         callable_qualifier: false,
         position: ContextualPosition::WireField,
         description: "Wire field qualifier",
+    },
+    ContextualWord {
+        word: "send",
+        callable_qualifier: true,
+        position: ContextualPosition::Anywhere,
+        description: "Sendable callable qualifier inside a written function type.",
     },
     ContextualWord {
         word: "since",

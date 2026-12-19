@@ -531,6 +531,19 @@ impl PlaceLifetimes {
             .map_or(ReleaseDisposition::Whole, |receiver| receiver.release)
     }
 
+    /// Only the receiver of its own record close may release fields separately.
+    pub(crate) fn record_close_seat(
+        function: &SemFunction,
+        resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
+    ) -> Option<crate::PlaceId> {
+        let receiver = function.params.first()?;
+        if !matches!(resources.get(&receiver.ty), Some(crate::ResourceRelease::RecordClose { close, .. }) if *close == function.callable)
+        {
+            return None;
+        }
+        Self::own_close_for(function, resources)?.seat
+    }
+
     fn own_close_for(
         function: &SemFunction,
         resources: &BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
@@ -3392,7 +3405,7 @@ impl<'a> Flow<'a> {
                 let scoped_borrow = matches!(
                     terminator,
                     SemTerminator::Suspend {
-                        kind: crate::SuspendKind::GeneratorNext
+                        kind: crate::SuspendKind::GeneratorNext { .. }
                             | crate::SuspendKind::StreamNext { .. }
                             | crate::SuspendKind::StreamSend { .. },
                         ..
@@ -4229,7 +4242,8 @@ mod tests {
             ]);
             f.params[0].ty = ResolvedTy::Function {
                 capabilities: hew_types::CallableCapabilities {
-                    suspends: false,
+                    send: false,
+                    wait: hew_types::CallableWait::Omitted,
                     call: match decision {
                         BoundaryDecision::BorrowMut => hew_types::CallableCallMode::Var,
                         BoundaryDecision::Move => hew_types::CallableCallMode::Once,

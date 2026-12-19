@@ -2194,7 +2194,7 @@ fn host_stops_a_program_at_its_time_budget() {
     let module = build_side_module(
         dir.path(),
         "host_spin",
-        "fn main() {\n    println(\"spinning\");\n    var n = 0;\n    loop {\n        n = n + 1;\n    }\n}\n",
+        "fn main() {\n    var n = 0;\n    loop {\n        n = n + 1;\n    }\n}\n",
     );
     let mut run = host_command(&runtime);
     run.args(["--time-limit-ms", "300"]).arg(&module);
@@ -2205,7 +2205,7 @@ fn host_stops_a_program_at_its_time_budget() {
         "{}",
         support::describe_output(&output)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "spinning\n");
+    assert_eq!(output.stderr, b"error: time budget exceeded\n");
 }
 
 /// Non-constant `std.math.powi` lowers to LLVM's `__powidf2` compiler-rt

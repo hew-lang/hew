@@ -1,6 +1,6 @@
 [[case]]
 id = "generator-send-callback-reject"
-intent = "Safe and Rc-capturing invocations of the same erased-callback generator receive independent transfer proofs."
+intent = "A generator that requires a sendable callback rejects an Rc capture at the argument."
 source = "cases/generator-send-callback-reject.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -9,4 +9,4 @@ kind = "reject"
 [[case.expected.diagnostics]]
 code = "E_NOT_SEND"
 line = 10
-column = 5
+column = 32

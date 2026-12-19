@@ -87,7 +87,7 @@ actor Desk {
         defer println(tidy(12));
         println("turn");
     }
-    receive fn locals(stop: fn(i64) -> i64) {
+    receive fn locals(stop: fn[send](i64) -> i64) {
         let tidy = |x: i64| x * 2;
         println(tidy(21));
         println(stop(6));

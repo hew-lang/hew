@@ -182,6 +182,10 @@
   index once and may call helpers that read actor state.
 - Rust consumers of the compiler's map operations must handle
   `IndexBorrow` for a compound write that borrows a map entry.
+- A plain `fn(...)` parameter is transparent: a call waits only when the
+  callback passed to it waits, so one higher-order function serves waiting
+  and non-waiting callers. `fn[nowait]`, `#[nowait]` and `fn[send]` state
+  the guarantees a callback or function must keep.
 
 - Service grants and `hew wire check` compare operations and their
   reachable schemas structurally. Rolling upgrades can add optional fields

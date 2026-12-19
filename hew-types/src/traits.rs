@@ -121,6 +121,8 @@ pub struct TraitRegistry {
     actors: HashSet<crate::TypeHead>,
     /// Opaque handle types from loaded modules (e.g. "json.Value", "net.Connection").
     handle_types: HashSet<crate::TypeHead>,
+    /// Foreign handles admitted only as owned actor construction inputs.
+    pub(crate) user_handles: HashSet<crate::NominalId>,
     /// Drop types from loaded modules (e.g. "http.Request").
     drop_types: HashSet<crate::TypeHead>,
     /// Record types declared with the `record` keyword.
@@ -174,6 +176,7 @@ struct MarkerDerivation<'a> {
     queries: Vec<MarkerQuery>,
     pending: VecDeque<QueryId>,
     current: Option<QueryId>,
+    spawn: bool,
     type_param_bound: &'a dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
 }
 
@@ -195,6 +198,7 @@ impl<'a> MarkerDerivation<'a> {
             queries: Vec::new(),
             pending: VecDeque::new(),
             current: None,
+            spawn: false,
             type_param_bound,
         }
     }
@@ -432,7 +436,25 @@ impl TraitRegistry {
         marker: MarkerTrait,
         type_param_bound: &dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
     ) -> bool {
-        let mut visiting = MarkerDerivation::new(type_param_bound);
+        self.derive_marker(ty, marker, MarkerDerivation::new(type_param_bound))
+    }
+
+    pub(crate) fn spawn_transfer(
+        &self,
+        ty: &Ty,
+        bound: &dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
+    ) -> bool {
+        let mut visiting = MarkerDerivation::new(bound);
+        visiting.spawn = true;
+        self.derive_marker(ty, MarkerTrait::Send, visiting)
+    }
+
+    fn derive_marker(
+        &self,
+        ty: &Ty,
+        marker: MarkerTrait,
+        mut visiting: MarkerDerivation<'_>,
+    ) -> bool {
         // The first question interned is the root.
         visiting.query(ty, marker);
         while let Some(id) = visiting.pending.pop_front() {
@@ -687,6 +709,9 @@ impl TraitRegistry {
                 {
                     return false;
                 }
+                if self.user_handle_denies(*head, marker) {
+                    return visiting.spawn && marker == MarkerTrait::Send;
+                }
                 if let Some(negatives) = self.negative_impls.get(&name) {
                     if negatives.contains(&marker) {
                         return false;
@@ -806,8 +831,11 @@ impl TraitRegistry {
             Ty::Borrow { .. } => marker == MarkerTrait::Copy,
 
             // An erased callable guarantees only its written capabilities.
-            // Cross-actor admission requires concrete capture evidence.
-            Ty::Function { capabilities, .. } => marker == MarkerTrait::Clone && capabilities.clone,
+            Ty::Function { capabilities, .. } => match marker {
+                MarkerTrait::Clone => capabilities.clone,
+                MarkerTrait::Send => capabilities.send,
+                _ => false,
+            },
             Ty::Closure {
                 capabilities,
                 captures,
@@ -866,13 +894,24 @@ impl TraitRegistry {
         self.implements_marker(ty, MarkerTrait::Send)
     }
 
+    fn user_handle_denies(&self, head: crate::TypeHead, marker: MarkerTrait) -> bool {
+        head.nominal()
+            .is_some_and(|id| self.user_handles.contains(&id))
+            && matches!(
+                marker,
+                MarkerTrait::Copy | MarkerTrait::Clone | MarkerTrait::Send | MarkerTrait::Sync
+            )
+    }
+
     /// Explicit marker exclusions remain authoritative when a value carries
     /// more precise provenance than its erased type.
     #[must_use]
     pub fn denies_marker(&self, head: crate::TypeHead, marker: MarkerTrait) -> bool {
-        self.negative_impls
-            .get(&head)
-            .is_some_and(|markers| markers.contains(&marker))
+        self.user_handle_denies(head, marker)
+            || self
+                .negative_impls
+                .get(&head)
+                .is_some_and(|markers| markers.contains(&marker))
     }
 
     /// Check if a type is safe to share references across threads.

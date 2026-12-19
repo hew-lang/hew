@@ -654,13 +654,13 @@ fn sealed_request_keeps_the_declared_callable_protocol_after_coercion() {
             r"
             fn pure() -> i64 {{ 1 }}
             actor Original {{
-                receive fn invoke(operation: fn[suspends]() -> i64) -> i64 {{ operation() }}
+                receive fn invoke(operation: fn[send, suspends]() -> i64) -> i64 {{ operation() }}
             }}
             actor Compatible {{
-                receive fn invoke(operation: fn[suspends]() -> i64) -> i64 {{ operation() }}
+                receive fn invoke(operation: fn[send, suspends]() -> i64) -> i64 {{ operation() }}
             }}
             actor Narrower {{
-                receive fn invoke(operation: fn() -> i64) -> i64 {{ operation() }}
+                receive fn invoke(operation: fn[send]() -> i64) -> i64 {{ operation() }}
             }}
             fn main() {{
                 let original = policy(spawn Original, on_full: .Reject);

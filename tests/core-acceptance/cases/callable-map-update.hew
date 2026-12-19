@@ -1,0 +1,17 @@
+fn main() {
+    var jobs: HashMap<string, Vec<fn[clone, send]() -> i64>> = HashMap.new();
+    jobs.insert("batch", [|| 1]);
+    let snapshot = jobs;
+    jobs["batch"].push(|| 2);
+    let changed = jobs.update("batch", |consume pending| {
+        var work = pending;
+        work.push(|| 42);
+        work
+    });
+    assert(snapshot["batch"].len() == 1);
+    assert(changed.expect("batch").len() == 3);
+    var ready = jobs.remove("batch").expect("stored");
+    let job = ready.pop();
+    let child = fork job();
+    println(await child);
+}

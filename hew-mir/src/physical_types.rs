@@ -446,6 +446,8 @@ pub enum CloneAction {
 /// A release selected once from an explicit SIR destroy plus concrete type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DestroyAction {
+    /// Retire an affine raw handle. Only an explicit owner can call foreign cleanup.
+    EndHandle,
     Resource(PhysicalResourceId),
     /// Release an erased value through its own vtable: the drop slot runs the
     /// concrete destructor, then the heap box is freed with the size and
@@ -1377,6 +1379,7 @@ pub enum PhysicalTerminator {
         unwind: PhysicalEdge,
     },
     GeneratorNext {
+        may_wait: bool,
         generator: ArgumentTransfer,
         result: StorageId,
         normal: PhysicalEdge,
@@ -1514,6 +1517,8 @@ pub enum PhysicalTerminator {
     /// `word` is `VTABLE_PREFIX_WORDS + slot`.
     DynCall {
         access: DynAccess,
+        /// The plain slot and the callback arguments jointly prove no wait.
+        nonwaiting_application: bool,
         receiver: ArgumentTransfer,
         /// Completion ABI shared by every table implementing this method.
         is_resumable: bool,
@@ -1555,6 +1560,9 @@ pub enum PhysicalTerminator {
     /// `normal`, where `result` (when present) is initialized. Never-returning
     /// calls have neither result storage nor a normal edge; success is invalid.
     Call {
+        /// The checker discharged the callback effects for this application.
+        /// The callee can still use the resumable ABI for other applications.
+        nonwaiting_application: bool,
         callee: CallableId,
         args: Vec<ArgumentTransfer>,
         result: Option<StorageId>,

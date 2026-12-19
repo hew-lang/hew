@@ -5570,7 +5570,7 @@ Signatures the rules fix:
 | `os.home_dir()` | `-> Option<string>` |
 | `fs.read(path)` | `-> Result<string, IoError>` (`InvalidUtf8` on bad UTF-8) |
 | `stream.pipe(capacity)` | `-> Result<(Sink<T>, Stream<T>), PipeError>` |
-| `stream.open(path)` | `-> Result<Stream<bytes>, fs.IoError>` |
+| `stream.open(path)` | `-> Result<Stream<Result<bytes, fs.IoError>>, fs.IoError>` |
 | `dns.resolve(host)`, `dns.resolve_timed(host, d)` | `-> Result<Vec<string>, NetError>` |
 | `observe.read(key)` | `-> Option<i64>` |
 | `observe.barrier()` | `-> Result<(), ObserveError>` |
@@ -5963,8 +5963,8 @@ Every acquisition and every operation that can fail reports it as a `Result`
 | `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
 | `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
-| `net.Connection` | `listener.accept()` or `net.connect(addr)` | `.recv()` → `Option<bytes>`, `.send(data)` → `Result<(), SendError>`, `.finish()`, `.split()` → `(Stream<bytes>, Sink<bytes>)`, `.set_read_timeout(timeout)`, `.set_write_timeout(timeout)`, `.close()` |
-| `process.Child`  | `process.start(command) -> Result<Child, ProcessError>` | `.id()`, `.stdin()` → `Result<Sink<bytes>, ProcessError>`, `.stdout()`/`.stderr()` → `Result<Stream<bytes>, ProcessError>`, `.wait()` → `Result<ExitStatus, ProcessError>`, `.try_wait()` → `Result<Option<ExitStatus>, ProcessError>`, `.terminate()`, `.kill()` → `Result<(), ProcessError>`, `.close()` (§6.4.7) |
+| `net.Connection` | `listener.accept()` or `net.connect(addr)` | `.recv()` → `Option<bytes> fails fs.IoError`, `.send(data)` → `Result<(), SendError>`, `.finish()`, `.split()` → `(Stream<Result<bytes, fs.IoError>>, Sink<bytes>)`, `.set_read_timeout(timeout)`, `.set_write_timeout(timeout)`, `.close()` |
+| `process.Child`  | `process.start(command) -> Result<Child, ProcessError>` | `.id()`, `.stdin()` → `Result<Sink<bytes>, ProcessError>`, `.stdout()`/`.stderr()` → `Result<Stream<Result<bytes, fs.IoError>>, ProcessError>`, `.wait()` → `Result<ExitStatus, ProcessError>`, `.try_wait()` → `Result<Option<ExitStatus>, ProcessError>`, `.terminate()`, `.kill()` → `Result<(), ProcessError>`, `.close()` (§6.4.7) |
 
 Handle types are opaque — their internal representation is not accessible.
 They can be stored in variables, passed as function arguments, and
@@ -9217,9 +9217,10 @@ the session finishes receiving it first.
 import std.net;
 import std.os;
 import std.stream.{Sink, Stream};
+import std.fs;
 
 actor Session {
-    let input: Stream<bytes>;
+    let input: Stream<Result<bytes, fs.IoError>>;
     let output: Sink<bytes>;
 
     receive fn serve() {
@@ -9230,8 +9231,12 @@ actor Session {
                 chunk from input.recv() => chunk,
             };
             match next {
-                .Some(request) => {
+                .Some(.Ok(request)) => {
                     let _ = output.send(request);
+                }
+                .Some(.Err(error)) => {
+                    println(error);
+                    open = false;
                 }
                 .None => {
                     open = false;
@@ -9732,16 +9737,18 @@ one is not cloneable.
 
 ```
 stream.pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), PipeError>
-stream.open(path: string)     -> Result<Stream<bytes>, fs.IoError>
+stream.open(path: string)     -> Result<Stream<Result<bytes, fs.IoError>>, fs.IoError>
 stream.forward<T>(consume from: Stream<T>, consume to: Sink<T>)
+stream.forward_io<T>(consume from: Stream<Result<T, fs.IoError>>, consume to: Sink<T>) fails fs.IoError
 stream.from_generator<T>(consume g: Generator<T, ()>) -> Stream<T>
-conn.split()                  -> (Stream<bytes>, Sink<bytes>)   // std.net
+conn.split()                  -> (Stream<Result<bytes, fs.IoError>>, Sink<bytes>)   // std.net
 ```
 
 The element type of `pipe` comes from use or from the binding's
 annotation. `open` reads a file as chunks of bytes. `forward` drains
 `from` into `to` and finishes `to` at EOF; it stops early once `to` takes
-no more. Bytes already read are forwarded even if Close takes effect while
+no more. `forward_io` forwards successful items and propagates a read error.
+Bytes already read are forwarded even if Close takes effect while
 either end is waiting. A deadline cut still aborts an unfinished transfer.
 
 `split` consumes a `Connection` and gives its two directions
@@ -9819,6 +9826,17 @@ A `for` loop over a stream that can fail binds `Result` items: `Ok` items,
 then at most one `Err` with the transport error, the producer's declared
 failure or the reader's deadline, then the end (§4.12).
 
+A file opened with `stream.open`, a socket read half and a child output pipe
+yield `Result<bytes, fs.IoError>`. A receive gives `Some(Ok(chunk))` for
+data, `None` at clean EOF and `Some(Err(error))` on failure. The reader's
+deadline gives `IoError.TimedOut`. Taking the error ends the stream. Later
+reads return `None` without polling the transport. An in-memory pipe carrying
+the same item type can send more items after an `Err`.
+
+On these transports, `lines()` yields `Result<string, fs.IoError>` and
+`chunks(n)` yields `Result<bytes, fs.IoError>`. Only clean EOF flushes
+a partial line or chunk. Collecting the lines returns `string fails fs.IoError`.
+
 A stream from a failing actor handler reports errors in the same domain as
 a completion call. Its final `Err` carries `ActorError<E>`. The producer's
 declared error is `.Failed(e)` and its crash is `.Trapped(info)`. A crash
@@ -9865,7 +9883,7 @@ Each `Connection` it yields is owned by the receiver, and it buffers none:
 `try_recv` accepts a connection already waiting and otherwise returns
 `None` at once. It ends once a shutdown request
 (§5.9.3) closes listener admission, so `for conn in listener.incoming()` stops
-cleanly; an accept failure traps like a socket read failure (§6.4.4).
+cleanly; an accept failure traps the accepting actor.
 
 `watch_readable` and `watch_writable` observe foreign descriptors on Unix.
 Each returns a `Stream<()>` that yields when a read or write could make
@@ -9956,6 +9974,9 @@ character, `lines()` faults. A character split across Close decodes normally.
 `input.frames(codec)` consumes a `Stream<bytes>` and a `Codec<T> + Send`
 value, returning `Stream<Result<T, CodecError>>` for `T: Send`. The adapter
 buffers across chunk boundaries and yields every complete frame in order.
+On a `Stream<Result<bytes, fs.IoError>>` the same adapter reports a read
+failure as one terminal `Err(CodecError.Io(error))` and preserves the
+underlying `fs.IoError` even when a frame is incomplete.
 Malformed input, a complete frame that consumes no buffered bytes, or EOF
 with an incomplete frame produces one terminal `Err`, then EOF. Input and
 codec cleanup finishes before that error is delivered. A clean EOF with no
@@ -10000,10 +10021,11 @@ fn main() {
 
 #### 6.4.7 Sockets
 
-`std.net.Connection` speaks the same contract: `recv() -> Option<bytes>`,
+`std.net.Connection` provides `recv() -> Option<bytes> fails IoError`,
 `send(bytes) -> Result<(), SendError>`, `finish()`, `close()` and
-`split()`. A transport failure on `recv` is returned as a typed error
-(§6.4.4). A receive across Close waits for data or peer EOF (§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
+`split()`. A direct receive returns `Ok(Some(chunk))` for data, `Ok(None)`
+for clean EOF and `Err(error)` for a read failure. The error type is
+`std.fs.IoError` (§6.4.4). A receive across Close waits for data or peer EOF (§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
 timeout is `SendError.WriteTimedOut(n)` on `send`, on the connection and on its
 split sink alike (§6.4.4). The write timeout is `set_write_timeout` on the connection before `split()`.
 A socket send cancelled by `scope within` also leaves the stream position
@@ -10012,7 +10034,7 @@ unknown. See `std/net/net.hew` for the full API.
 A child process started by `std.process.start` with `Stdio.Piped` hands its
 pipes out once each: `child.stdin()` is a `Sink<bytes>` whose `finish()`
 gives the child end of input, and `child.stdout()` and `child.stderr()` are
-`Stream<bytes>` values; a second take, or a take of a stream that was not
+`Stream<Result<bytes, fs.IoError>>` values. A second take, or a take of a stream that was not
 piped, is `Err(ProcessError.NotPiped)`. A child that closed its stdin makes
 `send` report `SendError.Closed`. `child.wait()` suspends the calling task
 and yields `ExitStatus.Exited(code)` or `ExitStatus.Signalled(signal)`.

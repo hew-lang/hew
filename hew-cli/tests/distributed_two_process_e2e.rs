@@ -1530,6 +1530,7 @@ fn remote_deadlines_timeout_callers_and_preserve_claimed_handlers() {
 fn interceptor_delivery_preserves_remote_admission_and_trap_stages() {
     let stdout = run_two_process_scenario("interceptor_delivery");
     for expected in [
+        "PASS interceptor_delivery typed metadata",
         "PASS interceptor_delivery acknowledged backpressure retry",
         "PASS interceptor_delivery before inside after",
     ] {

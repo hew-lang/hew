@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-interceptor-metadata"
+intent = "Both interceptor layers see distinct typed keys, lexical overrides and fork snapshots. Neither a relay nor later calls inherit the values."
+source = "cases/actor-interceptor-metadata.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "17\n23\n17\n23\n31\n23\n31\n23\n47\n23\n47\n23\n17\n23\n17\n23\n0\n0\n0\n0\n0\n0\n0\n0\n"
+exit = 0

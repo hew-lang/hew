@@ -1291,12 +1291,24 @@ fn scenario_message_size(kx: string) -> i64 {
     0
 }
 
+const DELIVERY_TENANT: MetaKey<i64> = MetaKey.new();
+const DELIVERY_REGION: MetaKey<string> = MetaKey.new();
+
 actor DeliveryProbe {
     var log: string = "";
 
     #[intercept]
     fn guard(call: Call<Self>) -> Outcome<Self> {
         let name = call.handler_name();
+        if name == "context" {
+            assert(call.meta(DELIVERY_TENANT) == .Some(41));
+            assert(call.meta(DELIVERY_REGION) == .Some("west"));
+        } else if name == "record" {
+            assert(call.meta(DELIVERY_TENANT) == .Some(17));
+        } else {
+            assert(call.meta(DELIVERY_TENANT) == .None);
+            assert(call.meta(DELIVERY_REGION) == .None);
+        }
         if name == "before" {
             panic("before handler");
         }
@@ -1305,6 +1317,11 @@ actor DeliveryProbe {
             panic("after handler");
         }
         outcome
+    }
+
+    #[wire]
+    receive fn context() -> i64 {
+        42
     }
 
     #[wire]
@@ -1335,7 +1352,10 @@ actor GuardedClient {
 
     #[intercept]
     fn guard(call: Call<Self>) -> Outcome<Self> {
-        match mailbox(service, on_full: .Reject).record(3, "retry".to_upper()) {
+        let submission = with DELIVERY_TENANT: 17 {
+            mailbox(service, on_full: .Reject).record(3, "retry".to_upper())
+        };
+        match submission {
             .Err(.Rejected(failure)) => {
                 assert(failure.reason == SendError.Backpressure);
                 match failure.message.retry() {
@@ -1368,19 +1388,26 @@ fn scenario_interceptor_delivery(kx: string) -> i64 {
     let service = peer.receive_service<DeliveryProbe>().expect("first grant");
     let inside = peer.receive_service<DeliveryProbe>().expect("second grant");
     let after = peer.receive_service<DeliveryProbe>().expect("third grant");
-    match mailbox(service, on_full: .Reject).record(1, "reject") {
-        .Ok(.Accepted) => {}
-        _ => panic("remote Reject admission"),
-    }
-    match mailbox(service, on_full: .DropNewest).record(2, "drop") {
-        .Ok(.Accepted) => {}
-        _ => panic("remote DropNewest admission"),
-    }
+    let reply = with (DELIVERY_TENANT: 41, DELIVERY_REGION: "west") {
+        service.context().expect("remote metadata")
+    };
+    assert(reply == 42);
+    with DELIVERY_TENANT: 17 {
+        match mailbox(service, on_full: .Reject).record(1, "reject") {
+            .Ok(.Accepted) => {}
+            _ => panic("remote Reject admission"),
+        }
+        match mailbox(service, on_full: .DropNewest).record(2, "drop") {
+            .Ok(.Accepted) => {}
+            _ => panic("remote DropNewest admission"),
+        }
+    };
     let client = spawn GuardedClient { service };
     client.submit().expect("guard and handler");
     stop(client);
     stopped(client);
     assert(service.records().expect("exactly once") == "1:reject;2:drop;3:RETRY;");
+    println("PASS interceptor_delivery typed metadata");
     println("PASS interceptor_delivery acknowledged backpressure retry");
     match service.before() {
         .Err(.Trapped(info)) => assert(info.stage == .Some(DeliveryStage.BeforeHandler)),

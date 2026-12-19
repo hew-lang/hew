@@ -2153,6 +2153,62 @@ has the same restriction. A receive handler can retry the returned message
 and wait for acknowledgement. A completion call through
 `policy(audit, on_full: .Reject)` still waits for a reply.
 
+#### Sending metadata to interceptors
+
+Use an experimental `with` expression (§1.2 of the specification) to give
+interceptors information without adding a parameter to every handler.
+Declare one constant for each key. Its value type must be `Send` and
+wire-encodable.
+
+```hew
+const TENANT: MetaKey<i64> = MetaKey.new();
+const REGION: MetaKey<i64> = MetaKey.new();
+
+actor Store {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        match call.meta(TENANT) {
+            .Some(id) => println(id),
+            .None => println("anonymous"),
+        }
+        call.proceed()
+    }
+
+    receive fn read() -> i64 {
+        42
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    let reply = with TENANT: 7, REGION: 2 {
+        with (TENANT: 9) {
+            assert(store.read().expect("inner") == 42);
+        };
+        store.read()
+    };
+    assert(reply.expect("outer") == 42);
+    assert(store.read().expect("plain") == 42);
+    stop(store);
+    stopped(store);
+}
+```
+
+The guard prints `9`, `7` and `anonymous`. The inner block overrides only
+`TENANT`. The two keys stay distinct even though both hold integers.
+You can import a key and write `auth.REGION` in either position. Bind a
+key at most once per list. For a record value, write
+`with (REGION: Region { id: 2 }) { ... }` if the key holds a `Region`.
+Both spellings are experimental and `hew fmt` keeps the parentheses when
+you write them.
+
+Actor calls in the block carry the bindings across nodes too. Tasks
+forked in the block inherit them. Supervisor and actor interceptors read
+the same incoming values. A handler making its own outgoing call must set
+any metadata it wants to send. The incoming deadline is available through
+`deadline_remaining()`. The delivery keeps the caller's trace and span
+identifiers across suspension.
+
 ### Ask / request-reply
 
 ```hew

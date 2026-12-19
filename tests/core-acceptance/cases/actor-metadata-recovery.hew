@@ -1,0 +1,74 @@
+import std.stream;
+
+const TENANT: MetaKey<string> = MetaKey.new();
+
+actor Gate {
+    mailbox 1;
+    var total: i64 = 0;
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        if call.handler_name() == "value" || call.handler_name() == "take" {
+            assert(call.meta(TENANT).expect("carried key") == "orange");
+        }
+        call.proceed()
+    }
+
+    receive fn occupy(wait: stream.Stream<i64>) {
+        wait.recv();
+    }
+    receive fn value() -> i64 {
+        99
+    }
+    receive fn take() {
+        total += 1;
+    }
+    receive fn count() -> i64 {
+        total
+    }
+    receive fn confirm(peer: Gate) -> i64 {
+        let span = @trace_span;
+        assert(span > 0);
+        let count = peer.count().expect("nested reply");
+        assert(span == @trace_span);
+        count
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let backup = spawn Gate;
+    let calls = policy(gate, on_full: .Reject);
+    let inbox = mailbox(gate, on_full: .Reject);
+    let (wait1, hold): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let (wait2, queued): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let fill = mailbox(gate, on_full: .Wait);
+    assert(fill.occupy(hold).expect("first") == Delivery.Accepted);
+    assert(fill.occupy(queued).expect("second") == Delivery.Accepted);
+    // Both submissions have been accepted. The gate holds the first and
+    // the second occupies its only remaining seat until we release them.
+    let pending = with TENANT: "orange" {
+        calls.value()
+    };
+    let submitted = with TENANT: "orange" {
+        inbox.take()
+    };
+    with TENANT: "blue" {
+        match pending {
+            .Err(ActorError.Rejected(f)) => assert(f.message.to(backup).expect("redirect call") == 99),
+            _ => panic("no rejection"),
+        }
+        match submitted {
+            .Err(ActorError.Rejected(f)) => assert(f.message.to(backup).expect("redirect send") == Delivery.Accepted),
+            _ => panic("no rejection"),
+        }
+    };
+    wait1.send(1).expect("release");
+    wait2.send(2).expect("release");
+    assert(gate.confirm(backup).expect("received") == 1);
+    stop(gate);
+    stopped(gate);
+    stop(backup);
+    stopped(backup);
+    println("redirected");
+}
